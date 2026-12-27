@@ -78,7 +78,9 @@ test('check enforces the config/native layering, keeps mcp-to-cli standalone and
     fs.writeFileSync(path.join(root, 'packages', dir, 'package.json'), JSON.stringify({ scripts: scriptSet, ...pkg }));
   };
   write('native', { name: '@octocodeai/octocode-native' });
-  write('config', { name: '@octocodeai/config', private: true });
+  const presentation = { '@octocodeai/mcp-to-cli': 'workspace:*' };
+  const config = { name: '@octocodeai/config', private: true, devDependencies: presentation };
+  write('config', config);
   write('mcp-to-cli', { name: '@octocodeai/mcp-to-cli', private: true });
   write('mcp', {
     name: 'octocode-mcp',
@@ -87,6 +89,13 @@ test('check enforces the config/native layering, keeps mcp-to-cli standalone and
   });
   const check = () => spawnSync(process.execPath, [path.join(scripts, 'workspace-health.mjs'), 'check'], { cwd: root, encoding: 'utf8', timeout: 30_000 });
   assert.equal(check().status, 0, check().stderr);
+
+  for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
+    write('config', { ...config, [field]: presentation });
+    const runtime = check();
+    assert.equal(runtime.status, 1, field);
+    assert.match(runtime.stderr, /@octocodeai\/config must not depend on @octocodeai\/mcp-to-cli/);
+  }
 
   write('config', { name: '@octocodeai/config', private: true, scripts: { ...scriptSet, 'verify:own': undefined } });
   const withoutOwn = check();

@@ -21,7 +21,7 @@ fn untrusted_directory(_: &std::fs::Metadata) -> Option<&'static str> {
 }
 
 /// What the lock directory is.
-pub(super) enum Directory {
+pub(crate) enum Directory {
     /// No such directory (or not a directory): no editor has written here.
     Absent,
     /// A directory (or a link to one) that cannot be trusted, with why.

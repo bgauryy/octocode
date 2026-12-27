@@ -2,6 +2,109 @@
 
 Use the [benchmark skill](SKILL.md) with any host. The commands below are examples for the [bundled launcher](scripts/agent.mjs). It keeps a separate conversation and private output directory for each agent.
 
+## Refresh the release benchmark
+
+Run the command below on macOS with Python 3.11 or later, the repository’s Node and Yarn setup, a built workspace and authenticated GitHub CLI. It exercises the installed packages and does not call a research model. The [agent comparison](#run-two-persistent-agents) is independent.
+
+Use the matching release checkout and published Core. The December package used Core 22.0.0. Check the descriptions in the generated presentation too, as wording can change without changing the version or fingerprint. The full suite checks their descriptions as well as fields and behavior. Use two private npm installs. Point `candidate` at a packed release directory containing the v20 launcher and the matching native tarball. Verify the release checksums first.
+
+```bash
+export OCTOCODE_LANE=release-benchmark
+bench=packages/octocode-benchmark
+candidate="$PWD/.octocode/release-candidates/20.4.0-906bf451b25a-darwin-arm64"
+(cd "$candidate" && shasum -a 256 -c SHA256SUMS) || exit 1
+platform=$(node -p 'require("./packages/octocode-native/bin/platform.cjs").getPlatformSuffix()')
+mkdir -p .octocode/tmp/release-benchmark
+install=$(mktemp -d "$PWD/.octocode/tmp/release-benchmark/install.XXXXXXXX")
+npm install --prefix "$install/v19" --cache "$install/npm" --ignore-scripts --no-audit --no-fund --save-exact octocode-mcp@19.1.0
+npm install --prefix "$install/v20" --cache "$install/npm" --ignore-scripts --no-audit --no-fund --save-exact \
+  "$candidate"/octocodeai-octocode-mcp-*.tgz "$candidate"/octocodeai-octocode-native-"$platform"-*.tgz
+bin="$install/v20/node_modules/@octocodeai/octocode-native-$platform/octocode-mcp"
+# On a fresh checkout, populate the local replay cache before the offline suite.
+node skills-dev/octocode-dev/scripts/dev.mjs e2e --tier github --bin "$bin" || exit 1
+bash "$bench/scripts/refresh-release.sh" "$install/v19" "$install/v20"
+```
+
+If an offline check reports missing provider responses, repeat the cache preparation and rerun the suite. A missing recording can produce a retry warning even when the file contents match. Keep the failed ledger.
+
+The refresh command runs the offline and live suites, rates each tool, compares individual and grouped reads, and measures two GitHub reads in 12 rounds. It uses the six possible launch orders twice each, then runs a separate GitHub CLI cache control. It alternates v19 and v20 for local reads and searches on the 100,000-line fixture. Each workload starts a fresh MCP session per version and round. [The release report](../../docs/GH_CLI_VS_OCTOCODE_V20.md#latest-release-check) and its [latest data](results/tool-efficiency/latest/) are updated only after all measurements reconcile. Failed runs keep their private diagnostics. The two npm installs, caches and test ledgers stay outside the public results.
+
+Run this check offline to detect a stale document, changed measurement scripts, mismatched native bytes or altered measurements. This checks the saved measurements against the supplied package. To test the package against the current workspace contract, run the surface checks too. The version string alone cannot distinguish builds.
+
+```bash
+bin="$install/v20/node_modules/@octocodeai/octocode-native-$platform/octocode-mcp"
+node "$bench/scripts/release-report.mjs" --check --bin "$bin"
+node skills-dev/octocode-dev/scripts/dev.mjs e2e --tier local --only surface --bin "$bin"
+```
+
+The pinned license is checked against a fixed SHA-256. On macOS, the harness measures CPU including reaped children and live workers and samples memory at reply boundaries. `gh` uses its configured login. Each MCP session uses fresh storage. The grouped-read exercise uses the [documented file spans](../../docs/GH_CLI_VS_OCTOCODE_V20.md#optimization-checks). Its timings are single observations and should be kept separate from the two-read medians.
+
+### Compare two v20 builds
+
+Use this additional run to measure a change within v20. Set `previous` to the older tarball directory. The script rejects identical native binaries and keeps both hashes. It checks the same content as the main run and alternates the two builds over 12 rounds for each workload.
+
+```bash
+previous="$PWD/.octocode/release-candidates/20.4.0-9b50d904-swarm"
+(cd "$previous" && shasum -a 256 -c SHA256SUMS) || exit 1
+npm install --prefix "$install/previous" --cache "$install/npm" --ignore-scripts --no-audit --no-fund --save-exact \
+  "$previous"/octocodeai-octocode-mcp-*.tgz "$previous"/octocodeai-octocode-native-"$platform"-*.tgz
+python3 -B "$bench/scripts/performance.py" \
+  --previous-v20 "$install/previous/node_modules/@octocodeai/octocode-mcp/dist/index.js" \
+  --v20 "$install/v20/node_modules/@octocodeai/octocode-mcp/dist/index.js" \
+  --out "$install/paired.csv"
+```
+
+The [paired table](../../docs/GH_CLI_VS_OCTOCODE_V20.md#paired-measurements-on-this-revision) uses the archived `paired/performance.csv` and its JSON manifest. From the repository root, `python3 -B -m unittest discover -s packages/octocode-benchmark/scripts -p test_performance.py` validates the rows, totals, medians, order and package hashes. Preserve each older run before refreshing either side.
+
+### Count tokens in the planned reads
+
+After the paired run, use the same two npm installs and the exact tokenizer version below. Each argument object is encoded separately as compact JSON using `o200k_base`. The script checks the planner hashes against both release records and expands each plan back to the five independent source ranges. This isolates request formatting. The paid study reports model usage separately.
+
+```bash
+npm install --prefix "$install/counters" --cache "$install/npm" --ignore-scripts --no-audit --no-fund --save-exact gpt-tokenizer@4.1.2
+node "$bench/scripts/read-tokens.mjs" "$install/counters" "$install/previous" "$install/v20"
+```
+
+## Run the paid comparison
+
+This study uses paid model accounts. It makes 90 research answers and 120 accepted blind reviews. Retries can add usage. Use the authenticated Octocode RPC host with Carbon and Neon configured. Store private rounds outside version control. Never publish answers, credentials, event logs or judge notes.
+
+Use the release installs above. Set `bin` to the same packaged executable used for the performance run. The GitHub bank is pinned to the original revision. For Q13 this round asks for issue and pull request metadata only. A different prompt changes the question fingerprint.
+
+```bash
+export OCTOCODE_LANE=paid-comparison
+bench=packages/octocode-benchmark
+mkdir -p .octocode/tmp/github-bench
+round=$(mktemp -d "$PWD/.octocode/tmp/github-bench/round.XXXXXXXX")
+node skills-dev/octocode-dev/scripts/dev.mjs pin --from "$bin" --dir "$round/bin" > "$round/build.json" || exit 1
+ln -s "$install/v19" "$round/v19"
+revision=684c17db9cf8479e36c4b26095fb8b74ac34ac1e
+printf '%s\n' "$revision" > "$round/revision"
+mkdir "$round/questions" "$round/keys"
+for n in {1..30}; do
+  if [[ $n == 13 ]]; then
+    sourceFile="$bench/results/tool-efficiency/paid/Q13.md"
+    sed '/^## Source checks/,$d' "$sourceFile" | sed '$d' > "$round/questions/Q13.md"
+    sed '1,/^## Source checks/d' "$sourceFile" | sed '1d' > "$round/keys/Q13.md"
+  else
+    git show "$revision:$bench/questions/github/Q$n.md" > "$round/questions/Q$n.md" || exit 1
+    git show "$revision:$bench/questions/github/answers/Q$n.md" > "$round/keys/Q$n.md" || exit 1
+  fi
+done
+model=gemini-custom/gemini-4-carbon:low
+for arm in gh v19 v20; do
+  node "$bench/scripts/agent.mjs" "$round" "$model" "$arm" --session "$round"/questions/Q{1..30}.md &
+done
+wait
+node "$bench/scripts/blind-panel.mjs" "$round" --jobs 2
+node "$bench/scripts/study-markdown.mjs" --write "$round"
+node "$bench/scripts/study-markdown.mjs" --check
+```
+
+The panel presents anonymous answers in opposite orders to two judges. Each baseline receives 15 first positions per judge. Use `--watch` after the research sessions start to judge completed pairs while other questions run. To retry a failed verdict, rerun the panel command in the same round. It keeps every prior attempt and skips valid scores. A failed researcher needs a fresh session. Keep the original files and disclose that attempt separately.
+
+The writer compares the request counters with the event streams and checks the turn records, model settings, question digest, judge results and native hash before updating the [same Markdown report](../../docs/GH_CLI_VS_OCTOCODE_V20.md). The offline check reads only the exported tables and verification records. Run the release checks first so both sections identify the same executable.
+
 ## Prepare a private round
 
 Run from the repository root on macOS with Node, authenticated gh and the selected agent host. Build the host target first if needed. Use a new directory per independent run.
@@ -65,6 +168,21 @@ mkdir -p "$round/reviews/$model"
 node "$agent" "$round/reviews/$model" gpt-6.2-sol judge Q1 "$x" "$y" \
   "$round/questions/Q1.md" "$round/keys/Q1.md"
 ```
+
+## Compare completed sessions
+
+After blind review, compare the two private session profiles offline. Use the first path as the baseline. Substitute `v19` for `gh` to compare versions.
+
+```bash
+node "$bench/scripts/compare.mjs" "$round/$model/gh/session/metrics.json" \
+  "$round/$model/v20/session/metrics.json" > "$round/comparison.json"
+```
+
+Each turn shows the second session minus the first. Pair its ID with the unblinded verdicts. `firstFresh` and `laterFresh` sum to the uncached input difference. A large opening difference can reflect the previous conversation. It cannot establish a cache failure. `actions` counts shell or tool calls and `requests` counts model requests. Session wall time already includes startup.
+
+The comparison checks model, host version when available, question order, question text digests and request totals before reporting. The session profile includes the v20 executable hash, v19 package version or GitHub CLI version. Compare `builds.after` with the candidate SHA-256 before attributing a result to a new build.
+
+For Octocode RPC, `deliveredBytes` counts visible tool text, including trim notices. `bytes` measures the diagnostic payload, which can include restored full text. `trimmed` counts observed host truncations. Missing delivery or trimming measurements propagate as `null`, including in differences. The RPC runner requires input, output, cache read and cache write counters on every model request. When both profiles predate the digest, `questionTextVerified` is false. Check archived prompts before interpreting those comparisons. Run the same host and effort on both sides. Keep answers and review decisions separate from these measurements.
 
 ## Optional fresh conversation per answer
 

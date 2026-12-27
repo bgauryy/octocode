@@ -1,26 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  queryRow,
   renderSignature,
   signatureLegend,
 } from '../scripts/tool-contract/compact-schema.ts';
-import { at, tools } from './cli-presentation-fixture.ts';
 
-describe('compact CLI help from MCP discovery', () => {
-  it('uses the actual listed query row and keeps its local definitions in scope', () => {
-    for (const tool of tools) {
-      const mcp = at(tool, 'mcp');
-      for (const view of [mcp, ...Object.values(mcp.gatedViews ?? {})]) {
-        const input = at(view, 'inputSchema');
-        const row = queryRow(input);
-        const { $defs, ...body } = row;
-        expect(body).toEqual(at(input, 'properties', 'queries', 'items'));
-        expect($defs).toEqual(input.$defs);
-      }
-    }
-    expect(() => queryRow({})).toThrow(/queries/);
-  });
-
+describe('compact CLI help', () => {
   it('keeps recursive and escaped references finite without mutating the listing', () => {
     const ref = { $ref: '#/$defs/a~1b~0' };
     const schema = {

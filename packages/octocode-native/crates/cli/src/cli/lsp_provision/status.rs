@@ -1,12 +1,79 @@
 //! `octocode-mcp lsp-server status`: check the language-server configuration, every
 //! route with its effective arguments, and with `--live` the servers themselves.
 use octocode_lsp::config::{
-    LspDiscoveryOptions, ROUTED_EXTENSIONS, default_server_for_file, detect_language_id,
-    is_command_available, server_command_resolves, user_config_reports,
+    LspDiscoveryOptions, ROUTED_EXTENSIONS, default_server_for_file,
+    detect_language_id_for_workspace, is_command_available, server_command_resolves,
+    user_config_reports,
 };
 use octocode_lsp::managed::{manifest, resolve_cached_server};
 use octocode_lsp::types::{LspLanguageServerConfig, ServerSource};
 use std::path::Path;
+
+/// Resolved status for one file path, shared by JSON and text output.
+pub(super) struct FileStatus {
+    pub(super) file_path: String,
+    pub(super) language_id: Option<String>,
+    pub(super) server_available: bool,
+    pub(super) server_command: Option<String>,
+    pub(super) probe_error: Option<String>,
+    pub(super) workspace_root: String,
+    pub(super) server: Option<serde_json::Value>,
+    pub(super) problems: Vec<String>,
+}
+
+impl FileStatus {
+    pub(super) fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "filePath": self.file_path,
+            "languageId": self.language_id.as_deref().unwrap_or("unknown"),
+            "serverAvailable": self.server_available,
+            "serverCommand": self.server_command,
+            "probeError": self.probe_error,
+            "workspaceRoot": self.workspace_root,
+            "server": self.server,
+            "problems": self.problems,
+        })
+    }
+}
+
+/// Resolve `file_path`'s language ID, language server route, availability, and
+/// configuration problems using the same discovery ladder as `lspSearch`.
+pub(super) fn file_status(discovery: &LspDiscoveryOptions, file_path: &str) -> FileStatus {
+    let absolute = absolute_path(file_path);
+    let path = absolute.as_str();
+
+    let workspace =
+        octocode_lsp::config::workspace_root_for_file(path, discovery).unwrap_or_else(|_| {
+            std::env::current_dir()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| ".".to_owned())
+        });
+    let language_id = detect_language_id_for_workspace(path, &workspace, discovery);
+    let config = default_server_for_file(path, &workspace, discovery);
+    let problems =
+        octocode_lsp::config::route_problems(path, config.as_ref(), &workspace, discovery);
+    let effective = config.as_ref().map(effective_invocation);
+    let (server_available, probe_error) = match config
+        .as_ref()
+        .map(|c| is_command_available(&c.command, &c.env.clone().unwrap_or_default()))
+    {
+        Some(Ok(available)) => (available, None),
+        Some(Err(error)) => (false, Some(error.to_string())),
+        None => (false, None),
+    };
+    let server_command: Option<String> = config.map(|c| c.command);
+
+    FileStatus {
+        file_path: absolute,
+        language_id,
+        server_available,
+        server_command,
+        probe_error,
+        workspace_root: workspace,
+        server: effective,
+        problems,
+    }
+}
 
 /// Resolve how `file_path`'s language server would launch, through the same
 /// discovery `lspSearch` uses. Without a file, list the managed installs.
@@ -21,30 +88,8 @@ pub(super) fn run_status(
         return run_overview(discovery, root, platform, json);
     };
     let named = path;
-    let absolute = absolute_path(path);
-    let path = absolute.as_str();
-
-    let workspace =
-        octocode_lsp::config::workspace_root_for_file(path, discovery).unwrap_or_else(|_| {
-            std::env::current_dir()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| ".".to_owned())
-        });
-    let language_id = detect_language_id(path);
-    let config = default_server_for_file(path, &workspace, discovery);
-    let problems =
-        octocode_lsp::config::route_problems(path, config.as_ref(), &workspace, discovery);
-    let effective = config.as_ref().map(effective_invocation);
-    let (server_available, probe_error) = match config
-        .as_ref()
-        .map(|c| is_command_available(&c.command, &c.env.clone().unwrap_or_default()))
-    {
-        Some(Ok(available)) => (available, None),
-        Some(Err(error)) => (false, Some(error.to_string())),
-        None => (false, None),
-    };
-    let server_command: Option<String> = config.map(|c| c.command);
-    let lang = language_id.as_deref().unwrap_or("unknown");
+    let status = file_status(discovery, path);
+    let lang = status.language_id.as_deref().unwrap_or("unknown");
 
     // A path has a separator or an extension that contains no separator;
     // anything else is probably a server name passed by mistake.
@@ -53,22 +98,14 @@ pub(super) fn run_status(
             .rsplit_once('.')
             .is_some_and(|(_, ext)| !ext.is_empty() && !ext.contains('/'))
     };
-    let unresolved = !server_available
-        && language_id
+    let unresolved = !status.server_available
+        && status
+            .language_id
             .as_deref()
             .is_none_or(|l| l.is_empty() || l == "plaintext");
 
     if json {
-        return super::super::write_json(&serde_json::json!({
-            "filePath": path,
-            "languageId": lang,
-            "serverAvailable": server_available,
-            "serverCommand": server_command,
-            "probeError": probe_error,
-            "workspaceRoot": workspace,
-            "server": effective,
-            "problems": problems,
-        })) | u8::from(!problems.is_empty());
+        return super::super::write_json(&status.to_json()) | u8::from(!status.problems.is_empty());
     }
 
     if unresolved && !looks_like_path {
@@ -79,22 +116,23 @@ pub(super) fn run_status(
         );
     }
 
-    println!("LSP status for {path}");
+    println!("LSP status for {}", status.file_path);
     println!("  language:  {lang}");
-    if server_available {
-        let cmd = server_command.as_deref().unwrap_or("unknown");
+    if status.server_available {
+        let cmd = status.server_command.as_deref().unwrap_or("unknown");
         println!("  resolved:  {cmd}");
     } else {
         println!("  resolved:  unavailable");
-        if let Some(error) = &probe_error {
+        if let Some(error) = &status.probe_error {
             println!("  Could not check the server command: {error}");
         }
-        if let Some(lang_id) = &language_id {
+        if let Some(lang_id) = &status.language_id {
             println!(
                 "  No language server is available for this file (language: {lang_id}). \
                  Install a matching language server or add an lsp-servers.json entry."
             );
-            if let Some(hint) = server_command
+            if let Some(hint) = status
+                .server_command
                 .as_deref()
                 .and_then(octocode_lsp::config::install_hint)
             {
@@ -104,16 +142,16 @@ pub(super) fn run_status(
             println!("  Could not determine language for this file.");
         }
     }
-    println!("  workspace: {workspace}");
-    if let Some(server) = &effective {
+    println!("  workspace: {}", status.workspace_root);
+    if let Some(server) = &status.server {
         println!(
             "  source:    {}",
             server["source"].as_str().unwrap_or_default()
         );
         println!("  args:      {}", server["args"]);
     }
-    print_problems(&problems);
-    u8::from(!problems.is_empty())
+    print_problems(&status.problems);
+    u8::from(!status.problems.is_empty())
 }
 
 /// `path` from the working directory: a project root is found among a file's

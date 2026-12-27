@@ -39,6 +39,7 @@ mod lifecycle;
 mod other_builds;
 mod override_family;
 mod python_dispatch;
+mod quoted_values;
 mod receipts;
 mod rust_dispatch;
 mod saved_symbols;

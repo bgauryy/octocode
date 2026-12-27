@@ -1,10 +1,12 @@
 # Classify files and search results
 
-Use `clasify` to answer a question about a file, image or web page, or to filter results by meaning. For example, search for "test", then keep only passages that give a runnable test command.
+Use `clasify` to decide which sources to verify first. For example, search for "test", then prioritize passages that give a runnable test command. Read short lists, simple charts and known spans directly.
 
 MCP lists `clasify` only when [trusted configuration](CONFIGURATION.md) supplies a nonblank `OCTOCODE_TYPESAFE_KEY` or global `classification.api` and the session allows the tool. A workspace key cannot enable it. An explicitly blank process key disables it even with a saved key. The tool list, descriptions, instructions and research guide follow the same decision at startup.
 
 ## Quick start
+
+**Try it without credentials.** From the Get Started, Research, Brainstorming or Workflows skill directory, run the [offline exercise](../skills/common/references/rank-sources.md#try-it-offline). It generates a preview request using synthetic data. For a live workflow, use the steps below when setup is authorized.
 
 1. Save your provider key with `octocode-mcp config set OCTOCODE_TYPESAFE_KEY --stdin`, then restart your MCP client. [Key setup](AUTHENTICATION.md#classification-key-clasify) · [Change the provider](CONFIGURATION.md#change-the-classification-host)
 2. Check the key without billing: `octocode-mcp clasify '{"queries":[{"operation":"models"}]}'` lists the provider's models. Run `octocode-mcp schema clasify --view variants` for every operation; discovery is free.
@@ -37,7 +39,7 @@ To inspect screened local captures, keep `preview: true` and add `view: "details
 | A known file or image | Use a `localFetch` or `ghGetFileContent` query as `source`. Pin GitHub reads with `ref`. Use ranges for text and the whole file for PNG or JPEG. The source takes the file and its `ranges` only, in the same forms the reader takes (a text holding the ranges array too). `matchString`, `contextLines` and `regexEngine` are refused, and the refusal says why: without them the source is the whole file, judged and billed whole. Its example is your own row (questions, owner, repo, path, `ref`) with only those fields removed. To judge only what a match read returns, read it first and send its lines as `ranges`. |
 | A public web page | Set `source` to `{"url":"https://example.org/guide"}`. A fragment selects one HTML section. |
 | Search or listing results | Pass one supported tool's query row as `source.query`. Run `octocode-mcp schema clasify --view query` for the source types. |
-| Text that refers to an image | Put the image in `assets` and name its key in the text. |
+| Text that refers to an image | Put the image in `assets` and name its key once in `content` (for example `{"img":"chart_ref"}`), then refer to `` `img` `` in questions; repeating a key embeds another copy of the image. Put a key only in a question to keep it scoped to that question on split, and use distinctive keys so they do not match ordinary words. For a single image with no extra text, pass the file directly as `source`. |
 
 A fresh evaluation sends your questions and selected evidence to the configured provider. A `noul` answer estimates the probability of yes. Use `next.read` when offered to open the source lines behind the answer. For an image, the provider receives its pixels. [Privacy and provider settings](SECURITY.md#classification-egress)
 
@@ -52,6 +54,14 @@ A fresh evaluation sends your questions and selected evidence to the configured 
 Read a few short hits directly. If a known marker already identifies the deciding block, fetch that block. Exact tools own spelling, counts, symbols and identity.
 
 Measured on 10 public files that agents had already chosen to read (2026-12-05 review): the parts judged 0.7 or more held 70% of the lines the agents went on to cite, in 56% of the characters, for one extra provider request per file. The scout saves the most on long files with a narrow question and the least on files the agent would have read whole anyway.
+
+### Rank a mixed research shortlist
+
+For papers, GitHub excerpts and other text you already hold, use `evaluate` with a `content` array, `each:true` and `view:"details"`. Ask a separate `noul` for the finding and for a possible counterexample. Sort each question independently so a strong objection stays visible. If each item must go to one destination, use a `choice` and a same-item fit question.
+
+The [offline helper](../skills/common/references/rank-sources.md#verify-and-resume) groups leads in `nextReads`. Verify every listed question at the original source before supplying checked references to advance the queue. Rankings and unresolved items remain available for handoff. See the [paired agent study](../packages/octocode-benchmark/results/clasify-research/agent-results.md) for the trade-off between fewer reads and extra latency.
+
+Keep the generated question keys unchanged. They identify the ordered excerpts, local citation map, questions and settings used to prepare the batch. This catches accidental reply swaps, including equal-sized batches. It cannot detect a hand-edited request that retains an old key. Change the inventory and regenerate the preview instead. Older untagged replies cannot be joined safely by the helper.
 
 ### How a file is judged
 
@@ -125,9 +135,12 @@ Search-hit scores appear under `files[path][line]`. Key `p1` answers your first 
 
 ## Scout by tool
 
-Every scout follows one path: narrow with an exact tool, ask one decision `noul` with criteria, read what `next.read` opens, verify the yes with an exact read, then check the no with an exact search. Identity, counts and spelling never go to `clasify`.
+1. **Retrieve.** Keep the original order, revision and source identifiers. Read a short list directly. Scout when a change in order could save reads. Check the active schema’s `source.tool` options first.
+2. **Preview.** Check the evidence window, destination and allowance. Widen missing context before spending. Only send approved material. Preserve low scores with `view:"details"` when comparing candidates.
+3. **Rank.** Ask a `noul` for the deciding fact. Ask separately about the strongest alternative. For a single route, require a fit check on the same unit as the `choice`. For a chart, verify the axes, units and any exclusions against the original.
+4. **Verify.** Use the offered reads or reopen the original. If a read fails, try the strongest unopened recommendation that fits the task, then return to the exact list. Reconcile quiet, omitted and failed units before claiming coverage. Use exact tools for identity, counts, spelling and absence.
 
-Below the size in "Scout when", read directly: the scout then costs more reading than it saves. The sizes come from a break-even model measured on 2026-12-16; treat them as starting points. Results marked "retest" were measured on the build that carries the fixes.
+The sizes below are historical starting points from a 2026-12-16 break-even model. Compare verified answers at equal read budgets on your own workload. Include preview time and provider costs.
 
 | Tool as `source` | As built | Scout when | Ask | Verify a yes | Check a no |
 |---|---|---|---|---|---|
@@ -141,7 +154,13 @@ Below the size in "Scout when", read directly: the scout then costs more reading
 | `ghGetHistoryItem` | Works. It walks the item's pages as far as the row's request budget covers and judges one unit per hunk, keyed `<number>:<path>:<hunk start>`; a file cut across pages is joined first, and a stop never splits a hunk. Retest, every reply walked: 21 of 21 hunks on pallets/click#3877, 42 of 42 on geneweb/geneweb#3141 (5 replies), 15 of 15 and 43 of 43 on nodejs/node#67070 with `include`, each judged once. | An item over one page with ≥ 15 hunks; set `maxRequests` for the whole walk | One `noul` per kind of hunk | `next.read`: a `ghGetFileContent` read of each file's yes hunks at the item's head commit, its ranges the lines each hunk adds (a hunk that only removes lines: its old lines at the base); `next.readUnsettled` the same for unsettled hunks | The files list |
 | `artifactSearch` | Works. | ≥ 25 candidates | 1–3 nouls whose `criteria.false` names the near miss; combine their bands | `resolve`, `ghStructure`, `securityCheck` | The row fields, `resolve` |
 | `url` | Works; the page is cut at its headings. | A page over about 8k characters | 1–2 questions; `sections` over `#fragment` urls | `next.read` | `next.readUnsettled` |
-| `ghStructure`, `securityCheck`, `ghCloneRepo`, graph tools, browser captures | Not a source. | Never directly | Materialize or clone, then `localSearch`; captures are files | — | — |
+| `ghStructure` | Indirect | Named paths | Pin a file or materialize selected paths for local search | Read at the resolved revision | Check tree and ref |
+| `ghCloneRepo` | Indirect | Broad repository exploration | Search the checked-out paths locally | Verify the checkout and spans | Check clone scope |
+| `graphBuild`, `graphQuery` | Indirect | Many candidate callers or dependencies | Use snapshot paths to locate source spans | Check edges against source and resolve symbols with `lspSearch` | Check freshness and unresolved edges |
+| `securityCheck` | Indirect | Keep advisory decisions in this tool | Only scout separate public documentation if useful | Match package, version and advisory | Check provider coverage and errors |
+| `clasify` | Indirect | Never nest judgments | Read the original source behind a lead | Check the deciding fact and its rival | Review gaps in the original inventory |
+
+For screenshots or browser captures use an approved PNG or JPEG through a file reader. For text and an image together use `assets` and reference the image key once in `content`. Read any exclusion rule before comparing regions. Ask about presence first. Even a confident yes can yield a box that includes adjacent objects. Check its edges against the original pixels.
 
 A `structureSearch` or `lspSearch` source reads each listed file once, whole, through the same reader and redaction as `localFetch`. A file that cannot be read, or no longer holds the listed lines, keeps its rows: a warning names it and says those rows are judged on name and span only.
 
@@ -172,7 +191,7 @@ These follow the provider's documented patterns ([TypeSafe patterns](https://doc
 | Check a claim before you state it | The claim and its cited lines as `content`, a `noul`: the lines state it | Catches a citation that does not support the claim. |
 | Re-rank search results | The search as `source`, a `score` or `noul` about relevance to your goal | Ranks by meaning instead of by match. |
 
-A summary `choice` keeps the chosen label's probability; `view: "details"` shows every label's. When a file's parts disagree, the row's `choice` is the deciding part's own answer (the most confident part that does not abstain), so its probabilities and confidence agree; each part's label stays under `sections`. Counting, dates and arithmetic belong to exact tools and code, not to `clasify`. Image questions and `box` are a provider beta.
+A summary `choice` keeps the chosen label's probability; `view: "details"` shows every label's. When a file's parts disagree, the row's `choice` is the deciding part's own answer (the most confident part that does not abstain), so its probabilities and confidence agree; each part's label stays under `sections`. Counting, dates and arithmetic belong to exact tools and code, not to `clasify`. Image questions and `box` are a provider beta; long context does not take images, so an image row with `N` questions can split into up to `1 + N` requests if the default window refuses the grouped call (set `maxRequests` accordingly and avoid repeating shared asset keys in questions).
 
 <a id="clasify-sections-map-questions-across-many-files"></a>
 
@@ -224,7 +243,7 @@ Saved work from a local source, such as a `next.read` cursor, is bound to the wo
 
 ### Models
 
-A row without `model` is judged by the configured `classification.model`, else the provider's `jev-latest` alias. To keep answers comparable while you tune thresholds, pin a version: `"model": "jev-1.14.0"` on the row, or `classification.model` in the configuration. `view: "details"` shows the `model` that answered. `clasify '{"queries":[{"operation":"models"}]}'` lists the provider's models.
+A row without `model` is judged by the configured `classification.model`, else the provider's `jev-latest` alias. To keep answers comparable while you tune thresholds, pin a versioned model ID such as `jev-1.16.0` (LTSafe) or `jev-1.14.0` on the row or in `classification.model`. `view: "details"` shows the `model` that answered, and `clasify '{"queries":[{"operation":"models"}]}'` lists the provider's aliases. For US-only processing, point `OCTOCODE_TYPESAFE_HOST` at `https://api.us.typesafe.ai`.
 
 ### Errors
 

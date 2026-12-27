@@ -58,6 +58,9 @@ export const FILES = {
     '};',
     '',
   ].join('\n'),
+  // The one hit of clasify's worked example (`rg -n retry src`), which runs here as written.
+  'src/client.ts':
+    'export const send = async () => ((await fetch("/")).ok ? "sent" : "retry");\n',
   'local/tree/parent/child/a.txt': 'a\n',
   'local/tree/parent/b.txt': 'b\n'.repeat(9),
   'local/tree/peer/c.txt': `${'c'.repeat(90)}\n`,

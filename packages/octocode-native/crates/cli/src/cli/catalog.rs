@@ -52,7 +52,7 @@ pub(super) fn availability_entry(
 /// The machine catalog: each tool's runtime availability, beside the
 /// grammars, source decoding, language servers and storage `schema` reads.
 pub(super) fn machine_catalog(runtime: &ToolRuntime) -> Result<Value, String> {
-    let catalog = runtime.catalog();
+    let mut catalog = runtime.catalog().map_err(|error| error.message)?;
     let dotenv = &runtime.config().dotenv;
     let tools = ToolId::ALL
         .into_iter()
@@ -64,16 +64,7 @@ pub(super) fn machine_catalog(runtime: &ToolRuntime) -> Result<Value, String> {
             })
         })
         .collect::<Vec<_>>();
-    Ok(json!({
-        "fingerprint": catalog["fingerprint"],
-        "grammarCapabilities": catalog["grammarCapabilities"],
-        "sourceDecoding": catalog["sourceDecoding"],
-        // The language servers this runtime resolves: `schema lspSearch`
-        // names them as MCP's description does.
-        "lspServers": catalog["lspServers"],
-        // Whether files persist: `schema ghStructure` leaves out materialize
-        // when they do not.
-        "persistentStorage": catalog["persistentStorage"],
-        "tools": tools
-    }))
+    // Only the availability view changes. Keep the owned grammar inventory.
+    catalog["tools"] = Value::Array(tools);
+    Ok(catalog)
 }

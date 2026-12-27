@@ -359,11 +359,11 @@ pub(super) fn commands(value: &Value, out: &mut Vec<(String, bool)>) {
     visit(value, false, out);
 }
 
-/// How many page states (`follow::is_page`) `value` holds.
+/// How many page states (`text::is_page`) `value` holds.
 pub(super) fn page_states(value: &Value) -> usize {
     match value {
         Value::Object(fields) => {
-            usize::from(follow::is_page(fields)) + fields.values().map(page_states).sum::<usize>()
+            usize::from(text::is_page(fields)) + fields.values().map(page_states).sum::<usize>()
         }
         Value::Array(items) => items.iter().map(page_states).sum(),
         _ => 0,
@@ -377,7 +377,7 @@ fn evidence(value: &Value, out: &mut Vec<String>) {
         Value::Object(fields) if fields.contains_key("tool") && fields.contains_key("input") => {}
         Value::Object(fields) => fields
             .iter()
-            .filter(|(key, value)| !(*key == "offset" && **value == 0 && follow::is_page(fields)))
+            .filter(|(key, value)| !(*key == "offset" && **value == 0 && text::is_page(fields)))
             .for_each(|(_, value)| evidence(value, out)),
         Value::Array(items) => items.iter().for_each(|item| evidence(item, out)),
         Value::String(text) => out.extend(

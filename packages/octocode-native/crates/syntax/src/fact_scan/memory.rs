@@ -36,6 +36,8 @@ struct State {
     waiting: usize,
     /// A file runs alone.
     solo: bool,
+    /// Scan stopped: wake every condvar waiter so cancellation never hangs.
+    stopped: bool,
     refused: Option<Refusal>,
 }
 
@@ -114,44 +116,69 @@ impl<'a> ScanMemory<'a> {
         (self.base)(facts)
     }
 
+    /// Signal that the scan has stopped and wake any workers blocked in
+    /// [`Self::alone`] or [`FileHold::draw`].
+    pub fn cancel(&self) {
+        self.lock().stopped = true;
+        self.turn.notify_all();
+    }
+
     /// Runs `work` for `hold` with no other file holding memory: other files
-    /// in flight finish first, and none starts while it runs.
-    pub(super) fn alone<R>(&self, hold: &FileHold<'_>, work: impl FnOnce() -> R) -> R {
+    /// in flight finish first, and none starts while it runs. Releases `hold`'s
+    /// memory before dropping the solo lock so woken waiters never observe a
+    /// still-full budget. Returns `Err(SourceError::Cancelled)` if stopped
+    /// while waiting.
+    pub(super) fn alone<R>(
+        &self,
+        hold: &FileHold<'_>,
+        work: impl FnOnce() -> R,
+    ) -> Result<R, SourceError> {
         hold.release_all();
         let mut state = self.lock();
         state.waiting += 1;
-        while state.solo || state.held > 0 {
+        while (state.solo || state.held > 0)
+            && !state.stopped
+            && !crate::signatures::extractor::is_stopped()
+        {
             state = self
                 .turn
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
         }
         state.waiting -= 1;
+        if state.stopped || crate::signatures::extractor::is_stopped() {
+            drop(state);
+            self.turn.notify_all();
+            return Err(SourceError::Cancelled);
+        }
         state.solo = true;
         drop(state);
         hold.solo.store(true, Ordering::Relaxed);
-        /// Ends the solo run, even when `work` unwinds.
-        struct Alone<'x> {
+        /// Releases `hold` and ends the solo run atomically under the state
+        /// lock (even when `work` unwinds), so woken waiters see freed bytes.
+        struct Alone<'x, 'm> {
             state: &'x Mutex<State>,
             turn: &'x Condvar,
-            solo: &'x AtomicBool,
+            hold: &'x FileHold<'m>,
         }
-        impl Drop for Alone<'_> {
+        impl Drop for Alone<'_, '_> {
             fn drop(&mut self) {
-                self.solo.store(false, Ordering::Relaxed);
-                self.state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .solo = false;
+                self.hold.used.store(0, Ordering::Relaxed);
+                let held = self.hold.held.swap(0, Ordering::Relaxed);
+                self.hold.solo.store(false, Ordering::Relaxed);
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.held = state.held.saturating_sub(held);
+                state.solo = false;
+                drop(state);
                 self.turn.notify_all();
             }
         }
         let _alone = Alone {
             state: &self.state,
             turn: &self.turn,
-            solo: &hold.solo,
+            hold,
         };
-        work()
+        Ok(work())
     }
 }
 
@@ -250,11 +277,19 @@ impl Draw for FileHold<'_> {
         let mut state = memory.lock();
         // A file holding nothing waits while another runs alone or waits to:
         // files already holding memory go on, so theirs is released.
-        while !solo && held == 0 && (state.solo || state.waiting > 0) {
+        while !solo
+            && held == 0
+            && (state.solo || state.waiting > 0)
+            && !state.stopped
+            && !crate::signatures::extractor::is_stopped()
+        {
             state = memory
                 .turn
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
+        }
+        if state.stopped || crate::signatures::extractor::is_stopped() {
+            return Err(SourceError::Cancelled);
         }
         let need = bytes - (held - used);
         let free = memory

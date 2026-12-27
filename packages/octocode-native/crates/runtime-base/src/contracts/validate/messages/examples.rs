@@ -1,6 +1,6 @@
 use super::super::ValidationIssue;
 use super::super::answers::check;
-use super::super::sample::{is_empty_holder, placeholder, sample, schemas_at};
+use super::super::sample::{is_empty_holder, placeholder, row_field_schemas, sample, schemas_at};
 use super::repaired_reference;
 use super::row_terms::{Rejected, in_row_terms, nearest_form, with_meant_values, with_own_globs};
 use super::vocabulary::{authored_row_fields, owning_row_fields};
@@ -158,7 +158,7 @@ fn loses_a_filter(tool_name: &str, rejected: &Rejected<'_>, example: &Value) -> 
     let Some(tool) = crate::id::ToolId::from_name(tool_name) else {
         return false;
     };
-    let as_text = crate::contracts::text_query::field(tool)
+    let as_text = crate::contracts::text_field(tool)
         .is_some_and(|text| example.get(text).is_some() && example.get(text) != row.get(text));
     let declared = authored_row_fields(tool_name);
     let dropped = rejected.faulted.iter().any(|field| {
@@ -186,11 +186,11 @@ fn loses_a_filter(tool_name: &str, rejected: &Rejected<'_>, example: &Value) -> 
 /// the example would state another search, where the cause names what to
 /// change in the one sent.
 fn loses_its_command(tool_name: &str, row: &serde_json::Map<String, Value>) -> bool {
-    use crate::contracts::{rg_command, text_query};
+    use crate::contracts::{rg_command, text_field, text_query};
     let Some(tool) = crate::id::ToolId::from_name(tool_name) else {
         return false;
     };
-    let field = text_query::field(tool).filter(|field| *field == rg_command::FIELD);
+    let field = text_field(tool).filter(|field| *field == rg_command::FIELD);
     field.is_some_and(|field| {
         !row.is_empty()
             && row
@@ -358,8 +358,9 @@ fn with_missing_fields(tool_name: &str, rejected: &Rejected<'_>) -> Option<Value
     let schema = crate::contracts::resolve_ref(&contract["querySchema"], &Value::Null);
     let defs = &schema["$defs"];
     let mut shown = rejected.without_call_fields(tool_name);
+    let row_value = Value::Object(shown.clone());
     for field in &rejected.missing {
-        let value = schemas_at(schema, defs, std::slice::from_ref(field))
+        let value = row_field_schemas(schema, defs, field, &row_value)
             .into_iter()
             .find_map(|schema| sample(schema, defs, field))?;
         shown.insert(field.clone(), value);

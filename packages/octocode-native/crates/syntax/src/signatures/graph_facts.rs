@@ -129,6 +129,8 @@ struct GraphAccumulator {
     /// module scope and declaration (an `impl` holding `cfg_io_util! { pub
     /// fn … }`), re-read after the main walk.
     macro_bodies: Vec<MacroBody>,
+    /// Current nesting depth inside item-level macro body re-parses.
+    macro_depth: usize,
     /// While an expression macro body is read: the macros that hold it,
     /// outermost first; stamped on its calls.
     macro_chain: Option<Vec<String>>,
@@ -201,6 +203,7 @@ impl GraphAccumulator {
             non_reference_tokens: std::collections::HashSet::new(),
             public_namespace_scopes: std::collections::HashSet::new(),
             macro_bodies: Vec::new(),
+            macro_depth: 0,
             namespace_aliases: std::collections::HashMap::new(),
             class_members: std::collections::HashSet::new(),
             init_attributes: std::collections::HashMap::new(),
@@ -231,28 +234,31 @@ pub(crate) fn extract_graph_facts_with_metadata_with_extension(
     file_path: &str,
     extension: &str,
 ) -> Option<super::GraphFactsExtraction> {
-    extract_graph_facts_with_metadata_with_oxc_reason(
+    extract_graph_facts_with_metadata_with_cache(
         source,
         file_path,
         extension,
         OxcFallbackReason::Unknown,
+        crate::grammar::hot_trees::TreeCacheMode::Populate,
     )
 }
 
-pub(crate) fn extract_graph_facts_with_metadata_with_oxc_reason(
+pub(crate) fn extract_graph_facts_with_metadata_with_cache(
     source: &AdmittedSource<'_>,
     file_path: &str,
     extension: &str,
     oxc_reason: OxcFallbackReason,
+    cache_mode: crate::grammar::hot_trees::TreeCacheMode,
 ) -> Option<super::GraphFactsExtraction> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        extract_facts_before_with_oxc_reason(
+        extract_facts_before_with_cache(
             source,
             file_path,
             extension,
             super::extractor::whole_file_deadline(),
             false,
             oxc_reason,
+            cache_mode,
         )
     }))
     .unwrap_or(None)
@@ -297,13 +303,42 @@ pub(super) fn extract_facts_before_with_oxc_reason(
     declarations_only: bool,
     oxc_reason: OxcFallbackReason,
 ) -> Option<super::GraphFactsExtraction> {
+    extract_facts_before_with_cache(
+        source,
+        file_path,
+        extension,
+        deadline,
+        declarations_only,
+        oxc_reason,
+        crate::grammar::hot_trees::TreeCacheMode::Populate,
+    )
+}
+
+/// Extract Tree-sitter graph facts before `deadline` with explicit
+/// [`crate::grammar::hot_trees::TreeCacheMode`].
+pub(super) fn extract_facts_before_with_cache(
+    source: &AdmittedSource<'_>,
+    file_path: &str,
+    extension: &str,
+    deadline: std::time::Instant,
+    declarations_only: bool,
+    oxc_reason: OxcFallbackReason,
+    cache_mode: crate::grammar::hot_trees::TreeCacheMode,
+) -> Option<super::GraphFactsExtraction> {
     let entry = languages::find_entry(extension)?.admitted(if declarations_only {
         octocode_engine::text::analysis::AnalysisOperation::Declarations
     } else {
         octocode_engine::text::analysis::AnalysisOperation::GraphFacts
     })?;
     let parsed = octocode_engine::contain::within(octocode_engine::contain::Phase::Parse, || {
-        parse_facts_tree(source.text(), &entry.language, extension, deadline)
+        parse_facts_tree(
+            source.text(),
+            Some(source.text_digest()),
+            &entry.language,
+            extension,
+            deadline,
+            cache_mode,
+        )
     });
     facts_from_tree(
         source,
@@ -318,15 +353,36 @@ pub(super) fn extract_facts_before_with_oxc_reason(
 
 fn parse_facts_tree(
     text: &str,
+    known_digest: Option<&str>,
     language: &tree_sitter::Language,
     extension: &str,
     deadline: std::time::Instant,
+    cache_mode: crate::grammar::hot_trees::TreeCacheMode,
 ) -> Result<tree_sitter::Tree, super::extractor::ParseFailure> {
-    let tree = super::extractor::parse_with_deadline(text, language, deadline)?;
+    let raw_digest = (cache_mode != crate::grammar::hot_trees::TreeCacheMode::Bypass)
+        .then(|| known_digest.and_then(crate::grammar::hot_trees::decode_digest_hex))
+        .flatten();
+    let tree = crate::grammar::hot_trees::parse_tree_cached_with(
+        text,
+        raw_digest,
+        None,
+        language,
+        Some(deadline),
+        &|| false,
+        cache_mode,
+    )?;
     if extension == "java"
         && let Some(masked) = arity::annotated_spread_source(&tree, text)
     {
-        return super::extractor::parse_with_deadline(&masked, language, deadline);
+        return crate::grammar::hot_trees::parse_tree_cached_with(
+            &masked,
+            None,
+            None,
+            language,
+            Some(deadline),
+            &|| false,
+            cache_mode,
+        );
     }
     Ok(tree)
 }

@@ -90,17 +90,19 @@ fn initial_indexing_returns_partial_then_retries_on_the_same_server() {
         ))
         .expect("indexing row");
     assert_row_contract(ToolId::LspSearch, &first);
-    assert_eq!(first["status"], "empty", "{first}");
-    assert_eq!(first["category"], "languageServerIndexing", "{first}");
+    assert_eq!(first["lsp"]["level"], "syntax", "{first}");
+    assert_eq!(first["lsp"]["source"], "native-graph-facts", "{first}");
+    assert_eq!(
+        first["partialReasons"],
+        serde_json::json!(["languageServerIndexing"]),
+        "{first}"
+    );
     assert!(
-        first["reason"]
+        first["lsp"]["fellBackFrom"]["reason"]
             .as_str()
             .is_some_and(|reason| reason.contains("still indexing")),
         "{first}"
     );
-    // A server answered (level server, not stated): no flag repeats it.
-    assert!(first["lsp"].get("serverAvailable").is_none(), "{first}");
-    assert!(first["lsp"].get("level").is_none(), "{first}");
     // The server is not ready: the row names the one still indexing.
     assert_eq!(
         first["lsp"]["receipt"],
@@ -355,6 +357,7 @@ fn a_tsgo_that_fails_to_start_falls_back_to_tsserver_and_says_so() {
         uri: uri.clone(),
         root_only: false,
         config: config(&root, &missing, None),
+        pool_key: None,
         fallback: crate::lsp_search::page::Fallback::known(fallback),
         root_note: None,
         config_notes: Vec::new(),

@@ -1,9 +1,6 @@
 use super::*;
-
-/// Live PCRE2 workers.
-fn active_workers() -> usize {
-    ACTIVE_PCRE2_WORKERS.load(std::sync::atomic::Ordering::Relaxed)
-}
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[test]
 fn finds_lookaround_and_multiline_ranges_in_original_bytes() {
@@ -59,47 +56,71 @@ fn a_scan_offers_matches_until_its_sink_stops_it() {
 }
 
 #[test]
-fn invalid_patterns_and_deadlines_are_typed() {
+fn invalid_patterns_and_cancellations_are_typed_and_inline() {
     assert!(matches!(
         pcre2_find_ranges("(", false, "x", 10),
         Err(Pcre2RangesError::InvalidPattern(_))
     ));
-    let before = active_workers();
-    // A zero deadline stops waiting at once; a scan that still beats it
-    // is a complete answer, never an invalid pattern.
-    let slow = scan_ranges(
+    let cancelled = AtomicBool::new(true);
+    let started = Instant::now();
+    let result = pcre2_scan_ranges_cancellable(
         "a",
         false,
-        (&"a".repeat(1 << 20), &[]),
+        &"a".repeat(1 << 16),
+        &[],
         CappedSpans::new(usize::MAX),
-        Duration::ZERO,
+        &|| cancelled.load(Ordering::Relaxed),
     )
     .map(CappedSpans::into_spans);
     assert!(
-        matches!(&slow, Err(Pcre2RangesError::PatternLimit(message)) if message.contains("deadline"))
-            || slow.as_ref().is_ok_and(|ranges| ranges.len() == 1 << 20),
-        "{:?}",
-        slow.as_ref().map(Vec::len)
+        matches!(&result, Err(Pcre2RangesError::Unavailable(message)) if message.contains("cancelled")),
+        "{result:?}"
     );
-    // The worker releases its slot when it finishes.
-    for _ in 0..200 {
-        if active_workers() <= before {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    assert!(started.elapsed() < Duration::from_millis(10));
 }
 
-/// A pattern that compiles and then hits PCRE2's matching limit is told from a
-/// scan that could not run: the caller changes the pattern.
+/// A pattern that compiles and then hits PCRE2's native matching limit is told
+/// from a scan that could not run: the caller changes the pattern.
 #[test]
 fn a_matching_limit_names_the_pattern_and_the_other_engine() {
     let text = format!("{}b", "a".repeat(60_000));
+    let started = Instant::now();
     let error = pcre2_find_ranges("(a+)+$", false, &text, 10).unwrap_err();
     assert!(
         matches!(&error, Pcre2RangesError::PatternLimit(message)
             if message.contains("limit") && message.contains(PatternSyntax::Regex.as_query())),
         "{error:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "match_limit should fail fast, took {:?}",
+        started.elapsed()
+    );
+}
+
+/// A pattern that stays below per-match `PCRE2_MATCH_LIMIT` on each line yet
+/// repeats expensive backtracking across thousands of matches must trip the
+/// cumulative callout budget and surface `Pcre2RangesError::PatternLimit`
+/// (distinct from caller cancellation `Unavailable`).
+#[test]
+fn repeated_multi_match_backtracking_hits_cumulative_pattern_limit() {
+    // Each line of 18 'a's + "!x\n" backtracks ~2^18 (~262k) steps before
+    // matching `x` (< 1,000,000 per-call match_limit), so without a cumulative
+    // budget 20,000 lines would execute billions of backtracking steps.
+    let text = format!("{}!x\n", "a".repeat(18)).repeat(20_000);
+    let started = Instant::now();
+    let error = pcre2_scan_ranges("(a+)+b|x", false, &text, &[], CappedSpans::new(usize::MAX))
+        .map(CappedSpans::into_spans)
+        .unwrap_err();
+    assert!(
+        matches!(&error, Pcre2RangesError::PatternLimit(message)
+            if message.contains("limit") && message.contains(PatternSyntax::Regex.as_query())),
+        "{error:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "cumulative callout budget should stop multi-match DoS fast, took {:?}",
+        started.elapsed()
     );
 }
 

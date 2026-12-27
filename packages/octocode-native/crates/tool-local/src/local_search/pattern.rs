@@ -12,10 +12,17 @@ pub(super) fn check_pattern(query: &LocalSearchQuery) -> Result<(), ToolError> {
 pub(super) fn check_expression(query: &LocalSearchQuery, pattern: &str) -> Result<(), ToolError> {
     let mode = local_search_query::regex_mode(query);
     if local_search_query::multiline(query) == Multiline::Off
-        && octocode_engine::search::text_pattern::matches_line_break(
-            pattern,
-            mode == RegexEngine::Literal,
-        )
+        && match mode {
+            RegexEngine::Pcre2 => {
+                octocode_engine::search::text_pattern::pcre2_matches_line_break(pattern)
+            }
+            RegexEngine::Literal => {
+                octocode_engine::search::text_pattern::matches_line_break(pattern, true)
+            }
+            RegexEngine::Rust => {
+                octocode_engine::search::text_pattern::matches_line_break(pattern, false)
+            }
+        }
     {
         return Err(ToolError::new(
             ErrorCode::InvalidPattern,
@@ -56,15 +63,28 @@ pub(super) fn check_expression(query: &LocalSearchQuery, pattern: &str) -> Resul
 /// splits an unquoted pattern at its spaces (`rg (a b src`), leaving a broken
 /// regex and the rest of it as the path. The hint says to quote the pattern.
 pub(super) fn quoting_hint(query: &LocalSearchQuery, mut error: ToolError) -> ToolError {
-    if error.code == ErrorCode::NotFound
-        && local_search_query::patterns(query)
-            .0
-            .iter()
-            .any(|term| check_expression(query, term.as_str()).is_err())
+    if error.code != ErrorCode::NotFound {
+        return error;
+    }
+    if local_search_query::patterns(query)
+        .0
+        .iter()
+        .any(|term| check_expression(query, term.as_str()).is_err())
     {
         error.hints.push(UNQUOTED_PATTERN_HINT.to_owned());
+    } else if let Some(word) = bare_word(local_search_query::path(query)) {
+        error.hints.push(format!(
+            "Only the first word is the pattern; '{word}' was read as a path. Either: -e A -e B. Both on one line: 'A.*B|B.*A'. Words with spaces: quote them."
+        ));
     }
     error
+}
+
+/// A path that is one plain word: no separator, dot or glob, so it may be a
+/// second search word that `rg A B` read as a path.
+fn bare_word(path: &str) -> Option<&str> {
+    let word = path.trim();
+    (!word.is_empty() && !word.contains(['/', '\\', '.', '*', '?', '[', '{', '~'])).then_some(word)
 }
 
 /// The pattern does not compile and the path does not exist.

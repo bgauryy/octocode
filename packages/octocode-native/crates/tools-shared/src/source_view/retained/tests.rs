@@ -35,9 +35,10 @@ fn selection_pages_reuse_the_scanned_source_line_index() {
         .expect("selection spans several pages");
     let sha256 = octocode_engine::digest::sha256(source.as_bytes());
     let paths = (path, "retained_source_index.rs");
-    let scanned = ScannedSource::of(&q, &sha256, paths, &facts, &security)
+    let scanned = ScannedSource::of(None, &q, &sha256, paths, &facts, &security)
         .expect("range scan")
-        .get(&q)
+        .read(&q, &|| false)
+        .0
         .expect("scan retained");
     let kept = Retention::of(&q, &sha256, paths, &facts, &security)
         .expect("view retention")

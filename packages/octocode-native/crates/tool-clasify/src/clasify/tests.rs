@@ -300,7 +300,7 @@ fn a_resources_row_whose_every_resource_failed_fails_like_them() {
     let row = resources_row(json!({"a":local("a.md"),"b":local("b.md")}));
     let refused = || {
         failed_with(crate::judgment::ClassificationError::new(
-            ErrorCode::ClassificationProviderError,
+            ErrorCode::ClassificationProviderUnavailable,
             "The provider refused.",
             "Retry later.",
         ))
@@ -314,7 +314,10 @@ fn a_resources_row_whose_every_resource_failed_fails_like_them() {
         Vec::new(),
         true,
     );
-    assert_eq!(out["errorCode"], "classificationProviderError", "{out:#}");
+    assert_eq!(
+        out["errorCode"], "classificationProviderUnavailable",
+        "{out:#}"
+    );
     assert!(out["error"].is_string(), "{out:#}");
     let mixed = reply::resources_answered(
         &row,
@@ -455,7 +458,7 @@ fn evaluate_answers_name_their_type_by_key_only() {
 fn classification_disclosures_keep_resource_coverage_and_failed_resource_recovery() {
     let row = resources_row(json!({"ok":local("ok.rs"),"bad":local("bad.rs")}));
     let error = ClassificationError::new(
-        ErrorCode::ClassificationProviderError,
+        ErrorCode::ClassificationProviderUnavailable,
         "The provider refused.",
         "Check the provider response.",
     );
@@ -884,5 +887,138 @@ fn provider_request_ids_appear_on_failures_and_in_details_usage_only() {
         failed["usage"]["requestIds"],
         json!(["req_err_42"]),
         "{failed}"
+    );
+}
+
+#[test]
+fn summarize_trims_sectioned_and_plain_evaluate_resources() {
+    let mut row = json!({
+        "resources": {
+            "large": {
+                "model": "jev-1.14.0",
+                "answers": {
+                    "builds": {
+                        "noul": 0.88,
+                        "lines": {"startLine": 755, "endLine": 1017}
+                    },
+                    "spawns": {
+                        "noul": 0.03,
+                        "lines": {"startLine": 755, "endLine": 1017}
+                    },
+                    "role": {
+                        "choice": "orchestration",
+                        "confidence": 1.0,
+                        "probabilities": {"orchestration": 1.0, "parsing": 0.0},
+                        "lines": {"startLine": 1, "endLine": 166}
+                    },
+                    "complexity": {
+                        "score": 2.0,
+                        "confidence": 1.0,
+                        "probabilities": {"0": 0.0, "1": 0.0, "2": 1.0},
+                        "legend": {"0": "simple", "1": "moderate", "2": "complex"},
+                        "lines": {"startLine": 167, "endLine": 477}
+                    }
+                },
+                "coverage": {"totalSections": 2, "answered": 8},
+                "sections": [
+                    {
+                        "id": "s0",
+                        "kind": "declarations",
+                        "target": {"bytes": [0, 100], "lines": {"startLine": 1, "endLine": 166}},
+                        "answers": {
+                            "builds": {"status": "answered", "answer": {"noul": 0.05}},
+                            "spawns": {"status": "answered", "answer": {"noul": 0.02}}
+                        }
+                    },
+                    {
+                        "id": "s1",
+                        "kind": "declarations",
+                        "target": {"bytes": [100, 200], "lines": {"startLine": 755, "endLine": 1017}},
+                        "answers": {
+                            "builds": {"status": "answered", "answer": {"noul": 0.88}},
+                            "spawns": {"status": "answered", "answer": {"noul": 0.03}}
+                        }
+                    }
+                ],
+                "usage": {
+                    "calls": 3,
+                    "requestsPlanned": 3,
+                    "requestsCeiling": 13,
+                    "inputTokens": 23430,
+                    "outputTokens": 1536,
+                    "requestIds": ["req_1", "req_2", "req_3"]
+                }
+            },
+            "small": {
+                "model": "jev-1.14.0",
+                "answers": {
+                    "role": {
+                        "choice": "parsing",
+                        "confidence": 0.9,
+                        "probabilities": {"orchestration": 0.1, "parsing": 0.9}
+                    }
+                },
+                "usage": {
+                    "calls": 1,
+                    "requestsPlanned": 1,
+                    "requestIds": ["req_4"]
+                }
+            }
+        }
+    });
+
+    super::view::summarize(&mut row, false, false);
+
+    let large = &row["resources"]["large"];
+    assert!(large.get("model").is_none(), "model trimmed: {large}");
+    assert!(
+        large["answers"]["spawns"].get("lines").is_none(),
+        "negative noul lines trimmed in summary: {large}"
+    );
+    assert_eq!(
+        large["answers"]["builds"]["lines"],
+        json!({"startLine": 755, "endLine": 1017}),
+        "positive noul keeps deciding lines: {large}"
+    );
+    assert!(
+        large["answers"]["role"].get("confidence").is_none(),
+        "choice confidence trimmed: {large}"
+    );
+    assert_eq!(
+        large["answers"]["role"]["probabilities"],
+        json!({"orchestration": 1.0}),
+        "choice keeps only chosen probability: {large}"
+    );
+    assert!(
+        large["answers"]["complexity"].get("legend").is_none()
+            && large["answers"]["complexity"].get("confidence").is_none()
+            && large["answers"]["complexity"]
+                .get("probabilities")
+                .is_none(),
+        "score detail fields trimmed: {large}"
+    );
+    assert!(
+        large["usage"].get("requestIds").is_none()
+            && large["usage"].get("requestsPlanned").is_none(),
+        "summary trims requestIds and redundant requestsPlanned: {large}"
+    );
+    assert_eq!(
+        large["sections"].as_array().map(Vec::len),
+        Some(1),
+        "quiet section trimmed from sectioned evaluate resource: {large}"
+    );
+
+    let small = &row["resources"]["small"];
+    assert!(
+        small.get("model").is_none(),
+        "sibling model trimmed: {small}"
+    );
+    assert!(
+        small["answers"]["role"].get("confidence").is_none(),
+        "sibling choice confidence trimmed: {small}"
+    );
+    assert!(
+        small["usage"].get("requestIds").is_none(),
+        "sibling usage.requestIds trimmed: {small}"
     );
 }

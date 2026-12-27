@@ -61,14 +61,15 @@ pub fn resolve_workspace_root_for_file(file_path: String) -> Result<String> {
     Ok(root.to_string_lossy().into_owned())
 }
 
-/// The root `markers` (file or directory names) give `file_path`: the nearest
-/// ancestor of its directory holding one, within its repository; `None` when
-/// none does, and the built-in rules ([`resolve_workspace_root_for_file`]) stand.
+/// The root `markers` (file or directory names, including `*` glob patterns
+/// such as `*.xcodeproj` or `*.cabal`) give `file_path`: the nearest ancestor
+/// of its directory holding one, within its repository; `None` when none does,
+/// and the built-in rules ([`resolve_workspace_root_for_file`]) stand.
 pub fn marked_root_for_file(file_path: &str, markers: &[String]) -> Option<String> {
     let directory = Path::new(file_path).parent()?;
     within_repository(directory)
         .into_iter()
-        .find(|dir| markers.iter().any(|marker| dir.join(marker).exists()))
+        .find(|dir| markers.iter().any(|marker| dir_holds_entry(dir, marker)))
         .map(|dir| dir.to_string_lossy().into_owned())
 }
 
@@ -124,6 +125,26 @@ pub(crate) fn dir_holds(dir: &Path, marker: &str) -> bool {
             entry.file_name().to_string_lossy().ends_with(suffix)
                 && entry.file_type().is_ok_and(|kind| kind.is_file())
         })
+    })
+}
+
+/// Whether `dir` holds a file OR directory matching `marker` (exact relative
+/// name or wildcard pattern containing `*`, such as `*.xcodeproj` or `*.cabal`).
+pub(crate) fn dir_holds_entry(dir: &Path, marker: &str) -> bool {
+    if !marker.contains('*') {
+        return dir.join(marker).exists();
+    }
+    let Ok(glob) = globset::GlobBuilder::new(marker)
+        .literal_separator(true)
+        .build()
+    else {
+        return false;
+    };
+    let matcher = glob.compile_matcher();
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| matcher.is_match(entry.file_name()))
     })
 }
 
@@ -192,7 +213,7 @@ fn python_import_root(directory: &Path, repository: &Path) -> PathBuf {
 
 /// `directory` and its ancestors, up to the repository holding it: a project
 /// file above the repository belongs to something else.
-fn within_repository(directory: &Path) -> Vec<&Path> {
+pub(crate) fn within_repository(directory: &Path) -> Vec<&Path> {
     let mut within = Vec::new();
     for dir in directory.ancestors() {
         within.push(dir);
@@ -204,7 +225,7 @@ fn within_repository(directory: &Path) -> Vec<&Path> {
 }
 
 /// The nearest ancestor of `directory` that is a repository's root.
-fn repository_root(directory: &Path) -> Option<&Path> {
+pub(crate) fn repository_root(directory: &Path) -> Option<&Path> {
     directory.ancestors().find(|dir| dir.join(".git").exists())
 }
 

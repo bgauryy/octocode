@@ -306,6 +306,59 @@ impl CompiledPattern {
                     budget,
                 )?;
             }
+            // Symmetric separator omission before `$$$`: `f(1, $$$A)` matches
+            // `f(1)` when the unnamed punctuation run right before `$$$` is
+            // absent and `$$$` binds empty. Try the normal match first so
+            // `f(1, 2)` still consumes `,` and binds `A = [2]`.
+            if !first.is_named() {
+                let punct_run = pattern_children
+                    .iter()
+                    .take_while(|node| !node.is_named())
+                    .count();
+                if let Some(next_pat) = pattern_children.get(punct_run).copied()
+                    && let Some(multi_name) =
+                        match meta_from_node(next_pat, texts.pattern, self.expando) {
+                            Some(MetaVar::Multi(name)) => Some(name),
+                            Some(MetaVar::IgnoredMulti) => Some(None),
+                            _ => None,
+                        }
+                {
+                    let inner_cp = captures.checkpoint();
+                    let matched_with_punct = candidate_children.first().copied().is_some_and(|c| {
+                        self.match_node(first, c, texts, captures, depth + 1, budget)
+                            .unwrap_or(false)
+                    }) && self.match_child_list(
+                        &pattern_children[1..],
+                        &candidate_children[1..],
+                        lists,
+                        texts,
+                        captures,
+                        depth + 1,
+                        budget,
+                    )?;
+                    if matched_with_punct {
+                        break true;
+                    }
+                    captures.rollback(inner_cp);
+                    let empty_bound = multi_name.is_none_or(|name| {
+                        captures.capture_many(name, std::iter::empty::<&str>(), Vec::new)
+                    });
+                    if empty_bound
+                        && self.match_child_list(
+                            &pattern_children[punct_run + 1..],
+                            candidate_children,
+                            lists,
+                            texts,
+                            captures,
+                            depth + 1,
+                            budget,
+                        )?
+                    {
+                        break true;
+                    }
+                    captures.rollback(inner_cp);
+                }
+            }
             let candidate_first = candidate_children.first().copied();
             if let Unsaid::Declaration(declaration) = &lists.unsaid {
                 match declaration.parameter_slot(
@@ -601,6 +654,61 @@ impl CompiledPattern {
     }
 }
 
+/// Stack-backed inline buffer for `Copy` items: holds up to `N` items inline
+/// without heap allocation, spilling to `Vec<T>` only for wide AST nodes.
+enum InlineBuf<T: Copy, const N: usize> {
+    Inline { buf: [T; N], len: usize },
+    Heap(Vec<T>),
+}
+
+impl<T: Copy, const N: usize> InlineBuf<T, N> {
+    const fn new() -> Self {
+        Self::Heap(Vec::new())
+    }
+
+    #[inline]
+    fn push(&mut self, value: T) {
+        match self {
+            Self::Heap(vec) if vec.is_empty() && N > 0 => {
+                *self = Self::Inline {
+                    buf: [value; N],
+                    len: 1,
+                };
+            }
+            Self::Inline { buf, len } if *len < N => {
+                buf[*len] = value;
+                *len += 1;
+            }
+            Self::Inline { buf, len } => {
+                let mut vec = Vec::with_capacity(N.saturating_mul(2).max(1));
+                vec.extend_from_slice(&buf[..*len]);
+                vec.push(value);
+                *self = Self::Heap(vec);
+            }
+            Self::Heap(vec) => vec.push(value),
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[T] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+}
+
+impl<T: Copy, const N: usize> std::ops::Deref for InlineBuf<T, N> {
+    type Target = [T];
+
+    #[inline]
+    fn deref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+const KIN_INLINE: usize = 8;
+
 /// A node's children, as the matcher compares them, with the field each
 /// fills. Read once from the node's cursor: the matcher asks a child's field
 /// and neighbours here, by position, never through `Node::parent` or a
@@ -608,13 +716,13 @@ impl CompiledPattern {
 /// a deeply nested match would pay its depth at every level. Every child
 /// slice the matcher holds is a suffix of `nodes` ([`Self::at`]).
 struct Kin<'t> {
-    nodes: Vec<Node<'t>>,
-    fields: Vec<Option<NonZeroU16>>,
+    nodes: InlineBuf<Node<'t>, KIN_INLINE>,
+    fields: InlineBuf<Option<NonZeroU16>, KIN_INLINE>,
 }
 
 impl<'t> Kin<'t> {
     fn read(node: Node<'t>, mut keep: impl FnMut(Node<'t>) -> bool) -> Self {
-        let (mut nodes, mut fields) = (Vec::new(), Vec::new());
+        let (mut nodes, mut fields) = (InlineBuf::new(), InlineBuf::new());
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
             loop {
@@ -1010,15 +1118,22 @@ fn separates_its_parts(token: Node<'_>, rest: &[Node<'_>]) -> bool {
 /// Whether every named part of `node` (a pattern node) is in a field: it
 /// spells the node by its fields alone.
 fn spells_fields_only(node: Node<'_>) -> bool {
-    let kin = Kin::read(node, |_| true);
-    let mut named =
-        (0..kin.nodes.len()).filter(|&at| kin.nodes.get(at).is_some_and(|part| is_part(*part)));
-    let first = named.next();
-    first.is_some()
-        && first
-            .into_iter()
-            .chain(named)
-            .all(|at| kin.field(at).is_some())
+    let mut cursor = node.walk();
+    if !cursor.goto_first_child() {
+        return false;
+    }
+    let mut saw_named = false;
+    loop {
+        if is_part(cursor.node()) {
+            saw_named = true;
+            if cursor.field_id().is_none() {
+                return false;
+            }
+        }
+        if !cursor.goto_next_sibling() {
+            return saw_named;
+        }
+    }
 }
 
 /// Whether `part` annotates the type its node holds: a named part in no

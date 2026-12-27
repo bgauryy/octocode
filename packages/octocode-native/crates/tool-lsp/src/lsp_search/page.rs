@@ -10,6 +10,8 @@ pub(super) struct Target {
     pub(super) uri: String,
     pub(super) root_only: bool,
     pub(super) config: octocode_lsp::types::LspLanguageServerConfig,
+    /// Pre-resolved pool key/family computed once during adaptive planning.
+    pub(super) pool_key: Option<octocode_lsp::pool::ResolvedPoolKey>,
     /// The server to use when `config` (octocode's native tsgo) fails to
     /// start, routed only when asked: none where there is no substitute.
     pub(super) fallback: Fallback,
@@ -49,7 +51,7 @@ pub(super) struct Fallback {
     pub(super) path: String,
     pub(super) workspace: String,
     pub(super) root_only: bool,
-    pub(super) discovery: octocode_lsp::config::LspDiscoveryOptions,
+    pub(super) discovery: std::sync::Arc<octocode_lsp::config::LspDiscoveryOptions>,
     pub(super) routed: std::sync::OnceLock<Option<octocode_lsp::types::LspLanguageServerConfig>>,
 }
 
@@ -61,7 +63,7 @@ impl Fallback {
             path: String::new(),
             workspace: String::new(),
             root_only: false,
-            discovery: Default::default(),
+            discovery: std::sync::Arc::default(),
             routed: std::sync::OnceLock::from(config),
         }
     }
@@ -95,7 +97,7 @@ pub(super) async fn execute_page(
     if unpinned_later_page(&query) {
         return Ok(unpinned_page_row(&query));
     }
-    let path = match resolve_paths(&mut query, paths, &execution_config.discovery()) {
+    let path = match resolve_paths(&mut query, paths, execution_config.discovery_ref()) {
         Ok(path) => path,
         Err(failure) => return failure::path_failure(&query, paths, failure),
     };
@@ -192,9 +194,15 @@ fn anchor_unresolved(
 }
 
 /// [`run_page`] once the server is discovered.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shares request-scoped SourceCache and warm-probe flag across ladder rungs without extra heap allocations"
+)]
 pub(super) async fn run_target(
     query: &LspSearchQuery,
     target: &Target,
+    sources: &mut SourceCache<'_>,
+    known_warm: bool,
     cancel: &dyn CancellationCheck,
     pool: &LspClientPool,
     paths: &PathPolicy,
@@ -224,9 +232,8 @@ pub(super) async fn run_target(
     // One request reads each file once, however many responses name it and
     // whatever reads it (snippets, resolvers, digests).
     let snippet_policy = snippet_policy(paths).shared_reads();
-    let mut sources = SourceCache::new(paths);
     sources.share_reads_with(&snippet_policy);
-    let document = read_anchor_document(query, target, &mut sources).await?;
+    let document = read_anchor_document(query, target, sources).await?;
     let text = document.as_deref().map(|source| source.content.as_str());
     let anchor = anchor::resolve_anchor(query, &target.path, &target.uri, text)
         .map_err(|error| anchor_unresolved(query, target, text, &error.to_string()))?;
@@ -239,12 +246,22 @@ pub(super) async fn run_target(
         (anchor.line, anchor.character),
         lsp_search_query::symbol_name(query).unwrap_or_default(),
     ));
-    // An outline or workspace-symbol answer the server gave for unchanged
-    // code answers at once while that server is not ready, and starts it
-    // (`symbol_cache`); a ready server answers live.
+    // An outline, workspace-symbol, or definition answer the server gave for
+    // unchanged code answers at once while that server is not ready, and
+    // starts it (`symbol_cache`); a ready server answers live WITHOUT paying
+    // for a `workspace_fingerprint` walk on the warm-reply critical path.
     // Only a first page is answered from or saved to the store.
-    let mut saved = lsp_search_query::snapshot(query)
-        .is_none()
+    let first_page = lsp_search_query::snapshot(query).is_none();
+    let warm_before_call = known_warm
+        || (first_page
+            && saved_symbols.enabled()
+            && symbol_cache::server_ready(
+                pool,
+                &target.config,
+                (!target.root_only).then_some(target.path.as_str()),
+            )
+            .await);
+    let mut saved = (first_page && saved_symbols.enabled() && !warm_before_call)
         .then(|| {
             symbol_cache::Lookup::start(
                 saved_symbols,
@@ -261,13 +278,27 @@ pub(super) async fn run_target(
             .saved(saved_symbols, pool, &target.config, cancel)
             .await?
     {
-        super::prewarm::start_resolved(pool, execution_config, &target.config, &target.path);
+        let key = target
+            .pool_key
+            .as_ref()
+            .map(|resolved| resolved.key.clone())
+            .unwrap_or_else(|| {
+                octocode_lsp::pool::canonical_lsp_key(&target.config).unwrap_or_default()
+            });
+        super::prewarm::start_resolved_with_key(
+            pool,
+            execution_config,
+            &target.config,
+            &target.path,
+            (!key.is_empty()).then_some(key.as_str()),
+        );
+        continuations::pin_provider(continuations::PinnedProvider::Server { key });
         return symbol_cache::Hit {
             query,
             target,
             scope: &scope,
             document: document.as_deref(),
-            sources: &mut sources,
+            sources,
             anchor,
             budget: octocode_runtime_base::response::page_windows::page_budget(response_window),
             security,
@@ -277,15 +308,7 @@ pub(super) async fn run_target(
         .row(answer)
         .await;
     }
-    let session = open_session(
-        query,
-        target,
-        document.as_deref(),
-        &mut sources,
-        cancel,
-        pool,
-    )
-    .await?;
+    let session = open_session(query, target, document.as_deref(), sources, cancel, pool).await?;
     // The revision a continuation pins is proved by the rung that answers it:
     // here, once the server runs. A server that does not start leaves it to
     // the syntax rung, which proves its own.
@@ -323,7 +346,7 @@ pub(super) async fn run_target(
         let operation = ops::Operation {
             client: &session.client,
             query,
-            sources: &mut sources,
+            sources,
             snippet_policy: &snippet_policy,
             cancel,
             path: &target.path,
@@ -394,7 +417,7 @@ pub(super) async fn run_target(
             paths,
             cancel,
         },
-        &mut sources,
+        sources,
         &result,
     )
     .await?;
@@ -416,7 +439,7 @@ pub(super) async fn run_target(
     {
         ops::verify_answer_gaps(
             &session.client,
-            &mut sources,
+            sources,
             &snippet_policy,
             cancel,
             &scope,
@@ -452,6 +475,14 @@ pub(super) async fn run_target(
     )
     .await?;
     let mut row = with_next(query, result);
+    let pinned_key = if session.fell_back_from.is_none()
+        && let Some(resolved) = &target.pool_key
+    {
+        resolved.key.clone()
+    } else {
+        octocode_lsp::pool::canonical_lsp_key(&session.config).unwrap_or_default()
+    };
+    continuations::pin_provider(continuations::PinnedProvider::Server { key: pinned_key });
     // A continuation page re-proved the revision its first page pinned. The
     // server answered from the anchor text its session sent.
     if lsp_search_query::snapshot(query).is_none()
@@ -472,15 +503,44 @@ pub(super) async fn run_target(
     }
     // A complete first page of the target's own server is saved for a later
     // request that finds the server not ready.
-    if let Some(lookup) = saved
-        && session.fell_back_from.is_none()
-    {
-        // A write the store does after the reply runs on without it.
-        drop(
-            lookup
-                .keep(saved_symbols, &row, &session.client, &received, cancel)
-                .await?,
-        );
+    if session.fell_back_from.is_none() {
+        if let Some(lookup) = saved {
+            // A write the store does after the reply runs on without it.
+            drop(
+                lookup
+                    .keep(saved_symbols, &row, &session.client, &received, cancel)
+                    .await?,
+            );
+        } else if first_page && saved_symbols.enabled() {
+            if saved_symbols.writes_after_reply() {
+                // Warm server under a serving host: compute the fingerprint
+                // and persist completely off the reply critical path.
+                symbol_cache::Lookup::keep_deferred(
+                    saved_symbols,
+                    query,
+                    target,
+                    &scope,
+                    document.as_ref(),
+                    (anchor.line, anchor.character),
+                    &row,
+                    &session.client,
+                    &received,
+                );
+            } else if let Some(lookup) = symbol_cache::Lookup::start(
+                saved_symbols,
+                query,
+                target,
+                &scope,
+                document.as_ref(),
+                (anchor.line, anchor.character),
+            ) {
+                drop(
+                    lookup
+                        .keep(saved_symbols, &row, &session.client, &received, cancel)
+                        .await?,
+                );
+            }
+        }
     }
     Ok(row)
 }

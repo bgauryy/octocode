@@ -83,17 +83,33 @@ pub fn lead_file(
     tool: octocode_runtime_base::id::ToolId,
     structured: &Value,
 ) -> Option<PathBuf> {
+    let results = structured.get("results").and_then(Value::as_array)?;
+    if results.is_empty() {
+        return None;
+    }
     let mut found = None;
-    for row in structured["results"].as_array().into_iter().flatten() {
-        if found.is_some() || row.get("status").is_some() || row["data"].get("errorCode").is_some()
-        {
-            continue;
-        }
-        let one = serde_json::json!({"results": [{"index": 0, "data": row["data"]}]});
-        octocode_runtime_base::response::continuations::visit_calls(tool, &one, &mut |call, _| {
+    octocode_runtime_base::response::continuations::visit_calls(
+        tool,
+        structured,
+        &mut |call, path| {
             if found.is_some()
                 || call["tool"] != octocode_runtime_base::id::ToolId::LspSearch.as_str()
             {
+                return;
+            }
+            let [first, idx, third, ..] = path else {
+                return;
+            };
+            if first != "results" || third != "data" {
+                return;
+            }
+            let Ok(row_idx) = idx.parse::<usize>() else {
+                return;
+            };
+            let Some(row) = results.get(row_idx) else {
+                return;
+            };
+            if row.get("status").is_some() || row["data"].get("errorCode").is_some() {
                 return;
             }
             found = call["input"]["queries"]
@@ -103,9 +119,9 @@ pub fn lead_file(
                 .filter_map(|query| query["path"].as_str())
                 .map(|path| paths.expand_and_resolve(Path::new(&super::render::uri_to_path(path))))
                 .find(|path| path.is_file());
-        })
-        .ok()?;
-    }
+        },
+    )
+    .ok()?;
     found
 }
 
@@ -252,13 +268,13 @@ struct Planned {
 fn plan(paths: &PathPolicy, execution: &LspExecutionConfig, file: &Path) -> Option<Planned> {
     let file = paths.validate_read(file).ok()?;
     let file = file.canonical.to_string_lossy().into_owned();
-    let discovery = execution.discovery();
-    let workspace = workspace_root_for_file(&file, &discovery)
+    let discovery = execution.discovery_ref();
+    let workspace = workspace_root_for_file(&file, discovery)
         .ok()
         .and_then(|root| paths.validate(&root).ok())
         .filter(|root| root.canonical.is_dir())
         .map(|root| root.canonical.to_string_lossy().into_owned())?;
-    let config = default_server_for_file(&file, &workspace, &discovery)?;
+    let config = default_server_for_file(&file, &workspace, discovery)?;
     let key = canonical_lsp_key(&config).ok()?;
     Some(Planned { file, key, config })
 }
@@ -282,18 +298,24 @@ pub fn schedule(
 }
 
 /// Start `config`'s server for `file`, already resolved by a request, under
-/// the same bounds as every prewarm. Returns whether a start was scheduled.
-pub(super) fn start_resolved(
+/// the same bounds as every prewarm, reusing a pre-resolved pool key when
+/// available. Returns whether a start was scheduled.
+pub(super) fn start_resolved_with_key(
     pool: &LspClientPool,
     execution: &LspExecutionConfig,
     config: &LspLanguageServerConfig,
     file: &str,
+    known_key: Option<&str>,
 ) -> bool {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return false;
     };
-    let Ok(key) = canonical_lsp_key(config) else {
-        return false;
+    let key = match known_key {
+        Some(key) => key.to_owned(),
+        None => match canonical_lsp_key(config) {
+            Ok(key) => key,
+            Err(_) => return false,
+        },
     };
     let planned = Planned {
         file: file.to_owned(),
@@ -303,8 +325,80 @@ pub(super) fn start_resolved(
     start(&handle, pool.shared(), execution, planned, Cause::Asked)
 }
 
-/// Start a planned server unless the gate refuses `cause`, its key is warm
-/// or in flight, or the runtime already runs [`prewarm_capacity`] starts.
+/// Servers whose cold start + full-workspace analysis consumes substantial
+/// memory and CPU (e.g. Cargo check, JVM/Gradle/SBT indexing, MSBuild).
+/// Ambient `Cause::Lead` signals (file reads, text searches, manifest/workspace
+/// walks) never prewarm Tier-2 heavy servers; explicit `Cause::Asked` signals
+/// (e.g. cold `lspSearch` fast-path, saved-symbol hits, `warmLanguageServers`
+/// under `HostLifetime::Serving`) still warm them.
+pub(crate) fn is_heavy_server(config: &LspLanguageServerConfig) -> bool {
+    let name = Path::new(&config.command)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(&config.command)
+        .to_ascii_lowercase();
+    let stem = name
+        .strip_suffix(".exe")
+        .or_else(|| name.strip_suffix(".cmd"))
+        .or_else(|| name.strip_suffix(".bat"))
+        .unwrap_or(&name);
+    if stem == "rust-analyzer" || stem.starts_with("rust-analyzer-") {
+        return true;
+    }
+    matches!(
+        stem,
+        "jdtls"
+            | "metals"
+            | "csharp-ls"
+            | "omnisharp"
+            | "sourcekit-lsp"
+            | "kotlin-language-server"
+            | "elixir-ls"
+            | "solargraph"
+    )
+}
+
+/// RAII guard guaranteeing that a prewarm's `in_flight` slot is always
+/// released when the spawned task finishes, is aborted, or unwinds from a
+/// panic.
+pub(crate) struct InFlightPrewarmGuard {
+    state: Arc<std::sync::Mutex<WarmState>>,
+    key: String,
+    finished: bool,
+}
+
+impl InFlightPrewarmGuard {
+    pub(crate) fn new(state: Arc<std::sync::Mutex<WarmState>>, key: String) -> Self {
+        Self {
+            state,
+            key,
+            finished: false,
+        }
+    }
+
+    pub(crate) fn finish(mut self, success: bool) {
+        self.finished = true;
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .finish(&self.key, success);
+    }
+}
+
+impl Drop for InFlightPrewarmGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .finish(&self.key, false);
+        }
+    }
+}
+
+/// Start a planned server unless the gate refuses `cause`, it is a Tier-2
+/// heavy server on an ambient `Cause::Lead`, its key is warm or in flight,
+/// or the runtime already runs [`prewarm_capacity`] starts.
 fn start(
     handle: &tokio::runtime::Handle,
     pool: LspClientPool,
@@ -312,16 +406,16 @@ fn start(
     Planned { file, key, config }: Planned,
     cause: Cause,
 ) -> bool {
+    if cause == Cause::Lead && is_heavy_server(&config) {
+        return false;
+    }
     if !state(execution).begin(&key, cause) {
         return false;
     }
-    let state = execution.prewarm_state.clone();
+    let guard = InFlightPrewarmGuard::new(execution.prewarm_state.clone(), key);
     handle.spawn(async move {
         let success = warm(&pool, config, file).await;
-        state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .finish(&key, success);
+        guard.finish(success);
     });
     true
 }

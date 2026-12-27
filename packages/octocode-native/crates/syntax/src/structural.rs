@@ -10,12 +10,14 @@ mod files;
 pub(crate) mod kinds;
 mod language;
 mod octo;
-mod parse_cost;
+#[cfg(test)]
+pub(crate) use crate::grammar::parse_cost;
 mod query;
 mod syntax_errors;
 mod syntax_tree;
 mod types;
 
+pub use crate::grammar::parse_cost::{BYTES_PER_TOKEN, parse_budget, parse_cost};
 pub use files::{
     Rebuilt, ScanShare, TreeShare, Walk, WalkRecord, file_matches, search_files,
     search_files_shared,
@@ -24,7 +26,6 @@ pub use octo::{
     COMPILE_FAILED, EXAMPLE_RULE, LiteralSigil, MATCH_DEADLINE, PARSE_INTERRUPTED,
     PatternDeclaration, QualifiedPattern, RULE_INVALID, SigilForm, SigilRepair, WrittenPattern,
 };
-pub use parse_cost::{BYTES_PER_TOKEN, parse_budget, parse_cost};
 pub use query::QUERY_INVALID;
 pub use syntax_errors::count_syntax_errors;
 pub use syntax_tree::{
@@ -193,7 +194,10 @@ pub fn search_detailed(
     rule: Option<&Value>,
 ) -> StructuralSearchDetailedResult {
     let extension = extension.map_or_else(
-        || octocode_engine::text::extension_of(file_path, true, "txt"),
+        || {
+            let path_ext = octocode_engine::text::extension_of(file_path, true, "txt");
+            crate::grammar::grammar_extension(content, &path_ext).to_owned()
+        },
         str::to_owned,
     );
     evaluate_source(content, file_path, &extension, pattern, rule)

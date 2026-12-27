@@ -38,6 +38,18 @@ const NOT_CONFIGURATION = new Map([
     'test/debug seam for forcing or disabling the persistent octocode-mcp serve --stdio worker',
   ],
   [
+    'OCTOCODE_GRAPH_STDIO_IDLE_MS',
+    'test/debug seam for the persistent octocode-mcp serve --stdio worker idle shutdown timeout',
+  ],
+  [
+    'OCTOCODE_GRAPH_CONTRACT_CACHE',
+    'test/debug seam for enabling the pinned-cli schema contract disk cache under overridden binaries',
+  ],
+  [
+    'OCTOCODE_LSP_ROUTER',
+    'rollout/rollback seam selecting adaptive vs legacy lspSearch routing',
+  ],
+  [
     'OCTOCODE_LANE',
     'the dev task runner names its lane with it; the graph cache leaves it out of its settings key',
   ],

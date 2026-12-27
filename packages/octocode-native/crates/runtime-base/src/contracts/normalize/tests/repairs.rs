@@ -237,12 +237,16 @@ impl Reader<'_> {
         }
         if let Some(forms) = self
             .captures(r"`(\w+)` and `(\w+)` belong to different forms")
-            .or_else(|| self.captures(r"`(\w+)` cannot be combined with `(\w+)`"))
+            .or_else(|| self.captures(r"`(\w+)` cannot be combined with `(\w+(?:`, `\w+)*)`"))
         {
             for field in [&forms[1], &forms[2]] {
                 offered.push((
                     format!("without {field}"),
-                    without(&self.sent.call, &format!("/queries/0/{field}")),
+                    field
+                        .split("`, `")
+                        .fold(self.sent.call.clone(), |call, name| {
+                            without(&call, &format!("/queries/0/{name}"))
+                        }),
                 ));
             }
         }

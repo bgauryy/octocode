@@ -614,6 +614,59 @@ fn package_import_witnesses_carry_the_import_kind() {
     );
 }
 
+/// A module the runtime ships is no registry package: its node says
+/// `builtin`, in every language, and a name one language ships while another
+/// takes it from a registry keeps the registry, whichever file comes first.
+#[test]
+fn a_runtime_module_is_builtin_and_not_of_a_registry() {
+    let temp = fixture(&[
+        (
+            "package.json",
+            r#"{"name":"app","dependencies":{"big-lib":"1.0.0","alloc":"1.0.0","std":"1.0.0"}}"#,
+        ),
+        (
+            "src/main.ts",
+            "import path from 'node:path';\nimport { readFileSync } from 'fs';\nimport big from 'big-lib';\nimport std from 'std';\nexport const all = [path, readFileSync, big, std];\n",
+        ),
+        (
+            "src/a.ts",
+            "import alloc from 'alloc';\nexport const a = alloc;\n",
+        ),
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "use alloc::rc::Rc;\nuse core::fmt;\nuse std::fs;\npub fn run(_: Rc<fmt::Error>) { let _ = fs::read(\"a\"); }\n",
+        ),
+        (
+            "tool/pyproject.toml",
+            "[project]\nname = \"tool\"\ndependencies = [\"requests\", \"dataclasses\"]\n",
+        ),
+        (
+            "tool/run.py",
+            "import json\nimport requests\nfrom dataclasses import dataclass\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    let ecosystem =
+        |name: &str| ask(root, "node", Some(&format!("pkg:{name}")))["node"]["ecosystem"].clone();
+    for (name, expected) in [
+        ("node:path", "builtin"),
+        ("fs", "builtin"),
+        ("core", "builtin"),
+        ("big-lib", "npm"),
+        ("alloc", "npm"),
+        ("std", "npm"),
+        ("json", "builtin"),
+        ("requests", "pypi"),
+        ("dataclasses", "pypi"),
+    ] {
+        assert_eq!(ecosystem(name), expected, "{name}");
+    }
+}
+
 /// Every form that loads a package is an import of it: a dynamic
 /// `import()`, a `require` with or without a binding, a `createRequire`
 /// loader and a re-export (`export { a } from`, `export * from`,

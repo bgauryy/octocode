@@ -597,16 +597,23 @@ impl AnchorModule {
 /// and those whose imports name only other modules ([`AnchorModule`]). Every
 /// candidate is checked deterministically in parallel across the query's CPU
 /// share (no arbitrary file-count cutoff); with no `anchor` module every
-/// candidate stays.
+/// candidate stays. Reuses and populates `sources` when provided so later
+/// importer passes never re-read the same files from disk.
 pub(super) async fn split_reachable(
     candidates: Vec<String>,
     anchor: Option<Arc<AnchorModule>>,
     policy: &PathPolicy,
+    sources: Option<&mut SourceCache<'_>>,
     cancel: &dyn CancellationCheck,
 ) -> Result<(Vec<String>, Vec<String>), LspFailure> {
     let Some(anchor) = anchor.filter(|_| !candidates.is_empty()) else {
         return Ok((candidates, Vec::new()));
     };
+    let cached = sources
+        .as_deref()
+        .map(|cache| cache.snapshot_cached(&candidates))
+        .unwrap_or_default();
+    let seed_cache = sources.is_some();
     let policy = policy.clone();
     let all = candidates.clone();
     let split = super::super::blocking_cancellable(cancel, move |stopped| {
@@ -615,17 +622,26 @@ pub(super) async fn split_reachable(
         let outcomes =
             octocode_tools_shared::workers::each_parallel(candidates, worker_count, |file| {
                 if stopped() {
-                    return (file, true);
+                    return (file, true, None);
                 }
-                let Some(content) = read_checked(&policy, &file) else {
-                    return (file, true);
+                let (content_ref, freshly_read) = match cached.get(&file) {
+                    Some(source) => (Some(source.content.as_str()), None),
+                    None => match read_checked_source(&policy, &file) {
+                        Some(read) => (None, Some(read)),
+                        None => return (file, true, None),
+                    },
                 };
+                let text = content_ref.unwrap_or_else(|| {
+                    freshly_read
+                        .as_ref()
+                        .map_or("", |(read, _, _)| read.text.as_str())
+                });
                 let mut relays = shared_relays
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
                 let before = relays.len();
-                let reached = anchor.reached_by(&file, &content, &mut relays);
+                let reached = anchor.reached_by(&file, text, &mut relays);
                 if relays.len() > before {
                     let mut guard = shared_relays
                         .lock()
@@ -634,21 +650,36 @@ pub(super) async fn split_reachable(
                         guard.entry(path).or_insert(verdict);
                     }
                 }
-                (file, reached)
+                let to_seed = freshly_read
+                    .filter(|(_, raw_len, _)| {
+                        seed_cache && *raw_len <= super::super::source::MAX_LSP_DIDOPEN_BYTES
+                    })
+                    .map(|(read, _, stamp)| (read, stamp));
+                (file, reached, to_seed)
             });
-        let (mut kept, mut unreached) = (Vec::new(), Vec::new());
-        for (file, reached) in outcomes {
+        let (mut kept, mut unreached, mut seeded) = (Vec::new(), Vec::new(), Vec::new());
+        for (file, reached, to_seed) in outcomes {
+            if let Some((read, stamp)) = to_seed {
+                seeded.push((file.clone(), read, stamp));
+            }
             if reached {
                 kept.push(file);
             } else {
                 unreached.push(file);
             }
         }
-        (kept, unreached)
+        (kept, unreached, seeded)
     })
     .await?;
-    // A failed worker decided nothing: every candidate stays.
-    Ok(split.unwrap_or((all, Vec::new())))
+    let Some((kept, unreached, seeded)) = split else {
+        return Ok((all, Vec::new()));
+    };
+    if let Some(cache) = sources {
+        for (file, read, stamp) in seeded {
+            cache.insert_stamped_if_missing(&file, read, stamp);
+        }
+    }
+    Ok((kept, unreached))
 }
 
 /// The relays among `files` (canonical) that export `module`'s symbol under
@@ -658,29 +689,39 @@ pub(super) async fn split_reachable(
 pub(super) async fn renamed_exports(
     files: Vec<String>,
     module: Arc<AnchorModule>,
-    policy: &PathPolicy,
+    sources: &mut SourceCache<'_>,
     cancel: &dyn CancellationCheck,
 ) -> Result<Vec<Arc<AnchorModule>>, LspFailure> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
-    let policy = policy.clone();
+    let cached = sources.snapshot_cached(&files);
+    let policy = sources.policy().clone();
     let renamed = super::super::blocking_cancellable(cancel, move |stopped| {
         let worker_count = octocode_tools_shared::workers::workers(files.len(), None);
         let shared_relays = std::sync::Mutex::new(HashMap::<PathBuf, bool>::new());
         let per_file = octocode_tools_shared::workers::each_parallel(files, worker_count, |file| {
             if stopped() {
-                return Vec::new();
+                return (Vec::new(), None);
             }
-            let Some(content) = read_checked(&policy, &file) else {
-                return Vec::new();
+            let (content_ref, freshly_read) = match cached.get(&file) {
+                Some(source) => (Some(source.content.as_str()), None),
+                None => match read_checked_source(&policy, &file) {
+                    Some(read) => (None, Some(read)),
+                    None => return (Vec::new(), None),
+                },
             };
+            let text = content_ref.unwrap_or_else(|| {
+                freshly_read
+                    .as_ref()
+                    .map_or("", |(read, _, _)| read.text.as_str())
+            });
             let mut relays = shared_relays
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             let before = relays.len();
-            let aliases = module.renamed_by(&file, &content, &mut relays);
+            let aliases = module.renamed_by(&file, text, &mut relays);
             if relays.len() > before {
                 let mut guard = shared_relays
                     .lock()
@@ -689,17 +730,35 @@ pub(super) async fn renamed_exports(
                     guard.entry(path).or_insert(verdict);
                 }
             }
-            aliases
+            let relays_out = aliases
                 .into_iter()
                 .map(|alias| Arc::new(module.relay(&file, alias)))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            let to_seed = freshly_read
+                .filter(|(_, raw_len, _)| *raw_len <= super::super::source::MAX_LSP_DIDOPEN_BYTES)
+                .map(|(read, _, stamp)| (file, read, stamp));
+            (relays_out, to_seed)
         });
-        per_file.into_iter().flatten().collect::<Vec<_>>()
+        let mut out = Vec::new();
+        let mut seeded = Vec::new();
+        for (relays_out, to_seed) in per_file {
+            out.extend(relays_out);
+            if let Some(entry) = to_seed {
+                seeded.push(entry);
+            }
+        }
+        (out, seeded)
     })
     .await?;
     // A read the request stopped is the request's end, not a shorter list.
     cancel.check().map_err(LspFailure::cancelled)?;
-    Ok(renamed.unwrap_or_default())
+    let Some((out, seeded)) = renamed else {
+        return Ok(Vec::new());
+    };
+    for (file, read, stamp) in seeded {
+        sources.insert_stamped_if_missing(&file, read, stamp);
+    }
+    Ok(out)
 }
 
 /// Split `files` (candidates the server proved nothing of) into those
@@ -717,13 +776,14 @@ pub(super) async fn split_bound(
     files: Vec<String>,
     anchor: Option<Arc<AnchorModule>>,
     relays: Arc<HashMap<String, Vec<Arc<AnchorModule>>>>,
-    policy: &PathPolicy,
+    sources: &mut SourceCache<'_>,
     cancel: &dyn CancellationCheck,
 ) -> Result<(Vec<String>, Vec<String>), LspFailure> {
     let Some(anchor) = anchor.filter(|_| !files.is_empty()) else {
         return Ok((files, Vec::new()));
     };
-    let policy = policy.clone();
+    let cached = sources.snapshot_cached(&files);
+    let policy = sources.policy().clone();
     let all = files.clone();
     let split = super::super::blocking_cancellable(cancel, move |stopped| {
         let worker_count = octocode_tools_shared::workers::workers(files.len(), None);
@@ -731,14 +791,23 @@ pub(super) async fn split_bound(
             std::sync::Mutex::new(HashMap::<(PathBuf, String), HashMap<PathBuf, bool>>::new());
         let outcomes = octocode_tools_shared::workers::each_parallel(files, worker_count, |file| {
             if stopped() {
-                return (file, true);
+                return (file, true, None);
             }
-            let Some(content) = read_checked(&policy, &file) else {
-                return (file, true);
+            let (content_ref, freshly_read) = match cached.get(&file) {
+                Some(source) => (Some(source.content.as_str()), None),
+                None => match read_checked_source(&policy, &file) {
+                    Some(read) => (None, Some(read)),
+                    None => return (file, true, None),
+                },
             };
-            let Some(facts) = octocode_tools_shared::declarations::graph_facts(&content, &file)
+            let content = content_ref.unwrap_or_else(|| {
+                freshly_read
+                    .as_ref()
+                    .map_or("", |(read, _, _)| read.text.as_str())
+            });
+            let Some(facts) = octocode_tools_shared::declarations::graph_facts(content, &file)
             else {
-                return (file, true);
+                return (file, true, None);
             };
             let bound = std::iter::once(&anchor)
                 .chain(relays.get(&file).into_iter().flatten())
@@ -751,7 +820,7 @@ pub(super) async fn split_bound(
                         .cloned()
                         .unwrap_or_default();
                     let before = module_relays.len();
-                    let ok = module.bound_by(&file, &content, &facts, &mut module_relays);
+                    let ok = module.bound_by(&file, content, &facts, &mut module_relays);
                     if module_relays.len() > before {
                         let mut guard = shared_memo
                             .lock()
@@ -763,35 +832,63 @@ pub(super) async fn split_bound(
                     }
                     ok
                 });
-            (file, bound)
+            let to_seed = freshly_read
+                .filter(|(_, raw_len, _)| *raw_len <= super::super::source::MAX_LSP_DIDOPEN_BYTES)
+                .map(|(read, _, stamp)| (read, stamp));
+            (file, bound, to_seed)
         });
-        let (mut kept, mut unbound) = (Vec::new(), Vec::new());
-        for (file, bound) in outcomes {
+        let (mut kept, mut unbound, mut seeded) = (Vec::new(), Vec::new(), Vec::new());
+        for (file, bound, to_seed) in outcomes {
+            if let Some((read, stamp)) = to_seed {
+                seeded.push((file.clone(), read, stamp));
+            }
             if bound {
                 kept.push(file);
             } else {
                 unbound.push(file);
             }
         }
-        (kept, unbound)
+        (kept, unbound, seeded)
     })
     .await?;
-    // A failed worker decided nothing: every file stays.
-    Ok(split.unwrap_or((all, Vec::new())))
+    let Some((kept, unbound, seeded)) = split else {
+        return Ok((all, Vec::new()));
+    };
+    for (file, read, stamp) in seeded {
+        sources.insert_stamped_if_missing(&file, read, stamp);
+    }
+    Ok((kept, unbound))
 }
 
-/// The bounded, policy-readable text of `file`; `None` when it cannot be
-/// read or decoded.
-pub(super) fn read_checked(policy: &PathPolicy, file: &str) -> Option<String> {
+/// The bounded, policy-readable decoded source of `file`, its raw byte length,
+/// and its settled [`octocode_engine::stamp::SourceStamp`] taken before the
+/// read; `None` when it cannot be read or decoded.
+fn read_checked_source(
+    policy: &PathPolicy,
+    file: &str,
+) -> Option<(
+    super::super::source::SourceText,
+    u64,
+    Option<octocode_engine::stamp::SourceStamp>,
+)> {
     let valid = policy.validate_read(file).ok()?;
+    let stamp = std::fs::metadata(&valid.canonical).ok().and_then(|meta| {
+        octocode_engine::stamp::SourceStamp::settled(&meta, octocode_engine::stamp::settle_clock())
+    });
     let bytes = octocode_tools_shared::source::read_bounded(
         &valid.canonical,
         octocode_runtime_base::security::SourceLimits::REAL.whole_source,
     )
     .ok()?;
-    super::super::source::admitted_text(&bytes)
-        .ok()
-        .map(|read| read.text)
+    let raw_len = bytes.len() as u64;
+    let text = super::super::source::admitted_text(&bytes).ok()?;
+    Some((text, raw_len, stamp))
+}
+
+/// The bounded, policy-readable text of `file`; `None` when it cannot be
+/// read or decoded.
+pub(super) fn read_checked(policy: &PathPolicy, file: &str) -> Option<String> {
+    read_checked_source(policy, file).map(|(read, _, _)| read.text)
 }
 
 #[cfg(test)]

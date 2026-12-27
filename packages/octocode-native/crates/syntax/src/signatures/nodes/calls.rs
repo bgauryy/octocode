@@ -11,10 +11,7 @@ pub(in crate::signatures) fn is_call_node(kind: &str) -> bool {
             | "call"
             | "method_invocation"
             | "invocation_expression"
-            | "function_call_expression"
-            | "member_call_expression"
             | "macro_invocation"
-            | "command"
     )
 }
 

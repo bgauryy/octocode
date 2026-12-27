@@ -549,9 +549,8 @@ fn read_existing_pack_into_propagates_io_errors_and_prune_respects_pack_locks_an
     let not_a_dir = temp.path().join("not-a-dir");
     std::fs::write(&not_a_dir, b"x").expect("regular file");
     let bad_pack = not_a_dir.join("00.pack");
-    let mut merged = super::DirtyPackMap::default();
     assert!(
-        super::read_existing_pack_into(&bad_pack, &mut merged).is_err(),
+        super::read_existing_pack_bytes(&bad_pack).is_err(),
         "non-NotFound I/O error must propagate so flush aborts"
     );
 
@@ -854,4 +853,159 @@ fn a_pack_is_read_once_per_process_across_searches_and_flushes() {
         restarted.flush();
     }
     assert_eq!(restarted.pack_disk_reads(), 1, "one read of the pack");
+}
+
+#[test]
+fn dir_coords_proof_invalidates_when_git_marker_appears_and_busy_flush_requeues_dirty() {
+    let temp = tempfile::tempdir().expect("temp");
+    let index_root = temp.path().join("home/cache/local-index");
+    let store = LocalIndexStore::new(index_root);
+
+    // 1. Start with a loose directory (no .git), record coord, then create .git
+    //    and verify dir_coords Proof invalidates to the new workspace coordinate.
+    let project = temp.path().join("project");
+    let src = project.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    let loose_coord = store.coord_for_dir(&src);
+    std::fs::create_dir_all(project.join(".git")).expect(".git");
+    let repo_coord = store.coord_for_dir(&src);
+    assert_ne!(
+        loose_coord.workspace_id, repo_coord.workspace_id,
+        "creating .git must invalidate cached dir_coords via Proof"
+    );
+
+    // 2. Hold the bucket's pack lock so flush hits LockError::Busy, and verify
+    //    drained dirty entries are re-queued and persisted on the next flush.
+    let file = src.join("busy.rs");
+    std::fs::write(&file, "pub fn busy() {}\n").expect("write");
+    store.record_file(&file, entry("busy.rs", 77, 17));
+    let lock_path = store.lock_path(&repo_coord);
+    if let Some(parent) = lock_path.parent() {
+        std::fs::create_dir_all(parent).expect("parent");
+    }
+    let held = super::try_lock_existing_or_create(&lock_path).expect("hold pack lock");
+    store.flush();
+    assert!(
+        !store.pack_path(&repo_coord).is_file(),
+        "locked bucket must not write while busy"
+    );
+    drop(held);
+    store.flush();
+    assert!(
+        store.pack_path(&repo_coord).is_file(),
+        "re-queued dirty entries must flush once lock is released"
+    );
+}
+
+#[test]
+fn selective_eviction_preserves_surviving_hydrated_packs() {
+    let temp = tempfile::tempdir().expect("temp");
+    let index_root = temp.path().join("home/cache/local-index");
+    let store = LocalIndexStore::new(index_root);
+    let mut coords = Vec::new();
+    for idx in 0..2usize {
+        let ws = temp.path().join(format!("ws_sel_{idx}"));
+        std::fs::create_dir_all(ws.join(".git")).expect("git");
+        let dir = ws.join("src");
+        std::fs::create_dir_all(&dir).expect("src");
+        let file = dir.join("lib.rs");
+        std::fs::write(&file, "pub fn sel() {}\n").expect("write");
+        store.record_file(&file, entry("lib.rs", idx as u64 + 1, 10));
+        store.flush();
+        let coord = store.coord_for_dir(&dir);
+        store.ensure_directory_loaded(&dir);
+        coords.push(coord);
+    }
+    let evicted = store.pack_path(&coords[0]);
+    store.evict_hydrated_paths(&[evicted]);
+    assert!(
+        store.hydrated_packs.get(&coords[0]).is_none(),
+        "evicted pack coord must be dropped from hydrated_packs"
+    );
+    assert!(
+        store.hydrated_packs.get(&coords[1]).is_some(),
+        "non-evicted sibling pack coord must remain hydrated"
+    );
+}
+
+#[test]
+fn thread_local_dir_coord_avoids_repeated_proof_checks_and_invalidates_on_flush_or_reset() {
+    use octocode_engine::search::trigram_index::enter_coord_scope;
+
+    let temp = tempfile::tempdir().expect("temp");
+    let ws = temp.path().join("ws_tl");
+    std::fs::create_dir_all(ws.join(".git")).expect("git");
+    let src = ws.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+
+    let store = LocalIndexStore::new(temp.path().join("home/cache/local-index"));
+
+    // Outside a query scope (scope == 0), LAST_DIR_COORD is never used across requests.
+    let c0 = store.coord_for_dir(&src);
+    assert_eq!(store.proof_checks(), 0);
+    let _ = store.coord_for_dir(&src);
+    assert_eq!(
+        store.proof_checks(),
+        1,
+        "outside an active query scope, Proof::holds() must run fresh"
+    );
+
+    // Inside a query scope, repeated per-file calls hit LAST_DIR_COORD with
+    // at most one Proof::holds() verification for the entire query.
+    let scope1 = enter_coord_scope();
+    let _ = store.coord_for_dir(&src);
+    assert_eq!(store.proof_checks(), 2);
+    for i in 0..100usize {
+        let f = src.join(format!("f_{i}.rs"));
+        store.record_file(&f, entry(&format!("f_{i}.rs"), i as u64 + 1, 5));
+    }
+    assert_eq!(
+        store.proof_checks(),
+        2,
+        "thread-local LAST_DIR_COORD must avoid per-file Proof::holds() checks within a query"
+    );
+
+    // Flushing bumps coord_epoch so the next lookup re-verifies Proof::holds() once.
+    store.flush();
+    let c1 = store.coord_for_dir(&src);
+    assert_eq!(c0, c1);
+    assert_eq!(
+        store.proof_checks(),
+        3,
+        "flush must bump coord_epoch and trigger one Proof::holds() re-verification"
+    );
+    // Subsequent calls in the same scope hit the refreshed cache again.
+    let _ = store.coord_for_dir(&src);
+    assert_eq!(store.proof_checks(), 3);
+
+    // Ending the scope and entering a new query scope re-verifies Proof::holds()
+    // so long-lived servers never retain stale coords across requests.
+    drop(scope1);
+    let _scope2 = enter_coord_scope();
+    let _ = store.coord_for_dir(&src);
+    assert_eq!(
+        store.proof_checks(),
+        4,
+        "a new query scope must re-verify Proof::holds()"
+    );
+
+    // Cache bypass must skip LAST_DIR_COORD immediately even inside a warm scope:
+    // verify by creating a nested `.git` inside `src` and confirming bypass
+    // computes the fresh workspace_id rather than returning the cached `c0`.
+    std::fs::create_dir_all(src.join(".git")).expect("nested .git");
+    let bypassed = octocode_io::memo::with_cache_bypass(true, || store.coord_for_dir(&src));
+    assert_ne!(
+        bypassed.workspace_id, c0.workspace_id,
+        "under cache bypass, LAST_DIR_COORD must be skipped and fresh coord computed"
+    );
+    std::fs::remove_dir(src.join(".git")).expect("remove nested .git");
+
+    // Reset clears dir_coords and bumps coord_epoch.
+    store.reset();
+    let _ = store.coord_for_dir(&src);
+    assert_eq!(
+        store.proof_checks(),
+        4,
+        "after reset, dir_coords miss recomputes without hitting stale thread-local coord"
+    );
 }

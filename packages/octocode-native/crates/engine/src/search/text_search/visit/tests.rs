@@ -93,6 +93,7 @@ fn starring(hidden: &'static str, held: bool) -> SourceJudge {
             stamped: None,
             note_judged: None,
         }),
+        streamed: None,
     }
 }
 

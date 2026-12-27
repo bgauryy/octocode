@@ -5,6 +5,7 @@ use super::super::types::*;
 use super::{View, compact};
 use octocode_contract_types::{LocalFetchQuery, ReadView};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
+use octocode_syntax::minify::apply::Comments;
 
 /// Why no view of the selected text stands in for the one requested.
 pub(super) enum Refused {
@@ -186,6 +187,12 @@ pub(super) fn select_view(
             local_fetch_query::path(q),
             lines,
             matching,
+            // Auto drops spare layout only; compact also drops comments.
+            if automatic {
+                Comments::Keep
+            } else {
+                Comments::Drop
+            },
             cancel,
         ) {
             Ok(rendered) => rendered,

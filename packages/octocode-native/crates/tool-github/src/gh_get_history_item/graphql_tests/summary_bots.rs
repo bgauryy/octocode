@@ -26,9 +26,7 @@ fn bots_of(nodes: &[Value]) -> (usize, usize) {
         bots.clone().count(),
         bots.map(|node| {
             let raw = node["body"].as_str().unwrap_or("");
-            crate::gh_get_history_item::text::shown::body(raw)
-                .chars()
-                .count()
+            crate::gh_shared::shown_body::body(raw).chars().count()
         })
         .sum(),
     )
@@ -116,7 +114,7 @@ async fn a_summary_counts_bot_entries_per_section_and_chunks_bot_thread_bodies_b
     for idx in 0..bot_inline_count {
         let id = format!("PRRC_bot_{idx}");
         let raw_body = format!("inline note {idx} é <!-- internal {idx} -->");
-        expected_inline_chars += crate::gh_get_history_item::text::shown::body(&raw_body)
+        expected_inline_chars += crate::gh_shared::shown_body::body(&raw_body)
             .chars()
             .count();
         bot_bodies.insert(id.clone(), raw_body);

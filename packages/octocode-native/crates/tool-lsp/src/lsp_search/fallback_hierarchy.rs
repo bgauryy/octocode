@@ -7,7 +7,7 @@ use super::file_windows::FileWindows;
 use super::heritage;
 use super::recovery::{get_counted_locations, get_locations, resolve_definition_chain};
 use super::render::uri_to_path;
-use super::source::SourceCache;
+use super::source::{ConcurrentSources, SourceCache};
 use super::walk::{
     Expansion, HierarchyBounds, HierarchySource, HierarchyWalk, NodeKeys, Resume, Walk,
 };
@@ -87,7 +87,7 @@ type DocumentCell =
 
 pub(super) struct Fallback<'a, 'p> {
     client: &'a NativeLspClient,
-    sources: Mutex<&'a mut SourceCache<'p>>,
+    sources: ConcurrentSources<'p>,
     snippet_policy: &'a SnippetReadPolicy,
     cancel: &'a dyn CancellationCheck,
     failures: Mutex<Vec<LspFailure>>,
@@ -119,9 +119,10 @@ impl<'a, 'p> Fallback<'a, 'p> {
         bounds: HierarchyBounds,
     ) -> Self {
         let keys = NodeKeys::new(sources.policy());
+        let concurrent = sources.concurrent_view();
         Self {
             client,
-            sources: Mutex::new(sources),
+            sources: concurrent,
             snippet_policy,
             cancel,
             failures: Mutex::new(Vec::new()),
@@ -151,12 +152,13 @@ impl<'a, 'p> Fallback<'a, 'p> {
         &self,
         path: &str,
     ) -> Result<std::sync::Arc<super::source::Source>, LspFailure> {
-        let source = self.sources.lock().await.get(path).await.ok_or_else(|| {
+        let source = self.sources.get(path).await.ok_or_else(|| {
             LspFailure::invalid_query(format!("Authorized type source unavailable: {path}"))
         })?;
         cancellable(
             self.cancel,
-            self.client.open_document(path.to_owned(), &source.content),
+            self.client
+                .open_document_stamped(path.to_owned(), &source.content, source.stamp),
         )
         .await??;
         Ok(source)
@@ -255,7 +257,7 @@ impl<'a, 'p> Fallback<'a, 'p> {
                 }
             }
         }
-        let paths = self.sources.lock().await.policy();
+        let paths = self.sources.policy();
         let mut walk = Walk::with_bounds(paths, &roots, expansion, depth, self.bounds)
             .finish(self, self.cancel)
             .await?;

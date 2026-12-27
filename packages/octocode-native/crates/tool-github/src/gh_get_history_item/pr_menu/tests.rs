@@ -65,7 +65,9 @@ fn change_reads_prefer_unpatched_text_files() {
                 octocode_runtime_base::id::ToolId::GhGetFileContent,
                 row
             ),
-            octocode_tools_shared::test_support::default_read_view()
+            // Whole-file reads leave `view` out: the smart default serves
+            // them `auto`, whose candidate is compact.
+            octocode_contract_types::ReadView::Compact
         );
     }
     // Without an unpatched text file nothing is read: a delivered patch is

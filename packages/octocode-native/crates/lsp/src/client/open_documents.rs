@@ -130,7 +130,7 @@ impl OpenDocuments {
         }
     }
 
-    /// Document contents sent so far ([`Self::record`]), and file events.
+    /// Document contents sent so far ([`Self::commit_record`]), and file events.
     pub(super) fn sends(&self) -> u64 {
         self.sends
     }
@@ -163,10 +163,23 @@ impl OpenDocuments {
         self.versions.len()
     }
 
+    /// Reserve the next version for a sync of `uri` without evicting LRU yet.
+    /// Eviction happens only once the sync frame is committed at the writer
+    /// enqueue boundary ([`Self::commit_record`]), so dropping a sync future
+    /// before enqueue leaves existing open documents untouched.
+    pub(super) fn reserve_version(&mut self, uri: &str) -> (i32, Option<Synced>) {
+        let prior_synced = self.synced.remove(uri);
+        let version = self.versions.get(uri).copied().unwrap_or(0) + 1;
+        self.versions.insert(uri.to_owned(), version);
+        self.touch(uri);
+        (version, prior_synced)
+    }
+
     /// Reserve the next version for a sync of `uri`, refreshing its recency.
     /// Returns the version to send and, when the cap is exceeded, the URI of the
     /// evicted least-recently-used document (never the document being synced),
     /// which the caller must `didClose`.
+    #[cfg(test)]
     pub(super) fn reserve(&mut self, uri: &str) -> (i32, Option<String>) {
         self.synced.remove(uri);
         let version = self.versions.get(uri).copied().unwrap_or(0) + 1;
@@ -205,9 +218,15 @@ impl OpenDocuments {
         None
     }
 
-    /// Undo a `reserve` whose notification failed to send, restoring the prior
-    /// version (or removing the URI entirely for a failed first `didOpen`).
-    pub(super) fn rollback(&mut self, uri: &str, applied_version: i32) {
+    /// Undo a `reserve` whose notification failed to send or was cancelled
+    /// before enqueue, restoring the prior version and prior synced metadata
+    /// (or removing the URI entirely for a failed first `didOpen`).
+    pub(super) fn rollback_with_synced(
+        &mut self,
+        uri: &str,
+        applied_version: i32,
+        prior_synced: Option<Synced>,
+    ) {
         self.synced.remove(uri);
         if self.versions.get(uri).copied() != Some(applied_version) {
             return;
@@ -219,7 +238,34 @@ impl OpenDocuments {
             self.lru.retain(|candidate| candidate != uri);
         } else {
             self.versions.insert(uri.to_owned(), applied_version - 1);
+            if let Some(synced) = prior_synced {
+                self.synced.insert(uri.to_owned(), synced);
+            }
         }
+    }
+
+    /// Undo a `reserve` whose notification failed to send, restoring the prior
+    /// version (or removing the URI entirely for a failed first `didOpen`).
+    #[cfg(test)]
+    pub(super) fn rollback(&mut self, uri: &str, applied_version: i32) {
+        self.rollback_with_synced(uri, applied_version, None);
+    }
+
+    /// The open version of `uri` when its last successful sync recorded the
+    /// exact settled `stamp` and byte length: skips hashing `content`.
+    pub(super) fn unchanged_by_stamp(
+        &mut self,
+        uri: &str,
+        stamp: SourceStamp,
+        content_len: usize,
+    ) -> Option<i32> {
+        let synced = self.synced.get(uri)?;
+        if synced.stamp != Some(stamp) || synced.digest.0 != content_len {
+            return None;
+        }
+        let version = self.version(uri)?;
+        self.touch(uri);
+        Some(version)
     }
 
     /// The open version of `uri` when its last successful sync sent content
@@ -233,8 +279,17 @@ impl OpenDocuments {
         Some(version)
     }
 
-    /// Remember what a sync of `version` sent: `path`'s text with `digest`.
-    pub(super) fn record(&mut self, uri: &str, version: i32, path: &str, digest: ContentDigest) {
+    /// Commit a reserved sync at the writer enqueue boundary: record `path`,
+    /// `digest`, and optional initial `stamp`, and evict the LRU document if
+    /// over capacity (returning its URI so the caller issues `didClose`).
+    pub(super) fn commit_record(
+        &mut self,
+        uri: &str,
+        version: i32,
+        path: &str,
+        digest: ContentDigest,
+        stamp: Option<SourceStamp>,
+    ) -> Option<String> {
         self.sends += 1;
         if self.version(uri) == Some(version) {
             self.synced.insert(
@@ -242,10 +297,21 @@ impl OpenDocuments {
                 Synced {
                     path: path.to_owned(),
                     digest,
-                    stamp: None,
+                    stamp,
                 },
             );
         }
+        if self.versions.len() > self.cap {
+            self.evict_lru(uri)
+        } else {
+            None
+        }
+    }
+
+    /// Remember what a sync of `version` sent: `path`'s text with `digest`.
+    #[cfg(test)]
+    pub(super) fn record(&mut self, uri: &str, version: i32, path: &str, digest: ContentDigest) {
+        let _ = self.commit_record(uri, version, path, digest, None);
     }
 
     /// Every document whose last sync completed, to compare with disk.
@@ -254,6 +320,11 @@ impl OpenDocuments {
             .iter()
             .map(|(uri, synced)| (uri.clone(), synced.clone()))
             .collect()
+    }
+
+    /// The last completed sync state for a single `uri`, if currently open.
+    pub(super) fn synced_for(&self, uri: &str) -> Option<Synced> {
+        self.synced.get(uri).cloned()
     }
 
     /// The file's `stamp` once its text proved to be the synced `digest`

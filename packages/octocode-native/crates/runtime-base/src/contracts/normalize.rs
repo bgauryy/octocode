@@ -34,7 +34,7 @@
 //!   said; one that caps each file's hits (`-m 2`): the same without its cap,
 //!   and said;
 //! - a page size beside a cursor, or a cursor as the one row of `queries`:
-//!   the cursor alone;
+//!   the cursor alone; an empty cursor beside the rows: the rows alone;
 //! - a row without its `operation`, where one operation alone takes it: that
 //!   operation ([`operation`]);
 //! - a field one level from the one free place that declares it (`matchIn`
@@ -53,7 +53,8 @@
 
 use serde_json::{Map, Value};
 
-use super::validate::{Keeping, ValidationIssue, refused};
+use super::issue::ValidationIssue;
+use super::validate::{Keeping, refused};
 use crate::id::ToolId;
 
 mod beside_cursor;
@@ -252,7 +253,7 @@ fn read_commands(id: ToolId, request: &mut Value, said: &mut Vec<Note>) {
     for command in commands {
         let (first, paths) = (command.first, command.paths);
         if command.uncapped {
-            let note = "rgCommand without -m: every hit, paged by size";
+            let note = "rgCommand -m dropped: every hit is returned, paged by size";
             said.extend((first..first + paths).map(|row| (Some(row), note.to_owned())));
         }
         if paths < 2 {
@@ -441,6 +442,22 @@ fn bills(id: ToolId) -> bool {
     id == ToolId::Clasify
 }
 
+/// An empty `cursor` (`null`, `""`) beside the rows, or beside a bare row's
+/// fields, names no saved page: the rows are the request. With no row beside
+/// it, it stays for validation to refuse.
+fn drop_empty_cursor(id: ToolId, request: &mut Map<String, Value>, notes: &mut Vec<Note>) {
+    let empty = request.get("cursor").is_some_and(|cursor| {
+        cursor.is_null() || cursor.as_str().is_some_and(|token| token.trim().is_empty())
+    });
+    let holds_rows = request
+        .keys()
+        .any(|field| field == "queries" || super::query_declares(id, field));
+    if empty && holds_rows {
+        request.shift_remove("cursor");
+        notes.push((None, "an empty cursor as none".to_owned()));
+    }
+}
+
 /// The envelope a request means: a bare row or list of rows wrapped, one
 /// row or a text holding the rows for `queries` read as the list. Anything
 /// else leaves the shape to validation: a row field beside `queries` is
@@ -456,6 +473,7 @@ fn shaped(id: ToolId, input: Value, notes: &mut Vec<Note>) -> Value {
         Value::Object(request) => request,
         other => return other,
     };
+    drop_empty_cursor(id, &mut request, notes);
     // An empty `queries` beside row fields holds no row: the bare fields are
     // its one reading (2026-11-24: workflow W3's first call, 3 of 3 runs).
     if request

@@ -179,7 +179,7 @@ fn per_call_usage_counts_attempts_and_ignores_results_without_requests() {
     let error = ClassificationError {
         provider_calls: 1,
         ..ClassificationError::new(
-            ErrorCode::ClassificationProviderError,
+            ErrorCode::ClassificationProviderUnavailable,
             "401",
             "Check credentials.",
         )

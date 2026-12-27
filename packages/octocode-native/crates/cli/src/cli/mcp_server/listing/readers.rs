@@ -1,18 +1,45 @@
 //! The source readers named by a clasify request are tools of this session.
-//! Keep the enum and file/URL alternatives in sync with admission without
+//! Keep the reader enum and the URL origins in sync with admission without
 //! generating one copy of the schema per subset of the reader catalog.
 use serde_json::Value;
 
 const LOCAL: &str = "localFetch";
 const REMOTE: &str = "ghGetFileContent";
 
-/// A URL capture is read back by localFetch, including image captures.
-fn available(branch: &Value, listed: &[&str]) -> bool {
-    let fields = &branch["properties"];
-    fields["tool"]["const"].as_str().map_or_else(
-        || fields.get("url").is_none() || listed.contains(&LOCAL),
-        |name| listed.contains(&name),
-    )
+/// The startup route groups tool and URL sources before the final arrow.
+/// A URL requires localFetch. In narrower sessions keep the verification
+/// and billing rules, prefacing them with the contract's preview note.
+pub(super) fn restrict_instructions(presentation: &mut Value, listed: &[&str]) {
+    if !listed.contains(&"clasify") || listed.contains(&LOCAL) {
+        return;
+    }
+    let Some(preview) = presentation["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|tool| tool["name"] == "clasify")
+        .and_then(|tool| {
+            tool.pointer("/mcp/inputSchema/properties/queries/items/properties/preview/description")
+        })
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    let Some(block) = presentation
+        .pointer_mut("/instructions/blocks")
+        .and_then(Value::as_array_mut)
+        .and_then(|blocks| blocks.iter_mut().find(|block| block["tool"] == "clasify"))
+    else {
+        return;
+    };
+    if let Some((heading, route)) = block["text"]
+        .as_str()
+        .and_then(|text| text.rsplit_once('\n'))
+        && let Some((_, verify)) = route.rsplit_once(" → ")
+    {
+        block["text"] = Value::String(format!("{heading}\npreview: {preview} → {verify}"));
+    }
 }
 
 pub(super) fn restrict(input: &mut Value, listed: &[&str]) {
@@ -43,54 +70,14 @@ pub(super) fn restrict(input: &mut Value, listed: &[&str]) {
     }
     let no_sources = readers.is_empty();
     let files = listed.contains(&LOCAL) || listed.contains(&REMOTE);
-    let units = readers
-        .iter()
-        .filter_map(Value::as_str)
-        .any(|name| !matches!(name, LOCAL | REMOTE));
-    if !listed.contains(&LOCAL) {
+    // A URL capture is read back by localFetch, including image captures.
+    // The resources note applies to either file reader.
+    let captures = listed.contains(&LOCAL);
+    if !captures {
         source.remove("url");
-    }
-    // Core shares each file query's $ref between resources and source.
-    // Match those identities instead of parsing their human-readable labels.
-    let mut file_refs = Vec::new();
-    if let Some(resources) = fields.get_mut("resources") {
-        if !listed.contains(&LOCAL)
-            && let Some(map) = resources.as_object_mut()
-        {
-            map.remove("description");
-        }
-        if let Some(branches) = resources
-            .pointer_mut("/additionalProperties/anyOf")
-            .and_then(Value::as_array_mut)
-        {
-            for branch in branches.iter() {
-                if let Some(key) = branch.pointer("/properties/query/$ref") {
-                    file_refs.push((key.clone(), available(branch, listed)));
-                }
-            }
-            branches.retain(|branch| available(branch, listed));
-        }
-    }
-    if let Some(branches) = fields
-        .get_mut("assets")
-        .and_then(|assets| assets.pointer_mut("/additionalProperties/properties/source/anyOf"))
-        .and_then(Value::as_array_mut)
-    {
-        branches.retain(|branch| available(branch, listed));
     }
     if no_sources {
         fields.remove("source");
-    } else if let Some(branches) = fields
-        .get_mut("source")
-        .and_then(|source| source.pointer_mut("/properties/query/anyOf"))
-        .and_then(Value::as_array_mut)
-    {
-        branches.retain(|branch| {
-            file_refs
-                .iter()
-                .find(|(key, _)| *key == branch["$ref"])
-                .map_or(units, |(_, keep)| *keep)
-        });
     }
     if !files {
         for name in ["assets", "resources", "collapse"] {
@@ -105,6 +92,14 @@ pub(super) fn restrict(input: &mut Value, listed: &[&str]) {
         // The full row's pairing notes include the removed sections form.
         if let Some(row) = row.as_object_mut() {
             row.remove("description");
+        }
+    }
+    // Resources and assets share one file origin, which core hoists.
+    if !captures && let Some(shared) = input.get_mut("$defs").and_then(Value::as_object_mut) {
+        for origin in shared.values_mut() {
+            if let Some(origin) = origin.get_mut("properties").and_then(Value::as_object_mut) {
+                origin.remove("url");
+            }
         }
     }
 }

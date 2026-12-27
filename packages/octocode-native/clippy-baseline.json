@@ -6,8 +6,7 @@
       "crates/cli/src/cli/serve/unix/daemon.rs": 1
     },
     "engine": {
-      "crates/engine/src/deep_stack.rs": 1,
-      "crates/engine/src/search/text_search/pcre2.rs": 1
+      "crates/engine/src/deep_stack.rs": 1
     },
     "github": {
       "crates/github/src/transport.rs": 1,
@@ -62,7 +61,6 @@
     },
     "engine": {
       "crates/engine/src/scan_budget.rs": 1,
-      "crates/engine/src/search/pcre2_ranges.rs": 2,
       "crates/engine/src/stamp.rs": 1
     },
     "github": {
@@ -91,9 +89,6 @@
       "crates/runtime-base/src/cache/disk/capacity.rs": 1,
       "crates/runtime-base/src/config/edit.rs": 1,
       "crates/runtime-base/src/execution/lifecycle.rs": 1
-    },
-    "syntax": {
-      "crates/syntax/src/signatures/extractor/parse.rs": 1
     },
     "tool-clasify": {
       "crates/tool-clasify/src/clasify/sections/store.rs": 1

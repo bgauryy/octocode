@@ -390,6 +390,104 @@ fn status_overview_lists_installs_and_unavailable_routes() {
     }
 }
 
+/// Custom `lsp-servers.json` entries (both user-level and trusted project-level)
+/// resolve their custom `languageId` (e.g. `php`) and custom route in
+/// `lsp-server status <file>` rather than reporting `unknown`.
+#[test]
+fn status_resolves_custom_language_id_from_lsp_servers_json() {
+    let dir = tempfile::tempdir().expect("workspace");
+    let root = dir.path().canonicalize().expect("canonical");
+    std::fs::create_dir_all(root.join(".git")).expect("git");
+    std::fs::create_dir_all(root.join("src")).expect("src");
+    let php_file = root.join("src/app.php");
+    std::fs::write(&php_file, "<?php function greet() { return 1; }\n").expect("php file");
+
+    let home = tempfile::tempdir().expect("home");
+    let home_root = home.path().canonicalize().expect("canonical home");
+    let server = home_root.join("fake-php-lsp");
+    std::fs::write(&server, "#!/bin/sh\nexit 0\n").expect("server");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755))
+            .expect("executable");
+    }
+    std::fs::write(
+        home_root.join("lsp-servers.json"),
+        serde_json::json!({
+            "languageServers": {
+                ".php": {
+                    "command": server,
+                    "args": ["--stdio"],
+                    "languageId": "php"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("user lsp-servers.json");
+
+    let discovery = LspDiscoveryOptions {
+        octocode_home: Some(home_root.clone()),
+        ..LspDiscoveryOptions::default()
+    };
+    let path = php_file.to_string_lossy().into_owned();
+    let status = super::super::status::file_status(&discovery, &path);
+    let report = status.to_json();
+    assert_eq!(report["languageId"], "php", "{report}");
+    assert_eq!(report["server"]["languageId"], "php", "{report}");
+    assert_eq!(report["server"]["source"], "user", "{report}");
+    assert_eq!(report["serverCommand"], server.to_string_lossy().as_ref());
+    #[cfg(unix)]
+    assert_eq!(report["serverAvailable"], true, "{report}");
+    assert_eq!(report["problems"], serde_json::json!([]), "{report}");
+
+    // Trusted project-level `.octocode/lsp-servers.json` also resolves custom languageId.
+    let project_cfg = root.join(".octocode");
+    std::fs::create_dir_all(&project_cfg).expect(".octocode");
+    std::fs::write(
+        project_cfg.join("lsp-servers.json"),
+        serde_json::json!({
+            "languageServers": {
+                ".php": {
+                    "command": server,
+                    "args": ["--project-stdio"],
+                    "languageId": "php"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("project lsp-servers.json");
+
+    let project_discovery = LspDiscoveryOptions {
+        trust_project_config: true,
+        ..LspDiscoveryOptions::default()
+    };
+    let project_report = super::super::status::file_status(&project_discovery, &path).to_json();
+    assert_eq!(project_report["languageId"], "php", "{project_report}");
+    assert_eq!(
+        project_report["server"]["languageId"], "php",
+        "{project_report}"
+    );
+    assert_eq!(
+        project_report["server"]["source"], "project",
+        "{project_report}"
+    );
+    assert_eq!(
+        project_report["problems"],
+        serde_json::json!([]),
+        "{project_report}"
+    );
+
+    // An unconfigured unknown extension still falls back to `unknown`.
+    let unknown_file = root.join("src/notes.unknownxyz");
+    std::fs::write(&unknown_file, "notes\n").expect("unknown file");
+    let unknown_report =
+        super::super::status::file_status(&discovery, &unknown_file.to_string_lossy()).to_json();
+    assert_eq!(unknown_report["languageId"], "unknown", "{unknown_report}");
+}
+
 /// An install exits by the strictest class across its failed items: a name no
 /// managed server has is the caller's to correct (2) even beside an item that
 /// could not be served (5); with only unservable items it exits 5.

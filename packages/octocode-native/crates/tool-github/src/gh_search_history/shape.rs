@@ -196,15 +196,20 @@ pub(super) fn shape(
             )],
         );
     }
-    // Terms that matched nothing: a keyword spelled as a qualifier names its
-    // filter; plain terms are ANDed.
-    if value["status"] == "empty" && !paging.past_end {
+    // A keyword spelled as a qualifier names its filter: a warning beside rows,
+    // which hold its text and not what it asks (a row with evidence serves no
+    // hints), a hint when nothing matched. Plain terms that matched nothing
+    // are ANDed.
+    if !paging.past_end {
         let keywords = gh_search_history_query::keywords(query);
         let qualifiers = qualifier_keyword_hints(&keywords);
-        if qualifiers.is_empty() && !keywords.is_empty() {
+        if value["status"] != "empty" {
+            octocode_runtime_base::response::paging::push_warnings(&mut value, qualifiers);
+        } else if qualifiers.is_empty() && !keywords.is_empty() {
             octocode_runtime_base::response::result::add_hints(&mut value, [leads::TERMS_ANDED]);
+        } else {
+            octocode_runtime_base::response::result::add_hints(&mut value, qualifiers);
         }
-        octocode_runtime_base::response::result::add_hints(&mut value, qualifiers);
     }
     disclose_provider_limits(&mut value, query, paging, narrow);
     // `effectiveQuery` is the request in GitHub's search syntax: it explains
@@ -229,6 +234,8 @@ pub(super) const QUALIFIER_FILTERS: &[Qualifier] = &[
     qualifier!(["assignee"] => "filters.assignee"),
     qualifier!(["mentions"] => "filters.mentions"),
     qualifier!(["commenter"] => "filters.commenter"),
+    qualifier!(["comments"] => range "filters.commentsCount"),
+    qualifier!(["reactions"] => range "filters.reactionCount"),
     qualifier!(["reviewed-by"] => "filters.reviewedBy"),
     qualifier!(["label"] => "filters.labels" ("a list")),
     qualifier!(["base"] => "filters.baseRef"),
@@ -270,6 +277,18 @@ fn attach_text(
         if let (Some(row), Some(text)) = (row.as_object_mut(), text(item)) {
             row.insert(key.to_owned(), json!(text));
         }
+    }
+}
+
+/// Puts each item's body (already shown as ghGetHistoryItem shows it,
+/// [`rows::show_bodies`]) on its row; the notice names a cut comment once.
+fn attach_bodies(value: &mut Value, rows: &str, items: &[Value]) {
+    attach_text(value, rows, items, "body", item_body);
+    if items.iter().any(|item| item.get(rows::OMITTED).is_some()) {
+        octocode_runtime_base::response::paging::push_notice(
+            value,
+            crate::gh_shared::shown_body::OMITTED_NOTICE,
+        );
     }
 }
 
@@ -324,7 +343,7 @@ fn pull_requests(query: &HistorySearch, items: &[Value], paging: &Paging, terms:
         "pagination":paging.pagination()});
     v["pullRequests"] = Value::Array(rows);
     if carries(&fields, "body") {
-        attach_text(&mut v, "pullRequests", items, "body", item_body);
+        attach_bodies(&mut v, "pullRequests", items);
     }
     // A listed row states a target branch other than the default
     // ([`rows::drop_default_base`]); a search row's is read by `fields`.
@@ -339,7 +358,6 @@ fn pull_requests(query: &HistorySearch, items: &[Value], paging: &Paging, terms:
         &["number", "owner", "repo"],
         &fields,
     );
-    rows::drop_filtered_labels(&mut v, "pullRequests", &query.filters().label);
     one_repository_once(&mut v, "pullRequests");
     as_lines(&mut v, "pullRequests", lines::pull_request);
     // List mode runs the REST endpoint, not the search terms.
@@ -375,7 +393,7 @@ fn issues(query: &HistorySearch, items: &[Value], paging: &Paging, terms: String
         "effectiveQuery":terms,"pagination":paging.pagination()});
     v["issues"] = Value::Array(issues);
     if carries(&fields, "body") {
-        attach_text(&mut v, "issues", items, "body", item_body);
+        attach_bodies(&mut v, "issues", items);
     }
     lean_rows(
         &mut v,
@@ -384,7 +402,6 @@ fn issues(query: &HistorySearch, items: &[Value], paging: &Paging, terms: String
         &fields,
     );
     pick_rows(&mut v, "issues", &["number", "owner", "repo"], &fields);
-    rows::drop_filtered_labels(&mut v, "issues", &query.filters().label);
     one_repository_once(&mut v, "issues");
     as_lines(&mut v, "issues", lines::issue);
     // List mode runs the REST endpoint, not the search terms.

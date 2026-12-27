@@ -216,6 +216,7 @@ pub async fn execute(
     result.warnings.splice(0..0, unconfirmed);
     result.warnings.extend(query::dash_note(&query));
     rows::sanitize_items(&mut result.items, security).map_err(history_failure)?;
+    rows::show_bodies(&mut result.items);
     // Rows that state a fact a search item lacks read it: a pull request's
     // whole comment count (the count GitHub's sort and filters use) and its
     // target branch.

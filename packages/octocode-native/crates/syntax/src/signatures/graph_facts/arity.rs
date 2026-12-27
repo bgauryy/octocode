@@ -26,7 +26,7 @@ impl Grammar {
             "java" => Self::Java,
             "py" | "pyi" => Self::Python,
             #[cfg(feature = "tree-sitter-scala")]
-            "scala" | "sc" => Self::Scala,
+            "scala" | "sc" | "sbt" => Self::Scala,
             #[cfg(feature = "tree-sitter-c-sharp")]
             "cs" => Self::CSharp,
             #[cfg(any(feature = "tree-sitter-cpp", feature = "tree-sitter-cuda"))]

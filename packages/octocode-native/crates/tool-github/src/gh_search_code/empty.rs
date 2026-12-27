@@ -84,6 +84,12 @@ pub(super) async fn page(
         value,
         code_output::qualifier_keyword_hints(&super::query::wanted(query)),
     );
+    if !unindexed {
+        octocode_runtime_base::response::result::add_hints(
+            value,
+            leads::restated_include_hint(query),
+        );
+    }
     // A broader index search strips ref. Never offer that scope change as
     // recovery for a missing revision or an unindexed repository.
     if !unindexed

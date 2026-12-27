@@ -169,7 +169,9 @@ fn registry_cautions(contract: &SecurityContract, registered: &Registered) -> Ve
         let reason = registered
             .yanked_reason
             .as_deref()
-            .map_or(String::new(), |reason| format!(": {}", reason.trim()));
+            .map(|reason| reason.trim().trim_end_matches('.'))
+            .filter(|reason| !reason.is_empty())
+            .map_or(String::new(), |reason| format!(": {reason}"));
         found.extend(caution(
             contract,
             "yanked",

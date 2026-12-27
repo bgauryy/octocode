@@ -323,10 +323,10 @@ fn files_over_the_enclosing_cap_are_not_outlined() {
     let path = std::path::Path::new("big.rs");
     let line = "fn f() {}\n";
     let at_cap = line.repeat(ENCLOSING_MAX_BYTES / line.len());
-    assert!(outline_of(at_cap.as_bytes(), path, &security, None).is_some());
+    assert!(outline_of(at_cap.as_bytes(), None, path, &security, None).is_some());
     let over = format!("{at_cap}{line}{line}");
     assert!(over.len() > ENCLOSING_MAX_BYTES);
-    assert!(outline_of(over.as_bytes(), path, &security, None).is_none());
+    assert!(outline_of(over.as_bytes(), None, path, &security, None).is_none());
 }
 
 /// A hit inside a method names the method and lists the declarations
@@ -376,4 +376,79 @@ fn an_outline_reads_no_crowded_line_for_its_names() {
     assert_eq!(read(&bundle), (200, 0), "all on one line");
     let lines = functions.map(|text| text + "\n").collect::<String>();
     assert_eq!(read(&lines), (200, 200), "one a line");
+}
+
+#[test]
+fn zero_alloc_listed_chars_matches_exact_rendered_json_length_and_indexed_owner_matches_linear() {
+    use crate::local_search::types::Enclosing;
+
+    let samples = [
+        Enclosing {
+            kind: "function".to_owned(),
+            symbol_name: "authenticate_session".to_owned(),
+            line: 12,
+            end_line: 48,
+        },
+        Enclosing {
+            kind: "method".to_owned(),
+            symbol_name: "café_\"quoted\"_\\slash".to_owned(),
+            line: 100,
+            end_line: 100,
+        },
+        Enclosing {
+            kind: "impl".to_owned(),
+            symbol_name: String::new(),
+            line: 1,
+            end_line: 9999,
+        },
+        Enclosing {
+            kind: "function".to_owned(),
+            symbol_name: "loads (async)".to_owned(),
+            line: 7,
+            end_line: 19,
+        },
+    ];
+    for decl in &samples {
+        let row = serde_json::to_value(decl).expect("row");
+        let lines = octocode_runtime_base::response::symbol_outline::outline_lines(
+            std::slice::from_ref(&row),
+        );
+        let expected_named = match lines.as_slice() {
+            [line] => octocode_engine::json_size::utf16_units_or(line, usize::MAX),
+            _ => octocode_engine::json_size::utf16_units_or(decl, usize::MAX),
+        }
+        .saturating_add(1);
+        assert_eq!(
+            super::listed_chars(decl),
+            expected_named,
+            "listed_chars mismatch for {decl:?}"
+        );
+        assert!(
+            super::listed_chars_spelled(decl) <= expected_named,
+            "listed_chars_spelled must never exceed listed_chars for {decl:?}"
+        );
+    }
+
+    // Verify O(log D) indexed owner/chain_indexes/declared agree with nested declarations.
+    let nested = "\
+mod outer {
+    struct Inner;
+    impl Inner {
+        fn alpha(&self) {
+            fn beta() {
+                let x = 1;
+            }
+            beta();
+        }
+    }
+}
+";
+    let outline = Outline::of(nested, "enclosing-test/nested.rs").expect("outline");
+    let chain = outline.chain(outline.owner(6, 0).expect("owner on line 6"));
+    let names: Vec<&str> = chain.iter().map(|d| d.symbol_name.as_str()).collect();
+    assert_eq!(names, ["outer", "Inner", "alpha", "beta"]);
+    assert_eq!(
+        outline.owner(6, 0).map(|i| outline.chain_indexes(i).len()),
+        Some(4)
+    );
 }

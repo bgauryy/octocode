@@ -351,3 +351,49 @@ fn a_page_stores_its_answers_once_for_all_its_continuations() {
     let (_, replayed, _) = store.open(next(&later)).expect("later continuation");
     assert_eq!(raw(&replayed), raw(&selected("ONCE_STORED_EVIDENCE")));
 }
+
+/// O9: Clean `ProviderAnswers` borrow without cloning in `sealed()`, while
+/// secret-bearing answers still take the owned redaction + `held` path, and
+/// streaming `CountingHashWriter` produces the exact same blob digest as
+/// `json_sha256(&(&gated, &held))`.
+#[test]
+fn sealed_borrows_clean_answers_without_cloning_and_matches_streaming_blob_digest() {
+    let clean: ProviderAnswers = serde_json::from_value(json!({
+        "k1": {"name": "alpha", "range": {"start": {"line": 1, "character": 0}}}
+    }))
+    .expect("clean answers");
+    let (gated, held) = sealed(&clean).expect("sealed clean");
+    assert!(
+        matches!(gated, std::borrow::Cow::Borrowed(_)),
+        "clean answers must borrow without cloning"
+    );
+    assert!(held.is_empty());
+
+    let mut writer = CountingHashWriter::default();
+    writer.hasher.update(b"[");
+    serde_json::to_writer(&mut writer, gated.as_ref()).expect("gated");
+    let gated_bytes = writer.bytes;
+    writer.hasher.update(b",");
+    serde_json::to_writer(&mut writer, &held).expect("held");
+    writer.hasher.update(b"]");
+    let streamed = hex::encode(writer.hasher.finalize());
+    let expected = octocode_runtime_base::digest::json_sha256(
+        &serde_json::to_value((gated.as_ref(), &held)).expect("tuple value"),
+    );
+    assert_eq!(streamed, expected);
+    assert_eq!(
+        gated_bytes,
+        octocode_engine::json_size::bytes(gated.as_ref()).expect("size")
+    );
+
+    let dirty: ProviderAnswers = serde_json::from_value(json!({
+        "k1": {"contents": format!("const token = \"{TOKEN}\"")}
+    }))
+    .expect("dirty answers");
+    let (dirty_gated, dirty_held) = sealed(&dirty).expect("sealed dirty");
+    assert!(
+        matches!(dirty_gated, std::borrow::Cow::Owned(_)),
+        "secret-bearing answers must produce owned gated copy"
+    );
+    assert!(!dirty_held.is_empty());
+}

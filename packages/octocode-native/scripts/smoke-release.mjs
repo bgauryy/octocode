@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { isolatedEnv, reportsVersion } from './upgrade-path-lib.mjs';
 
 const require = createRequire(import.meta.url);
+const { OPTIONAL_GRAMMARS } = require('./build-native.cjs');
 const {
   PLATFORMS,
   executableName,
@@ -180,9 +181,28 @@ export const STEPS = [
   },
   {
     name: 'schema',
-    args: () => ['schema'],
-    check: run =>
-      /\blocalSearch\b/.test(run.stdout) ? null : 'lists no localSearch',
+    args: () => ['schema', '--view', 'full', '--json'],
+    check: run => {
+      let schema;
+      try {
+        schema = JSON.parse(run.stdout);
+      } catch {
+        return 'invalid schema JSON';
+      }
+      if (!Array.isArray(schema?.tools) || !schema.tools.some(t => t?.name === 'localSearch'))
+        return 'lists no localSearch';
+      if (!Array.isArray(schema.grammarCapabilities)) return 'missing grammar inventory';
+      const languages = new Set(schema.grammarCapabilities.map(g => g?.languageId));
+      // Check both sides of the feature selection. A development build enables
+      // all grammars, so its tests cannot detect a broken release default.
+      for (const id of ['asm', 'cpp', 'csharp']) {
+        if (!languages.has(id)) return `missing standard grammar ${id}`;
+      }
+      for (const id of OPTIONAL_GRAMMARS) {
+        if (languages.has(id)) return `includes optional grammar ${id}`;
+      }
+      return null;
+    },
   },
   {
     name: 'config --json',
@@ -227,16 +247,28 @@ function stepProblem(step, run, ctx) {
  * `root`, from a `ps -axo pid=,command=` listing.
  */
 export function warmServers(root, listing = processListing()) {
+  let real = root;
+  try {
+    real = fs.realpathSync(root);
+  } catch {
+    // root may already be removed when checking post-cleanup state
+  }
+  const roots = [...new Set([root, real])];
   const servers = [];
   for (const line of listing.split('\n')) {
     const match = /^\s*(\d+)\s+(.*)$/.exec(line);
-    const at = match ? match[2].indexOf(root + path.sep) : -1;
-    // The binary's path under root holds no space; its first argument follows it.
-    if (
-      at >= 0 &&
-      /^\S+ serve(\s|$)/.test(match[2].slice(at + root.length + 1))
-    )
-      servers.push({ pid: Number(match[1]), command: match[2] });
+    if (!match) continue;
+    for (const prefix of roots) {
+      const at = match[2].indexOf(prefix + path.sep);
+      // The binary's path under root holds no space; its first argument follows it.
+      if (
+        at >= 0 &&
+        /^\S+ serve(\s|$)/.test(match[2].slice(at + prefix.length + 1))
+      ) {
+        servers.push({ pid: Number(match[1]), command: match[2] });
+        break;
+      }
+    }
   }
   return servers;
 }

@@ -174,12 +174,12 @@ fn object_declares(tool: ToolId, word: &str) -> bool {
 /// An undeclared field is never read as another: the row stays as sent and
 /// is refused in one line that names the field sent and a declared field of
 /// that tool to use, or lists the declared fields. Another tool's word for a
-/// field ([`FOREIGN_WORDS`](crate::contracts::validate::FOREIGN_WORDS)),
+/// field ([`FOREIGN_WORDS`](crate::contracts::foreign_words::FOREIGN_WORDS)),
 /// sent in place of that field, names it on a tool that declares it, and
 /// every pair of the table is used by some tool.
 #[test]
 fn an_undeclared_field_is_refused_naming_a_declared_one() {
-    use crate::contracts::validate::FOREIGN_WORDS;
+    use crate::contracts::foreign_words::FOREIGN_WORDS;
     let used = on_each_tool(
         examples(),
         |(tool, _)| *tool,

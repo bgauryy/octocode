@@ -27,9 +27,11 @@ The [headless launcher](../../scripts/agent.mjs) also uses a separate, hash-chec
 
 ## All 16 tools
 
+See the [current release ratings](../../../../docs/GH_CLI_VS_OCTOCODE_V20.md#7-what-changed-in-each-tool) for the 16 tool results, invalid-input checks and startup measurements on `20.4.0+9b50d904`. The following schema measurements come from the earlier isolation study.
+
 On the [schema probes](isolation-schemas.csv), 101 variant examples passed the core Zod schema and the discovery schema. The 14 MCP tools were listed on a full fixture with a synthetic classifier key. The two graph commands used core discovery and the graph CLI pinned to the same binary. Every tool rejected a malformed variant, an empty batch and a typo at runtime. All 48 failures returned `invalidInput`. All 44 offered repair examples passed Zod. The remaining four responses supplied no executable example.
 
-**Discovery is permissive.** Of the 16 malformed variant probes, the compact discovery schemas rejected only the local search probe. Zod and native enforcement rejected all 16. Agents should see the operation-specific constraints when choosing a form. Expanding every alternative into every discovery response has a recurring input cost. Measure the actual `invalidInput` frequency and repair cost before adding those tokens. The six-tool GitHub preset measured 16,396 bytes and 4,058 o200k tokens by the core budget test. It is distinct from the default research session, which also has package lookup.
+**Discovery is permissive.** Of the 16 malformed variant probes, the compact discovery schemas rejected only the local search probe. Zod and native enforcement rejected all 16. Agents should see the operation-specific constraints when choosing a form. Expanding every alternative into every discovery response has a recurring input cost. Measure the actual `invalidInput` frequency and repair cost before adding those tokens. The six-tool GitHub preset measured 15,236 bytes and 3,806 o200k tokens on `20.4.0+71d8282c`. It is distinct from the default research session, which also has package lookup (`17,124` bytes, `4,265` o200k tokens). See the [11-tool `v20`-vs-`v19` head-to-head](../../../../docs/GH_CLI_VS_OCTOCODE_V20.md#earlier-tool-measurements) for per-tool schema, wire and latency measurements across all 4 Local and 7 GitHub tools.
 
 | Tool | Evidence and next action | Failure to watch |
 | --- | --- | --- |
@@ -54,38 +56,20 @@ This table combines checks with workflow recommendations. It is not a claim that
 
 ## Paired 30-question Carbon check
 
-After clarifying that `view:"auto"` keeps line numbers and documentation while `content` is reserved for comment quotes, routing repository absence checks to `ghStructure`, and stating that omitted `ghGetHistoryItem` `sections` omit the body, a 3-way 30-question persistent comparison (`gh` CLI, `octocode-mcp@19.1.0`, and `@octocodeai/octocode-mcp@20.4.0`) ran on `octocode --mode rpc` (`gemini-custom/gemini-4-carbon:low`) with 120 blind reviews across `gemini-4-carbon:low` and `gemini-4-neon:low`. See the [user and developer guide](../../../../docs/GH_CLI_VS_OCTOCODE_V20.md), [3-way summary](octo-carbon-3way-summary.csv), [3-way per-question ledger](octo-carbon-3way-questions.csv), [`v20` vs `gh` summary](octo-carbon-summary.csv), [`v20` vs `gh` pairs](octo-carbon-pairs.csv), [actions](octo-carbon-actions.csv), [`v20` vs `gh` reviews](octo-carbon-reviews.csv), and [`v20` vs `v19` reviews](octo-carbon-v19-reviews.csv).
+| Pair | v20 used less uncached input | v20 returned fewer bytes | v20 finished sooner | Blind reviews |
+|---|---:|---:|---:|---|
+| v20 vs v19 | 25/30 | 30/30 | 25/30 | [60 verdicts](octo-carbon-v19-reviews.csv) |
+| v20 vs `gh` | 20/30 | 21/30 | 12/30 | [60 verdicts](octo-carbon-reviews.csv) |
 
-| Metric (30 persistent questions) | `gh` CLI | `v19.1.0` MCP | `v20.4.0` MCP | `v20` vs `v19.1.0` | `v20` vs `gh` CLI |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Total context size (`input`, cached + uncached) | 18,909,969 | 18,248,065 | 15,245,627 | −3,002,438 (−16.5%) | −3,664,342 (−19.4%) |
-| Average context per request | 126,913 | 120,053 | 106,613 | −13,440 (−11.2%) | −20,300 (−16.0%) |
-| Context compactions (300k window) | 1 | 2 | 1 | −1 compaction | 0 |
-| Uncached input tokens | 747,373 | 931,181 | 627,930 | −303,251 (−32.6%) | −119,443 (−16.0%) |
-| Follow-up fresh (`laterFresh`) | 593,012 | 763,441 | 491,357 | −272,084 (−35.6%) | −101,655 (−17.1%) |
-| First-request fresh (`firstFresh`) | 154,361 | 167,740 | 136,573 | −31,167 (−18.6%) | −17,788 (−11.5%) |
-| Output tokens | 58,564 | 72,425 | 76,190 | +3,765 (+5.2%) | +17,626 (+30.1%) |
-| Returned tool payload | 910,143 B | 1,405,864 B | 781,380 B | −624,484 B (−44.4%) | −128,763 B (−14.1%) |
-| Median / total wall time | 66.2 s / 2,587 s | 80.4 s / 3,285 s | 64.9 s / 2,379 s | −15.4 s / −906 s (−27.6%) | −1.3 s / −208 s (−8.0%) |
-| Blind quality / depth vs `v20` (60 verdicts/pair) | 9.88 / 4.92 | 9.83 / 4.73 | 9.87 / 4.92 (`gh`) · 9.87 / 4.83 (`v19`) | +0.04 qual · +0.11 depth | −0.02 / 0.00 |
-| Unanimous blind preference vs `v20` | 3 wins | 2 wins | 9 wins vs `v19` · 4 wins vs `gh` | 9–2 (13 ties, 6 splits) | 4–3 (14 ties, 9 splits) |
-
-| MCP startup surface & live memory | Exposed tools | `o200k_base` tokens | Wire bytes | Live 30Q session RSS | Magnitude vs `v19.1.0` |
-| --- | ---: | ---: | ---: | ---: | --- |
-| `octocode-mcp@19.1.0` (last unscoped default) | 9 | 18,414 | 84,367 B | 140.1 MB | `████████████████████` (1.00×) |
-| `@octocodeai/octocode-mcp@20.4.0` (`full` preset) | 13 | 9,402 | 38,065 B | 11–33.5 MB | `██████████░░░░░░░░░░` (−48.9% surface) |
-| `@octocodeai/octocode-mcp@20.4.0` (default preset: GitHub + package) | 7 | 4,700 | 18,886 B | 11–33.5 MB | `█████░░░░░░░░░░░░░░░` (−74.5% surface) |
-
-- Against `v19.1.0`, `v20.4.0` reduced total session context by 3.00M tokens (16.5%), uncached input by 303,251 tokens (32.6%), returned tool payload by 624,484 bytes (44.4%), total wall time by 906 seconds (27.6%), and live server resident memory from 140.1 MB to 11.0–33.5 MB while winning unanimous blind preference 9 to 2.
-- Against `gh` CLI, `v20.4.0` reduced total session context by 3.66M tokens (19.4%), uncached input by 119,443 tokens (16.0%), follow-up fresh input by 101,655 tokens (17.1%), returned tool text by 128,763 bytes (14.1%), and total wall time by 208 seconds (8.0%) while leading unanimous blind preference 4 to 3 (`Q2`, `Q16`, `Q25`, `Q27` vs `Q5`, `Q9`, `Q30`).
-- Across 187 GitHub file-read queries, `view:"auto"` rose from 0 of 194 on the earlier partial run to 48 of 187 (25.7%), with 45 responses minified on the wire. Only 25 of 6,050 unique source lines were reread across all 30 questions (0.41% overlap). Five of 133 `v20.4.0` calls (`3.8%`, versus 41 of 160 `v19.1.0` calls, `25.6%`) exceeded the host's 19 KB context-spill threshold (`nonJson` in `octo-carbon-summary.csv`); only two of 133 `v20.4.0` calls (`1.5%`) were genuine `invalidInput` errors.
+[Paired results](../../../../docs/GH_CLI_VS_OCTOCODE_V20.md) · [All questions](octo-carbon-3way-questions.csv) · [v20 minus `gh`](octo-carbon-pairs.csv)
 
 ## Verification
 
-The pinned host build passed [61 end-to-end cases](isolation-e2e.csv), 653 calls and 1,298 checks with zero failed or unverified checks on both the recorded provider tape (328 responses) and live upstream endpoints. This includes the CLI, stdio MCP, graph, local language servers, GitHub, registry, preview and security fixtures. Core passed 2,204 tests, configuration passed 277, dev script tests passed 282, browser tools passed 1,078, and the focused benchmark and end-to-end harness suites passed 71. The contract comparison, documentation verification and skill checks passed. These are focused checks, not the entire Rust release gate.
+The [earlier isolation ledger](isolation-e2e.csv) records 61 cases, 653 calls and 1,298 checks with zero failures or unverified checks. The [release rerun](../../../../docs/GH_CLI_VS_OCTOCODE_V20.md#7-what-changed-in-each-tool) has one fewer `localFetch` call and check. It also reports the separate live provider run and eleven workflow comparisons. This includes the CLI, stdio MCP, graph, local language servers, GitHub, registry, preview and security fixtures. Core passed 2,204 tests, configuration passed 277, dev script tests passed 282, browser tools passed 1,078, and the focused benchmark and end-to-end harness suites passed 71. The contract comparison, documentation verification and skill checks (`91 / 91`) passed.
 
 | Build | SHA-256 |
 | --- | --- |
 | Initial | `65a5f5ab5e6b9868316c4c8f54ae819aa6776027befa96d85a074825b0be0eb2` |
 | Intermediate | `fbb03444fedf067b28d10d7df657894f56e64276880f71d0c21b2f1589b76f14` |
-| Final | `48afb3e67bf5602e3ed6c0cc2b77829dbfb690a7c75b0cc85509f8920c884571` |
+| Prior final (`126c0ec5`) | `48afb3e67bf5602e3ed6c0cc2b77829dbfb690a7c75b0cc85509f8920c884571` |
+| Refreshed final (`71d8282c`) | `3e52663582aff2217a38870b0bc6c167671a1517af7569729f6c3bf56b2dca5d` |

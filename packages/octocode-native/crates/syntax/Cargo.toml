@@ -42,7 +42,6 @@ oxc_ast_visit = "=0.154.0"
 oxc_parser = "=0.154.0"
 oxc_semantic = "=0.154.0"
 oxc_span = "=0.154.0"
-rayon = "1"
 regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -79,12 +78,17 @@ harness = false
 
 [features]
 default = ["portable-default"]
-portable-default = ["tree-sitter-asm", "tree-sitter-cuda", "tree-sitter-large-grammars", "tree-sitter-scala"]
+portable-default = ["tree-sitter-asm", "tree-sitter-cpp", "tree-sitter-c-sharp"]
 tree-sitter-asm = ["dep:tree-sitter-asm"]
 tree-sitter-cpp = ["dep:tree-sitter-cpp"]
 tree-sitter-c-sharp = ["dep:tree-sitter-c-sharp"]
 tree-sitter-cuda = ["dep:tree-sitter-cuda"]
-# CUDA ships in the default build; its parse tables are the largest grammar
-# (about 6.8 MiB per artifact, docs/DEPENDENCY_AUDIT.md#footprint-interpretation).
-tree-sitter-large-grammars = ["tree-sitter-cpp", "tree-sitter-c-sharp"]
+# Large-table grammars (CUDA ~6.8 MiB, C# ~5.1 MiB, Scala ~4.4 MiB, C++ ~3.3 MiB;
+# docs/DEPENDENCY_AUDIT.md#footprint-interpretation).
+tree-sitter-large-grammars = [
+    "tree-sitter-cpp",
+    "tree-sitter-c-sharp",
+    "tree-sitter-cuda",
+    "tree-sitter-scala",
+]
 tree-sitter-scala = ["dep:tree-sitter-scala"]

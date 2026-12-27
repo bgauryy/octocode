@@ -54,8 +54,15 @@ export async function chunkFreshness(
     jobs,
     graphBatch,
     run,
-  }: { jobs: number; graphBatch: number; run?: GraphRun }
+    signal,
+  }: {
+    jobs: number;
+    graphBatch: number;
+    run?: GraphRun;
+    signal?: AbortSignal;
+  }
 ) {
+  signal?.throwIfAborted();
   const results = new Map<string, Freshness>();
   const active: Pick<Chunk, 'id' | 'path'>[] = [];
   for (const c of chunks) {
@@ -85,6 +92,7 @@ export async function chunkFreshness(
       // Answers are re-rooted from the engine's workspace root, never from this process's directory.
       const answers = (await readGraphs(queries, {
         run,
+        signal,
         snapshotRoot: snapshots.map(s => s.queryRoot),
         workspaceRoot: await nativeWorkspaceRoot(),
       })) as GraphAnswer<StaleRow>[];
@@ -109,6 +117,7 @@ export async function chunkFreshness(
         results.set(c.id, { files, reason });
       });
     } catch (error) {
+      if (signal?.aborted) throw error;
       // A malformed page invalidates this batch. Isolate each snapshot so the others remain verifiable.
       if (batch.length > 1) {
         for (const c of batch) await check([c]);
@@ -119,7 +128,7 @@ export async function chunkFreshness(
         });
     }
   }
-  await pool(batches, jobs, check);
+  await pool(batches, jobs, check, signal);
   return results;
 }
 
@@ -216,15 +225,21 @@ export interface VerifyOptions {
   chunks: readonly Pick<Chunk, 'id' | 'path'>[];
   datas: ReadonlyMap<string, SectionData>;
   emit: Emit;
+  signal?: AbortSignal;
   jobs?: number;
   graphBatch?: number;
 }
 
 export async function verifyPhase(
   D: GraphData,
-  { root, chunks, datas, emit, jobs = 8, graphBatch = 1 }: VerifyOptions
+  { root, chunks, datas, emit, signal, jobs = 8, graphBatch = 1 }: VerifyOptions
 ) {
-  const freshness = await chunkFreshness(chunks, datas, { jobs, graphBatch });
+  signal?.throwIfAborted();
+  const freshness = await chunkFreshness(chunks, datas, {
+    jobs,
+    graphBatch,
+    signal,
+  });
   const stale = new Map(
     [...freshness.values()].flatMap(r =>
       r.files.map((f): [string, string] => [f.file, f.status])
@@ -249,7 +264,8 @@ export async function verifyPhase(
   for (let i = 0; i < files.length; i += BATCH)
     batches.push(files.slice(i, i + BATCH));
   for (const batch of batches) {
-    const rows = await pool(batch, jobs, f => checkFile(f, ctx));
+    signal?.throwIfAborted();
+    const rows = await pool(batch, jobs, f => checkFile(f, ctx), signal);
     for (const r of rows) {
       summary.checked++;
       summary[r.status]++;

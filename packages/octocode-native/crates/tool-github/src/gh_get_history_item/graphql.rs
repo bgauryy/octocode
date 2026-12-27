@@ -152,7 +152,7 @@ pub(super) struct BotEntriesOutcome {
 /// Reads the bodies of `bots` (bot-written inline review comments from a
 /// summary's `reviewThreads`) by GraphQL node id in chunks of
 /// [`document::MAX_NODES_IDS`], returning the total characters of their shown
-/// bodies ([`super::text::shown::body`]). `None` when any entry lacks a valid
+/// bodies ([`crate::gh_shared::shown_body::body`]). `None` when any entry lacks a valid
 /// id, a request fails or reports GraphQL `errors`, or any requested node comes
 /// back null or without a string `body`. A cancelled or timed-out request fails
 /// the read.
@@ -219,7 +219,7 @@ async fn read_bot_review_comment_bodies(
         .map(|id| {
             bodies
                 .get(*id)
-                .map(|body| super::text::shown::body(body).chars().count())
+                .map(|body| crate::gh_shared::shown_body::body(body).chars().count())
         })
         .sum())
 }
@@ -227,7 +227,7 @@ async fn read_bot_review_comment_bodies(
 /// What bots and apps wrote in each discussion section of the pull request
 /// `pr` (a summary read's GraphQL answer), as the summary row's `botEntries`:
 /// per section with any, `count` entries and the `chars` of their bodies as
-/// a section read shows them ([`super::text::shown::body`]). Inline review
+/// a section read shows them ([`crate::gh_shared::shown_body::body`]). Inline review
 /// comments select only `id` and `author` in the summary document, so bot
 /// inline bodies are fetched by node id ([`read_bot_review_comment_bodies`]);
 /// when that read fails or a node is missing, `reviewComments` is omitted and
@@ -288,8 +288,9 @@ pub(super) async fn bot_entries(
         } else {
             bots.iter()
                 .map(|entry| {
-                    super::util::str_at(entry, "/body")
-                        .map_or(0, |body| super::text::shown::body(body).chars().count())
+                    super::util::str_at(entry, "/body").map_or(0, |body| {
+                        crate::gh_shared::shown_body::body(body).chars().count()
+                    })
                 })
                 .sum::<usize>()
         };

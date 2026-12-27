@@ -136,7 +136,16 @@ use octocode_tools_shared::import_resolution::{aliases, js_paths, paths};
 /// prototypes pair with their definition by arity; overload stubs collapse to
 /// the implementation; a lazy CommonJS require's binding links; reflective
 /// type literals link the named class; assembly calls link `.globl` labels.
-const ANALYSIS_VERSION: u32 = 56;
+/// 57: module exports cover only top-level declarations (and transparent
+/// `namespace` containers) so implicitly exported Rust `pub enum` variants
+/// and `pub trait` items never shadow `pub use` re-exports; Python
+/// `from m import *` honors `__all__` (including listed `_name`s) while
+/// explicit `from m import name` still resolves any module attribute.
+/// 58: a module its language's runtime ships (`node:path`, Rust's `std`,
+/// Python's `json`) states `builtin` as its ecosystem, not a registry.
+/// 59: Rust `mod a;` links the submodule without recording a `uses` edge to an
+/// item in `a.rs` of the same name (`use a::a;` still does).
+const ANALYSIS_VERSION: u32 = 59;
 
 /// graphBuild's and graphQuery's recovery for the shared response stages.
 pub struct Output;

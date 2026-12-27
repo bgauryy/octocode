@@ -2,6 +2,7 @@ use super::*;
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_runtime_base::test_support::{Fixture, workspace_policy};
 
+mod clearing;
 mod compact;
 mod completion;
 mod durability;

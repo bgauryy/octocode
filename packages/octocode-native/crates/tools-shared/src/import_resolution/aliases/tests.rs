@@ -87,6 +87,30 @@ fn c_includes_fall_back_to_a_unique_path_suffix() {
     assert_eq!(context.header_by_suffix("missing.h", "src/server.c"), None);
 }
 
+/// A scan root that is itself the include root (`#include "cute/config.hpp"`
+/// under a scan of `.../cute`): the spec's leading root name is dropped.
+#[test]
+fn c_includes_leading_with_the_scan_roots_own_name_resolve_below_it() {
+    let dir = Fixture::new();
+    dir.write("cute/config.hpp", "");
+    let files = ["config.hpp", "src/main.cpp"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    let context = load(&dir.0.join("cute"), &files);
+    assert_eq!(
+        context
+            .header_by_suffix("cute/config.hpp", "src/main.cpp")
+            .as_deref(),
+        Some("config.hpp")
+    );
+    // Only the root's own name opens the spec; another prefix names nothing.
+    assert_eq!(
+        context.header_by_suffix("other/config.hpp", "src/main.cpp"),
+        None
+    );
+}
+
 /// Files of templates and inline bodies (`.inl`, `.ipp`, `.tpp`) are
 /// `#include`d by a path under an include root, as headers are.
 #[test]

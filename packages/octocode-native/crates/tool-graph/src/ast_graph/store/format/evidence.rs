@@ -16,7 +16,13 @@ impl Encoder<'_> {
     }
 
     pub(super) fn declarations(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(
+            self.tables
+                .declarations
+                .len()
+                .saturating_mul(32)
+                .saturating_add(5),
+        );
         put(&mut out, self.tables.declarations.len() as u64);
         for decl in &self.tables.declarations {
             for value in [
@@ -41,7 +47,13 @@ impl Encoder<'_> {
         out
     }
     pub(super) fn witnesses(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(
+            self.tables
+                .witnesses
+                .len()
+                .saturating_mul(32)
+                .saturating_add(5),
+        );
         put(&mut out, self.tables.witnesses.len() as u64);
         for witness in &self.tables.witnesses {
             let e = witness.edge;
@@ -79,7 +91,13 @@ impl Encoder<'_> {
     }
 
     pub(super) fn unresolved(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(
+            self.tables
+                .unresolved
+                .len()
+                .saturating_mul(32)
+                .saturating_add(5),
+        );
         put(&mut out, self.tables.unresolved.len() as u64);
         for site in &self.tables.unresolved {
             for value in [

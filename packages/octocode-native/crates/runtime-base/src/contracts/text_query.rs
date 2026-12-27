@@ -4,8 +4,10 @@
 //! call native publishes for the tool is written back as text
 //! ([`write_calls`]): agents see one form, in and out.
 
-use super::rg_command::RgCommandError;
-use super::{ValidationIssue, rg_command};
+use super::foreign_words::FOREIGN_WORDS;
+use super::issue::ValidationIssue;
+use super::rg_command::{self, RgCommandError};
+use super::schema_facts::{text_field, tool_query_pair};
 use crate::id::ToolId;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -43,14 +45,6 @@ impl From<RgCommandError> for TextQueryError {
     }
 }
 
-/// The one text field `tool` takes its query in, as core declares it.
-pub fn field(tool: ToolId) -> Option<&'static str> {
-    static FIELDS: [OnceLock<Option<&'static str>>; ToolId::ALL.len()] =
-        [const { OnceLock::new() }; ToolId::ALL.len()];
-    *FIELDS[tool.index()]
-        .get_or_init(|| super::tool_contract(tool).ok()?.get("textQuery")?.as_str())
-}
-
 /// The fields `tool`'s written rows hold beside its text, as core declares
 /// them (`textQueryBeside`: localSearch's `minify`, which rg has no flag
 /// for): each is a field of its query too, passed through as written.
@@ -72,7 +66,7 @@ pub fn beside(tool: ToolId) -> &'static [String] {
 /// Every field a caller may write in a row of `tool`, a tool that takes its
 /// query as one text: the text and what stands beside it.
 pub fn authored(tool: ToolId) -> Option<Vec<String>> {
-    let text = field(tool)?.to_owned();
+    let text = text_field(tool)?.to_owned();
     Some(
         std::iter::once(text)
             .chain(beside(tool).iter().cloned())
@@ -92,7 +86,7 @@ fn codec(field: &str) -> Option<(Decode, Encode)> {
 /// the command writes for a walk switch of a tool taken as one command,
 /// else `field:value`, the field as the tool's rows spell it.
 pub fn stated(tool: ToolId, field: &str, value: &Value) -> String {
-    if self::field(tool) == Some(rg_command::FIELD)
+    if text_field(tool) == Some(rg_command::FIELD)
         && *value == Value::Bool(true)
         && let Some((_, word)) = rg_command::WALK_SWITCHES
             .iter()
@@ -110,7 +104,7 @@ pub fn stated(tool: ToolId, field: &str, value: &Value) -> String {
 /// the fields the text states.
 pub fn read_query(tool: ToolId, query: &Value) -> Cow<'_, Value> {
     let read = || {
-        let field = field(tool)?;
+        let field = text_field(tool)?;
         let (decode, _) = codec(field)?;
         let object = query.as_object()?;
         let mut read = decode(object.get(field)?.as_str()?).ok()?;
@@ -151,7 +145,7 @@ pub(crate) fn read_row(
     caller: Caller,
     path: &[String],
 ) -> Result<Read, Box<ValidationIssue>> {
-    let Some(field) = field(tool) else {
+    let Some(field) = text_field(tool) else {
         return Ok(Read::Structured);
     };
     let Some(object) = row.as_object_mut() else {
@@ -261,7 +255,7 @@ pub(crate) fn read_commands(
     rows: &[Value],
     limit: usize,
 ) -> Option<(Vec<Value>, Vec<ReadCommand>)> {
-    let field = field(tool).filter(|field| *field == rg_command::FIELD)?;
+    let field = text_field(tool).filter(|field| *field == rg_command::FIELD)?;
     let (mut read, mut commands) = (Vec::with_capacity(rows.len()), Vec::new());
     for row in rows {
         let readings = row
@@ -296,7 +290,7 @@ pub(crate) fn read_commands(
 
 /// `query` (a structured row an agent wrote) with each field named by a
 /// word other tools use (`pattern`) under the field of `tool` it means
-/// ([`FOREIGN_WORDS`](super::validate::FOREIGN_WORDS)), and one text sent
+/// ([`FOREIGN_WORDS`]), and one text sent
 /// where that field takes a list read as the list: the search the caller
 /// asked, as the text states it.
 fn meant(tool: ToolId, query: Map<String, Value>) -> Map<String, Value> {
@@ -306,7 +300,7 @@ fn meant(tool: ToolId, query: Map<String, Value>) -> Map<String, Value> {
             let name = if super::query_declares(tool, &name) {
                 name
             } else {
-                super::validate::FOREIGN_WORDS
+                FOREIGN_WORDS
                     .iter()
                     .find(|(word, _)| *word == name)
                     .and_then(|(_, fields)| {
@@ -336,7 +330,7 @@ fn meant(tool: ToolId, query: Map<String, Value>) -> Map<String, Value> {
 /// when the row's own text reads (and no path sits beside it), or nothing
 /// near it does.
 pub(crate) fn meant_text(tool: ToolId, row: &Map<String, Value>) -> Option<Value> {
-    let field = field(tool)?;
+    let field = text_field(tool)?;
     let text = match row.get(field) {
         Some(text) => {
             let text = text.as_str()?;
@@ -505,7 +499,7 @@ pub fn write_calls(target: ToolId, input: &mut Value, rows: bool) -> Result<(), 
 }
 
 fn write_query(tool: ToolId, query: &mut Value) -> Result<(), TextQueryError> {
-    let Some(field) = field(tool) else {
+    let Some(field) = text_field(tool) else {
         return Ok(());
     };
     let Some(object) = query.as_object() else {
@@ -533,7 +527,7 @@ fn write_nested(value: &mut Value) -> Result<(), TextQueryError> {
     match value {
         Value::Object(object) => {
             let keys: Vec<&str> = object.keys().map(String::as_str).collect();
-            if let Some((tool_field, query_field)) = super::validate::tool_query_pair(&keys)
+            if let Some((tool_field, query_field)) = tool_query_pair(&keys)
                 && let Some(tool) = object[tool_field].as_str().and_then(ToolId::from_name)
                 && let Some(query) = object.get_mut(query_field)
             {

@@ -396,3 +396,19 @@ fn assembly_calls_link_global_labels_across_files() {
     });
     assert_eq!(files(&deps), ["macros.s"], "{deps}");
 }
+
+/// Indirect register calls (`call rax`) are not label calls and must emit zero
+/// false links even if another file defines a global label named `rax`.
+#[test]
+fn assembly_indirect_register_call_emits_zero_false_links() {
+    let temp = fixture(&[
+        ("decoy.s", ".globl rax\nrax:\n  ret\n"),
+        ("boot.s", ".globl start\nstart:\n  call rax\n  ret\n"),
+    ]);
+    let root = ingested(&temp);
+    assert_eq!(
+        callees(root, "boot.s#start"),
+        [],
+        "indirect register `call rax` must emit 0 false links"
+    );
+}

@@ -53,7 +53,8 @@ pub(super) fn manage(
     use std::io::Write;
     use std::process::Stdio;
     if request.get("expectedFingerprint").is_none() {
-        request["expectedFingerprint"] = workspace.runtime(&[]).catalog()["fingerprint"].clone();
+        request["expectedFingerprint"] =
+            workspace.runtime(&[]).catalog().expect("machine catalog")["fingerprint"].clone();
     }
     let mut child = workspace
         .cli()

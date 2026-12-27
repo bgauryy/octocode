@@ -101,7 +101,7 @@ pub(super) fn proof(
         rules: &rules,
         markers: &repository_markers(root),
     }
-    .capture(Link::Itself, None)?;
+    .capture(Link::Itself, Some(octocode_engine::stamp::settle_clock()))?;
     listed
         .iter()
         .all(|seen| observed(seen.path) == Some((seen.size, seen.modified)))
@@ -145,6 +145,13 @@ pub(super) fn walk_proof(
             ));
         }
     }
+    let settle_now = octocode_engine::stamp::settle_clock();
+    if !taken
+        .iter()
+        .all(|(_, stamp)| stamp.is_settled_at(settle_now))
+    {
+        return None;
+    }
     Some(
         Watch {
             root,
@@ -152,7 +159,7 @@ pub(super) fn walk_proof(
             rules: &rules,
             markers: &repository_markers(root),
         }
-        .capture(Link::Itself, None)?
+        .capture(Link::Itself, Some(settle_now))?
         .with_taken(Link::Itself, taken),
     )
 }

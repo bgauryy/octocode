@@ -168,7 +168,10 @@ fn binders(scope: Node<'_>, content: &str) -> Vec<Binder> {
                 }
             }
         }
-        "function_definition" | "function_declaration" | "given_definition" => {
+        "function_definition"
+        | "function_declaration"
+        | "given_definition"
+        | "extension_definition" => {
             let mut cursor = scope.walk();
             for clause in scope.named_children(&mut cursor) {
                 parameter_clause(clause, "parameters", "parameter", content, &mut out);

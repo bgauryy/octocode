@@ -36,6 +36,9 @@ pub(in super::super) struct ReadDigest {
     len: u64,
     /// The read reached the end of the file.
     eof: bool,
+    /// Precomputed whole-file digest seeded from an in-place judge/index pass
+    /// so [`Self::finish`] returns directly without copying or re-hashing.
+    seeded: Option<ReadBytes>,
 }
 
 /// The digest of a whole read of one file.
@@ -74,6 +77,22 @@ impl ReadDigest {
         self.utf16 = false;
         self.len = 0;
         self.eof = false;
+        self.seeded = None;
+    }
+
+    /// Seed an already-computed whole-file SHA-256 digest without buffering or
+    /// hashing the source bytes again.
+    pub(super) fn seed_hashed(&mut self, size: u64, digest: [u8; 32], lines: Option<u32>) {
+        self.restart();
+        if self.started {
+            self.seeded = Some(ReadBytes {
+                size,
+                digest,
+                lines,
+            });
+            self.len = size;
+            self.eof = true;
+        }
     }
 
     /// The read's next `bytes`.
@@ -127,7 +146,12 @@ impl ReadDigest {
         let started = std::mem::take(&mut self.started);
         if !started || !self.wanted {
             self.held.clear();
+            self.seeded = None;
             return None;
+        }
+        if let Some(seeded) = self.seeded.take() {
+            self.held.clear();
+            return Some(seeded);
         }
         let mut hasher = self.hasher.take().unwrap_or_default();
         hasher.update(&self.held);

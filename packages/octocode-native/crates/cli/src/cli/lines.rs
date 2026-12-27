@@ -55,12 +55,14 @@ mod once;
 mod outline;
 mod printable;
 mod table;
+mod text;
 use follow::{field_notes, split_stated, stated_notes};
-use hits::{annotation, hit_objects, hits, value_lines};
-use listing::{is_working_directory, listing, locations, outline_rows, words};
+use hits::{annotation, hit_objects, hits, matched_lines};
+use listing::{is_working_directory, listing, locations, outline_rows};
 use octocode_runtime_base::id::ToolId;
 use printable::{one_line, printable};
 use serde_json::{Map, Value, json};
+use text::words;
 
 /// A rendered result: stdout lines and stderr notes.
 pub(super) struct Lines {
@@ -457,6 +459,9 @@ fn render_data(
         None if empty => Vec::new(),
         None => return None,
     };
+    // The patterns stand above the counts they order; as JSON, since one may
+    // hold a comma or a space.
+    let counted = rest.shift_remove("terms");
     let numbered = tool == ToolId::LocalSearch && context_requested(query);
     let term = (tool == ToolId::LocalSearch)
         .then(|| one_term(query))
@@ -468,7 +473,11 @@ fn render_data(
             file_rows(tool, file.as_object()?, (numbered, term), &mut body)?;
         }
     }
-    Some(rooted(tail(query, row, rest, marks, body)))
+    let mut text = tail(query, row, rest, marks, body);
+    if let Some(terms) = counted {
+        text.head.push(format!("terms: {terms}"));
+    }
+    Some(rooted(text))
 }
 
 /// The query's one `matchString` term, which a localSearch span equal to it
@@ -523,7 +532,7 @@ fn file_rows(
             // context; the rest (hits a cut row left unlisted) stay named.
             let stated = rest
                 .get("matchedLines")
-                .and_then(|lines| serde_json::from_value::<Vec<u64>>(lines.clone()).ok())
+                .and_then(matched_lines)
                 .unwrap_or_default();
             let (listed, unlisted): (Vec<u64>, Vec<u64>) = stated.into_iter().partition(|line| {
                 matches
@@ -573,7 +582,7 @@ fn file_rows(
     // count that only repeats their number is not restated.
     let sites = rest
         .get("matchedLines")
-        .and_then(|lines| serde_json::from_value::<Vec<u64>>(lines.clone()).ok())
+        .and_then(matched_lines)
         .filter(|lines| !lines.is_empty());
     let mut entry = one_line(path).into_owned();
     if let Some(lines) = sites {

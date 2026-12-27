@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Structural checks for Agent Skill folders. Trigger quality and prose require human review.
-import { existsSync, realpathSync, statSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, realpathSync, statSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs';
+import { makeScratch } from './lib/report/scratch.mjs';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { frontmatter, jsonDescriptionProblem } from './lib/frontmatter.mjs';
+import { frontmatter, jsonDescriptionProblem, labelProblems } from './lib/frontmatter.mjs';
 
 function filesUnder(root) {
   const files = [];
@@ -97,7 +97,7 @@ function checkFrontmatter({ dir, name, skill, add }) {
   if (!fm) {
     add('ERROR', 'frontmatter-missing', 'SKILL.md needs YAML frontmatter.');
     add('ERROR', 'description-missing', 'Description is required.');
-    return;
+    return null;
   }
   if (fm.name === null || fm.description === null) add('WARN', 'yaml-unchecked', 'Advanced or invalid YAML: validate with a YAML-aware Agent Skills validator.');
   if (fm.name !== null && fm.name !== name) add('ERROR', 'name-mismatch', `Frontmatter name must match folder ${name}.`);
@@ -109,10 +109,14 @@ function checkFrontmatter({ dir, name, skill, add }) {
     const problem = jsonDescriptionProblem(skill);
     if (problem) add('ERROR', 'description-json', problem);
   }
+  if (name.startsWith('octocode-')) {
+    for (const [code, message] of labelProblems(fm)) add('ERROR', code, message);
+  }
   if (fm.description && [...fm.description].length > 1024) add('ERROR', 'description-length', 'Description exceeds the Agent Skills limit of 1024 characters (code points).');
   if (fm.description && /\bnot\s+for\b/i.test(fm.description)) add('WARN', 'description-negative-clause', 'Description carries a "Not for …" clause; separate neighbors by deliverable and intent, and put handoffs in SKILL.md.');
   const lines = skill.replace(/\n$/, '').split('\n').length;
   if (lines > MAX_SKILL_LINES) add('WARN', 'skill-length', `SKILL.md has ${lines} lines; keep it at ${MAX_SKILL_LINES} or fewer and move branch detail into references.`);
+  return fm;
 }
 
 function checkLayout({ dir, files, texts, skill, add }) {
@@ -411,7 +415,7 @@ function review(dir, { commands = false, sizes = false, mapRoutes = false, tells
   const files = filesUnder(dir);
   const texts = new Map(files.filter((path) => path.endsWith('.md')).map((path) => [path, readFileSync(join(dir, path), 'utf8')]));
   const ctx = { dir, name, files, texts, known, anchors: new Map(), skill: texts.get('SKILL.md') || '', add };
-  checkFrontmatter(ctx);
+  const header = checkFrontmatter(ctx);
   checkLayout(ctx);
   checkDocLength(ctx);
   checkConventions(ctx);
@@ -422,7 +426,9 @@ function review(dir, { commands = false, sizes = false, mapRoutes = false, tells
   checkSkillReferences(ctx);
   if (commands) checkCommandFlags(ctx);
   if (tells) checkTells(ctx);
-  return { skill: name, path: dir, findings, ...(routes ? { routes } : {}), ...(sizes ? { sizes: routeSizes(ctx, reachable) } : {}) };
+  return { skill: name, path: dir, findings,
+    ...(routes ? { description: header?.description, labels: header?.labels ?? [], relatedSkills: header?.relatedSkills ?? [], routes } : {}),
+    ...(sizes ? { sizes: routeSizes(ctx, reachable) } : {}) };
 }
 
 // Self-test, part 1: generic output guides, public descriptions, saved report, missing paths.
@@ -649,6 +655,21 @@ function selfTestSkillReferences(dir) {
     writeFileSync(join(collection, name, 'SKILL.md'), `---\nname: ${name}\ndescription: "Use when an example needs review."\n---\n\n# Example\n`);
   }
   const alpha = join(collection, 'octocode-alpha');
+  const original = readFileSync(join(alpha, 'SKILL.md'), 'utf8');
+  const linked = original.replace('\n---\n\n#', '\nmetadata:\n  labels: "example, needs review"\n  excluded-hosts: "other"\n  related-skills: "octocode-beta octocode-optional"\n---\n\n#');
+  writeFileSync(join(alpha, 'SKILL.md'), linked.replaceAll('\n', '\r\n'));
+  const mapped = review(alpha, { mapRoutes: true });
+  if (mapped.labels?.join('|') !== 'example|needs review') throw new Error('trigger labels must preserve phrases');
+  if (mapped.relatedSkills?.join(' ') !== 'octocode-beta octocode-optional' || mapped.findings.length) throw new Error('optional related skills must be listed without requiring installation');
+  writeFileSync(join(alpha, 'SKILL.md'), linked.replace('example, needs review', 'Example, EXAMPLE, , ample, need review'));
+  const invalid = review(alpha).findings.map(item => item.code);
+  if (!invalid.includes('label-empty') || !invalid.includes('label-duplicate') || invalid.filter(code => code === 'label-description').length !== 2) {
+    throw new Error('reject blank, repeated, partial and absent trigger labels');
+  }
+  writeFileSync(join(alpha, 'SKILL.md'), `${original}\nExample only\n  labels: "ignore"\n  related-skills: "ignore-me"\n`);
+  const plain = review(alpha, { mapRoutes: true });
+  if (plain.labels.length || plain.relatedSkills.length) throw new Error('body text was mistaken for skill metadata');
+  writeFileSync(join(alpha, 'SKILL.md'), original);
   writeFileSync(join(alpha, 'SKILL.md'), `${readFileSync(join(alpha, 'SKILL.md'), 'utf8')}\nHand off to \`octocode-beta\`, then \`octocode-gamma\`; on \`octocode-code\` hosts skip it.\nOffload to \`octocode-delta\` when installed. Run \`octocode-alpha --help\`.\n\n\`\`\`text\n\`octocode-epsilon\`\n\`\`\`\n`);
   const line = readFileSync(join(alpha, 'SKILL.md'), 'utf8').split('\n').findIndex((text) => text.startsWith('Hand off')) + 1;
   const unknown = review(alpha).findings.filter((item) => item.code === 'skill-reference-unknown');
@@ -657,7 +678,7 @@ function selfTestSkillReferences(dir) {
 }
 
 function selfTest() {
-  const dir = mkdtempSync(join(tmpdir(), 'skill-review-'));
+  const [dir, cleanup] = makeScratch('skill-review-');
   try {
     mkdirSync(join(dir, 'example-skill'));
     const skill = join(dir, 'example-skill');
@@ -670,7 +691,7 @@ function selfTest() {
     selfTestTells(skill);
     selfTestSkillReferences(dir);
     console.log('PASS skill-review-self-test');
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { cleanup(); }
 }
 
 const args = process.argv.slice(2);
@@ -678,7 +699,7 @@ if (args.includes('--help') || args.includes('-h')) {
   console.log('Usage: node scripts/skill-review.mjs [skill-dir | collection-dir ...] [--collections] [--commands] [--sizes] [--routes] [--tells] [--json] [--self-test]');
   console.log('--collections allows existing empty collection directories; missing roots and incomplete child skills still fail.');
   console.log('--commands also runs each shipped script\'s --help and warns on a documented flag it does not list (command-flag-unknown).');
-  console.log('--routes shows one shortest route from SKILL.md per resource. null means no route. Run scripts via their documented interface.');
+  console.log('--routes lists trigger labels, optional related skills and one shortest path per resource. JSON includes description, labels and relatedSkills. A null path means unreachable.');
   console.log('--sizes adds UTF-8 bytes per skill: description, entry (SKILL.md) and each routed document (sizes in --json; a line per skill otherwise).');
   console.log(`--tells also warns on writing tells in each skill's Markdown, outside fenced code: tell-must-never (uppercase MUST or NEVER outside code spans, counted per file with its lines; a slash-joined MUST/NEVER names the words and is not counted) and tell-repeated-sentence (a sentence, list item or table cell of ${MIN_SENTENCE_WORDS} or more words found in two or more files after case and whitespace folding, with every file:line; table headers and items that are only code or links are skipped).`);
   console.log('Every run also warns on link-escapes-skill: a Markdown link outside fenced code that resolves outside the skill folder (a ../ path out of it or a root-absolute /path), which a standalone install does not ship; URLs such as https: are not checked, and repo-only skills in a skills-dev collection are exempt.');
@@ -714,6 +735,8 @@ if (json) console.log(JSON.stringify({ errorCount, warnCount, results }, null, 2
 else {
   for (const item of results) {
     console.log(`${item.skill}: ${item.findings.length ? item.findings.map((f) => `${f.level} ${f.code}: ${f.message}`).join('\n  ') : 'OK'}`);
+    if (item.labels?.length) console.log(`  Labels: ${item.labels.join(', ')}`);
+    if (item.relatedSkills?.length) console.log(`  Related skills: ${item.relatedSkills.join(', ')}`);
     if (item.routes) for (const [path, route] of Object.entries(item.routes)) {
       if (path !== 'SKILL.md') console.log(route ? `  ${route.join(' → ')}` : `  unreachable: ${path}`);
     }

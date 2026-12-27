@@ -19,6 +19,7 @@
 pub(crate) mod detector;
 mod edits;
 pub(crate) mod patterns;
+mod repeats;
 pub mod sanitizer;
 pub mod types;
 
@@ -27,6 +28,7 @@ pub use detector::{
     ValueForm, on_kept_caches, secret_spans, secret_spans_in,
 };
 pub use edits::Edits;
+pub use repeats::repeats;
 
 /// A scan that failed: the detector panicked on pathological input. Callers
 /// fail closed ([`SANITIZER_FAILURE_PLACEHOLDER`]).

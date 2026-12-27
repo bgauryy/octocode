@@ -147,17 +147,20 @@ pub(super) fn execute_ordinary_queries(
         ..context.clone()
     };
     let batch_context = &within(share);
-    // Each local row running at once computes on this host: it counts toward
-    // the process budget before any fan-out (here or in the row) is sized.
     let width = batch_width(tool, queries.len());
-    let computing = if tool.family() == ToolFamily::Local {
-        width
-    } else {
-        0
-    };
-    let _rows = (0..computing)
-        .map(|_| octocode_engine::cpu::host().enter())
-        .collect::<Vec<_>>();
+    // Dispatch `lspSearch` batches directly on the Tokio runtime inside one
+    // `block_on` with bounded async concurrency (`buffered(width)`), avoiding
+    // per-query OS thread spawns and outer `local_cpu::Computing` guards across
+    // LSP IPC waits while preserving exact ordering, cancellation, and notices.
+    if tool == ToolId::LspSearch {
+        let rows = execute_lsp_batch(queries, width, dispatcher, batch_context, &batch_cancel);
+        batch_cancel.cancel();
+        return rows;
+    }
+    // Each active local worker holds a `Computing` guard only while it is
+    // still running rows, dropping it immediately when it finishes so straggler
+    // rows and `fill_page` rounds reclaim freed CPU share.
+    let local_cpu = tool.family() == ToolFamily::Local;
     // The rows' shared GitHub reads are warmed beside them: a row waits for
     // the warm-up only where it reads what it warms.
     let warm = dispatcher.plan_warm(tool, queries);
@@ -173,15 +176,16 @@ pub(super) fn execute_ordinary_queries(
         let execute = |query: &CheckedQuery, row_context: &ExecutionContext| {
             dispatcher.execute(tool, query, row_context, warm.as_ref())
         };
-        let rows = match run_batch_cancelled(width, queries, &batch_cancel, |query| {
-            execute(query, batch_context)
-        }) {
-            Ok(rows) => rows,
-            Err(error) => {
-                batch_cancel.cancel();
-                return Err(error);
-            }
-        };
+        let rows =
+            match run_batch_cancelled_with_cpu(width, queries, &batch_cancel, local_cpu, |query| {
+                execute(query, batch_context)
+            }) {
+                Ok(rows) => rows,
+                Err(error) => {
+                    batch_cancel.cancel();
+                    return Err(error);
+                }
+            };
         let filled = match (page, share) {
             (Some(page), Some(share))
                 if read_share::fill_together(tool)
@@ -190,32 +194,115 @@ pub(super) fn execute_ordinary_queries(
                 // The rows are measured with the members that repeat their
                 // queries, which the page they fill drops: a reply that fits
                 // its page as published is read whole.
-                let echoes = if plan.echoes_dropped {
-                    rows.iter()
-                        .zip(queries)
-                        .map(|(row, query)| read_share::echo_chars(tool, &row.data, query))
-                        .fold(0usize, usize::saturating_add)
-                } else {
-                    0
-                };
-                let room = |page: usize| {
+                let room = |rows: &[DomainResult]| {
+                    let echoes = if plan.echoes_dropped {
+                        rows.iter()
+                            .zip(queries)
+                            .map(|(row, query)| read_share::echo_chars(tool, &row.data, query))
+                            .fold(0usize, usize::saturating_add)
+                    } else {
+                        0
+                    };
                     read_share::rows_room(tool, page, queries.len()).saturating_add(echoes)
                 };
                 let read_again = |open: &[&CheckedQuery], share: usize| {
                     let open_context = &within(Some(share));
-                    run_batch_cancelled(
+                    run_batch_cancelled_with_cpu(
                         batch_width(tool, open.len()),
                         open,
                         &batch_cancel,
+                        local_cpu,
                         |query| execute(query, open_context),
                     )
                 };
-                fill_page(rows, queries, (room(page), share), read_again)
+                fill_page(
+                    rows,
+                    queries,
+                    share,
+                    room,
+                    |row| read_share::published_chars(&row.data).row,
+                    read_again,
+                )
             }
             _ => Ok(rows),
         };
         batch_cancel.cancel();
         filled
+    })
+}
+
+/// Runs a `ToolId::LspSearch` batch directly on `dispatcher.handle` using
+/// bounded async concurrency (`futures_util::stream::iter(...).buffered(width)`)
+/// inside a single `block_on`, avoiding per-query OS thread spawns and outer
+/// `local_cpu::Computing` guards across LSP IPC waits while preserving exact
+/// query order, cancellation, panic containment, and notice/progress scopes.
+fn execute_lsp_batch(
+    queries: &[CheckedQuery],
+    width: usize,
+    dispatcher: &crate::runtime::domain_dispatch::DomainDispatcher,
+    context: &ExecutionContext,
+    cancel: &BatchCancel,
+) -> Result<Vec<DomainResult>, ExecutionError> {
+    use futures_util::StreamExt;
+    let concurrency = width.clamp(1, queries.len());
+    let contain_scope = octocode_engine::contain::current();
+    octocode_engine::contain::adopt(contain_scope, || {
+        octocode_engine::deep_stack::while_stoppable(&cancel.stopped, || {
+            dispatcher.handle.block_on(async {
+                if queries.len() == 1 {
+                    if cancel.is_cancelled() {
+                        return Err(ExecutionError::Cancelled);
+                    }
+                    let row = dispatcher.execute_lsp_row_async(&queries[0], context).await;
+                    if row.is_err() {
+                        cancel.cancel();
+                    }
+                    return row.map(|row| vec![row]);
+                }
+                let first_error = std::cell::Cell::<Option<ExecutionError>>::new(None);
+                let mut stream = futures_util::stream::iter(queries.iter().map(|query| {
+                    let first_error = &first_error;
+                    async move {
+                        if cancel.is_cancelled() {
+                            return Err(ExecutionError::Cancelled);
+                        }
+                        let result = dispatcher.execute_lsp_row_async(query, context).await;
+                        if let Err(error) = result {
+                            if !matches!(error, ExecutionError::Cancelled)
+                                && first_error.get().is_none()
+                            {
+                                first_error.set(Some(error));
+                            }
+                            cancel.cancel();
+                        }
+                        result
+                    }
+                }))
+                .buffered(concurrency);
+                let mut rows = Vec::with_capacity(queries.len());
+                while let Some(result) = stream.next().await {
+                    match result {
+                        Ok(row) => rows.push(row),
+                        Err(error) => {
+                            if !matches!(error, ExecutionError::Cancelled)
+                                && first_error.get().is_none()
+                            {
+                                first_error.set(Some(error));
+                            }
+                            cancel.cancel();
+                            return Err(first_error.take().unwrap_or(error));
+                        }
+                    }
+                }
+                if let Some(error) = first_error.take() {
+                    return Err(error);
+                }
+                if cancel.is_cancelled() {
+                    return Err(ExecutionError::Cancelled);
+                }
+                Ok(rows)
+            })
+        })
     })
 }
 
@@ -228,20 +315,30 @@ pub(super) fn execute_ordinary_queries(
 fn fill_page<R>(
     mut rows: Vec<DomainResult>,
     queries: &[CheckedQuery],
-    (room, mut share): (usize, usize),
+    mut share: usize,
+    room: impl FnOnce(&[DomainResult]) -> usize,
+    mut measure: impl FnMut(&DomainResult) -> usize,
     read: R,
 ) -> Result<Vec<DomainResult>, ExecutionError>
 where
     R: Fn(&[&CheckedQuery], usize) -> Result<Vec<DomainResult>, ExecutionError>,
 {
+    // Counting room can publish each row twice to measure query echoes.
+    // A complete page has nothing to widen, even if it drops echoes.
+    if !rows.iter().any(|row| read_share::reads_on(&row.data)) {
+        return Ok(rows);
+    }
+    let room = room(&rows);
+    // Only settled rows spend room in `widened`. They never change again.
+    let mut price = |row: &DomainResult| {
+        let open = read_share::reads_on(&row.data);
+        read_share::Filled {
+            chars: if open { 0 } else { measure(row) },
+            open,
+        }
+    };
+    let mut filled = rows.iter().map(&mut price).collect::<Vec<_>>();
     loop {
-        let filled = rows
-            .iter()
-            .map(|row| read_share::Filled {
-                chars: read_share::published_chars(&row.data).row,
-                open: read_share::reads_on(&row.data),
-            })
-            .collect::<Vec<_>>();
         let Some(wider) = read_share::widened(room, share, &filled) else {
             return Ok(rows);
         };
@@ -256,7 +353,8 @@ where
         )?;
         let mut finished = false;
         for (at, row) in open.into_iter().zip(again) {
-            finished |= !read_share::reads_on(&row.data);
+            filled[at] = price(&row);
+            finished |= !filled[at].open;
             rows[at] = row;
         }
         if !finished {
@@ -270,11 +368,15 @@ where
 /// workers at once via atomic work stealing. Rows come back in query order;
 /// only a fatal `Err(ExecutionError)` or worker panic cancels `cancel` and
 /// short-circuits sibling rows, while `Ok(R)` results (including per-query
-/// domain errors) let every sibling row finish normally.
-pub(super) fn run_batch_cancelled<Q: Sync, R: Send>(
+/// domain errors) let every sibling row finish normally. When `local_cpu` is
+/// true, each worker holds its own [`octocode_engine::cpu::Computing`] guard
+/// and drops it immediately upon completion so fast workers free CPU share
+/// for stragglers.
+fn run_batch_cancelled_with_cpu<Q: Sync, R: Send>(
     width: usize,
     queries: &[Q],
     cancel: &BatchCancel,
+    local_cpu: bool,
     execute: impl Fn(&Q) -> Result<R, ExecutionError> + Sync,
 ) -> Result<Vec<R>, ExecutionError> {
     if queries.is_empty() {
@@ -282,6 +384,7 @@ pub(super) fn run_batch_cancelled<Q: Sync, R: Send>(
     }
     let workers = width.clamp(1, queries.len());
     if workers == 1 {
+        let _computing = local_cpu.then(|| octocode_engine::cpu::host().enter());
         let stop = &cancel.stopped;
         let contain_scope = octocode_engine::contain::current();
         return octocode_engine::contain::adopt(contain_scope, || {
@@ -348,18 +451,26 @@ pub(super) fn run_batch_cancelled<Q: Sync, R: Send>(
     // onto `octocode_engine::cpu::POOL`. Running outer query fan-out on
     // dedicated scoped OS threads keeps `cpu::POOL` strictly non-blocking so
     // outer condvar waits can never starve inner `cpu::run_parallel` tasks.
+    // Acquire one `Computing` guard per worker up front (no startup race) and
+    // move each into its worker so fast workers drop their guard immediately on
+    // exit, returning CPU share to stragglers.
     let contain_scope = octocode_engine::contain::current();
     let stop = &cancel.stopped;
-    let run_worker = || {
+    let mut guards: Vec<Option<octocode_engine::cpu::Computing<'static>>> = (0..workers)
+        .map(|_| local_cpu.then(|| octocode_engine::cpu::host().enter()))
+        .collect();
+    let run_worker = |computing: Option<octocode_engine::cpu::Computing<'static>>| {
+        let _computing = computing;
         octocode_engine::contain::adopt(contain_scope.clone(), || {
             octocode_engine::deep_stack::while_stoppable(stop, worker);
         });
     };
     std::thread::scope(|scope| {
-        for _ in 1..workers {
-            scope.spawn(octocode_io::notice::carried(run_worker));
+        let inline = guards.pop().flatten();
+        for guard in guards {
+            scope.spawn(octocode_io::notice::carried(move || run_worker(guard)));
         }
-        run_worker();
+        run_worker(inline);
     });
 
     if let Some(&error) = first_error.get() {
@@ -380,13 +491,23 @@ pub(super) fn run_batch_cancelled<Q: Sync, R: Send>(
 }
 
 #[cfg(test)]
+pub(super) fn run_batch_cancelled<Q: Sync, R: Send>(
+    width: usize,
+    queries: &[Q],
+    cancel: &BatchCancel,
+    execute: impl Fn(&Q) -> Result<R, ExecutionError> + Sync,
+) -> Result<Vec<R>, ExecutionError> {
+    run_batch_cancelled_with_cpu(width, queries, cancel, false, execute)
+}
+
+#[cfg(test)]
 fn run_batch<Q: Sync, R: Send>(
     width: usize,
     queries: &[Q],
     execute: impl Fn(&Q) -> Result<R, ExecutionError> + Sync,
 ) -> Result<Vec<R>, ExecutionError> {
     let cancel = BatchCancel::detached();
-    run_batch_cancelled(width, queries, &cancel, execute)
+    run_batch_cancelled_with_cpu(width, queries, &cancel, true, execute)
 }
 
 #[cfg(test)]

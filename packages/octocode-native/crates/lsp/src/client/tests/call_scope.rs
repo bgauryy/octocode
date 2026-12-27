@@ -250,23 +250,39 @@ fn a_large_frame_keeps_its_place_in_the_connection_order() {
     });
 }
 
-/// The first pull still has a live request ID when progress carries it
-/// past the base window. Its late error reaches the caller.
+/// A pull is an explicit request. When the server is still reporting
+/// progress, a caller's remaining budget can outlast a background wait.
+#[test]
+fn a_busy_anchor_pull_keeps_working_past_the_background_cutoff() {
+    check_busy_pull(25, 1, true);
+}
+
 #[test]
 fn opening_diagnostics_keep_the_original_pull_during_progress() {
-    paused(|clock| async move {
-        let path = TmpDir::new();
-        let file = path.0.join("lib.rs").to_string_lossy().into_owned();
+    check_busy_pull(12, 1, false);
+}
+
+#[test]
+fn intermittent_diagnostic_progress_counts_across_the_entire_quiet_window() {
+    // Progress arrives 60% into each window. Looking only at its final
+    // quarter would cancel the pull before the second notification.
+    check_busy_pull(4, 6, true);
+}
+
+fn check_busy_pull(steps: usize, interval: u32, bounded: bool) {
+    paused(move |clock| async move {
+        let dir = TmpDir::new();
+        let file = dir.0.join("lib.rs").to_string_lossy().into_owned();
         let (client, mut reader, mut writer) =
             client_with_fake_server_using(client_on(&clock, ts_config()), 64 * 1024).await;
-        let report = json!({"kind": "full", "items": [{"severity": 1, "message": "unknown"}]});
-        let window = 1_000;
-        let step = Duration::from_millis(u64::from(window) / 10);
+        let report = json!({"kind":"full","items":[{"severity":1,"message":"late error"}]});
+        let base = 1_000;
+        let step = Duration::from_millis(u64::from(base) / 10);
         let server = async {
             let pull = read_client_frame(&mut reader).await;
             assert_eq!(pull["method"], "textDocument/diagnostic");
-            for _ in 0..12 {
-                clock.sleep(step).await;
+            for _ in 0..steps {
+                clock.sleep(step * interval).await;
                 client.inner.progress.on_report();
             }
             send_server_frame(
@@ -275,7 +291,12 @@ fn opening_diagnostics_keep_the_original_pull_during_progress() {
             )
             .await;
         };
-        let (found, ()) = tokio::join!(client.get_opening_diagnostics(file, window), server);
+        let caller = clock.now() + 40 * step;
+        let work = crate::with_caller_deadline(
+            bounded.then_some(caller),
+            client.get_anchor_diagnostics(file, base),
+        );
+        let (found, ()) = tokio::join!(work, server);
         assert_eq!(found.expect("pull"), Some(report));
     });
 }

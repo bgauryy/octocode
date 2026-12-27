@@ -99,6 +99,7 @@ pub use text_search::{
     BinaryExtensionCount, CapReason, CaseRule, DECLARATION_RANK, DeferredInspector, FileCounts,
     GrownFile, InspectDeferred, JudgeHeld, JudgeHeldSource, JudgeSource, PatternSyntax, RowWindow,
     SearchContext, SearchOutput, SearchSort, SearchedSource, ServedText, SourceJudge, SourceValues,
-    TextSearchFile, TextSearchMatch, TextSearchOptions, TextSearchResult, TextSearchStats,
+    StreamedJudgeOutcome, StreamedPatchedJudge, StreamedWritten, TextSearchFile, TextSearchMatch,
+    TextSearchOptions, TextSearchResult, TextSearchStats,
 };
 pub use walk_snapshot::{SkipReason, SnapshotStep, WalkSnapshot};

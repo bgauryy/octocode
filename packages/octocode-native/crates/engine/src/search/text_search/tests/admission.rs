@@ -32,6 +32,7 @@ fn slow_judge(now: &Arc<AtomicUsize>, most: &Arc<AtomicUsize>) -> SourceJudge {
         ),
         writes: Arc::new(|_: &str, _: bool| true),
         held: None,
+        streamed: None,
     }
 }
 
@@ -119,6 +120,7 @@ fn a_stopped_search_ends_a_judge_at_work() {
         ),
         writes: Arc::new(|_: &str, _: bool| true),
         held: None,
+        streamed: None,
     });
     let cancel = Arc::new(AtomicBool::new(false));
     let canceller = {
@@ -234,6 +236,7 @@ fn count_listed_with_judge_completes_under_sub_file_budget_without_self_deadlock
         ),
         writes: Arc::new(|_: &str, _: bool| true),
         held: None,
+        streamed: None,
     };
     let make = |pattern: &str| {
         let mut options = opts(root.path(), pattern);

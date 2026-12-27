@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import net from 'node:net';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { drainServer } from '../../../packages/octocode-benchmark/scripts/workers.mjs';
 
@@ -266,7 +267,10 @@ test(
   'drainServer stops only the exact private benchmark worker and requires acknowledgement',
   { skip: process.platform === 'win32' },
   async t => {
-    const root = mkdtempSync(join(repo, '.octocode/tmp/worker-'));
+    // Like the native socket tests, keep the socket independent of checkout depth.
+    const scratch = join(homedir(), '.octocode/tmp');
+    mkdirSync(scratch, { recursive: true, mode: 0o700 });
+    const root = mkdtempSync(join(scratch, 'worker-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const bin = join(root, 'octocode-mcp');
     const sibling = join(root, 'octocode-mcp-other');
@@ -385,6 +389,26 @@ for await (const line of rl.createInterface({ input: process.stdin })) {
   const slug = 'gemini-custom__gemini-4-carbon-low';
   execArm(spec, 'gh', '--session', q1, q2);
   execArm(spec, 'v20', '--session', q1, q2);
+  const questionsSha256 = createHash('sha256')
+    .update(
+      JSON.stringify([
+        { id: 'Q1', text: read(q1) },
+        { id: 'Q2', text: read(q2) },
+      ])
+    )
+    .digest('hex');
+  for (const arm of ['gh', 'v20']) {
+    const metrics = JSON.parse(
+      read(join(dir, slug, arm, 'session', 'metrics.json'))
+    );
+    assert.equal(metrics.questionsSha256, questionsSha256);
+    assert.equal(metrics.agentVersion, '1.3.0');
+    if (arm === 'v20')
+      assert.equal(
+        metrics.nativeSha256,
+        createHash('sha256').update('test').digest('hex')
+      );
+  }
   const v20Err = JSON.parse(read(join(dir, slug, 'v20', 'session', 'stderr')));
   assert.equal(v20Err.disableDefaultMcp, '0');
   assert.equal(v20Err.mcp.mcpServers.source.exposure, 'direct');
@@ -400,6 +424,8 @@ for await (const line of rl.createInterface({ input: process.stdin })) {
   assert.equal(t2.actions.length, 1);
   assert.equal(t2.actions[0].tool, 'ghGetFileContent');
   assert.equal(t2.actions[0].errors, 0);
+  assert.ok(t2.actions[0].bytes > t2.actions[0].deliveredBytes);
+  assert.equal(t2.actions[0].trimmed, true);
   assert.equal(t2.overlap.autoView, 1);
   assert.equal(t2.overlap.minified, 1);
 
@@ -423,4 +449,21 @@ for await (const line of rl.createInterface({ input: process.stdin })) {
   );
   assert.equal(judgeMeta.completed, true);
   assert.equal(judgeMeta.actions.length, 0);
+});
+
+test('RPC usage cannot turn missing or inconsistent model counters into zero cost', async () => {
+  const { requestCounters } =
+    await import('../../../packages/octocode-benchmark/scripts/octocode.mjs');
+  const good = { input: 10, output: 2, cacheRead: 3, cacheWrite: 1 };
+  for (const usage of [
+    undefined,
+    {},
+    { ...good, output: null },
+    { ...good, cacheRead: -1 },
+    { ...good, input: -1 },
+    { ...good, cacheWrite: 0.5 },
+  ]) {
+    assert.throws(() => requestCounters(usage), /request counters/i);
+  }
+  assert.deepEqual(requestCounters(good), { input: 14, cached: 3, output: 2 });
 });

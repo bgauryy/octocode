@@ -75,14 +75,18 @@ pub(super) fn object_shape(root: &Value, schema: &Value, depth: usize) -> Option
             .unwrap_or_else(|| "…".to_owned());
         return Some(format!("{{<name>: {shown}}}"));
     }
-    fields.sort_by_key(|(_, literals)| literals.is_empty());
-    let shown = fields
-        .iter()
-        .map(|(name, literals)| match literals.as_slice() {
-            [] => (*name).to_owned(),
-            _ => format!("{name}: {}", literals.join("|")),
-        })
-        .collect::<Vec<_>>();
+    // Two stable groups in declaration order, without sorting or moving fields.
+    let mut shown = Vec::with_capacity(fields.len());
+    for (name, literals) in &fields {
+        if !literals.is_empty() {
+            shown.push(format!("{name}: {}", literals.join("|")));
+        }
+    }
+    for (name, literals) in fields {
+        if literals.is_empty() {
+            shown.push(name.to_owned());
+        }
+    }
     Some(format!("{{{}}}", shown.join(", ")))
 }
 

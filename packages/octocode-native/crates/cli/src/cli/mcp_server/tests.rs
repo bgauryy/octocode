@@ -1,6 +1,37 @@
 use super::{McpLine, read_mcp_line_bounded};
 use tokio::io::BufReader;
 
+#[test]
+fn tool_reply_moves_text_through_the_rpc_envelope() {
+    use octocode_native::runtime::error::McpResult;
+    use serde_json::{Value, json};
+
+    for is_error in [false, true] {
+        let text = "payload 🎶\t\n\"".repeat(1024);
+        let id = json!("request");
+        let expected = json!({
+            "jsonrpc": "2.0", "id": id,
+            "result": {
+                "content": [{"type": "text", "text": text}],
+                "isError": is_error,
+            }
+        });
+        let allocation = text.as_ptr();
+        let result = super::handler::tool_result(McpResult { text, is_error });
+        assert_eq!(
+            result["content"][0]["text"].as_str().unwrap().as_ptr(),
+            allocation
+        );
+        let reply = super::result_envelope(id, result);
+        let payload = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(payload.as_ptr(), allocation);
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply.to_string()).unwrap(),
+            expected
+        );
+    }
+}
+
 #[tokio::test]
 async fn read_mcp_line_bounded_drains_oversized_line_and_reads_next_message() {
     let payload = b"0123456789ABCDEF\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n";

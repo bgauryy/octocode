@@ -42,6 +42,7 @@ use std::{
     time::Instant,
 };
 
+pub use super::graph::checkpoint::{ClearedJobs, clear_jobs};
 pub use ingest::ingest;
 use manifest::*;
 #[cfg(test)]

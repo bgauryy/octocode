@@ -30,7 +30,7 @@ mod budget;
 mod bypass;
 
 pub use budget::{
-    BudgetAccounting, Charged, MemoryBudget, PinnedShared, Reservation, SharedCharge,
+    BudgetAccounting, CapacityLoan, Charged, MemoryBudget, PinnedShared, Reservation, SharedCharge,
 };
 use budget::{Held, next_use};
 pub use bypass::{
@@ -1137,23 +1137,59 @@ impl<K: Hash + Eq + Ord + Clone + Send> Held for Shards<K> {
             .min()
     }
 
-    fn evict_oldest(&self, used: u64) -> bool {
-        let now = Instant::now();
-        for shard in &self.shards {
+    fn evict_oldest(
+        &self,
+        used: u64,
+        ceiling: u64,
+        limit: usize,
+        max_entries: usize,
+        max_bytes: usize,
+    ) -> bool {
+        let batch_ceiling = if (used & PROTECTED_CANDIDATE_BIT) == 0 {
+            ceiling.min(PROTECTED_CANDIDATE_BIT - 1)
+        } else {
+            ceiling
+        };
+        for (shard_idx, shard) in self.shards.iter().enumerate() {
             if shard.oldest_used.load(Ordering::Acquire) > used {
                 continue;
             }
-            let mut evicted: Option<(K, Entry)> = None;
+            let other_shard_min = self
+                .shards
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != shard_idx)
+                .map(|(_, other)| other.oldest_used.load(Ordering::Acquire))
+                .min()
+                .unwrap_or(u64::MAX);
+            let shard_ceiling = batch_ceiling.min(other_shard_min);
+            let mut evicted: Vec<(K, Entry)> = Vec::new();
             let expired = {
                 let mut inner = shard.inner.write();
-                let expired = inner.expire(now);
+                let expired = if inner.expiry.is_empty() {
+                    Vec::new()
+                } else {
+                    inner.expire(Instant::now())
+                };
                 if !expired.is_empty() {
                     shard
                         .oldest_used
                         .store(inner.compute_oldest_used(), Ordering::Release);
                     expired
                 } else {
-                    while inner.compute_oldest_used() <= used {
+                    let mut freed_bytes = 0usize;
+                    while evicted.len() < max_entries
+                        && (evicted.is_empty()
+                            || (freed_bytes < max_bytes && inner.budget.charged() > limit))
+                    {
+                        let bound = if evicted.is_empty() {
+                            used
+                        } else {
+                            shard_ceiling
+                        };
+                        if inner.compute_oldest_used() > bound {
+                            break;
+                        }
                         let Some(queue) = inner.candidate_queue() else {
                             break;
                         };
@@ -1185,9 +1221,11 @@ impl<K: Hash + Eq + Ord + Clone + Send> Held for Shards<K> {
                             if evicted_from == QueueKind::Small {
                                 inner.ghost.record(key_hash);
                             }
-                            evicted = Some((key, entry));
+                            freed_bytes = freed_bytes.saturating_add(entry.weight);
+                            evicted.push((key, entry));
+                        } else {
+                            break;
                         }
-                        break;
                     }
                     shard
                         .oldest_used
@@ -1195,7 +1233,7 @@ impl<K: Hash + Eq + Ord + Clone + Send> Held for Shards<K> {
                     Vec::new()
                 }
             };
-            let freed = !expired.is_empty() || evicted.is_some();
+            let freed = !expired.is_empty() || !evicted.is_empty();
             drop(expired);
             drop(evicted);
             if freed {

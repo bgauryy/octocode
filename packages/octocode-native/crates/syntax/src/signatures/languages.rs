@@ -89,27 +89,78 @@ pub use admission::{FactExtractor, FactProvider, RegistryEntry, RegistryView};
 
 use registry::LANGUAGE_TABLE;
 
+const CUDA_EXTENSIONS: &[&str] = &["cu", "cuh"];
+const SCALA_EXTENSIONS: &[&str] = &["scala", "sc", "sbt"];
+
+/// Identify an omitted parser without registering it as an available capability.
+pub fn missing_optional_grammar(selector: &str) -> Option<&'static str> {
+    let selector = selector.strip_prefix('.').unwrap_or(selector);
+    for (name, extensions, enabled) in [
+        ("cuda", CUDA_EXTENSIONS, cfg!(feature = "tree-sitter-cuda")),
+        (
+            "scala",
+            SCALA_EXTENSIONS,
+            cfg!(feature = "tree-sitter-scala"),
+        ),
+    ] {
+        if !enabled
+            && (name.eq_ignore_ascii_case(selector)
+                || extensions
+                    .iter()
+                    .any(|ext| ext.eq_ignore_ascii_case(selector)))
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// How a grammar rewrites `$` metavariable sigils into valid source tokens.
+#[derive(Clone, Copy)]
+pub(crate) enum PatternExpando {
+    /// Single-char replacement (`$X` -> `µX`, `$$$X` -> `µµµX`).
+    Char(char),
+    /// Multi-char non-colliding identifier prefixes (`$X` -> `single + X`,
+    /// `$$$X` -> `multi + X`) for grammars (such as Assembly) whose identifier
+    /// alphabet is pure ASCII where any single letter collides with real tokens.
+    #[cfg_attr(
+        not(feature = "tree-sitter-asm"),
+        expect(
+            dead_code,
+            reason = "constructed by assembly grammar when tree-sitter-asm feature is enabled"
+        )
+    )]
+    Prefix {
+        single: &'static str,
+        multi: &'static str,
+    },
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct PatternSyntax {
-    pub expando: char,
+    pub expando: PatternExpando,
     pub member_context: bool,
     pub function_context: bool,
     pub terminated_fragment_kind: Option<&'static str>,
+    /// Whether `'...'` opens a multi-character string literal (Python) rather
+    /// than a char literal or lifetime token.
+    pub single_quote_strings: bool,
 }
 
 impl PatternSyntax {
     const DEFAULT: Self = Self {
-        expando: 'µ',
+        expando: PatternExpando::Char('µ'),
         member_context: false,
         function_context: false,
         terminated_fragment_kind: None,
+        single_quote_strings: false,
     };
     const DOLLAR: Self = Self {
-        expando: '$',
+        expando: PatternExpando::Char('$'),
         ..Self::DEFAULT
     };
     const C_FAMILY: Self = Self {
-        expando: '\u{10000}',
+        expando: PatternExpando::Char('\u{10000}'),
         function_context: true,
         terminated_fragment_kind: Some("call_expression"),
         ..Self::DEFAULT

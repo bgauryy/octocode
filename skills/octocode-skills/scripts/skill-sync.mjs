@@ -13,12 +13,10 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
-  rmSync,
   symlinkSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
+import { makeScratch } from './lib/report/scratch.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PRIMARY, VENDOR_IDS, printVendors, resolvePlatformIds } from './lib/vendors.mjs';
@@ -238,10 +236,10 @@ function runSelfTest() {
     const plan = JSON.parse(valid.stdout);
     if (valid.status !== 0 || plan.mode !== 'dry-run' || plan.platforms?.join() !== 'codex' || plan.rows?.length !== 1) failures.push('valid dry-run control failed');
   } catch { failures.push('valid dry-run control did not return JSON'); }
-  const temp = mkdtempSync(join(tmpdir(), 'skill-sync-'));
+  const [temp, cleanup] = makeScratch('skill-sync-');
   try {
     symlinkChecks(failures, temp);
-  } finally { rmSync(temp, { recursive: true, force: true }); }
+  } finally { cleanup(); }
   return { ok: failures.length === 0, failures };
 }
 

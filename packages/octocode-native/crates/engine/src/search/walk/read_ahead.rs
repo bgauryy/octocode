@@ -152,7 +152,20 @@ pub(crate) enum Taken {
     /// The walk's deadline passed while its read was under way: the listing
     /// is dropped when it arrives.
     Late,
+    /// The walk was stopped while waiting for a read under way.
+    Stopped,
 }
+
+/// How often a deadline-less [`ReadAhead::take_stoppable`] wait polls its
+/// caller's stop check so a cancelled walk never hangs in an unbounded wait.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "polling cadence for noticing cancellation during a read-ahead wait, not a work limit"
+    )
+)]
+const STOP_POLL_SLICE: std::time::Duration = std::time::Duration::from_millis(25);
 
 #[cfg(test)]
 static QUEUED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -316,6 +329,17 @@ impl ReadAhead {
     /// worker has begun is taken back: the walk reads it now instead of
     /// waiting behind the queue.
     pub(crate) fn take(&self, dir: &Path, deadline: Option<(Instant, &WalkClock)>) -> Taken {
+        self.take_stoppable(dir, deadline, || false)
+    }
+
+    /// [`Self::take`], stopping early when `stopped()` turns true while waiting
+    /// for a worker read under way.
+    pub(crate) fn take_stoppable(
+        &self,
+        dir: &Path,
+        deadline: Option<(Instant, &WalkClock)>,
+        mut stopped: impl FnMut() -> bool,
+    ) -> Taken {
         let mut read = self
             .shared
             .read
@@ -325,6 +349,17 @@ impl ReadAhead {
             return Taken::NotQueued;
         };
         loop {
+            if stopped() {
+                if read.started.contains(dir) {
+                    read.pending.remove(dir);
+                    read.abandoned.insert(key);
+                } else {
+                    read.queue.retain(|queued| **queued != *dir);
+                    read.pending.remove(dir);
+                    read.done.remove(dir);
+                }
+                return Taken::Stopped;
+            }
             if let Some(listing) = read.done.remove(dir) {
                 read.pending.remove(dir);
                 drop(read);
@@ -341,8 +376,9 @@ impl ReadAhead {
                 read = self
                     .shared
                     .arrived
-                    .wait(read)
-                    .unwrap_or_else(PoisonError::into_inner);
+                    .wait_timeout(read, STOP_POLL_SLICE)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
                 continue;
             };
             let left = at.saturating_duration_since(clock.now());
@@ -351,10 +387,11 @@ impl ReadAhead {
                 read.abandoned.insert(key);
                 return Taken::Late;
             }
+            let wait = left.min(STOP_POLL_SLICE);
             read = self
                 .shared
                 .arrived
-                .wait_timeout(read, left)
+                .wait_timeout(read, wait)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
@@ -427,6 +464,55 @@ impl Drop for ReadAhead {
             .unwrap_or_else(PoisonError::into_inner)
             .closed = true;
         self.shared.work.notify_all();
+        self.shared.arrived.notify_all();
+    }
+}
+
+/// Ensures `dir` is removed from `started` and waiting walkers are woken even
+/// if the read-ahead worker unwinds during `read_listing_with`.
+struct StartedGuard<'a> {
+    shared: &'a Shared,
+    dir: Option<Key>,
+}
+
+impl<'a> StartedGuard<'a> {
+    fn finish(mut self, listing: Listing) {
+        let Some(dir) = self.dir.take() else {
+            return;
+        };
+        let mut read = self
+            .shared
+            .read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        read.started.remove(&dir);
+        if !read.abandoned.remove(&dir) {
+            read.done.insert(dir, listing);
+        }
+        #[cfg(test)]
+        self.shared.note_held(&read);
+        drop(read);
+        self.shared.arrived.notify_all();
+    }
+}
+
+impl Drop for StartedGuard<'_> {
+    fn drop(&mut self) {
+        let Some(dir) = self.dir.take() else {
+            return;
+        };
+        let mut read = self
+            .shared
+            .read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        read.started.remove(&dir);
+        read.abandoned.remove(&dir);
+        #[cfg(test)]
+        self.shared.note_held(&read);
+        drop(read);
+        self.shared.arrived.notify_all();
+        self.shared.work.notify_one();
     }
 }
 
@@ -466,15 +552,11 @@ fn work(shared: &Shared) {
                 }
             }
         };
+        let guard = StartedGuard {
+            shared,
+            dir: Some(dir.clone()),
+        };
         let listing = read_listing_with(&dir, shared.detail);
-        let mut read = shared.read.lock().unwrap_or_else(PoisonError::into_inner);
-        read.started.remove(&dir);
-        if !read.abandoned.remove(&dir) {
-            read.done.insert(dir, listing);
-        }
-        #[cfg(test)]
-        shared.note_held(&read);
-        drop(read);
-        shared.arrived.notify_all();
+        guard.finish(listing);
     }
 }

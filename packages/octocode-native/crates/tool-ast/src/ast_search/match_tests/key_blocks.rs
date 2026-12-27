@@ -1,7 +1,6 @@
 //! Rows cut from private-key blocks and keyed secrets: structureSearch
-//! matches and shows a source as written (its path policy decides which
-//! files it reads; no text of a file it reads is withheld). Every key here
-//! is fake.
+//! matches a source as written, and its own rows carry it so; the runtime
+//! masks them before a reply. Every key here is fake.
 
 use super::*;
 

@@ -79,6 +79,7 @@ test('staged skills render independently and exclude the private source package'
   assert.match(page, /\.skip:focus/);
   assert.equal(existsSync(join(target, 'example/references/report-output.md')), true);
   assert.equal(existsSync(join(target, 'example/references/evidence.md')), true);
+  assert.equal(existsSync(join(target, 'example/references/scout.md')), true);
   assert.equal(existsSync(join(target, 'example/references/report-widgets.md')), true);
   assert.equal(existsSync(join(target, 'example/references/report-mermaid.md')), true);
   assert.equal(existsSync(join(target, 'example/references/protocol-catalog.md')), true);
@@ -96,7 +97,7 @@ test('a nested reference selects only its shared guide and its transitive depend
   mkdirSync(join(dir, 'references/nested'), { recursive: true });
   writeFileSync(join(dir, 'SKILL.md'), '# Example\n[Task](references/nested/task.md)\n');
   writeFileSync(join(dir, 'references/nested/task.md'), '[Proof](../evidence.md#match-proof-to-the-claim)\n');
-  const expected = ['evidence.md', 'protocol-catalog.md'].map(name => `skills-dev/example/references/${name}`);
+  const expected = ['evidence.md', 'protocol-catalog.md', 'scout.md'].map(name => `skills-dev/example/references/${name}`);
   const first = build({ root, check: true });
   assert.deepEqual(first.stale.toSorted(byText), expected.toSorted(byText));
   assert.equal(existsSync(join(dir, 'references/evidence.md')), false);

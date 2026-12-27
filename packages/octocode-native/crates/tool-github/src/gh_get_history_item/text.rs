@@ -1,5 +1,5 @@
 //! Text windows of history items (bodies, comments, reviews: GitHub's text
-//! as a reader sees it, [`shown`]), and the `matchString` needle every
+//! as a reader sees it, [`crate::gh_shared::shown_body`]), and the `matchString` needle every
 //! content filter matches.
 use super::HistoryItemRequest;
 use super::remaining::BodyWindows;
@@ -87,7 +87,7 @@ pub(super) fn delivered_earlier(offset: Option<usize>, body_page: &Value) -> boo
         && body_page["hasMore"] != true
 }
 
-/// Window one item body as it entered the read ([`shown`]: image links,
+/// Window one item body as it entered the read ([`crate::gh_shared::shown_body`]: image links,
 /// emoji and every character a reader sees are evidence, and offsets count
 /// that text), noting its window on the page's `windows` (one shared
 /// `offset` continues every cut body).
@@ -136,6 +136,5 @@ pub(super) fn shape_comment(
     (Value::Object(row), page)
 }
 
-pub(super) mod shown;
 #[cfg(test)]
 mod tests;

@@ -17,9 +17,14 @@ Octocode helps you answer questions about code and show where the answer came fr
 
 ## Benchmark
 
-[Run the 20 GitHub investigations](packages/octocode-benchmark/README.md) · [Read the paired results](packages/octocode-benchmark/results/README.md)
+The same agent answered 30 GitHub questions with each tool.
 
-Compare agents answering the same questions with direct gh CLI and Octocode MCP. Independent judges assess correctness and evidence. The report separates model cache reads, fresh input, output and elapsed time.
+| Comparison | Uncached input | Time for 30 answers | Blind wins |
+|---|---:|---:|---:|
+| v20 vs v19 | 35.8% less | 25.2% less | 5–4 |
+| v20 vs `gh` | 34.7% less | 3.1% more | 2–4 |
+
+[Paired results and judge scores](docs/GH_CLI_VS_OCTOCODE_V20.md) · [Run the benchmark](packages/octocode-benchmark/SKILL.md)
 
 ## Install
 
@@ -120,7 +125,8 @@ npx -y @octocodeai/octocode-mcp skill install octocode-research --platform codex
 |---|---|
 | Get set up and investigate code | [octocode-get-started](skills/octocode-get-started/SKILL.md), [octocode-research](skills/octocode-research/SKILL.md), [octocode-debugging](skills/octocode-debugging/SKILL.md) |
 | Explore dependencies and visualize a repository | [octocode-graph](packages/octocode-graph/skills/octocode-graph/SKILL.md) |
-| Find research gaps and test hypotheses | [octocode-hypothesis](skills/octocode-hypothesis/SKILL.md) |
+| Find research gaps, falsify claims and test hypotheses | [octocode-reasoning](skills/octocode-reasoning/SKILL.md), [octocode-critical-inquiry](skills/octocode-critical-inquiry/SKILL.md), [octocode-hypothesis](skills/octocode-hypothesis/SKILL.md) |
+| Reconcile team decisions and check for consensus | [octocode-consensus](skills/octocode-consensus/SKILL.md) |
 | Evaluate ideas and design changes | [octocode-brainstorming](skills/octocode-brainstorming/SKILL.md), [octocode-engineer](skills/octocode-engineer/SKILL.md), [octocode-rfc-generator](skills/octocode-rfc-generator/SKILL.md), [octocode-generate](skills/octocode-generate/SKILL.md) |
 | Review, test and document code | [octocode-pr-review](skills/octocode-pr-review/SKILL.md), [octocode-test-plan](skills/octocode-test-plan/SKILL.md), [octocode-roast](skills/octocode-roast/SKILL.md), [octocode-documentation](skills/octocode-documentation/SKILL.md) |
 | Research the web or operate a browser | [octocode-scraping](skills/octocode-scraping/SKILL.md), [octocode-browser-tools](packages/octocode-browser-tools/skills/octocode-browser-tools/SKILL.md) |

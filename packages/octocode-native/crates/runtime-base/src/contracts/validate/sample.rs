@@ -44,6 +44,22 @@ pub(crate) fn schemas_at<'a>(
     found
 }
 
+/// [`schemas_at`] narrowed to the forms `row` does not select against, falling
+/// back to [`schemas_at`] when `row`'s selectors match no form.
+pub(super) fn row_field_schemas<'a>(
+    schema: &'a Value,
+    defs: &'a Value,
+    field: &str,
+    row: &Value,
+) -> Vec<&'a Value> {
+    let narrowed = children_of(schema, defs, field, Some(row), 0);
+    if narrowed.is_empty() {
+        schemas_at(schema, defs, &[field.to_owned()])
+    } else {
+        narrowed
+    }
+}
+
 /// [`schemas_at`] for a fault inside `own` (the row's value of the field
 /// `path` starts with): at each step, a form that pins a field to a literal
 /// the row's value there does not hold is left out, so the schemas are

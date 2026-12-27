@@ -389,8 +389,16 @@ pub(super) fn annotate_forbidden_fields(
         if conflicts.is_empty() {
             continue;
         }
+        // The other form can own several fields together. Preserve the group
+        // so a misplaced field's repair can be validated with all of them out.
+        let advice = if conflicts.len() > 1 {
+            item.schema = Some(serde_json::json!({ "conflictingFields": conflicts }));
+            format!("drop `{field}` or remove all of the conflicting fields")
+        } else {
+            "they are mutually exclusive, send one or the other".to_owned()
+        };
         item.message = format!(
-            "`{field}` cannot be combined with {}: they are mutually exclusive, send one or the other",
+            "`{field}` cannot be combined with {}: {advice}",
             conflicts
                 .iter()
                 .map(|name| format!("`{name}`"))

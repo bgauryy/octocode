@@ -25,6 +25,39 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+/// The exact provider rung that answered Page 1 of a continuation chain, so
+/// Page 2+ stays on the same rung without `staleSnapshot` even if a language
+/// server finishes warming in the background between pages.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(super) enum PinnedProvider {
+    Server { key: String },
+    Ide,
+    Syntax,
+}
+
+tokio::task_local! {
+    /// Task-local slot carrying the pinned provider rung for the current page:
+    /// initialized from the opened continuation (if any) and updated by the
+    /// rung that answered Page 1 before `ContinuationAnswers::retain` saves it.
+    pub(super) static PINNED_PROVIDER: std::cell::RefCell<Option<PinnedProvider>>;
+}
+
+/// Record the provider rung that answered the current page.
+pub(super) fn pin_provider(provider: PinnedProvider) {
+    let _ = PINNED_PROVIDER.try_with(|slot| {
+        *slot.borrow_mut() = Some(provider);
+    });
+}
+
+/// Read the pinned provider rung for the current page, if any.
+pub(super) fn pinned_provider() -> Option<PinnedProvider> {
+    PINNED_PROVIDER
+        .try_with(|slot| slot.borrow().clone())
+        .ok()
+        .flatten()
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Selected {
     query: LspSearchQuery,
@@ -38,6 +71,9 @@ struct Selected {
     /// `answers` holds them gated; their server bytes are [`Held`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     held: Vec<String>,
+    /// The provider rung that answered Page 1, pinned for all subsequent pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<PinnedProvider>,
 }
 
 /// What the continuation store keeps: a continuation's selection, or the
@@ -54,13 +90,19 @@ enum Stored {
 type Held = Vec<(String, Value)>;
 
 /// What [`ContinuationAnswers::open`] restored: the answers the page starts
-/// from (shared with its scope), and the blob and held pointers they came
-/// from, which [`ContinuationAnswers::retain`] names again when the page
-/// recorded nothing new.
+/// from (shared by `Arc` so unchanged replays avoid cloning), the blob and
+/// held pointers they came from, and the provider rung pinned on Page 1.
 pub(super) struct Opened {
-    answers: ProviderAnswers,
+    answers: Arc<ProviderAnswers>,
     blob: String,
     held: Vec<String>,
+    provider: Option<PinnedProvider>,
+}
+
+impl Opened {
+    pub(super) fn provider(&self) -> Option<PinnedProvider> {
+        self.provider.clone()
+    }
 }
 
 pub struct ContinuationAnswers {
@@ -108,7 +150,7 @@ impl ContinuationAnswers {
     }
     fn key(&self, snapshot: &str) -> CacheKey {
         CacheKey {
-            namespace: "lsp-selected-answers-v2".into(),
+            namespace: "lsp-selected-answers-v3".into(),
             scope: self.policy.clone(),
             resource: snapshot.into(),
         }
@@ -161,10 +203,12 @@ impl ContinuationAnswers {
                 "The selected LSP provider answer is no longer retained in this process. Restart the original request without its cursor."))?.value;
             restore(gated, &held)?
         };
+        let opened_answers = Arc::new(answers.clone());
         let opened = Opened {
-            answers: answers.clone(),
+            answers: opened_answers,
             blob: saved.answers.clone(),
             held: saved.held.clone(),
+            provider: saved.provider.clone(),
         };
         Ok((
             saved.query.clone(),
@@ -183,6 +227,18 @@ impl ContinuationAnswers {
         opened: Option<&Opened>,
         deadline: std::time::Instant,
     ) -> Result<(), LspFailure> {
+        let provider = pinned_provider();
+        self.retain_with_provider(row, scope, opened, provider.as_ref(), deadline)
+    }
+
+    pub(super) fn retain_with_provider(
+        &self,
+        row: &mut Value,
+        scope: &ResponseScope,
+        opened: Option<&Opened>,
+        provider: Option<&PinnedProvider>,
+        deadline: std::time::Instant,
+    ) -> Result<(), LspFailure> {
         if row.get("status").and_then(Value::as_str) == Some("error") {
             return Ok(());
         }
@@ -194,14 +250,40 @@ impl ContinuationAnswers {
             if paths.is_empty() {
                 return Ok(());
             }
-            let answers = answers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let blob = self.stored_blob(&answers, opened, deadline)?;
+            // Fast-path: avoid cloning `ProviderAnswers` when the page
+            // recorded nothing new and the existing blob can be refreshed.
+            let blob = {
+                let guard = answers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(opened) = opened
+                    && guard.same_as(&opened.answers)
+                {
+                    let key = self.blob_key(&opened.blob);
+                    if self.store.refresh(&key)
+                        && (opened.held.is_empty() || self.held.refresh(&key))
+                    {
+                        Some((opened.blob.clone(), opened.held.clone()))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            let blob = match blob {
+                Some(existing) => existing,
+                None => {
+                    let cloned = answers
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    self.stored_blob(&cloned, opened, deadline)?
+                }
+            };
             for path in paths {
                 if let Some(call) = output.pointer_mut(&path) {
-                    self.retain_call(call, &scope.generation, &blob, deadline)?;
+                    self.retain_call(call, &scope.generation, &blob, provider, deadline)?;
                 }
             }
             Ok(())
@@ -227,13 +309,21 @@ impl ContinuationAnswers {
             }
         }
         let (gated, held) = sealed(answers)?;
-        let blob = octocode_runtime_base::digest::json_sha256(
-            &serde_json::to_value((&gated, &held)).map_err(|_| encode_failure())?,
-        );
+        // Stream-serialize `(&gated, &held)` in one pass to compute the exact
+        // tuple SHA-256 digest and per-part byte sizes with 0 intermediate Value clones.
+        let mut writer = CountingHashWriter::default();
+        writer.hasher.update(b"[");
+        serde_json::to_writer(&mut writer, gated.as_ref()).map_err(|_| encode_failure())?;
+        let gated_bytes = writer.bytes;
+        writer.hasher.update(b",");
+        let before_held = writer.bytes;
+        serde_json::to_writer(&mut writer, &held).map_err(|_| encode_failure())?;
+        let held_bytes = writer.bytes.saturating_sub(before_held);
+        writer.hasher.update(b"]");
+        let blob = hex::encode(writer.hasher.finalize());
         let key = self.blob_key(&blob);
         let mut retained = true;
         if !held.is_empty() && !self.held.refresh(&key) {
-            let held_bytes = octocode_engine::json_size::bytes(&held).unwrap_or(usize::MAX);
             retained = self
                 .held
                 .put_until(
@@ -246,14 +336,13 @@ impl ContinuationAnswers {
                 .1;
         }
         if retained && !self.store.refresh(&key) {
-            let bytes = octocode_engine::json_size::bytes(&gated).unwrap_or(usize::MAX);
             retained = self
                 .store
                 .put_until(
                     deadline,
                     key,
-                    Stored::Answers(gated),
-                    bytes,
+                    Stored::Answers(gated.into_owned()),
+                    gated_bytes,
                     octocode_runtime_base::cache::CONTINUATION_RETENTION,
                 )
                 .1;
@@ -269,6 +358,7 @@ impl ContinuationAnswers {
         value: &mut Value,
         revision: &str,
         (blob, held): &(String, Vec<String>),
+        provider: Option<&PinnedProvider>,
         deadline: std::time::Instant,
     ) -> Result<(), LspFailure> {
         if value.get("tool").and_then(Value::as_str)
@@ -293,12 +383,13 @@ impl ContinuationAnswers {
                     revision: revision.into(),
                     answers: blob.clone(),
                     held: held.clone(),
+                    provider: provider.cloned(),
                 };
                 // The blob's digest names the answers and their held bytes.
-                let snapshot = octocode_runtime_base::digest::json_sha256(
-                    &serde_json::to_value(&selected).map_err(|_| encode_failure())?,
-                );
-                let bytes = octocode_engine::json_size::bytes(&selected).unwrap_or(usize::MAX);
+                let mut writer = CountingHashWriter::default();
+                serde_json::to_writer(&mut writer, &selected).map_err(|_| encode_failure())?;
+                let bytes = writer.bytes;
+                let snapshot = hex::encode(writer.hasher.finalize());
                 let retained = self
                     .store
                     .put_until(
@@ -374,18 +465,77 @@ fn encode_failure() -> LspFailure {
     )
 }
 
+/// Streaming SHA-256 writer that also counts serialized UTF-8 bytes in one pass.
+#[derive(Default)]
+struct CountingHashWriter {
+    hasher: octocode_engine::digest::HashWriter,
+    bytes: usize,
+}
+
+impl std::io::Write for CountingHashWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.hasher.update(buf);
+        self.bytes = self.bytes.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Read-only check matching `ContentSecurity::new().seal_output(raw, false, ...)`:
+/// returns `true` iff every object key and string leaf in `answers` passes
+/// `sanitize_leaf` unchanged, letting the common clean path borrow `answers`
+/// with 0 clones.
+fn answers_are_clean(answers: &ProviderAnswers) -> bool {
+    let security = ContentSecurity::new();
+    let mut checked_keys = std::collections::HashSet::<&str, foldhash::fast::FixedState>::default();
+    let is_clean_str = |text: &str| {
+        security
+            .sanitize_leaf(text)
+            .is_none_or(|clean| clean == text)
+    };
+    fn value_clean<'a>(
+        value: &'a Value,
+        checked_keys: &mut std::collections::HashSet<&'a str, foldhash::fast::FixedState>,
+        is_clean_str: &impl Fn(&str) -> bool,
+    ) -> bool {
+        match value {
+            Value::String(text) => is_clean_str(text),
+            Value::Array(items) => items
+                .iter()
+                .all(|item| value_clean(item, checked_keys, is_clean_str)),
+            Value::Object(fields) => fields.iter().all(|(key, child)| {
+                let key_ok = !checked_keys.insert(key.as_str()) || is_clean_str(key);
+                key_ok && value_clean(child, checked_keys, is_clean_str)
+            }),
+            _ => true,
+        }
+    }
+    answers.entries().iter().all(|(key, value)| {
+        let key_ok = !checked_keys.insert(key.as_str()) || is_clean_str(key);
+        key_ok && value_clean(value, &mut checked_keys, &is_clean_str)
+    })
+}
+
 /// `answers` through the output gate, with the server's bytes of each
-/// value the gate rewrote (see [`rewrites`]). A gate that changed the
-/// answer's shape (a key) leaves nothing to restore by pointer: no
-/// continuation is issued.
-fn sealed(answers: &ProviderAnswers) -> Result<(ProviderAnswers, Held), LspFailure> {
+/// value the gate rewrote (see [`rewrites`]). On the clean path, borrows
+/// `answers` directly with 0 clones. A gate that changed the answer's shape
+/// (a key) leaves nothing to restore by pointer: no continuation is issued.
+fn sealed<'a>(
+    answers: &'a ProviderAnswers,
+) -> Result<(std::borrow::Cow<'a, ProviderAnswers>, Held), LspFailure> {
+    if answers_are_clean(answers) {
+        return Ok((std::borrow::Cow::Borrowed(answers), Held::new()));
+    }
     let raw = serde_json::to_value(answers).map_err(|_| encode_failure())?;
     let clean = ContentSecurity::new()
         .seal_output(raw.clone(), false, || Ok::<_, std::convert::Infallible>(()))
         .unwrap_or_else(|never| match never {})
         .into_value();
     if raw == clean {
-        return Ok((answers.clone(), Held::new()));
+        return Ok((std::borrow::Cow::Borrowed(answers), Held::new()));
     }
     let mut held = Held::new();
     if !rewrites(&raw, &clean, &mut String::new(), &mut held) {
@@ -395,7 +545,7 @@ fn sealed(answers: &ProviderAnswers) -> Result<(ProviderAnswers, Held), LspFailu
         ));
     }
     let clean = serde_json::from_value(clean).map_err(|_| encode_failure())?;
-    Ok((clean, held))
+    Ok((std::borrow::Cow::Owned(clean), held))
 }
 
 /// `answers` with each held pointer set back to the server's bytes.

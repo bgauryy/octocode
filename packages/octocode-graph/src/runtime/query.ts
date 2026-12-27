@@ -47,8 +47,9 @@ function resultGraph(dir: string) {
 /** The project root a saved run was built from: its events.jsonl header, the first line. */
 function runRoot(dir: string) {
   const header = runHeader(dir);
-  // A selected fragment must never silently replace a whole-project answer.
-  if (header?.options?.scopes) return null;
+  // A selected or depth-limited fragment must never silently replace a whole-project answer.
+  if (header?.options?.scopes || header?.options?.maxDepth !== undefined)
+    return null;
   const root = header?.root;
   return typeof root === 'string' ? root : null;
 }
@@ -66,10 +67,16 @@ const subdirs = (place: string) => {
 function newestOf(dirs: string[], root: string) {
   const want = canonicalDir(root);
   const runs = dirs.flatMap(dir => {
-    const graph = resultGraph(dir);
+    let graph = resultGraph(dir);
     const from = graph && runRoot(dir);
-    if (!from || canonicalDir(from) !== want) return [];
-    return [{ dir, graph, mtime: statSync(graph).mtimeMs }];
+    if (!graph || !from || canonicalDir(from) !== want) return [];
+    let st = statSync(graph, { throwIfNoEntry: false });
+    if (!st && basename(graph) === 'stitched.json') {
+      graph = join(dir, 'data.json');
+      st = statSync(graph, { throwIfNoEntry: false });
+    }
+    if (!st) return [];
+    return [{ dir, graph, mtime: st.mtimeMs }];
   });
   return runs.toSorted((a, b) => b.mtime - a.mtime)[0];
 }
@@ -141,15 +148,52 @@ export function assertRefreshableExport(path: string, data: QueryData) {
     );
 }
 
+function readGraphBytes(path: string): { path: string; raw: Buffer } {
+  try {
+    return { path, raw: readFileSync(path) };
+  } catch (error) {
+    if (
+      basename(path) === 'stitched.json' &&
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'ENOENT'
+    ) {
+      const replacement = join(dirname(path), 'data.json');
+      if (isFile(replacement)) {
+        return { path: replacement, raw: readFileSync(replacement) };
+      }
+    }
+    throw error;
+  }
+}
+
+function statGraphMtime(graph: string): number {
+  const st = statSync(graph, { throwIfNoEntry: false });
+  if (st) return st.mtimeMs;
+  if (basename(graph) === 'stitched.json') {
+    const replacement = join(dirname(graph), 'data.json');
+    const rep = statSync(replacement, { throwIfNoEntry: false });
+    if (rep) return rep.mtimeMs;
+  }
+  return statSync(graph).mtimeMs;
+}
+
 /**
  * A saved graph file read and indexed for queries. A file that is not JSON, or not a graph object, is a
  * GraphFileError naming it. data.json is this package's own output: the query engine tolerates any missing field.
  */
 export function readGraphFile(path: string, bytes?: Buffer): QueryData {
+  let effectivePath = path;
   let raw: Buffer;
   let data: unknown;
   try {
-    raw = bytes ?? readFileSync(path);
+    if (bytes) {
+      raw = bytes;
+    } else {
+      const loaded = readGraphBytes(path);
+      effectivePath = loaded.path;
+      raw = loaded.raw;
+    }
     data = JSON.parse(raw.toString('utf8'));
   } catch (error) {
     throw new GraphFileError(
@@ -160,7 +204,7 @@ export function readGraphFile(path: string, bytes?: Buffer): QueryData {
     throw new GraphFileError(
       `${path} is not a saved graph (a data.json written by build): it holds no JSON object`
     );
-  return withSearchIndex(data, path, { initialBytes: raw });
+  return withSearchIndex(data, effectivePath, { initialBytes: raw });
 }
 
 // The graph's own source files with their absolute paths: package nodes name no file.
@@ -180,7 +224,7 @@ const changedAfter = (path: string, written: number) => {
 
 /** A conservative signal of edits to indexed files, never a proof of current content or source inventory. */
 export function editedSince(D: QueryData, graph: string) {
-  const written = statSync(graph).mtimeMs;
+  const written = statGraphMtime(graph);
   return graphFiles(D).flatMap(f =>
     changedAfter(f.abs, written) ? [f.id] : []
   );
@@ -200,7 +244,7 @@ export interface SourceChanges {
  * freshness: resolver inputs elsewhere and edits preserving timestamps need the --refresh check.
  */
 export function sourceChanges(D: QueryData, graph: string): SourceChanges {
-  const written = statSync(graph).mtimeMs;
+  const written = statGraphMtime(graph);
   const root = rootOf(D);
   const dirs = [...new Set(graphFiles(D).map(f => posix.dirname(f.id)))];
   return {

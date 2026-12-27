@@ -4,9 +4,9 @@ use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
 
 /// The first page of an outline of the editor's file, answered by the
-/// server rung (which does not exist for `.zzz` files).
+/// IDE rung first and falling back to the server rung (which does not exist
+/// for `.zzz` files).
 async fn outline(editor: &Editor) -> Value {
-    editor.without_server();
     editor
         .ask(json_fixture(r#"{"operation": "documentSymbols"}"#))
         .await
@@ -145,7 +145,6 @@ async fn a_location_outside_the_allowed_roots_is_filtered() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_hung_editor_leaves_the_rest_of_the_request_to_the_next_rung() {
     let editor = Editor::with_file("notes.zzz");
-    editor.without_server();
     // Connections queue in the backlog; nothing ever reads them.
     let hung = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = hung.local_addr().expect("addr").port();
@@ -161,20 +160,40 @@ async fn a_hung_editor_leaves_the_rest_of_the_request_to_the_next_rung() {
     drop(hung);
 }
 
-/// The same hang, with a grammar to answer: the syntax rung answers and the
-/// row says the editor timed out.
+/// The same hang, with a grammar to answer and no server on PATH: the syntax
+/// rung answers and the row says the editor timed out.
 #[tokio::test(flavor = "current_thread")]
 async fn a_hung_editor_falls_through_to_the_syntax_rung() {
     let editor = Editor::with_file("lib.rs");
     std::fs::write(&editor.file, "fn target() {}\n").expect("source");
-    editor.without_server_for(".rs");
     let hung = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = hung.local_addr().expect("addr").port();
     editor.lock(std::process::id(), port, &[&editor.root], 0o600);
     let budget = super::Budget::within(std::time::Duration::from_secs(4));
-    let row = editor
-        .ask_under(json_fixture(r#"{"operation": "documentSymbols"}"#), &budget)
-        .await;
+    let paths = octocode_runtime_base::test_support::workspace_policy(&editor.root);
+    let pool = crate::lsp_search::tests::fake_server_pool();
+    // Empty PATH ensures built-in rust-analyzer cannot start on any host.
+    let execution = crate::lsp_search::LspExecutionConfig {
+        octocode_home: Some(editor.home.clone()),
+        ..crate::lsp_search::LspExecutionConfig::default()
+    };
+    let query: octocode_contract_types::LspSearchQuery = serde_json::from_value(json!({
+        "operation": "documentSymbols",
+        "path": editor.file.to_string_lossy(),
+        "locals": true
+    }))
+    .expect("query");
+    let row = crate::lsp_search::execute(
+        query,
+        &budget,
+        &pool,
+        &paths,
+        &execution,
+        None,
+        crate::lsp_search::test_answers(),
+    )
+    .await
+    .expect("row");
     assert_eq!(row["lsp"]["level"], "syntax", "{row}");
     assert!(row.to_string().contains("ide timed out"), "{row}");
     assert!(row.to_string().contains("target"), "{row}");

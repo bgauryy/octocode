@@ -9,7 +9,7 @@ The grammar-free primitives: no Tree-sitter grammar or oxc parser links here (th
 | Dependency | Owned job |
 |---|---|
 | `aho-corasick` | Literal prescans for search classification |
-| `grep-matcher`, `grep-regex`, `grep-pcre2`, `grep-searcher` | In-process text search: the Rust-regex lane, the opt-in PCRE2 lane (`localSearch` `-P`; `regexEngine:"pcre2"` on the read tools), and per-file searching |
+| `grep-matcher`, `grep-regex`, `pcre2-sys`, `grep-searcher` | In-process text search: the Rust-regex lane, the opt-in PCRE2 lane (`localSearch` `-P`; `regexEngine:"pcre2"` on the read tools) with native match/depth/heap limits and lock-free cancellation callouts, and per-file searching |
 | `ignore`, `globset` | Gitignore-aware traversal (the local walk policy) and walk globs (`search/glob.rs`) |
 | `memchr`, `simdutf8` | Byte, newline, and SIMD UTF-8 validation across text search, source admission, and trigram indexing |
 | `crc32fast`, `zerocopy` | The trigram index's on-disk frame (`search/trigram_index/codec.rs`) |
@@ -32,7 +32,7 @@ The parse engines: `signatures`, `minify`, `structural`, `fact_scan`. It stays a
 
 | Dependency | Owned job |
 |---|---|
-| `tree-sitter` and the grammars `-asm`, `-c`, `-c-sharp`, `-cpp`, `-cuda`, `-go`, `-java`, `-javascript`, `-python`, `-rust`, `-scala`, `-typescript` | The parser API and the 12 graph/search grammar families in the default build. Assembly, C++, C#, CUDA, and Scala are optional dependencies that the default `portable-default` feature enables (CUDA's size: [Footprint](#footprint-interpretation)) |
+| `tree-sitter` and the grammars `-asm`, `-c`, `-c-sharp`, `-cpp`, `-cuda`, `-go`, `-java`, `-javascript`, `-python`, `-rust`, `-scala`, `-typescript` | The parser API and 10 graph/search language families in the standard release. Assembly, C++ and C# are enabled by default. CUDA and Scala are [independent build options](PUBLISHING.md#optional-grammars) |
 | `tree-sitter-css`, `tree-sitter-scss` | Compact file reads only (`minify/grammars.rs`); these parsers do not register graph facts, symbols or AST-search capabilities |
 | `oxc_allocator`, `oxc_ast`, `oxc_ast_visit`, `oxc_parser`, `oxc_semantic`, `oxc_span` | JavaScript/TypeScript parsing, symbols, references, calls, and graph facts; complements Tree-sitter |
 | `aho-corasick`, `memchr`, `simdutf8` | Literal, byte, and SIMD UTF-8 scans in AST/signature extraction and structural anchors |
@@ -280,7 +280,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 
 ## Footprint interpretation
 
-A same-source, same-profile ablation on Darwin ARM64 (2026-09-20, release profile, stripped) measured the runtime library artifact at 27,877,344 bytes without Assembly and CUDA. Enabling only Assembly added 16,528 bytes (+0.06%); enabling only CUDA added 7,116,704 bytes (+6.787 MiB, +25.53%). CUDA ships in `portable-default` regardless; it is the largest grammar. Turning it on by default (2026-10-18, Darwin ARM64, release, stripped) grew the CLI binary from 53,075,776 to 60,389,296 bytes, about 6.9 MiB. These are shipped-artifact sizes, not source or build-cache sizes.
+A same-source, same-profile ablation on Darwin ARM64 (2026-09-20, release profile, stripped) measured the runtime library artifact at 27,877,344 bytes without Assembly and CUDA. Enabling only Assembly added 16,528 bytes (+0.06%); enabling only CUDA added 7,116,704 bytes (+6.787 MiB, +25.53%). CUDA is now opt-in. Turning it on by default (2026-10-18, Darwin ARM64, release, stripped) grew the CLI binary from 53,075,776 to 60,389,296 bytes, about 6.9 MiB. These are shipped-artifact sizes, not source or build-cache sizes.
 
 ## Duplicate versions
 

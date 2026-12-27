@@ -290,6 +290,7 @@ pub(super) fn page_result(
         ext.blocks.clone()
     };
     let mut matched_lines = ext.matched_lines.clone();
+    let mut match_ranges = ext.match_ranges.clone();
     if view.mode == Some(ReadView::Compact) {
         // A minified page numbers each of its rows with its source line.
         let shown: std::collections::BTreeSet<usize> = pg
@@ -301,6 +302,21 @@ pub(super) fn page_result(
             })
             .collect();
         matched_lines.retain(|n| shown.contains(n));
+        // A hit runs from its first shown line to its last: a line minified
+        // away inside it leaves it one hit.
+        match_ranges = match_ranges
+            .iter()
+            .filter_map(|hit| {
+                let mut lines = shown.range(hit.start..=hit.end);
+                let start = *lines.next()?;
+                let end = lines.next_back().copied().unwrap_or(start);
+                Some(LineRange { start, end })
+            })
+            .collect();
+        // Rows that are all hits state them already.
+        if match_ranges == compress_ranges(&shown.into_iter().collect::<Vec<_>>()) {
+            match_ranges.clear();
+        }
     } else {
         matched_lines.retain(|n| source_ranges.iter().any(|r| *n >= r.start && *n <= r.end));
     }
@@ -337,7 +353,7 @@ pub(super) fn page_result(
         end_line: ext.end,
         source_line_ranges: source_ranges,
         continues_line,
-        match_ranges: ext.match_ranges.clone(),
+        match_ranges,
         context_only: matched_lines.is_empty() && !ext.matched_lines.is_empty(),
         matched_lines,
         match_keys,

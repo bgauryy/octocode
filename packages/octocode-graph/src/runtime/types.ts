@@ -195,6 +195,10 @@ export interface Coverage extends Partial {
   lsp?: 'unavailable' | 'partial';
   scopes?: string[];
   bindingScope?: 'repository' | 'partitioned';
+  /** true when `--prod` excluded test, benchmark and fixture files from ingestion. */
+  prod?: boolean;
+  /** Maximum root-relative directory depth included when `--max-depth` was set. */
+  maxDepth?: number;
   files: number;
   imports: number;
   calls: number;
@@ -471,8 +475,14 @@ export interface RunOptions {
   scopes?: string[];
   /** Refuse an oversized source inventory before starting native graph ingestion. */
   maxFiles?: number;
+  /** Maximum root-relative directory depth to include (1 = top-level files, 2 = one subdir deep). */
+  maxDepth?: number;
   lsp: LspMode;
   whole: boolean;
+  /** true: build each package partition as its own parallel native snapshot (stitched across packages). */
+  partitioned?: boolean;
+  /** true: exclude conventional test, benchmark and fixture directories and files before ingestion. */
+  prod?: boolean;
   exclude: string[];
   /** A single source file, relative to the root, when the input was a file. */
   file?: string;

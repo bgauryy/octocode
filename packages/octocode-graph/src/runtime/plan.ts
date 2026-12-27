@@ -2,18 +2,18 @@
 // a package.json or Cargo.toml is a package whose imports and calls stitch.ts can rejoin by package name
 // and module path. A chunk the graph refuses as over its snapshot budget (scopeTooBroad) is refined again.
 import { basename, posix } from 'node:path';
+import { PACKAGE_MANIFEST_SET } from './manifests.ts';
 import type { Chunk } from './types.ts';
 
 /** A planned chunk before `name` gives it its id. */
 export type ChunkPlan = Omit<Chunk, 'id'> & { id?: string };
 
-const MANIFESTS = new Set(['package.json', 'Cargo.toml']);
 export const graphSource = (path: string, extensions: ReadonlySet<string>) =>
   extensions.has(posix.extname(path).slice(1).toLowerCase());
 
 export function tree(files: string[], extensions?: ReadonlySet<string>) {
   const manifests = files.filter(
-    p => MANIFESTS.has(basename(p)) && p.includes('/')
+    p => PACKAGE_MANIFEST_SET.has(basename(p)) && p.includes('/')
   );
   if (extensions) files = files.filter(p => graphSource(p, extensions));
   const size = new Map<string, number>();
@@ -31,11 +31,19 @@ export function tree(files: string[], extensions?: ReadonlySet<string>) {
   const packages = new Set(
     manifests.map(p => posix.dirname(p)).filter(dir => size.has(dir))
   );
+  // Precompute every ancestor directory that contains a package for O(1) lookup in planDir.
+  const packageAncestors = new Set<string>();
+  for (const pkg of packages) {
+    const parts = pkg.split('/');
+    for (let i = 1; i <= parts.length; i++)
+      packageAncestors.add(parts.slice(0, i).join('/'));
+  }
   return {
     files,
     size,
     kids,
     packages,
+    packageAncestors,
     count: (dir: string) => (dir ? (size.get(dir) ?? 0) : files.length),
     children: (dir: string) => [...(kids.get(dir) ?? [])],
   };
@@ -44,7 +52,7 @@ export function tree(files: string[], extensions?: ReadonlySet<string>) {
 type FileTree = ReturnType<typeof tree>;
 
 const containsPackage = (t: FileTree, dir: string) =>
-  t.packages.has(dir) || [...t.packages].some(p => p.startsWith(`${dir}/`));
+  t.packageAncestors.has(dir);
 
 // Chunks under `dir`: children chosen by `split` get their own plan; the rest stay with the files directly
 // in `dir` as its loose chunk, which excludes the split children by name (ingest prunes names, not paths).

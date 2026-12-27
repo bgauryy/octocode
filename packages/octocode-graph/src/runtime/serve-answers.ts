@@ -18,6 +18,7 @@ import { withProvider } from './search-provider.ts';
 import type { RunEvent } from './types.ts';
 import type { LintIssue, WikiPage } from './wiki.ts';
 import { errorMessage } from './lib.ts';
+import { withOutLock } from './out-lock.ts';
 import { mapDelivery } from './query-delivery.ts';
 
 /** The graph the answers read: the run's live snapshot while it finishes, else <out>/data.json. */
@@ -214,7 +215,9 @@ function createWiki(ctx: AnswerContext, data: () => Promise<QueryData>) {
     read: (b, W) => read(b, W),
     note: async (b, W) => {
       const slug = await pageSlug(b, W);
-      const r = W.writeNotes({ out, slug, text: needText(b.text) });
+      const r = await withOutLock(out, () =>
+        W.writeNotes({ out, slug, text: needText(b.text) })
+      );
       await show(W, slug);
       return r;
     },
@@ -231,12 +234,14 @@ function createWiki(ctx: AnswerContext, data: () => Promise<QueryData>) {
       const source = from
         ? `viewer chat ${String(b.chat_id)}${from.question ? `: "${String(from.question.text)}"` : ''}`
         : textOf(b.source ?? 'agent');
-      const r = W.promote({
-        out,
-        slug,
-        text: needText(b.text ?? from?.text),
-        source,
-      });
+      const r = await withOutLock(out, () =>
+        W.promote({
+          out,
+          slug,
+          text: needText(b.text ?? from?.text),
+          source,
+        })
+      );
       await show(W, slug);
       return r;
     },

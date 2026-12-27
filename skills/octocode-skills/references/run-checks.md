@@ -15,7 +15,7 @@ node <this-skill>/scripts/skill-review.mjs <target> --tells --json      # also M
 node <this-skill>/scripts/skill-review.mjs --self-test
 ```
 
-Use `routes` to find a shortest path from `SKILL.md` to each resource. A direct link has two entries. A null path flags an unreachable resource. A route is a lookup aid. Open only the needed guide and reuse it across steps. Run documented commands without reading their implementation.
+For Octocode skills the checker rejects empty or repeated labels and phrases absent from the description. With `--routes --json`, check that [trigger labels](skill-description.md#trigger-labels) distinguish the task described in `description`. Both `labels` and `relatedSkills` are arrays, empty when absent. [Related names](skill-description.md#related-skills) do not establish which neighbors are installed. In `routes` a direct link has two entries. A null path flags an unreachable resource. Open only the needed guide and reuse it across steps. Run documented commands without reading their implementation.
 
 Inspect `errorCount`, `warnCount` and each skill's `findings` (`level`, `code`, `message`; `link-escapes-skill`, `skill-reference-unknown` and the tell findings add `file` and `line`): errors exit 1; warnings alone exit 0. Resolve warnings or explain them. Explicit collections may be empty; missing roots and incomplete child skills still fail. Run `--self-test` after checker changes.
 

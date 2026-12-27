@@ -97,6 +97,14 @@ impl Relation {
             }
     }
 
+    /// Required literal that MUST appear inside any candidate matching a `has`
+    /// (`Direction::Descendant`) relation, enabling bottom-up `memmem` indexing.
+    pub(super) fn descendant_required(&self) -> Option<&memchr::memmem::Finder<'static>> {
+        matches!(self.direction, Direction::Descendant)
+            .then(|| self.rule.active_required())
+            .flatten()
+    }
+
     /// The file's memo when this relation keeps its answers in it.
     fn memo<'d>(&self, document: &Document<'d, '_>) -> Option<&'d RelationMemo> {
         document.memo.filter(|_| self.keeps_answers)
@@ -323,6 +331,9 @@ impl Relation {
                 };
                 for node in toward {
                     ExecutionError::check(document.deadline)?;
+                    if !node.is_named() || node.is_extra() {
+                        continue;
+                    }
                     if self.rule.matches(*node, Some(chain), document, captures)? {
                         return Ok(true);
                     }

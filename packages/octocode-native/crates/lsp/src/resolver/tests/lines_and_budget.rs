@@ -12,7 +12,7 @@ fn resolve_position_from_content(
     check_source_size(content.len())?;
     let deadline = whole_file_deadline();
     let lines = normalized_lines(&content);
-    resolve_position_from_lines(&lines, &fuzzy, deadline)
+    resolve_position_from_lines(&lines, &fuzzy, deadline, true)
 }
 
 #[test]

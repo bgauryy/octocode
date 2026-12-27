@@ -2,7 +2,9 @@
 //! all projection/page budgets remain local to each query. Evidence and
 //! topology tables are shared independently; point lookups stay selective.
 use super::super::format::{FormatError, GraphTables, SnapshotReader};
-use octocode_engine::memory::MEMORY;
+use octocode_engine::memory::{
+    MEMORY, PROCESS_MEMORY, ProcessMemoryEnvelope, ProcessMemoryGuard, try_reserve_process_bytes,
+};
 use octocode_engine::stamp::{Link, Proof};
 use octocode_io::memo::{MemoryBudget, PinnedShared, Reservation, SharedCharge};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
@@ -14,6 +16,7 @@ use std::sync::Arc;
 pub struct SnapshotReads {
     policy: String,
     budget: &'static MemoryBudget,
+    envelope: Option<&'static ProcessMemoryEnvelope>,
     tables: PageMemo<Proven<Cached>>,
 }
 
@@ -28,8 +31,18 @@ impl SnapshotReads {
         Self {
             policy,
             budget: &MEMORY,
+            envelope: Some(&PROCESS_MEMORY),
             // Decoded tables a later query reuses: none with caching off.
             tables: PageMemo::reusable(),
+        }
+    }
+
+    fn reserve_envelope(&self, bytes: usize) -> Option<ProcessMemoryGuard<'static>> {
+        let envelope = self.envelope?;
+        if std::ptr::eq(envelope, &PROCESS_MEMORY) {
+            try_reserve_process_bytes(bytes)
+        } else {
+            envelope.try_reserve(bytes)
         }
     }
 
@@ -39,9 +52,16 @@ impl SnapshotReads {
 
     /// Pin and validate the current tables of `key`; stale entries are evicted.
     fn current(&self, key: &str) -> Option<PinnedShared<Cached>> {
-        self.tables.try_current_with(key, &self.policy, |value| {
+        let hit = self.tables.try_current_with(key, &self.policy, |value| {
             SharedCharge::try_pin(value, |cached| &cached.charge)
-        })
+        })?;
+        if hit.verify.holds() {
+            Some(hit)
+        } else {
+            drop(hit);
+            self.tables.evict(key);
+            None
+        }
     }
 
     fn mode(operation: &str) -> &'static str {
@@ -77,6 +97,75 @@ impl SnapshotReads {
             .map(Tables::Shared)
     }
 
+    /// Pre-populates the topology cache for a freshly-published snapshot in
+    /// `dir`, avoiding even the first post-build disk decode when the memory
+    /// budget and process envelope have room. Still guarded by a `Proof` +
+    /// unsettled byte digest check over `graph.bin` and `manifest.json` so any
+    /// later edit, same-tick tamper, or deletion evicts it.
+    pub(in crate::ast_graph::store) fn seed_topology(
+        &self,
+        dir: &Path,
+        manifest: &Value,
+        tables: GraphTables,
+    ) {
+        let key = self.key(dir, manifest, "topology");
+        let graph_path = dir.join(super::GRAPH_FILE);
+        let manifest_path = dir.join(super::MANIFEST_FILE);
+        let graph_limit = crate::ast_graph::limits::LIMITS.snapshot_bytes as u64;
+        let Some((proof, verify)) = super::super::snapshots::SnapshotVerify::capture_files(&[
+            (&graph_path, None, graph_limit),
+            (&manifest_path, None, 16 * 1024 * 1024),
+        ]) else {
+            return;
+        };
+        let _ = self.store_tables(key, proof, verify, tables);
+    }
+
+    /// Retains `tables` under `key`, `proof`, and `verify` when the memory
+    /// budget and process envelope have room; falls back to transient `Owned`
+    /// tables otherwise.
+    fn store_tables(
+        &self,
+        key: String,
+        proof: Proof,
+        verify: super::super::snapshots::SnapshotVerify,
+        tables: GraphTables,
+    ) -> Tables {
+        let table_bytes = tables.selective_weight();
+        let meta_bytes = proof.weight().saturating_add(verify.weight());
+        let overhead = meta_bytes
+            .saturating_add(key.len())
+            .saturating_add(self.policy.len());
+        if table_bytes.saturating_add(overhead) > self.budget.limit() {
+            return Tables::owned(tables, self.reserve_envelope(table_bytes));
+        }
+        // Active work already borrows its overlap from this budget. One
+        // reservation admits the table against both limits without charging
+        // it twice during the handoff from transient to retained storage.
+        let Some(reservation) = self.budget.reserve(table_bytes) else {
+            return Tables::owned(tables, self.reserve_envelope(table_bytes));
+        };
+        let budget = self.budget;
+        let pinned = reservation.into_pinned_shared(
+            |charge| Cached {
+                tables,
+                charge,
+                budget,
+                verify,
+                sites: std::sync::OnceLock::new(),
+            },
+            |cached| &cached.charge,
+        );
+        self.tables.put_proven(
+            key,
+            self.policy.clone(),
+            meta_bytes,
+            proof,
+            Arc::clone(pinned.arc()),
+        );
+        Tables::Shared(pinned)
+    }
+
     /// The tables `operation` reads of the snapshot in `dir`: retained ones
     /// while their proof holds, else decoded through `reader` and retained
     /// when the budget has room. graphBuild's reuse check reads topology
@@ -109,51 +198,49 @@ impl SnapshotReads {
                 }
             }
         };
-        // Unknown or unsettled stamps never authorize a retained read.
+        // Published snapshots are atomically renamed into place and verified
+        // against `manifest["graph"]["sha256"]` on open, so we capture their
+        // `(size, mtime, ctime, inode)` stamps without a settle-window delay
+        // (eliminating post-build re-decodes). While unsettled, `SnapshotVerify`
+        // also checks file SHA-256 on hit so coarse-clock same-tick tampering
+        // cannot bypass `Proof::holds()`.
+        let graph_path = dir.join(super::GRAPH_FILE);
+        let manifest_path = dir.join(super::MANIFEST_FILE);
         let proof = Proof::capture(
-            [dir.join(super::GRAPH_FILE), dir.join(super::MANIFEST_FILE)],
+            [graph_path.clone(), manifest_path.clone()],
             Link::Follow,
-            Some(octocode_engine::stamp::settle_clock()),
+            None,
         );
+        // Reserve transient decode bytes against the process envelope so
+        // concurrent `ingestJobs` and `SnapshotReads` coordinate before decode.
+        let decode_estimate = usize::try_from(manifest["graph"]["bytes"].as_u64().unwrap_or(0))
+            .unwrap_or(0)
+            .min(self.budget.limit());
+        let decode_guard = self.reserve_envelope(decode_estimate);
         let tables = if mode == "topology" {
             reader.topology_tables(cancel)?
         } else {
             reader.evidence_tables(mode == "witnesses", cancel)?
         };
+        drop(decode_guard);
         cancel.check()?;
-        let Some(proof) = proof.filter(Proof::holds) else {
-            return Ok(tables.into());
-        };
         let table_bytes = tables.selective_weight();
-        let meta_bytes = proof.weight();
-        let overhead = meta_bytes
-            .saturating_add(key.len())
-            .saturating_add(self.policy.len());
-        if table_bytes.saturating_add(overhead) > self.budget.limit() {
-            return Ok(tables.into());
-        }
-        let Some(reservation) = self.budget.reserve(table_bytes) else {
-            return Ok(tables.into());
+        let graph_limit = crate::ast_graph::limits::LIMITS.snapshot_bytes as u64;
+        let Some((proof, verify)) = proof.and_then(|proof| {
+            let verify = super::super::snapshots::SnapshotVerify::from_proof(
+                proof.clone(),
+                &[
+                    (&graph_path, None, graph_limit),
+                    (&manifest_path, None, 16 * 1024 * 1024),
+                ],
+            )?;
+            Some((proof, verify))
+        }) else {
+            return Ok(Tables::owned(tables, self.reserve_envelope(table_bytes)));
         };
-        let budget = self.budget;
-        let pinned = reservation.into_pinned_shared(
-            |charge| Cached {
-                tables,
-                charge,
-                budget,
-                sites: std::sync::OnceLock::new(),
-            },
-            |cached| &cached.charge,
-        );
-        self.tables.put_proven(
-            key,
-            self.policy.clone(),
-            meta_bytes,
-            proof,
-            Arc::clone(pinned.arc()),
-        );
+        let stored = self.store_tables(key, proof, verify, tables);
         drop(leading);
-        Ok(Tables::Shared(pinned))
+        Ok(stored)
     }
 }
 
@@ -161,17 +248,30 @@ pub(in crate::ast_graph::store) struct Cached {
     tables: GraphTables,
     charge: SharedCharge,
     budget: &'static MemoryBudget,
+    verify: super::super::snapshots::SnapshotVerify,
     /// Each edge's witness occurrences, counted by the first query that
     /// needs them and kept with the tables, under their key and proof, while
     /// the budget holds them.
     sites: std::sync::OnceLock<(Arc<super::sites::Sites>, Reservation<'static>)>,
 }
 
+pub(in crate::ast_graph::store) struct OwnedTables {
+    tables: GraphTables,
+    _process: Option<ProcessMemoryGuard<'static>>,
+}
+
 pub(in crate::ast_graph::store) enum Tables {
-    Owned(Box<GraphTables>),
+    Owned(Box<OwnedTables>),
     Shared(PinnedShared<Cached>),
 }
 impl Tables {
+    fn owned(tables: GraphTables, process: Option<ProcessMemoryGuard<'static>>) -> Self {
+        Self::Owned(Box::new(OwnedTables {
+            tables,
+            _process: process,
+        }))
+    }
+
     /// The edge sites kept with shared tables.
     pub(super) fn kept_sites(&self) -> Option<Arc<super::sites::Sites>> {
         match self {
@@ -185,11 +285,13 @@ impl Tables {
     pub(super) fn keep_sites(&self, sites: &Arc<super::sites::Sites>) {
         if let Self::Shared(cached) = self
             && cached.sites.get().is_none()
-            && let Some(reservation) = cached.budget.reserve(sites.weight())
         {
-            // A concurrent query kept its own first: this one's reservation
-            // is released with it.
-            let _ = cached.sites.set((Arc::clone(sites), reservation));
+            let weight = sites.weight();
+            if let Some(reservation) = cached.budget.reserve(weight) {
+                // A concurrent query kept its own first: this one's reservation
+                // is released with it.
+                let _ = cached.sites.set((Arc::clone(sites), reservation));
+            }
         }
     }
 }
@@ -201,14 +303,14 @@ impl Default for Tables {
 }
 impl From<GraphTables> for Tables {
     fn from(tables: GraphTables) -> Self {
-        Self::Owned(Box::new(tables))
+        Self::owned(tables, None)
     }
 }
 impl std::ops::Deref for Tables {
     type Target = GraphTables;
     fn deref(&self) -> &GraphTables {
         match self {
-            Self::Owned(tables) => tables,
+            Self::Owned(owned) => &owned.tables,
             Self::Shared(cached) => &cached.tables,
         }
     }
@@ -218,7 +320,7 @@ impl std::ops::Deref for Tables {
 impl std::ops::DerefMut for Tables {
     fn deref_mut(&mut self) -> &mut GraphTables {
         match self {
-            Self::Owned(tables) => tables,
+            Self::Owned(owned) => &mut owned.tables,
             Self::Shared(_) => panic!("shared export tables are immutable"),
         }
     }
@@ -230,6 +332,20 @@ impl SnapshotReads {
         Self {
             policy,
             budget,
+            envelope: None,
+            tables: PageMemo::with_budget(budget),
+        }
+    }
+
+    pub(super) fn with_envelope(
+        policy: String,
+        budget: &'static MemoryBudget,
+        envelope: &'static ProcessMemoryEnvelope,
+    ) -> Self {
+        Self {
+            policy,
+            budget,
+            envelope: Some(envelope),
             tables: PageMemo::with_budget(budget),
         }
     }

@@ -7,7 +7,7 @@ State the question before searching, then take only the relevant recipe rows. A 
 | Mode | Use for | How |
 |---|---|---|
 | Code (Octocode) | Scaffolder/template behavior, integration wiring, consumers, compatibility and history | Use `octocode-research` when installed for source selection and behavior tracing; the recipe below works standalone |
-| Web | Official best practices, website-only docs, provider limits/costs and recent changes | Search with the framework/platform, release and concrete decision; open the primary page. Use the host's web tools or Octocode `clasify` with `source:{"url":…}` and its `next.read`. Snippets are leads |
+| Web | Official best practices, website-only docs, provider limits/costs and recent changes | Search with the framework/platform, release and concrete decision; open the primary page. Use the host's web tools or the [optional `clasify` scout](scout.md) with `source:{"url":…}` and its `next.read`. Snippets are leads |
 | Brainstorm | An open product idea or alternatives whose tradeoffs could change the implementation | Use `octocode-brainstorming` when installed: alternatives, strongest rival and deciding evidence; its light path fits small decisions. A single fact lookup needs no brainstorm |
 
 Use [best-practice research](best-practices.md) for applicability and source selection; [design resources](design-resources.md) for unresolved visual choices. Apply the matching web/backend/terminal quality branch. Each adopted finding needs a decision and observable check, not another checklist without a product purpose.

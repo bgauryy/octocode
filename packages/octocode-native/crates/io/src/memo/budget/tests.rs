@@ -324,3 +324,160 @@ fn charged_arc_releases_when_a_holder_unwinds() {
     drop(charged);
     assert_eq!(BUDGET.used(), 0);
 }
+
+#[test]
+fn reclaim_skips_sweep_when_no_expiry_is_due_and_sweeps_once_due() {
+    use super::super::Memo;
+    use std::time::{Duration, Instant};
+
+    fn limit() -> usize {
+        100
+    }
+    static BUDGET: MemoryBudget = MemoryBudget::new(limit);
+    let memo = Memo::<usize, usize>::new(&BUDGET);
+
+    // Without any TTL entries, earliest_expiry_ns stays u64::MAX across reclaim.
+    for i in 0..30usize {
+        memo.insert(i, i, 10, None);
+    }
+    assert_eq!(
+        BUDGET.earliest_expiry_ns.load(Ordering::Acquire),
+        u64::MAX,
+        "no-TTL inserts must leave earliest_expiry_ns unset"
+    );
+    assert!(BUDGET.used() <= limit());
+
+    // Inserting a TTL entry records earliest_expiry_ns; reclaim sweeps it once due.
+    memo.clear();
+    let past = Instant::now() - Duration::from_secs(10);
+    let (_, kept) = memo.insert_full(100, 100, (), 50, Some(Duration::from_secs(11)), past);
+    assert!(kept);
+    assert_ne!(
+        BUDGET.earliest_expiry_ns.load(Ordering::Acquire),
+        u64::MAX,
+        "TTL insert must record earliest_expiry_ns"
+    );
+    // Insert a far-future entry that fills the budget without triggering expiry yet.
+    let (_, kept_live) = memo.insert(101, 101, 50, Some(Duration::from_secs(3600)));
+    assert!(kept_live);
+    assert_eq!(BUDGET.used(), 100);
+
+    // Explicitly expire key 100 by adding an already-past deadline via note_deadline,
+    // then trigger reclaim with a new insert: the expired entry must be swept before
+    // evicting live entries.
+    memo.clear();
+    let short_ttl = Duration::from_millis(15);
+    let (_, kept_short) = memo.insert(200, 200, 60, Some(short_ttl));
+    assert!(kept_short);
+    let (_, kept_forever) = memo.insert(201, 201, 40, None);
+    assert!(kept_forever);
+    std::thread::sleep(short_ttl + Duration::from_millis(10));
+    let (_, kept_new) = memo.insert(202, 202, 50, None);
+    assert!(kept_new);
+    assert!(
+        memo.get(&200).is_none(),
+        "expired entry must be swept during reclaim"
+    );
+    assert!(
+        memo.get(&201).is_some(),
+        "sweeping expired entry must spare live non-TTL entry"
+    );
+    assert_eq!(BUDGET.used(), 90);
+    memo.clear();
+}
+
+#[test]
+fn reclaim_batch_evicts_large_excess_within_budget_without_over_evicting() {
+    use super::super::Memo;
+
+    fn limit() -> usize {
+        1_000
+    }
+    static BUDGET: MemoryBudget = MemoryBudget::new(limit);
+    let memo = Memo::<usize, usize>::new(&BUDGET);
+
+    for i in 0..100usize {
+        memo.insert(i, i, 10, None);
+    }
+    assert_eq!(BUDGET.used(), 1_000);
+
+    // Reserve 500 bytes: must batch-evict down to <= 500 memo bytes and never
+    // drop below what is required (exact multiples of 10 -> 500 memo + 500 res = 1000).
+    let held = BUDGET.reserve(500).expect("500 fits");
+    assert_eq!(BUDGET.used(), 1_000);
+    assert_eq!(memo.len(), 50);
+    drop(held);
+    assert_eq!(BUDGET.used(), 500);
+    let epoch_before = BUDGET.clear_epoch();
+    BUDGET.clear();
+    assert!(
+        BUDGET.clear_epoch() > epoch_before,
+        "clear() must advance clear_epoch"
+    );
+    assert_eq!(BUDGET.used(), 0);
+}
+
+#[test]
+fn concurrent_note_deadline_during_sweep_preserves_earliest_expiry() {
+    use super::super::Memo;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    fn limit() -> usize {
+        1_000
+    }
+    static BUDGET: MemoryBudget = MemoryBudget::new(limit);
+    let memo = Memo::<usize, usize>::new(&BUDGET);
+    let now = Instant::now();
+    let soon = now + Duration::from_millis(50);
+
+    let (_, kept) = memo.insert(1, 1, 10, Some(Duration::from_secs(60)));
+    assert!(kept);
+    let _ = BUDGET.sweep(now);
+    assert_ne!(BUDGET.earliest_expiry_ns.load(Ordering::Acquire), u64::MAX);
+
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let memo_ref = &memo;
+        let stop_ref = &stop;
+        let writer = scope.spawn(move || {
+            for i in 0..200usize {
+                memo_ref.insert(i % 16, i, 10, Some(Duration::from_secs(60)));
+                BUDGET.note_deadline(soon);
+            }
+            stop_ref.store(true, Ordering::Release);
+        });
+        while !stop.load(Ordering::Acquire) {
+            let _ = BUDGET.sweep(Instant::now());
+            assert_ne!(
+                BUDGET.earliest_expiry_ns.load(Ordering::Acquire),
+                u64::MAX,
+                "sweep must never publish transient u64::MAX while TTL entries exist"
+            );
+        }
+        writer.join().unwrap();
+    });
+    BUDGET.clear();
+}
+
+#[test]
+fn borrowed_capacity_blocks_pins_and_refills_without_counting_the_bytes_twice() {
+    use super::super::Memo;
+    static BUDGET: MemoryBudget = MemoryBudget::new(|| 100);
+    let memo: Memo<usize, u8> = Memo::new(&BUDGET);
+    let pin = BUDGET.reserve(20).unwrap();
+    let mut loan = BUDGET.capacity_loan();
+    assert!(loan.resize(60));
+    BUDGET.reclaim();
+    assert!(!loan.resize(81));
+    assert!(!memo.insert(1, 1u8, 21, None).1);
+    assert!(memo.insert(2, 2u8, 20, None).1);
+    assert_eq!((BUDGET.used(), BUDGET.reserved()), (40, 20));
+    assert!(loan.resize(80));
+    BUDGET.reclaim();
+    assert!(memo.get(&2).is_none());
+    assert!(BUDGET.reserve(1).is_none());
+    assert_eq!(BUDGET.used(), pin.bytes());
+    drop(loan);
+    assert!(BUDGET.reserve(BUDGET.limit() - pin.bytes()).is_some());
+}

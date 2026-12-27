@@ -152,7 +152,12 @@ pub(super) fn collect_heritage(
                 for (index, base) in types.enumerate() {
                     let relation = match kind {
                         "interface_declaration" => "extends",
-                        "struct_declaration" | "record_struct_declaration" => "implements",
+                        "struct_declaration" => "implements",
+                        "record_declaration"
+                            if crate::signatures::nodes::is_csharp_record_struct(node) =>
+                        {
+                            "implements"
+                        }
                         _ if index == 0 => "extends",
                         _ => "implements",
                     };

@@ -144,7 +144,6 @@ impl ToolRuntime {
         lsp_pool: Option<Arc<octocode_lsp::pool::LspClientPool>>,
         lifetime: HostLifetime,
     ) -> Result<Self, RuntimeError> {
-        let analysis_capabilities = cached_analysis_capabilities()?;
         let config = Arc::new(config::resolve_config(&input));
         let local = &config.resolved.local;
         let octocode_home = config.home.clone();
@@ -272,6 +271,7 @@ impl ToolRuntime {
                 octocode_tool_lsp::lsp_search::prewarm::WarmState::default()
             })),
             saved_symbols,
+            cached_discovery: std::sync::OnceLock::new(),
         });
         let classification = octocode_providers::classification::provider();
         let provider_stats = octocode_io::stats::ProviderStats::default();
@@ -349,7 +349,6 @@ impl ToolRuntime {
             requests,
             input: Arc::new(input),
             config,
-            analysis_capabilities,
             lifetime,
             limits,
             availability,
@@ -379,20 +378,19 @@ impl ToolRuntime {
 
 /// Analysis capabilities converted once per process from `octocode_syntax`
 /// into the contract type, then shared across every runtime.
-fn cached_analysis_capabilities()
--> Result<Arc<octocode_contract_types::AnalysisCapabilities>, RuntimeError> {
+pub(super) fn cached_analysis_capabilities()
+-> Result<&'static octocode_contract_types::AnalysisCapabilities, RuntimeError> {
     static CAPABILITIES: std::sync::OnceLock<
-        Result<Arc<octocode_contract_types::AnalysisCapabilities>, String>,
+        Result<octocode_contract_types::AnalysisCapabilities, String>,
     > = std::sync::OnceLock::new();
     match CAPABILITIES.get_or_init(|| {
         serde_json::to_value(octocode_syntax::signatures::languages::analysis_capabilities())
             .and_then(serde_json::from_value)
-            .map(Arc::new)
             .map_err(|error| {
                 format!("Runtime analysis capabilities do not match the embedded contract: {error}")
             })
     }) {
-        Ok(capabilities) => Ok(Arc::clone(capabilities)),
+        Ok(capabilities) => Ok(capabilities),
         Err(message) => Err(RuntimeError::new(
             ErrorCode::ExecutionFailed,
             message.clone(),

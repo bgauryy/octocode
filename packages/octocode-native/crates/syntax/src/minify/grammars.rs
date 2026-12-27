@@ -97,7 +97,8 @@ const COMPACT_ONLY: &[CompactOnly] = &[
 ];
 
 pub(super) fn has_grammar(extension: &str) -> bool {
-    languages::find_entry(extension).is_some()
+    languages::find_entry(extension)
+        .is_some_and(|entry| entry.comment_style != languages::CommentStyle::Asm)
         || COMPACT_ONLY
             .iter()
             .any(|row| row.extensions.contains(&extension))

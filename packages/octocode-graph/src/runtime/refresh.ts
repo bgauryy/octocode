@@ -7,11 +7,14 @@
 // whole root runs again. Stateless: everything comes from <out> and the repository.
 import { writeGraph } from './lib/write-graph.ts';
 import { runHeader } from './lib/run-output.ts';
+import { randomUUID } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
   linkSync,
+  mkdirSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   utimesSync,
@@ -21,6 +24,8 @@ import { gunzipSync } from 'node:zlib';
 import { atomicTempPath, writeFileAtomicSync } from './out-lock.ts';
 import { CHUNK_DATA } from './section.ts';
 import { planBuild, selectedScopes } from './build-plan.ts';
+import { effectiveExcludes, matchesExclude, pathDepth } from './exclude.ts';
+import { PACKAGE_MANIFEST_SET } from './manifests.ts';
 import { chunkFreshness } from './verify.ts';
 import { engineRootFor, pool, prepareGraphRun, withEngineRoot } from './lib.ts';
 import {
@@ -88,14 +93,10 @@ interface Changes {
 /** The changes with the chunks to rebuild. */
 type Targeted = Changes & { targets: Chunk[] };
 
-const MANIFESTS = new Set(['package.json', 'Cargo.toml']);
 const LISTING = 'listing.json';
 const readJson = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
-const excludedBy = (exclude: Set<string>) => (p: string) =>
-  !p
-    .split('/')
-    .slice(0, -1)
-    .some(d => exclude.has(d));
+const excludedBy = (patterns: readonly string[]) => (p: string) =>
+  !matchesExclude(p, patterns);
 const ids = (chunks: readonly Pick<Chunk, 'id'>[]) => chunks.map(c => c.id);
 
 // A loose chunk excludes, by name, each child directory that holds another chunk (plan.ts planDir and refine),
@@ -173,7 +174,10 @@ function savedPlan(out: string, D: GraphData, opts: Partial<RunOptions>) {
       package: pkg,
     }))
   );
-  const keep = excludedBy(new Set(options.exclude));
+  const excludeKeep = excludedBy(effectiveExcludes(options));
+  const keep = (p: string) =>
+    excludeKeep(p) &&
+    (options.maxDepth === undefined || pathDepth(p) <= options.maxDepth);
   return {
     plan,
     chunks,
@@ -223,7 +227,11 @@ async function detect(
   const added = files.filter(p => !before.has(p)),
     removed = state.files.filter(p => !now.has(p));
   const built = state.chunks.filter(c => state.datas.has(c.id));
-  const stale = await chunkFreshness(built, state.datas, { jobs, graphBatch });
+  const stale = await chunkFreshness(built, state.datas, {
+    jobs,
+    graphBatch,
+    signal,
+  });
   const changed = new Map<string, string[]>();
   const mark = (c: Chunk | null, file?: string) => {
     if (!c) return;
@@ -248,7 +256,9 @@ async function detect(
   for (const c of state.chunks) if (!state.datas.has(c.id)) mark(c);
   const changes = new Set([...added, ...removed]);
   for (const p of changes) mark(chunkOf(p, state.chunks), p);
-  const manifestsChanged = [...changes].some(p => MANIFESTS.has(basename(p)));
+  const manifestsChanged = [...changes].some(p =>
+    PACKAGE_MANIFEST_SET.has(basename(p))
+  );
   const editedFiles = [...new Set([...changed.values()].flat())].filter(
     p => !changes.has(p)
   );
@@ -276,13 +286,18 @@ interface RebuildProgress {
 // Chunks rebuilt as runPipeline builds them; parts of a chunk refined on scopeTooBroad are built in turn.
 // Resolves to the ids of the chunks built (a refined chunk's parts in its place).
 async function rebuild(targets: Chunk[], ctx: RunContext) {
+  ctx.signal?.throwIfAborted();
   for (const c of targets) ctx.datas.delete(c.id);
   const built: string[] = [];
   const count = { done: 0, total: targets.length };
   let queue = targets;
   while (queue.length) {
-    const parts = await pool(queue, ctx.opts.ingestJobs, c =>
-      buildOne(c, ctx, { built, count })
+    ctx.signal?.throwIfAborted();
+    const parts = await pool(
+      queue,
+      ctx.opts.ingestJobs,
+      c => buildOne(c, ctx, { built, count }),
+      ctx.signal
     );
     queue = parts.flat();
   }
@@ -321,6 +336,63 @@ export interface RefreshOptions {
   cache?: CacheSettings;
 }
 
+// Stages chunk directory updates under a sibling temp folder and atomically swaps them into `<out>/chunks`
+// only after replacement graph publication succeeds, avoiding partial in-place overwrites on abort or error.
+function stageChunksDir(out: string) {
+  const stageDir = join(out, `.chunks-stage-${process.pid}-${randomUUID()}`);
+  mkdirSync(stageDir, { recursive: true });
+  const chunksDir = join(out, 'chunks');
+
+  const swapDir = (src: string, dst: string) => {
+    mkdirSync(join(dst, '..'), { recursive: true });
+    let trash: string | null = null;
+    if (existsSync(dst)) {
+      const candidate = `${dst}.old.${process.pid}.${randomUUID()}`;
+      renameSync(dst, candidate);
+      trash = candidate;
+    }
+    try {
+      renameSync(src, dst);
+    } catch (error) {
+      if (trash) {
+        try {
+          renameSync(trash, dst);
+          trash = null;
+        } catch {
+          /* best-effort rollback */
+        }
+      }
+      throw error;
+    } finally {
+      if (trash) rmSync(trash, { recursive: true, force: true });
+    }
+  };
+
+  return {
+    dir: stageDir,
+    /** Atomically replaces the entire `chunks/` tree (used by full-plan `rerun`). */
+    commitAll() {
+      swapDir(stageDir, chunksDir);
+    },
+    /** Atomically swaps only rebuilt chunk subdirectories and removes superseded target IDs (used by `restitch`). */
+    commitPartial(keepIds: ReadonlySet<string>, retiredIds: readonly string[]) {
+      mkdirSync(chunksDir, { recursive: true });
+      for (const entry of readdirSync(stageDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        swapDir(join(stageDir, entry.name), join(chunksDir, entry.name));
+      }
+      for (const oldId of retiredIds) {
+        if (!keepIds.has(oldId)) {
+          rmSync(join(chunksDir, oldId), { recursive: true, force: true });
+        }
+      }
+    },
+    cleanup() {
+      rmSync(stageDir, { recursive: true, force: true });
+    },
+  };
+}
+
 // A changed plan: the viewer drops every chunk, the whole root runs again, and its listing is kept for the next refresh.
 async function rerun(
   state: RefreshState,
@@ -343,12 +415,14 @@ async function rerun(
   for (const c of state.chunks)
     emit({ type: 'chunk-reset', id: c.id, files: resetFiles(c, state, []) });
   const staged = stagePrevious(out);
+  const stagedChunks = stageChunksDir(out);
   let D: GraphData;
   try {
     // A `skeleton` event carries one listing page's files.
     D = await runPipeline({
       root,
       out,
+      chunksRoot: stagedChunks.dir,
       opts,
       signal,
       publish,
@@ -356,8 +430,10 @@ async function rerun(
       listed,
       emit,
     });
+    stagedChunks.commitAll();
     staged.commit();
   } finally {
+    stagedChunks.cleanup();
     staged.cleanup();
   }
   return D;
@@ -410,59 +486,67 @@ async function restitch(
   const phase: Phase = (id, s, extra = {}) =>
     emit({ type: 'phase', id, state: s, ms: Date.now() - t0, ...extra });
   for (const c of state.chunks) c.package = manifestName(root, c.path);
-  phase('graph', 'start', {
-    total: found.targets.length,
-    note: `refresh: ${found.targets.length} of ${state.chunks.length} chunks`,
-  });
-  found.rebuilt = await rebuild(found.targets, ctx);
-  phase('graph', 'done', { built: ctx.datas.size, total: ctx.chunks.length });
-  if (!ctx.datas.size)
-    throw new Error(
-      `No chunk was built: ${ctx.chunks.map(c => `${c.id}: ${c.error}`).join('; ')}`
-    );
-  phase('stitch', 'start');
-  const D = stitchPhase(ctx);
-  phase('stitch', 'done', {
-    crossImports: D.coverage.crossChunkImports,
-    crossCalls: D.coverage.crossChunkCalls,
-  });
-  // Answers of the previous run carry over unless an edit could change them (lsp.ts carriedProbes).
-  const edited = new Set([
-    ...found.editedFiles,
-    ...found.added,
-    ...found.removed,
-  ]);
-  // A changed declaration can alter a caller in an untouched file. Every
-  // answer in a rebuilt semantic snapshot must be probed again.
-  const whole = new Set(found.rebuilt);
-  const carried = carriedProbes(
-    state.D,
-    // A declaration in a sibling scope can change resolution in an unchanged file.
-    file =>
-      Boolean(opts.scopes) ||
-      edited.has(file) ||
-      whole.has(chunkOf(file, state.chunks)?.id ?? '')
-  );
-  const lsp: LspPlan =
-    opts.lsp !== 'off'
-      ? {
-          run: true,
-          start: `refresh: LSP for changed code; ${carried.sources.size} unchanged answers carried over`,
-          carried,
-        }
-      : {
-          run: false,
-          note: `refresh: LSP not rerun (lsp ${opts.lsp}); calls are graph-only`,
-        };
-  const staged = stagePrevious(out);
+  const stagedChunks = stageChunksDir(out);
+  const targetIds = found.targets.map(c => c.id);
+  ctx.chunksRoot = stagedChunks.dir;
   try {
-    await finishRun(D, ctx, phase, lsp);
-    staged.commit();
+    phase('graph', 'start', {
+      total: found.targets.length,
+      note: `refresh: ${found.targets.length} of ${state.chunks.length} chunks`,
+    });
+    found.rebuilt = await rebuild(found.targets, ctx);
+    phase('graph', 'done', { built: ctx.datas.size, total: ctx.chunks.length });
+    if (!ctx.datas.size)
+      throw new Error(
+        `No chunk was built: ${ctx.chunks.map(c => `${c.id}: ${c.error}`).join('; ')}`
+      );
+    phase('stitch', 'start');
+    const D = stitchPhase(ctx);
+    phase('stitch', 'done', {
+      crossImports: D.coverage.crossChunkImports,
+      crossCalls: D.coverage.crossChunkCalls,
+    });
+    // Answers of the previous run carry over unless an edit could change them (lsp.ts carriedProbes).
+    const edited = new Set([
+      ...found.editedFiles,
+      ...found.added,
+      ...found.removed,
+    ]);
+    // A changed declaration can alter a caller in an untouched file. Every
+    // answer in a rebuilt semantic snapshot must be probed again.
+    const whole = new Set(found.rebuilt);
+    const carried = carriedProbes(
+      state.D,
+      // A declaration in a sibling scope can change resolution in an unchanged file.
+      file =>
+        Boolean(opts.scopes) ||
+        edited.has(file) ||
+        whole.has(chunkOf(file, state.chunks)?.id ?? '')
+    );
+    const lsp: LspPlan =
+      opts.lsp !== 'off'
+        ? {
+            run: true,
+            start: `refresh: LSP for changed code; ${carried.sources.size} unchanged answers carried over`,
+            carried,
+          }
+        : {
+            run: false,
+            note: `refresh: LSP not rerun (lsp ${opts.lsp}); calls are graph-only`,
+          };
+    const staged = stagePrevious(out);
+    try {
+      await finishRun(D, ctx, phase, lsp);
+      stagedChunks.commitPartial(new Set(ids(ctx.chunks)), targetIds);
+      staged.commit();
+    } finally {
+      staged.cleanup();
+    }
+    writeFileAtomicSync(join(out, LISTING), JSON.stringify(found.files));
+    return D;
   } finally {
-    staged.cleanup();
+    stagedChunks.cleanup();
   }
-  writeFileAtomicSync(join(out, LISTING), JSON.stringify(found.files));
-  return D;
 }
 
 // Stages the current data.json into a UUID temp sibling and atomically renames it onto previous.json only after
@@ -591,7 +675,7 @@ async function refreshResult({
   const state = loadResult(out, opts);
   const options = state.options;
   options.scopes = selectedScopes(root, options);
-  if (!options.scopes)
+  if (!options.scopes && options.maxDepth === undefined)
     recordRun(root, out, text => emit({ type: 'note', level: 'warn', text }));
   const detected = await detect(state, {
     root,
@@ -608,27 +692,41 @@ async function refreshResult({
   };
   const hasTreeChange =
     detected.changed.size || detected.added.length || detected.removed.length;
-  // An explicit selection has stable semantic roots until native has to split one.
+  // An explicit selection or stable package partition keeps its semantic roots until manifests change.
   const scoped =
     options.scopes &&
     options.scopes.length === state.chunks.length &&
     state.chunks.every(
       (c, i) => !c.exclude?.length && c.path === options.scopes?.[i]
     );
+  const candidatePlan =
+    !detected.manifestsChanged && hasTreeChange
+      ? planBuild(detected.files, {
+          whole: options.whole,
+          scopes: options.scopes,
+          partitioned: options.partitioned,
+          maxFiles: options.maxFiles,
+          maxDepth: options.maxDepth,
+          extensions: contract.extensions,
+        })
+      : undefined;
+  const stablePartitioned =
+    Boolean(candidatePlan?.partitionedByPlan) &&
+    candidatePlan!.snapshots.length === state.chunks.length &&
+    candidatePlan!.snapshots.every(
+      (s, i) =>
+        s.id === state.chunks[i].id &&
+        s.path === state.chunks[i].path &&
+        JSON.stringify(s.exclude ?? []) ===
+          JSON.stringify(state.chunks[i].exclude ?? [])
+    );
   const replan =
     detected.manifestsChanged ||
     (hasTreeChange &&
       !scoped &&
+      !stablePartitioned &&
       state.D.coverage.bindingScope !== 'repository');
-  const plan =
-    !replan && detected.changed.size
-      ? planBuild(detected.files, {
-          whole: options.whole,
-          scopes: options.scopes,
-          maxFiles: options.maxFiles,
-          extensions: contract.extensions,
-        })
-      : undefined;
+  const plan = !replan && detected.changed.size ? candidatePlan : undefined;
   if (replan || (plan && !plan.snapshots.length)) {
     const D = await rerun(state, detected.files, {
       root,
@@ -688,6 +786,7 @@ async function refreshResult({
     files: found.files,
     partitions,
     selected,
+    partitionedByPlan: plan.partitionedByPlan,
     chunks: state.chunks,
     datas: state.datas,
     used: new Set(ids(state.chunks)),

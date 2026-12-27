@@ -13,7 +13,10 @@ mod charges;
 
 #[cfg(test)]
 pub(crate) use charges::read_charge;
-pub(crate) use charges::{ORIGIN_INDEX_BYTES, build_budget, build_charge};
+pub(crate) use charges::{
+    ORIGIN_INDEX_BYTES, ProcessBuildCharge, SharedBuildCharge, build_budget, build_charge,
+    scan_budget,
+};
 
 /// Cheap steps between polls of a request's cancellation: a step is a few
 /// instructions, while a poll can take the request's lock, so a stop is

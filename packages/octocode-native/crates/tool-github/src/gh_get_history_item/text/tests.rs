@@ -236,7 +236,7 @@ fn default_text_window_uses_the_core_policy_and_advances() {
 }
 
 /// A body window drops nothing of the text it is given (the source seam
-/// already cut what a reader cannot see, [`shown`]): an image attachment,
+/// already cut what a reader cannot see, [`crate::gh_shared::shown_body`]): an image attachment,
 /// a warning line and emoji are evidence (react#30774's review discussion).
 #[test]
 fn a_body_window_drops_nothing_of_its_text() {

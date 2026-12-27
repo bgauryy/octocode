@@ -476,3 +476,43 @@ fn a_non_ascii_line_still_lands_on_the_call_token() {
         )]
     );
 }
+
+#[test]
+fn reader_rejects_varint_overflow_and_truncated_fixed_widths_as_typed_errors() {
+    // 10-byte varint with byte 10 == 0x02 (value > 1 at shift == 63).
+    let overflow_val = [
+        0x10, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02,
+    ];
+    assert!(matches!(
+        ScipIndex::parse(&overflow_val),
+        Err(ScipError::VarintOverflow { .. })
+    ));
+    // Truncated 64-bit (wire 1) and 32-bit (wire 5) skipped fields.
+    assert!(matches!(
+        ScipIndex::parse(&[9 << 3 | 1, 1, 2, 3]),
+        Err(ScipError::Truncated { .. })
+    ));
+    assert!(matches!(
+        ScipIndex::parse(&[9 << 3 | 5, 1, 2]),
+        Err(ScipError::Truncated { .. })
+    ));
+}
+
+#[test]
+fn bind_file_drops_full_source_text_after_extracting_call_tokens() {
+    let padding = "// ".to_owned() + &"x".repeat(4096) + "\n";
+    let source = format!("{padding}pub fn alpha() {{}}\npub fn run() {{\n    alpha();\n}}\n");
+    let occurrences = vec![
+        occ(&source, 0, "alpha", &sym("alpha"), 1, UTF8),
+        occ(&source, 1, "alpha", &sym("alpha"), 0, UTF8),
+    ];
+    let mut index = parsed(&occurrences);
+    assert!(index.bind_file("src/lib.rs", &source, &[decl(1, "alpha", 2, None)]));
+    let doc = index.documents.get("src/lib.rs").expect("bound document");
+    assert!(doc.bound);
+    assert_eq!(
+        doc.called_names, "alpha",
+        "only called token spellings are retained; full source buffer is dropped"
+    );
+    assert!(doc.called_names.len() < 32);
+}

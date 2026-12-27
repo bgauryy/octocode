@@ -600,7 +600,11 @@ async fn auto_pins_the_source_and_walks_the_selected_view_once() {
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let lines = 350;
     let body: String = (1..=lines)
-        .map(|i| format!("const value_{i} = compute({i}); // explanatory comment for {i}\n"))
+        .map(|i| {
+            format!(
+                "        const value_{i}   =   compute({i});   // explanatory comment for {i}\n"
+            )
+        })
         .collect();
     Mock::given(method("GET"))
         .and(path("/api/v3/repos/a/b/contents/logic.js"))
@@ -644,7 +648,7 @@ async fn auto_pins_the_source_and_walks_the_selected_view_once() {
             Some(octocode_contract_types::ReadView::Compact)
         );
         let text = file.content.content.expect("compact source");
-        assert!(!text.contains("explanatory comment"));
+        assert!(text.contains("explanatory comment"), "auto keeps comments");
         for row in text.lines() {
             let (number, _, _) =
                 octocode_runtime_base::response::numbered::span_row(row).expect("source row");
@@ -657,7 +661,9 @@ async fn auto_pins_the_source_and_walks_the_selected_view_once() {
         query = next["input"]["queries"][0].clone();
         assert_eq!(query["path"], "logic.js");
         assert_eq!(query["ref"], sha);
-        assert_eq!(query["view"], "compact");
+        // A compacted auto read continues as auto: the compact view would
+        // drop the comments auto keeps.
+        assert_eq!(query["view"], "auto");
     }
     assert!(pages > 1);
     assert_eq!(

@@ -366,6 +366,8 @@ impl CompiledPattern {
             CompileError::grammar(format!("context contains no '{selector}' node"))
         })?;
         let declaring = super::declaring_nodes(&tree);
+        let required = super::node_at(&tree, selected_node)
+            .and_then(|node| super::required_literal(node, &source, lang.expando()));
         let candidate_plan = CandidatePlan::from_kind(selector);
         let compiled_candidates = candidate_plan.compile(&language);
         Ok(Self {
@@ -374,7 +376,7 @@ impl CompiledPattern {
             source,
             tree: Some(tree),
             root_at: None,
-            required: None,
+            required,
             #[cfg(test)]
             probe: Default::default(),
             declaring,

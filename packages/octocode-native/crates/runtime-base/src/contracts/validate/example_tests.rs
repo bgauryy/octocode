@@ -699,3 +699,13 @@ fn an_unknown_operation_gets_an_explicit_accepted_example_preserving_the_path() 
     assert!(shown["operation"].is_string(), "{shown}");
     assert_eq!(shown["path"], "README.md");
 }
+
+/// A form whose required `path` names one file (`syntaxTree`) never inherits
+/// the directory default `"."` of a sibling walk form (`tree`), which fails
+/// with `notAFile` on replay; it shows the `PATH` placeholder instead.
+#[test]
+fn a_missing_file_path_is_a_placeholder_not_another_forms_walk_default() {
+    let shown = shown_example("structureSearch", json!({"operation":"syntaxTree"}));
+    assert_eq!(shown["operation"], "syntaxTree", "{shown}");
+    assert_eq!(shown["path"], "PATH", "{shown}");
+}

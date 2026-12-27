@@ -17,7 +17,7 @@ pub(super) use calls::{call_callee, first_name_leaf, is_call_node, is_name_leaf,
 pub(super) use calls::{scala_applied_function, scala_call_callee, scala_infix_callee};
 pub(super) use declarations::{
     FunctionTypes, declaration, declaration_extent_from_parents, declaration_in, function_typed,
-    init_attribute_names, instance_attribute, member_field,
+    init_attribute_names, instance_attribute, is_csharp_record_struct, member_field,
 };
 
 pub(super) fn name_node(node: Node<'_>) -> Option<Node<'_>> {
@@ -72,18 +72,14 @@ fn is_name_like(kind: &str) -> bool {
         kind,
         "identifier"
             | "ident"
+            | "meta_ident"
+            | "operator_identifier"
             | "type_identifier"
             | "field_identifier"
             | "property_identifier"
             | "scoped_identifier"
             | "scoped_type_identifier"
             | "namespace_identifier"
-            | "module_name"
-            | "simple_identifier"
-            | "constant"
-            | "alias"
-            | "atom"
-            | "word"
             | "name"
     )
 }
@@ -98,8 +94,6 @@ pub(super) fn is_import_node(kind: &str) -> bool {
             | "use_declaration"
             | "extern_crate_declaration"
             | "preproc_include"
-            | "require_command"
-            | "source_command"
             | "using_directive"
     )
 }

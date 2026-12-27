@@ -163,22 +163,51 @@ pub(super) fn ingest_with_registry(
     };
     let extensions =
         registry.extensions(octocode_engine::text::analysis::AnalysisOperation::GraphFacts);
+    let build_scope = crate::ast_graph::build_scope::BuildScope::of_options(options);
+    let walk_capture = built.walk_snapshot.take();
     let scope_proof = settled_scope_proof(
         &built.root,
         paths.global_ignore(),
         &projection.tables,
-        |dir| {
-            scope_files(
+        walk_capture
+            .as_ref()
+            .map(|capture| (capture.started, capture.markers_before.as_slice())),
+        |dir| match walk_capture.as_ref() {
+            Some(capture) => scope_files_from_snapshot(
+                &capture.snapshot,
                 paths,
                 &built.root,
-                &crate::ast_graph::build_scope::BuildScope::of_options(options),
+                &build_scope,
+                &extensions,
+                dir,
+            ),
+            None => scope_files(
+                paths,
+                &built.root,
+                &build_scope,
                 built.file_scope.as_deref(),
                 &extensions,
                 dir,
-            )
+            ),
         },
     );
     let argument_coverage = argument_coverage::coverage(&built, &projection.tables);
+    let skipped_root = if walk_capture.is_some() {
+        &built.root
+    } else {
+        &options.path
+    };
+    let skipped_disclosure = super::tools::skipped_disclosure(
+        skipped_root,
+        options,
+        paths,
+        !built.facts.is_empty(),
+        cancel,
+        walk_capture
+            .as_ref()
+            .map(|capture| capture.snapshot.as_ref()),
+    );
+    drop(walk_capture);
     // The tables hold everything publication reads of the linked facts, the
     // largest part of a build: they are freed before encoding, keeping only
     // the scanned files' names.
@@ -236,6 +265,7 @@ pub(super) fn ingest_with_registry(
                 rebuild: same_build(&options.path, options, paths),
             }),
             scope_proof: scope_proof.as_ref(),
+            skipped_disclosure: skipped_disclosure.as_ref(),
             build_ms,
             registry,
             registry_identity: &registry_identity,
@@ -344,6 +374,7 @@ fn project_graph_with(
         .values_mut()
         .for_each(super::super::types::FileFacts::release_projected);
     built.nodes.clear();
+    built.build_charge.release();
     if let Err(unscanned) = redact_secrets(&mut projection.tables, security, scanned) {
         return Err(unredacted(&unscanned, &built.root, options, paths));
     }

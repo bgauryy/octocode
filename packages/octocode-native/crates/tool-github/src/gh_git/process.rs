@@ -153,9 +153,12 @@ pub trait GitRunner: Send + Sync {
             Err(error) if matches!(error.code, ErrorCode::Cancelled | ErrorCode::Timeout) => {
                 Err(error)
             }
-            Err(_) => Err(GitError::new(
+            Err(error) => Err(GitError::new(
                 ErrorCode::GitUnavailable,
-                "git is not installed or not on PATH. The ghCloneRepo tool requires git to be available.",
+                format!(
+                    "git --version failed: {}. ghCloneRepo requires git installed and on PATH.",
+                    error.message
+                ),
             )),
         }
     }

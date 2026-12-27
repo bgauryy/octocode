@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use tree_sitter::Language;
 
-use crate::signatures::languages::LanguageEntry;
+use crate::signatures::languages::{LanguageEntry, PatternExpando};
 
 /// Name of the synthetic class (C#) or function (C family) a pattern is
 /// parsed inside when it needs member or statement context. Real code
@@ -20,31 +20,90 @@ pub(super) fn wrap_in_class_body(member: &str) -> String {
     format!("class {WRAP_MARKER} {{ {member} }}")
 }
 
-/// Stand-in identifier character substituted for a `$`-sigil metavar so the
+/// Stand-in identifier sigil substituted for `$`-sigil metavars so the
 /// selected Tree-sitter grammar accepts the pattern as valid source.
 #[derive(Clone, Copy)]
-pub(super) struct Expando(char);
+pub(super) struct Expando(PatternExpando);
 
 impl Expando {
     pub(super) fn matches_leading(self, c: char) -> bool {
-        c == self.0
+        match self.0 {
+            PatternExpando::Char(ch) => c == ch,
+            PatternExpando::Prefix { .. } => false,
+        }
+    }
+
+    pub(super) fn starts_with_sigil(self, text: &str) -> bool {
+        match self.0 {
+            PatternExpando::Char(ch) => text.starts_with(ch),
+            PatternExpando::Prefix { single, multi } => {
+                text.starts_with(multi) || text.starts_with(single)
+            }
+        }
     }
 
     /// The text before and after the first `$$$` of `text`, spelled with this
     /// sigil.
     pub(super) fn split_multi(self, text: &str) -> Option<(&str, &str)> {
-        let sigil = self.0.to_string().repeat(3);
-        text.split_once(&sigil)
+        match self.0 {
+            PatternExpando::Char(ch) => {
+                let sigil = ch.to_string().repeat(3);
+                text.split_once(&sigil)
+            }
+            PatternExpando::Prefix { multi, .. } => text.split_once(multi),
+        }
     }
 
     /// Append a `$$$` spelled with this sigil.
     pub(super) fn push_multi(self, out: &mut String) {
-        out.extend(std::iter::repeat_n(self.0, 3));
+        match self.0 {
+            PatternExpando::Char(ch) => out.extend(std::iter::repeat_n(ch, 3)),
+            PatternExpando::Prefix { multi, .. } => out.push_str(multi),
+        }
+    }
+
+    /// Append a single `$` spelled with this sigil.
+    fn push_single(self, out: &mut String) {
+        match self.0 {
+            PatternExpando::Char(ch) => out.push(ch),
+            PatternExpando::Prefix { single, .. } => out.push_str(single),
+        }
     }
 
     /// `text` with this sigil spelled `$` again, as the caller wrote it.
     pub(super) fn restore(self, text: &str) -> String {
-        text.replace(self.0, "$")
+        match self.0 {
+            PatternExpando::Char(ch) => text.replace(ch, "$"),
+            PatternExpando::Prefix { single, multi } => {
+                text.replace(multi, "$$$").replace(single, "$")
+            }
+        }
+    }
+
+    /// Strip this expando's prefix from `text`, returning `(is_multi, rest)`.
+    pub(super) fn strip(self, text: &str) -> Option<(bool, &str)> {
+        match self.0 {
+            PatternExpando::Char(ch) => {
+                let leading = text.chars().next()?;
+                if leading != ch {
+                    return None;
+                }
+                let count = text.chars().take_while(|c| *c == ch).count();
+                let rest = text.get(count * ch.len_utf8()..)?;
+                match count {
+                    1 => Some((false, rest)),
+                    3 => Some((true, rest)),
+                    _ => None,
+                }
+            }
+            PatternExpando::Prefix { single, multi } => {
+                if let Some(rest) = text.strip_prefix(multi) {
+                    Some((true, rest))
+                } else {
+                    text.strip_prefix(single).map(|rest| (false, rest))
+                }
+            }
+        }
     }
 }
 
@@ -76,6 +135,7 @@ pub(super) struct AgLanguage {
     /// a bare call/declaration as an error or a selector. The compiler accepts
     /// the contextual parse only when it produces this exact node kind.
     terminated_fragment_kind: Option<&'static str>,
+    single_quote_strings: bool,
 }
 
 impl AgLanguage {
@@ -86,6 +146,7 @@ impl AgLanguage {
             class_wrap: entry.pattern_syntax.member_context,
             c_family: entry.pattern_syntax.function_context,
             terminated_fragment_kind: entry.pattern_syntax.terminated_fragment_kind,
+            single_quote_strings: entry.pattern_syntax.single_quote_strings,
         }
     }
 
@@ -112,7 +173,7 @@ impl AgLanguage {
     }
 
     pub(super) fn preprocess_metavariables<'query>(&self, query: &'query str) -> Cow<'query, str> {
-        pre_process_pattern(self.expando, query)
+        pre_process_pattern(self.expando, query, self.single_quote_strings)
     }
 
     pub(super) fn preprocess_pattern<'query>(&self, query: &'query str) -> Cow<'query, str> {
@@ -133,27 +194,53 @@ impl AgLanguage {
     }
 }
 
-/// Rewrites the `$` sigil of capturing/anonymous-multiple metavars to the
-/// language's expando character. Literal non-metavariable `$` is preserved.
-fn pre_process_pattern(expando: Expando, query: &str) -> Cow<'_, str> {
+/// Rewrites the `$` sigil of capturing/anonymous-multiple metavars (`$UPPER`,
+/// `$_`, `$$$`, `$$$UPPER`) to the language's expando representation. Literal
+/// `$` inside quoted strings (`"..."`, and `'...'` when `single_quote_strings`
+/// holds) and non-metavariable runs (`$$X`, `$$$$X`, `$lower`) stay untouched.
+fn pre_process_pattern(expando: Expando, query: &str, single_quote_strings: bool) -> Cow<'_, str> {
+    if matches!(expando.0, PatternExpando::Char('$')) {
+        return Cow::Borrowed(query);
+    }
     let mut ret = String::with_capacity(query.len());
-    let mut dollar_count = 0;
-    for c in query.chars() {
-        if c == '$' {
-            dollar_count += 1;
+    let mut chars = query.chars().peekable();
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    while let Some(c) = chars.next() {
+        if let Some(quote) = in_quote {
+            ret.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == quote {
+                in_quote = None;
+            }
             continue;
         }
-        let replace = matches!(c, 'A'..='Z' | '_') || dollar_count == 3;
-        let sigil = if replace && dollar_count > 0 {
-            expando.0
+        if c == '"' || (single_quote_strings && c == '\'') {
+            in_quote = Some(c);
+            ret.push(c);
+            continue;
+        }
+        if c != '$' {
+            ret.push(c);
+            continue;
+        }
+        let mut dollar_count = 1usize;
+        while chars.peek() == Some(&'$') {
+            chars.next();
+            dollar_count += 1;
+        }
+        let next = chars.peek().copied();
+        let next_is_upper_or_underscore = next.is_some_and(|ch| matches!(ch, 'A'..='Z' | '_'));
+        if dollar_count == 1 && next_is_upper_or_underscore {
+            expando.push_single(&mut ret);
+        } else if dollar_count == 3 {
+            expando.push_multi(&mut ret);
         } else {
-            '$'
-        };
-        ret.extend(std::iter::repeat_n(sigil, dollar_count));
-        dollar_count = 0;
-        ret.push(c);
+            ret.extend(std::iter::repeat_n('$', dollar_count));
+        }
     }
-    let sigil = if dollar_count == 3 { expando.0 } else { '$' };
-    ret.extend(std::iter::repeat_n(sigil, dollar_count));
     Cow::Owned(ret)
 }

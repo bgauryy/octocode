@@ -445,3 +445,154 @@ fn oversized_admission_clamps_runs_alone_and_returns_counters_to_zero() {
     );
     assert_eq!(end.oversized_admissions, 2);
 }
+
+#[test]
+fn process_memory_envelope_evicts_retained_cache_before_refusing_and_coordinates_guards() {
+    use super::{ByteAdmission, ProcessMemoryEnvelope, try_reserve_process_bytes};
+    use octocode_io::memo::{Memo, MemoryBudget};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TEST_BUDGET: MemoryBudget = MemoryBudget::new(|| 1000);
+    static ENVELOPE: ProcessMemoryEnvelope = ProcessMemoryEnvelope::new(|| 1000, &TEST_BUDGET);
+    static WHOLE: ByteAdmission = ByteAdmission::new_coordinated(|| 500, &ENVELOPE);
+    static EVICTED: AtomicUsize = AtomicUsize::new(0);
+
+    let cache: Memo<usize, Vec<u8>> = Memo::new(&TEST_BUDGET);
+    // Populate 600 bytes of evictable retained cache entries.
+    for i in 0..6usize {
+        let _ = cache.insert(i, vec![0u8; 100], 100, None);
+    }
+    assert_eq!(ENVELOPE.accounting().retained_cache_bytes, 600);
+
+    // Reserving 700 active bytes pushes combined usage to 1300 > 1000, triggering eviction
+    // so retained cache shrinks to <= 300 bytes.
+    let mut guard = ENVELOPE.try_reserve(700).expect("admitted after eviction");
+    assert_eq!(guard.bytes(), 700);
+    let acct = ENVELOPE.accounting();
+    assert_eq!(acct.active_bytes, 700);
+    assert!(
+        acct.retained_cache_bytes <= 300,
+        "retained cache must be evicted to fit envelope: {acct:?}"
+    );
+
+    // Growing past the limit fails and leaves guard unchanged.
+    assert!(!guard.try_grow(301));
+    assert_eq!(guard.bytes(), 700);
+    // Shrinking releases bytes so growth succeeds.
+    guard.shrink_to(200);
+    assert_eq!(guard.bytes(), 200);
+    assert!(guard.try_grow(100));
+    assert_eq!(guard.bytes(), 300);
+
+    // Whole-file admission coordinates with the same envelope.
+    let ticket = WHOLE.acquire(400, &|| false).expect("whole-file admitted");
+    assert_eq!(ENVELOPE.accounting().whole_files_bytes, 400);
+    assert!(
+        ENVELOPE.try_reserve(301).is_none(),
+        "300 active + 400 whole-files + 301 exceeds 1000 limit"
+    );
+    drop(ticket);
+    assert_eq!(ENVELOPE.accounting().whole_files_bytes, 0);
+
+    // Panic unwind releases the guard automatically.
+    let unwound = catch_unwind(AssertUnwindSafe(move || {
+        let _held = guard;
+        let _extra = ENVELOPE.try_reserve(100).expect("extra");
+        EVICTED.fetch_add(1, Ordering::Relaxed);
+        panic!("simulated worker panic");
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(ENVELOPE.accounting().active_bytes, 0);
+
+    // Global process envelope helper works for small reservations and releases on drop.
+    let global = try_reserve_process_bytes(1024).expect("global reservation");
+    assert_eq!(global.bytes(), 1024);
+    drop(global);
+}
+
+#[test]
+fn process_memory_admits_whole_files_and_active_work_in_either_order() {
+    use super::{ByteAdmission, ProcessMemoryEnvelope};
+    use octocode_io::memo::{Memo, MemoryBudget};
+
+    static CACHE: MemoryBudget = MemoryBudget::new(|| 1000);
+    static ROOT: ProcessMemoryEnvelope = ProcessMemoryEnvelope::new(|| 1000, &CACHE);
+    static FILES: ByteAdmission = ByteAdmission::new_coordinated(|| 500, &ROOT);
+
+    let mut active = ROOT.try_reserve(700).unwrap();
+    assert!(FILES.acquire(400, &|| true).is_none());
+    assert_eq!(FILES.accounting().in_flight_admitted_bytes, 0);
+    active.shrink(100);
+    let mut ticket = FILES.acquire(400, &|| false).unwrap();
+    assert!(!active.try_grow(1));
+    assert!(CACHE.reserve(1).is_none());
+    let memo: Memo<usize, Vec<u8>> = Memo::new(&CACHE);
+    memo.insert(1usize, vec![0u8; 100], 100, None);
+    let full = ROOT.accounting();
+    assert_eq!(full.active_bytes + full.whole_files_bytes, full.limit_bytes);
+    assert_eq!(full.pinned_or_reserved_bytes + full.retained_cache_bytes, 0);
+    ticket.shrink_to(300);
+    let pin = CACHE.reserve(100).unwrap();
+    assert!(FILES.acquire(1, &|| true).is_none());
+    drop(pin);
+    assert!(active.try_grow(100));
+    drop(active);
+    assert!(ROOT.try_reserve(701).is_none());
+    drop(ticket);
+    assert_eq!(CACHE.used(), 0);
+    assert_eq!(ROOT.accounting().whole_files_bytes, 0);
+}
+
+#[test]
+fn process_memory_wakes_queued_file_when_active_work_shrinks() {
+    use super::{ByteAdmission, ProcessMemoryEnvelope};
+    use octocode_io::memo::MemoryBudget;
+    static CACHE: MemoryBudget = MemoryBudget::new(|| 500);
+    static ROOT: ProcessMemoryEnvelope = ProcessMemoryEnvelope::new(|| 1000, &CACHE);
+    static FILES: ByteAdmission = ByteAdmission::new_coordinated(|| 500, &ROOT);
+    let mut active = ROOT.try_reserve(750).unwrap();
+    std::thread::scope(|scope| {
+        let (sent, waiting) = std::sync::mpsc::channel();
+        let worker = scope.spawn(move || {
+            let ticket = FILES
+                .acquire(600, &|| {
+                    sent.send(()).unwrap();
+                    false
+                })
+                .unwrap();
+            assert_eq!(ticket.admitted_bytes(), FILES.limit());
+            assert_eq!(ticket.requested_bytes(), 600);
+        });
+        waiting
+            .recv()
+            .expect("whole file must wait for process headroom");
+        active.shrink_to(500);
+        worker.join().unwrap();
+    });
+    assert_eq!(ROOT.accounting().whole_files_bytes, 0);
+}
+
+#[test]
+fn simultaneous_file_and_active_admission_cannot_spend_the_same_headroom() {
+    use super::{ByteAdmission, ProcessMemoryEnvelope};
+    use octocode_io::memo::MemoryBudget;
+
+    static CACHE: MemoryBudget = MemoryBudget::new(|| 500);
+    static ROOT: ProcessMemoryEnvelope = ProcessMemoryEnvelope::new(|| 1000, &CACHE);
+    static FILES: ByteAdmission = ByteAdmission::new_coordinated(|| 500, &ROOT);
+    let start = std::sync::Barrier::new(2);
+    let (file, active) = std::thread::scope(|scope| {
+        let file = scope.spawn(|| {
+            start.wait();
+            FILES.acquire(400, &|| true)
+        });
+        start.wait();
+        let active = ROOT.try_reserve(700);
+        (file.join().unwrap(), active)
+    });
+    assert_ne!(file.is_some(), active.is_some());
+    drop((file, active));
+    assert_eq!(ROOT.active_bytes() + ROOT.accounting().whole_files_bytes, 0);
+    assert!(CACHE.reserve(CACHE.limit()).is_some());
+}

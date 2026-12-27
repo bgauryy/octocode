@@ -3,12 +3,19 @@
 import { spawnSync } from 'node:child_process';
 import http from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
-import { TOOL_DEFINITIONS, toolPackage } from '@octocodeai/config/schema';
-import { data, mcpSession, querySchemaDifferences } from './harness.mjs';
+import {
+  DIRECT_TOOL_DEFINITIONS,
+  MAX_BULK_QUERIES,
+  publishedInputSchema,
+  publishedRowSchema,
+  toolPackage,
+} from '@octocodeai/config/schema';
+import { data, differences, mcpSession } from './harness.mjs';
 import { EXPECT, FILES, linesOf } from './fixtures.mjs';
 import { graphCli, ready, SEM_SOURCES } from './graph-map.mjs';
 
-const MCP_TOOLS = Object.keys(TOOL_DEFINITIONS)
+const CATALOG = new Map(DIRECT_TOOL_DEFINITIONS.map(tool => [tool.name, tool]));
+const MCP_TOOLS = [...CATALOG.keys()]
   .filter(name => toolPackage(name) === 'octocode-mcp')
   .sort();
 const LOCAL = ['localFetch', 'localSearch', 'lspSearch', 'structureSearch'];
@@ -24,7 +31,7 @@ const text = value => JSON.stringify(value);
 
 /** Compare the native hint with Core on the real, permission-filtered list. */
 async function checkRouting(run, env, listed) {
-  const { researchToolRouting } = await import('@octocodeai/octocode-core/mcp');
+  const { researchToolRouting } = await import('@octocodeai/config/mcp');
   const result = spawnSync(run.bin, ['schema', '--view', 'routing'], {
     cwd: run.cwd,
     env,
@@ -35,6 +42,103 @@ async function checkRouting(run, env, listed) {
     `routing matches MCP availability (${listed.length} tools)`,
     result.status === 0 && result.stdout.trim() === expected,
     { expected, actual: result.stdout, error: result.stderr }
+  );
+}
+
+function unlistedNames(names, body) {
+  return [...CATALOG.keys()].filter(
+    name => !names.includes(name) && new RegExp(`\\b${name}\\b`).test(body)
+  );
+}
+
+/** Expand only operations exposed by this session's own input schema. */
+function resourceUris(template, listed) {
+  if (template.endsWith('/{names}')) {
+    const names = listed.map(tool => tool.name).join(',');
+    return names ? [template.replace('{names}', names)] : [];
+  }
+  const tool = listed.find(t => template.endsWith(`/${t.name}/{operation}`));
+  const row = tool?.inputSchema.properties.queries.items;
+  return (row?.properties.operation?.enum ?? []).map(operation =>
+    template.replace('{operation}', operation)
+  );
+}
+
+/** Check discovery and every resource the session lets a client read. */
+async function checkDiscovery(run, session, listed, fullEnv) {
+  const names = listed.map(tool => tool.name).sort();
+  const instructions = session.init.result?.instructions ?? '';
+  const hidden = unlistedNames(names, instructions);
+  run.check('instructions name only listed tools', !hidden.length, {
+    names,
+    hidden,
+  });
+  const descriptions = listed.flatMap(tool => {
+    // Inside an example a peer name can be the literal search term.
+    const body = [
+      tool.description.replace(/^Example: .*$/m, ''),
+      text(tool.inputSchema),
+    ].join('\n');
+    const peers = unlistedNames(names, body);
+    return peers.length ? [{ tool: tool.name, peers }] : [];
+  });
+  run.check('tool descriptions name only listed tools', !descriptions.length, {
+    names,
+    descriptions,
+  });
+  const resources = (await session.request('resources/list', {})).result
+    .resources;
+  const templates = (await session.request('resources/templates/list', {}))
+    .result.resourceTemplates;
+  const prefix = 'octocode://contract/output/';
+  const advertised = resources
+    .filter(r => r.uri.startsWith(prefix))
+    .map(r => r.uri.slice(prefix.length))
+    .sort();
+  run.check(
+    'output references match the enabled tools',
+    isDeepStrictEqual(advertised, names),
+    { names, advertised }
+  );
+  const issues = [];
+  const metadata = unlistedNames(names, text([resources, templates]));
+  if (metadata.length) issues.push({ metadata });
+  const uris = resources.map(resource => resource.uri);
+  for (const { uriTemplate } of templates) {
+    const expanded = resourceUris(uriTemplate, listed);
+    if (!expanded.length)
+      issues.push({ uriTemplate, error: 'no matching tool' });
+    uris.push(...expanded);
+  }
+  for (const uri of uris) {
+    const reply = await session.request('resources/read', { uri });
+    const parts = reply.result?.contents;
+    if (!parts?.length || parts.some(part => !part.text?.trim())) {
+      issues.push({ uri, error: reply.error ?? 'empty resource' });
+      continue;
+    }
+    const peers = unlistedNames(names, parts.map(part => part.text).join('\n'));
+    if (peers.length) issues.push({ uri, peers });
+    if (fullEnv && uri.startsWith(prefix)) {
+      const name = uri.slice(prefix.length);
+      const cli = spawnSync(run.bin, ['schema', name, '--view', 'output'], {
+        cwd: run.cwd,
+        env: fullEnv,
+        encoding: 'utf8',
+      });
+      run.check(
+        `${name}: output contract resource equals schema --view output`,
+        cli.status === 0 &&
+          parts.length === 1 &&
+          parts[0].text === cli.stdout.trimEnd(),
+        name
+      );
+    }
+  }
+  run.check(
+    'every MCP resource is readable and names only listed tools',
+    issues.length === 0,
+    { names, issues }
   );
 }
 
@@ -52,6 +156,12 @@ async function listing(run, extra, checkContracts = false) {
   try {
     const listed = (await session.request('tools/list', {})).result.tools;
     await checkRouting(run, env, listed);
+    await checkDiscovery(
+      run,
+      session,
+      listed,
+      checkContracts ? env : undefined
+    );
     if (extra.TOOLS_TO_RUN === 'localFetch') {
       const { result } = await session.request('tools/call', {
         name: 'localFetch',
@@ -70,37 +180,6 @@ async function listing(run, extra, checkContracts = false) {
     // Hosts may ignore schema conditionals. Check native admission too,
     // even for opt-in tools. Neither refusal may invoke a provider.
     if (checkContracts) {
-      const resources = (await session.request('resources/list', {})).result
-        .resources;
-      const prefix = 'octocode://contract/output/';
-      const advertised = resources
-        .filter(r => r.uri.startsWith(prefix))
-        .map(r => r.uri.slice(prefix.length))
-        .sort();
-      run.check(
-        'every enabled tool advertises an output reference',
-        isDeepStrictEqual(advertised, listed.map(t => t.name).sort()),
-        advertised
-      );
-      for (const tool of listed) {
-        const resource = await session.request('resources/read', {
-          uri: `octocode://contract/output/${tool.name}`,
-        });
-        // Both are the text an agent reads, not JSON.
-        const cli = spawnSync(
-          run.bin,
-          ['schema', tool.name, '--view', 'output'],
-          { cwd: run.cwd, env, encoding: 'utf8' }
-        );
-        const served = resource.result?.contents?.[0]?.text;
-        const same =
-          cli.status === 0 && !!served && served === cli.stdout.trimEnd();
-        run.check(
-          `${tool.name}: output contract resource equals schema --view output`,
-          same,
-          tool.name
-        );
-      }
       for (const { name, inputSchema } of listed) {
         const cliSchema = spawnSync(run.bin, ['schema', name, '--json'], {
           cwd: run.cwd,
@@ -108,19 +187,31 @@ async function listing(run, extra, checkContracts = false) {
           encoding: 'utf8',
         });
         const definition = JSON.parse(cliSchema.stdout);
-        const diff = querySchemaDifferences(
-          definition.querySchema,
-          inputSchema
-        );
+        // The listing leaves out limits and rarely sent fields, so the two differ by design:
+        // each must equal the view Core publishes for it.
+        const diff = {
+          cli: differences(
+            publishedRowSchema(CATALOG.get(name)),
+            definition.querySchema
+          ),
+          mcp: differences(
+            publishedInputSchema(CATALOG.get(name)),
+            inputSchema
+          ),
+        };
         run.check(
-          `${name}: CLI and MCP agree on the full query schema`,
-          cliSchema.status === 0 && definition.name === name && !diff.length,
+          `${name}: CLI and MCP serve Core's exact and listed query schemas`,
+          cliSchema.status === 0 &&
+            definition.name === name &&
+            !diff.cli.length &&
+            !diff.mcp.length,
           diff
         );
-        // Bad envelopes must stop before dispatch. Derive the boundary
-        // from the exposed schema, including single-query tools.
-        const max = inputSchema.properties.queries.maxItems;
-        for (const [kind, input, field] of [
+        // Bad envelopes must stop before dispatch. The listing states a batch
+        // bound only below the shared one, as single-query tools do.
+        const max = inputSchema.properties.queries.maxItems ?? MAX_BULK_QUERIES;
+        /** @type {Array<[string, object, string?]>} */
+        const invalidInputs = [
           ['empty', {}],
           ['mixed', { queries: [], cursor: 'opaque' }],
           ['empty batch', { queries: [] }, 'queries'],
@@ -131,7 +222,8 @@ async function listing(run, extra, checkContracts = false) {
             'queries',
           ],
           ['invalid cursor', { cursor: [] }, 'cursor'],
-        ]) {
+        ];
+        for (const [kind, input, field] of invalidInputs) {
           const { result } = await session.request('tools/call', {
             name,
             arguments: input,
@@ -157,16 +249,7 @@ async function listing(run, extra, checkContracts = false) {
         }
       }
     }
-    // What a tool says about itself, without its example call: a name there can be a search term.
-    const said = listed.map(tool => ({
-      tool: tool.name,
-      text: `${tool.description.replace(/^Example: .*$/m, '')}\n${JSON.stringify(tool.inputSchema)}`,
-    }));
-    return {
-      tools: listed.map(tool => tool.name).sort(),
-      said,
-      instructions: session.init.result?.instructions ?? '',
-    };
+    return { tools: listed.map(tool => tool.name).sort() };
   } finally {
     await session.close();
   }
@@ -253,6 +336,7 @@ export const surfaceCases = [
         const memoryTools = (await memorySession.request('tools/list', {}))
           .result.tools;
         await checkRouting(run, memoryEnv, memoryTools);
+        await checkDiscovery(run, memorySession, memoryTools);
         const memoryNames = memoryTools.map(tool => tool.name).sort();
         run.check(
           'memory storage mode omits ghCloneRepo from tools/list even when clone is enabled',
@@ -282,31 +366,6 @@ export const surfaceCases = [
       } finally {
         await memorySession.close();
       }
-      for (const [name, session] of Object.entries({
-        local,
-        github,
-        full,
-        external,
-      })) {
-        const unlisted = MCP_TOOLS.filter(
-          tool => !session.tools.includes(tool)
-        );
-        const names = body =>
-          unlisted.filter(tool => new RegExp(`\\b${tool}\\b`).test(body));
-        run.check(
-          `${name}: instructions name only listed tools`,
-          names(session.instructions).length === 0,
-          names(session.instructions)
-        );
-        const phantom = session.said.flatMap(({ tool, text: body }) =>
-          names(body).map(other => `${tool} names ${other}`)
-        );
-        run.check(
-          `${name}: tool descriptions name only listed tools`,
-          phantom.length === 0,
-          phantom
-        );
-      }
     },
   ],
   [
@@ -335,17 +394,10 @@ export const surfaceCases = [
       );
       for (const name of names) {
         const session = await listing(run, { ...extra, TOOLS_TO_RUN: name });
-        const shown = [
-          session.instructions,
-          ...session.said.map(t => t.text),
-        ].join('\n');
-        const leaks = names.filter(
-          peer => peer !== name && shown.includes(peer)
-        );
         run.check(
-          `${name}: only this tool is listed and no disabled peer is recommended`,
-          text(session.tools) === text([name]) && leaks.length === 0,
-          { tools: session.tools, leaks }
+          `${name}: only this tool is listed`,
+          isDeepStrictEqual(session.tools, [name]),
+          session.tools
         );
       }
     },
@@ -419,10 +471,15 @@ export const surfaceCases = [
           const safe =
             example.queries.length > 0 &&
             example.queries.every(
-              row => row.preview === true && row.maxRequests === 1
+              row =>
+                row.preview === true &&
+                row.maxRequests === 1 &&
+                Array.isArray(row.content) &&
+                row.content.length > 1 &&
+                row.each === true
             );
           run.check(
-            `${mode}: copied example previews with a one-request cap`,
+            `${mode}: copied example previews independent excerpts without workspace files`,
             safe,
             example
           );
@@ -444,6 +501,26 @@ export const surfaceCases = [
           );
           if (mode === 'full') {
             const keyed = run.inSession(session, { env, tools });
+            const forms = spawnSync(
+              run.bin,
+              ['schema', 'clasify', '--view', 'variants', '--json'],
+              {
+                env,
+                cwd: run.cwd,
+                encoding: 'utf8',
+              }
+            );
+            const { variants } = JSON.parse(forms.stdout);
+            run.check(
+              'every advertised CLI form starts with a local preview',
+              variants.length > 0 &&
+                variants.every(
+                  ({ example: row }) =>
+                    row?.preview === true &&
+                    (row.operation === 'models' || row.maxRequests === 1)
+                ),
+              variants
+            );
             // Include the opt-in tool's actual schema in the selector gate.
             run.tools = [...run.tools.filter(t => t.name !== tool.name), tool];
             const preview = await keyed.call('clasify', query);
@@ -553,7 +630,7 @@ export const surfaceCases = [
                 { ...row, resources: { first: resources.first } },
               ],
             });
-            const [unknown, known] = unresolved.results.map(
+            const [unknown, resolved] = unresolved.results.map(
               result => result.data
             );
             run.check(
@@ -561,8 +638,8 @@ export const surfaceCases = [
               unknown.preview?.selection?.resources?.missing &&
                 unknown.preview.requestsPlanned === undefined &&
                 unknown.warnings?.length > 0 &&
-                known.preview?.requestsPlanned > 0 &&
-                known.preview.selection.scope?.first?.lines ===
+                resolved.preview?.requestsPlanned > 0 &&
+                resolved.preview.selection.scope?.first?.lines ===
                   linesOf(resources.first.query.path).length,
               unresolved
             );
@@ -583,7 +660,8 @@ export const surfaceCases = [
             const stand = http.createServer(async (request, response) => {
               if (request.method === 'GET' && request.url === '/v1/models') {
                 response.writeHead(200, { 'content-type': 'application/json' });
-                return response.end(JSON.stringify({ models }));
+                response.end(JSON.stringify({ models }));
+                return;
               }
               let body = '';
               for await (const chunk of request) body += chunk;
@@ -732,7 +810,7 @@ export const surfaceCases = [
       });
       const importers = EXPECT.semImports
         .filter(([, to]) => to === 'core.js')
-        .map(([from]) => 'sem/' + from)
+        .map(([from]) => `sem/${from}`)
         .sort();
       const result = data(dependents);
       const actual = result.rows
@@ -751,7 +829,7 @@ export const surfaceCases = [
           queries: [{ operation: 'cycles', path: 'sem' }],
         })
       );
-      const expected = EXPECT.semCycle.map(file => 'sem/' + file).sort();
+      const expected = EXPECT.semCycle.map(file => `sem/${file}`).sort();
       const cycle = cycles.rows?.[0];
       run.check(
         'cycles identifies exactly the fixture cycle with a witness on each source',

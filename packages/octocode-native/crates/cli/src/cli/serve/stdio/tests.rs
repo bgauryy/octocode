@@ -564,3 +564,288 @@ async fn canonical_root_keys_deduplicate_relative_and_symlink_roots_and_invalida
     drop((lease_rebuilt, lease_reused));
     pool.close_all().await;
 }
+
+/// When `"progress": true` is requested, `serve --stdio` must stream
+/// `{"id": <id>, "progress": "# graphBuild: ..."}` frames (strictly omitting
+/// `"exit"`) before emitting the final `StdioReply` with `"exit": 0`. When
+/// `"progress"` is omitted or `false`, no streaming progress frames are emitted.
+#[tokio::test]
+async fn streaming_progress_emits_progress_frames_without_exit_before_final_reply() {
+    let fixture = StdioFixture::new();
+    let (mut client_in, server_in) = tokio::io::duplex(128 * 1024);
+    let (server_out, client_out) = tokio::io::duplex(256 * 1024);
+    let mut replies = BufReader::new(client_out);
+
+    let pool = Arc::new(RuntimePool::new());
+    let server = tokio::spawn(async move {
+        serve_stdio(
+            server_in,
+            server_out,
+            pool,
+            MAX_STDIO_LINE_BYTES,
+            MAX_QUEUED_BYTES,
+            std::future::pending::<()>(),
+            None,
+        )
+        .await
+    });
+
+    let with_progress = json!({
+        "id": 1,
+        "tool": "graphBuild",
+        "input": { "queries": [{ "path": ".", "refresh": true }] },
+        "root": fixture.root,
+        "progress": true,
+    })
+    .to_string();
+    client_in
+        .write_all(format!("{with_progress}\n").as_bytes())
+        .await
+        .expect("write progress request");
+    client_in.flush().await.expect("flush progress request");
+
+    let mut progress_frames = Vec::new();
+    let final_reply = loop {
+        let mut line = String::new();
+        let n = replies.read_line(&mut line).await.expect("read frame");
+        assert!(n > 0, "unexpected EOF before final reply");
+        let frame: Value = serde_json::from_str(&line).expect("json frame");
+        assert_eq!(frame["id"], json!(1), "{frame}");
+        if frame.get("exit").is_some() {
+            break frame;
+        }
+        let text = frame["progress"]
+            .as_str()
+            .unwrap_or_else(|| panic!("expected string progress field: {frame}"));
+        assert!(
+            text.starts_with("# graphBuild: "),
+            "expected '# graphBuild: ' progress note, got: {text:?}"
+        );
+        progress_frames.push(text.to_owned());
+    };
+
+    assert!(
+        !progress_frames.is_empty(),
+        "graphBuild with progress:true must emit streaming progress frames"
+    );
+    assert_eq!(final_reply["exit"], json!(0), "{final_reply}");
+    assert!(
+        final_reply.get("progress").is_none(),
+        "final reply must not carry a progress field: {final_reply}"
+    );
+    let stdout_json: Value =
+        serde_json::from_str(final_reply["stdout"].as_str().expect("stdout string"))
+            .expect("stdout json");
+    assert!(
+        stdout_json.pointer("/results/0/data/graph").is_some(),
+        "{stdout_json}"
+    );
+
+    // Without `"progress": true`, no streaming progress frames are emitted.
+    let without_progress = json!({
+        "id": 2,
+        "tool": "graphBuild",
+        "input": { "queries": [{ "path": ".", "refresh": true }] },
+        "root": fixture.root,
+    })
+    .to_string();
+    client_in
+        .write_all(format!("{without_progress}\n").as_bytes())
+        .await
+        .expect("write non-progress request");
+    client_in.flush().await.expect("flush");
+
+    let mut line = String::new();
+    let n = replies
+        .read_line(&mut line)
+        .await
+        .expect("read second reply");
+    assert!(n > 0);
+    let second: Value = serde_json::from_str(&line).expect("json");
+    assert_eq!(second["id"], json!(2), "{second}");
+    assert_eq!(second["exit"], json!(0), "{second}");
+    assert!(
+        second.get("progress").is_none(),
+        "progress:false must not emit streaming progress frames: {second}"
+    );
+
+    drop(client_in);
+    assert_eq!(server.await.expect("server"), 0);
+}
+
+/// `{"cancel": <id>}` cancels only the targeted in-flight request without
+/// closing the stdio session, without emitting an `id: null` malformed-frame
+/// error, and without interrupting concurrent or subsequent sibling requests.
+#[tokio::test]
+async fn cancel_frame_cancels_only_target_request_without_disrupting_siblings() {
+    let fixture = StdioFixture::new();
+    let (mut client_in, server_in) = tokio::io::duplex(64 * 1024);
+    let (server_out, client_out) = tokio::io::duplex(64 * 1024);
+    let mut replies = BufReader::new(client_out);
+
+    let gate = AdmitGate::holding_id(StdioId::Number(1.into()));
+    let mut pool_inner = RuntimePool::new();
+    pool_inner.admit_gate = Some(Arc::clone(&gate));
+    let pool = Arc::new(pool_inner);
+
+    let server = tokio::spawn(async move {
+        serve_stdio(
+            server_in,
+            server_out,
+            pool,
+            MAX_STDIO_LINE_BYTES,
+            MAX_QUEUED_BYTES,
+            std::future::pending::<()>(),
+            None,
+        )
+        .await
+    });
+
+    // Start request 1 (held at `admit_gate`) and concurrent sibling request 2.
+    client_in
+        .write_all(fixture.search_line(1).as_bytes())
+        .await
+        .expect("write req 1");
+    client_in
+        .write_all(fixture.search_line(2).as_bytes())
+        .await
+        .expect("write req 2");
+    client_in.flush().await.expect("flush");
+
+    // Wait until request 1 is actively held in `handle_request`.
+    while gate.admitted.load(Ordering::Acquire) < 1 {
+        let notified = gate.entered.notified();
+        if gate.admitted.load(Ordering::Acquire) >= 1 {
+            break;
+        }
+        notified.await;
+    }
+
+    // Sibling request 2 finishes cleanly even while request 1 is held.
+    let mut line = String::new();
+    let n = replies
+        .read_line(&mut line)
+        .await
+        .expect("read req 2 reply");
+    assert!(n > 0);
+    let reply_2: Value = serde_json::from_str(&line).expect("json 2");
+    assert_eq!(reply_2["id"], json!(2), "{reply_2}");
+    assert_eq!(reply_2["exit"], json!(0), "{reply_2}");
+
+    // Send `{"cancel": 1}` plus an unknown-id cancel `{"cancel": 999}` and a
+    // subsequent sibling request 3 to verify the worker stays healthy and emits
+    // zero `id: null` errors.
+    client_in
+        .write_all(b"{\"cancel\":1}\n{\"cancel\":999}\n")
+        .await
+        .expect("write cancel frames");
+    client_in
+        .write_all(fixture.search_line(3).as_bytes())
+        .await
+        .expect("write req 3");
+    client_in.flush().await.expect("flush");
+    drop(client_in);
+
+    let mut remaining = Vec::new();
+    loop {
+        let mut buf = String::new();
+        let n = replies.read_line(&mut buf).await.expect("read remaining");
+        if n == 0 {
+            break;
+        }
+        remaining.push(serde_json::from_str::<Value>(&buf).expect("json"));
+    }
+
+    assert!(
+        remaining.iter().all(|frame| !frame["id"].is_null()),
+        "cancel frame must never emit an id:null malformed-frame error: {remaining:?}"
+    );
+    assert_eq!(
+        remaining.len(),
+        2,
+        "expected cancelled reply for id=1 and ok reply for id=3: {remaining:?}"
+    );
+
+    let reply_1 = remaining
+        .iter()
+        .find(|f| f["id"] == json!(1))
+        .unwrap_or_else(|| panic!("missing reply for cancelled id=1: {remaining:?}"));
+    assert_ne!(reply_1["exit"], json!(0), "{reply_1}");
+    assert!(
+        reply_1["stdout"]
+            .as_str()
+            .is_some_and(|s| s.contains("cancelled")),
+        "cancelled request must report cancelled errorCode: {reply_1}"
+    );
+
+    let reply_3 = remaining
+        .iter()
+        .find(|f| f["id"] == json!(3))
+        .unwrap_or_else(|| panic!("missing reply for sibling id=3: {remaining:?}"));
+    assert_eq!(reply_3["exit"], json!(0), "{reply_3}");
+
+    assert_eq!(server.await.expect("server"), 0);
+}
+
+/// O8: Single-pass `StdioFrame` deserialization matches the exact wire protocol
+/// (cancel-only vs request with optional/unknown fields) and `ProgressBacklog`
+/// batch-drains all queued progress notes into one write per wakeup.
+#[tokio::test]
+async fn single_pass_frame_parser_and_progress_batch_drain_preserve_protocol() {
+    match serde_json::from_str::<StdioFrame>(r#"{"cancel":42}"#).expect("numeric cancel") {
+        StdioFrame::Cancel(StdioCancel { cancel }) => {
+            assert_eq!(cancel, StdioId::Number(42.into()));
+        }
+        StdioFrame::Request(_) => panic!("expected Cancel"),
+    }
+    match serde_json::from_str::<StdioFrame>(r#"{"cancel":"req-1"}"#).expect("string cancel") {
+        StdioFrame::Cancel(StdioCancel { cancel }) => {
+            assert_eq!(cancel, StdioId::String("req-1".to_owned()));
+        }
+        StdioFrame::Request(_) => panic!("expected Cancel"),
+    }
+    assert!(
+        serde_json::from_str::<StdioFrame>(r#"{"cancel":1,"extra":true}"#).is_err(),
+        "cancel with unknown fields must remain rejected"
+    );
+    match serde_json::from_str::<StdioFrame>(
+        r#"{"id":"a","tool":"localSearch","input":{"queries":[]},"progress":true,"unknownField":123,"cancel":false}"#,
+    )
+    .expect("request with unknown field and extra cancel:false")
+    {
+        StdioFrame::Request(req) => {
+            assert_eq!(req.id, StdioId::String("a".to_owned()));
+            assert_eq!(req.tool, "localSearch");
+            assert!(req.progress);
+            assert!(req.root.is_none());
+        }
+        StdioFrame::Cancel(_) => panic!("expected Request"),
+    }
+    assert!(
+        serde_json::from_str::<StdioFrame>(r#"{"cancel":false}"#).is_err(),
+        "cancel-only frame with non-id cancel value must be rejected"
+    );
+
+    let backlog = ProgressBacklog::default();
+    backlog.push_note("step 1\nstep 2");
+    backlog.push_note("step 3");
+    let (mut client_out, server_out) = tokio::io::duplex(4096);
+    let writer = Mutex::new(server_out);
+    let pipe_break = PipeBreak::default();
+    flush_progress_batch(&writer, &StdioId::Number(7.into()), &backlog, &pipe_break).await;
+    drop(writer);
+
+    let mut reader = BufReader::new(&mut client_out);
+    let mut frames = Vec::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).await.expect("read") == 0 {
+            break;
+        }
+        frames.push(serde_json::from_str::<Value>(&line).expect("progress json"));
+    }
+    assert_eq!(frames.len(), 3, "{frames:?}");
+    assert_eq!(frames[0], json!({"id": 7, "progress": "# step 1"}));
+    assert_eq!(frames[1], json!({"id": 7, "progress": "# step 2"}));
+    assert_eq!(frames[2], json!({"id": 7, "progress": "# step 3"}));
+}

@@ -25,6 +25,22 @@ pub(super) fn socket_dir(temp: &Path) -> (PathBuf, u32) {
     (temp.join(format!("octocode-{uid}")), uid)
 }
 
+/// The socket file's identity, `(device, inode)`, taken right after bind.
+pub(super) fn socket_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| (meta.dev(), meta.ino()))
+}
+
+/// Remove `path` only while it is still the socket this server bound: a
+/// successor that rebound the path keeps its live socket.
+pub(super) fn remove_if_ours(path: &Path, ours: Option<(u64, u64)>) {
+    if ours.is_some() && socket_identity(path) == ours {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Companion lockfile path (`<socket>.lock`) held with `flock(LOCK_EX)` for the
 /// entire lifetime of a running warm daemon.
 pub(super) fn lock_path(socket: &Path) -> PathBuf {

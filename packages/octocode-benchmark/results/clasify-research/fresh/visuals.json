@@ -1,0 +1,290 @@
+[
+  {
+    "label": "IR",
+    "ref": "2512.17389v1",
+    "digest": "958cb0d1528a58ac9d981a8d22dfcbc400ba0326e6cddcfe00a709d70cdbaae7",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2512.17389v1/measures-main-scales-factors.png",
+    "path": "2512.17389v1.png",
+    "image": "44441f5b74ee2d6016f6f79dca7de4f2b0394a3f7d0fdd20c118c4d136cfbaac"
+  },
+  {
+    "label": "IR",
+    "ref": "2512.14733v1",
+    "digest": "0c60ce16d4890618c7c17f7154417335a846ffced1ab569ef3c98366292bf66c",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2512.14733v1/img/row_reach.png",
+    "path": "2512.14733v1.png",
+    "image": "9797dbdbd89892c9b4fbe4359d9b1f99fb2e75224ee14f23fd3d65e20cc175c8"
+  },
+  {
+    "label": "IR",
+    "ref": "2512.13001v1",
+    "digest": "e5518e00e5dc4a1940a3a942b5cdf9ad9cec9d6b5d09c5bc15a05c7af26b6af6",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2512.13001v1/figs/rq_error_analysis.png",
+    "path": "2512.13001v1.png",
+    "image": "0e34f0e10e28a9be3386f7734326af108eabc2fe2f2edcfa9ada91ff36e1415a"
+  },
+  {
+    "label": "IR",
+    "ref": "2512.14313v1",
+    "digest": "829ffd598568ecedf61b012c9c32c8ba2b4994b079a9ec3f4c983f81b14d9b19",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2512.14313v1/test_graph.png",
+    "path": "2512.14313v1.png",
+    "image": "543657e1ef889faa761a69bacf2ab6c27cb89b16910dac15c7aa21dbd65de4a7"
+  },
+  {
+    "label": "SE",
+    "ref": "2512.23844v1",
+    "digest": "32ad911ce2772535c0945433a3bfe85d6034691e06d3d32c336effb5b5b5c367",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2512.23844v1/study_2_participants.png",
+    "path": "2512.23844v1.png",
+    "image": "249a2afe382f5029f11f7b1a54aa74f733e24ef7e2bb03aa8de21f662126c1b0"
+  },
+  {
+    "label": "SE",
+    "ref": "2512.17500v1",
+    "digest": "1fa1b85d0f7c97c5980eed2ab78ea5d0736ebe7c60d37b92896e67f0e76427ff",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2512.17500v1/methodology.png",
+    "path": "2512.17500v1.png",
+    "image": "b418e2c5939e0737f9005313798080322ef9a1356b7fb9ccca0f6f703750c22b"
+  },
+  {
+    "label": "SE",
+    "ref": "2512.21348v1",
+    "digest": "6102bc01f0fdd9112657b00b38abd1d45190df862cd28d36e65d9d93cce25c6d",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2512.21348v1/CoT_Overview.png",
+    "path": "2512.21348v1.png",
+    "image": "95b3657fdf853767813684d6dec97caed43c139ee3381b1831bd3ca80c9a7226"
+  },
+  {
+    "label": "SE",
+    "ref": "2512.24183v1",
+    "digest": "0ab647e4aecd112a03d482e1c8cb661adbf664d0250f727837eeba927f8a753a",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2512.24183v1/pictures/figure14.png",
+    "path": "2512.24183v1.png",
+    "image": "93b1d5ed9df33a9e0c0110c5178f7af01e38b6310d2e220cf90d2c98d02f9a1c"
+  },
+  {
+    "label": "DB",
+    "ref": "2512.03389v2",
+    "digest": "0dde046d2505deb7d00d1212726fc013937584552445368d1ce4c7e43de2fb55",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2512.03389v2/dp.png",
+    "path": "2512.03389v2.png",
+    "image": "a5f9ca48862829df8698cbb27b7cadfb181b60dd147de7d614c2a36e09de3a7f"
+  },
+  {
+    "label": "DB",
+    "ref": "2511.19015v1",
+    "digest": "1d39b8081b1a5a31e67cfa9ad97008ef9bd47f5a22d6ebf675582c32177a7253",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2511.19015v1/cnt.png",
+    "path": "2511.19015v1.png",
+    "image": "bc0b64071706bbb4cf33ecf952a90709def38491b7c66f1ba9c642a9bf72482f"
+  },
+  {
+    "label": "DB",
+    "ref": "2512.01490v1",
+    "digest": "c6bcee0fe3c9722ae22c94628696f4f22f6dd48bcfd150a792709aeab2b0b43f",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2512.01490v1/Images/duckdb-clean_uml.png",
+    "path": "2512.01490v1.png",
+    "image": "2f11a33aa0b793bc0e6efb48c98418372a39109f59b28dca105a1ddbb71e9da8"
+  },
+  {
+    "label": "DB",
+    "ref": "2512.23330v2",
+    "digest": "14f3a36f311b4a7c0e89b2d05a976fab27384278dd4d0f0e2c4b1adebc855107",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2512.23330v2/plots/a.png",
+    "path": "2512.23330v2.png",
+    "image": "0a97527c7ea8dc2b14aed08ad427d79f467110f752dc61862e6d1a642a76ce3c"
+  },
+  {
+    "label": "RO",
+    "ref": "2512.24384v1",
+    "digest": "caa42fe838f05c917387bf2dc52d440c1e93b745b6d18e68d5bed5020e153e45",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2512.24384v1/figures/fig1_intro.png",
+    "path": "2512.24384v1.png",
+    "image": "45c3104b098bc3cd4d6c1eb3c7348c52d49d8e2f418df9217139cb5e26d294cb"
+  },
+  {
+    "label": "RO",
+    "ref": "2512.22757v1",
+    "digest": "9236caa4e7254276df63e59bd7bdf057d1d167aa51494a13065198f317746c53",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2512.22757v1/fig1.png",
+    "path": "2512.22757v1.png",
+    "image": "711124ed31a470be2a1e61b65bd3ea4af3c68d62e8341fcfd75dcde670708669"
+  },
+  {
+    "label": "RO",
+    "ref": "2512.21497v1",
+    "digest": "97b3d272f7da7ac98b39397392ff280369d86da0e608ec32eea6d06ba71df90c",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2512.21497v1/fig_ex_version_2.png",
+    "path": "2512.21497v1.png",
+    "image": "26ad9c0f8746d21063cb959d975d8a7910cdb3cef0bbb6c70f5cee9daa9dd813"
+  },
+  {
+    "label": "RO",
+    "ref": "2512.20591v3",
+    "digest": "b8bdb081bfb4db7e7607e732566e4e556d5787701b78eb9900465d69682eb823",
+    "domain": "figure",
+    "url": "https://arxiv.org/html/2512.20591v3/teaser.png",
+    "path": "2512.20591v3.png",
+    "image": "551feff49524f9a53372130cacd59684318be677b789581fddcedc9ac6931c45"
+  },
+  {
+    "domain": "icon",
+    "label": "tool",
+    "ref": "1F6E1",
+    "digest": "072a626ed2d6cc7d5da0fcc388f3067b49c93bcd23b5109888ceefc4296f53b6",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/1F6E1.png",
+    "path": "1F6E1.png",
+    "image": "8b43bf3114ab774d97672ccbe7e7283332cdea29777b1572ea7e58975dc74d98"
+  },
+  {
+    "domain": "icon",
+    "label": "tool",
+    "ref": "1FA93",
+    "digest": "025412d3df803873ca98af5b3475ac798b52f6c6b100dede2851c7a1dadb7b2e",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/1FA93.png",
+    "path": "1FA93.png",
+    "image": "49eec5bcaa317541dd0381bf0b3df8156be4b1da2bebd715697052d2c5c20977"
+  },
+  {
+    "domain": "icon",
+    "label": "tool",
+    "ref": "1F528",
+    "digest": "3ef81cb18bdaac2f67a114146b7f9c8da4bf8ceef8021dfc2da4daa8c1416e52",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/1F528.png",
+    "path": "1F528.png",
+    "image": "21936dc507ca7852e8f423fd995176dfd63dd1c4b131f39830fedf6041f24f45"
+  },
+  {
+    "domain": "icon",
+    "label": "tool",
+    "ref": "26D3",
+    "digest": "264ad4c6a1169d92eee663ad42b9ec0e8cc00977b5dc451d66989f628356b3b5",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/26D3.png",
+    "path": "26D3.png",
+    "image": "52d0c1075736e7d1f57ffc4a9451c1d9defbb7b2f8b7f3073bec038a7138518d"
+  },
+  {
+    "domain": "icon",
+    "label": "transport-ground",
+    "ref": "1F69D",
+    "digest": "51fa227dd280f0438b2da8e1bde55e4ed1a904cce27f6f74d51e9c1e37a47206",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/1F69D.png",
+    "path": "1F69D.png",
+    "image": "bcc94809fdcee8bf88137d94e8269ba7ab0e2f659f9e2efc4c4977417a08b05f"
+  },
+  {
+    "domain": "icon",
+    "label": "transport-ground",
+    "ref": "1F688",
+    "digest": "437bcc4073b8d16d06615567d03b4f4d0e3e68a42423eb39bc8d657390241fc3",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/1F688.png",
+    "path": "1F688.png",
+    "image": "0fc036cc34c86c48fa67d00355180a2956e016e4f76867a20a1bf3c0a63ef390"
+  },
+  {
+    "domain": "icon",
+    "label": "transport-ground",
+    "ref": "1F695",
+    "digest": "12796d3d5f4e132385f8af8e281efa211cdb2a05b8450039f037a6573e0bcb3f",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/1F695.png",
+    "path": "1F695.png",
+    "image": "61c60d3f345f2f4834a3668c376aaa87fc5bb269f4517f9f03695176c2c613e8"
+  },
+  {
+    "domain": "icon",
+    "label": "transport-ground",
+    "ref": "26FD",
+    "digest": "347cf7bdcddedbba7a53b6fbe1cfc940396c4f414464933d2a402ca0c213fc60",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/26FD.png",
+    "path": "26FD.png",
+    "image": "116e04b4d1e1d5bd031b54fbc9052b44596e4f6976e37f758ae02b0277e04266"
+  },
+  {
+    "domain": "icon",
+    "label": "musical-instrument",
+    "ref": "1FA87",
+    "digest": "c5044ba71388fa76f42c681d4817ec051ba0fd1095a46032872e71c89b624b20",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/1FA87.png",
+    "path": "1FA87.png",
+    "image": "c67e1632d92021714db43fb008d4af28dbef394d51b236e8628e935b0211b6f3"
+  },
+  {
+    "domain": "icon",
+    "label": "musical-instrument",
+    "ref": "1FA95",
+    "digest": "569fd0b29e0157a990d45750827b2959d5e9cd2f03a1269cb43d59ba6d2b31bd",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/1FA95.png",
+    "path": "1FA95.png",
+    "image": "0b577c89ad97dc98c84cc2637081ab299b3d096b1b068383dfb8b58f4579a23f"
+  },
+  {
+    "domain": "icon",
+    "label": "musical-instrument",
+    "ref": "1FA98",
+    "digest": "a20a6857f5d2adcf5378cb0eb98844e3a4baeb74e7de294ff075894e428b3f21",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/1FA98.png",
+    "path": "1FA98.png",
+    "image": "c7a9f52b400d2e1f125db55f745f2820b8a6beeaad65bb3a78aab69064ca14d8"
+  },
+  {
+    "domain": "icon",
+    "label": "musical-instrument",
+    "ref": "1FA8A",
+    "digest": "ecb0705c8343ba8dca57c2317dc23baae5f0a6fca6ea36b96aa698ed6db8d515",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/1FA8A.png",
+    "path": "1FA8A.png",
+    "image": "e39fcf299348e0d6a936132b9ab4c67e9e614d0076bc1f2def4ac01bf41723a5"
+  },
+  {
+    "domain": "icon",
+    "label": "food-fruit",
+    "ref": "1F347",
+    "digest": "8286ee4ea8f54f0276bcd4a125de6fd38a58534eebe24df396f05febeee3a91a",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/1F347.png",
+    "path": "1F347.png",
+    "image": "de2eb2a06a31e7347645960c1742611a1544542819057ab23af7ea914acea149"
+  },
+  {
+    "domain": "icon",
+    "label": "food-fruit",
+    "ref": "1F345",
+    "digest": "5ed728c2fa5d767bc6c1ec6a732db1e37c343be46913e6498d340f7782691f14",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/1F345.png",
+    "path": "1F345.png",
+    "image": "3a8478c7659c24e0a6a265adea714dd464abbdc8df954db09b358f5569416d06"
+  },
+  {
+    "domain": "icon",
+    "label": "food-fruit",
+    "ref": "1F34A",
+    "digest": "cb48108ea0d1b87a515dc3d6e3427200d98af7795ccc4ad81d85d17c04d0237b",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/1F34A.png",
+    "path": "1F34A.png",
+    "image": "bffa16eeec2d8f2ba86d5e6c06c1ce7c129ac4cb59fa0c6f38cb261810146db1"
+  },
+  {
+    "domain": "icon",
+    "label": "food-fruit",
+    "ref": "1F34B-200D-1F7E9",
+    "digest": "efbaa8cbfffc1af3afcf8082a3732e4d5111104ae3f6ef8b2545975e50497505",
+    "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/122132b88b586f31f75e50794908a81c9718314e/color/72x72/1F34B-200D-1F7E9.png",
+    "path": "1F34B-200D-1F7E9.png",
+    "image": "020049248f0f25f3f9f17bc489748d0454e5ba899d0a42e7ab4c9e6ffc9d6fdb"
+  }
+]

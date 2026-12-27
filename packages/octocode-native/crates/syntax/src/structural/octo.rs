@@ -292,7 +292,7 @@ fn compile_matcher_here(
                         deadline,
                     )?;
                     expanded.name_hiding_bodies(found);
-                    collect_kind_matches(&expanded, &kind, content, deadline, found)
+                    collect_kind_matches(&expanded, &language, &kind, content, deadline, found)
                 }));
             }
             if let Some(pattern) = compiled.take_simple_pattern() {
@@ -300,10 +300,23 @@ fn compile_matcher_here(
                     run_compiled_pattern(&pattern, content, &recovery, macros.as_ref(), found)
                 }));
             }
+            let any_ac = if compiled.active_required().is_none() {
+                compiled
+                    .active_required_any()
+                    .and_then(|needles| aho_corasick::AhoCorasick::new(needles).ok())
+            } else {
+                None
+            };
             Ok(Box::new(move |content, found| {
                 let deadline = Deadline::UNBOUNDED;
-                if let Some(required) = compiled.active_required()
-                    && required.find(content.as_bytes()).is_none()
+                if let Some(required) = compiled.active_required() {
+                    if required.find(content.as_bytes()).is_none()
+                        && !recovery.may_hide_in_content(content)
+                    {
+                        return Ok(());
+                    }
+                } else if let Some(ac) = any_ac.as_ref()
+                    && ac.find(content.as_bytes()).is_none()
                     && !recovery.may_hide_in_content(content)
                 {
                     return Ok(());
@@ -330,6 +343,54 @@ fn compile_matcher_here(
                     tree: &expanded,
                     line_index: &line_index,
                 };
+                // Generalized bottom-up `memmem` / `AhoCorasick` driver:
+                // handles `kind`+`pattern`, relations (`has`/`inside`/`precedes`/
+                // `follows`), contextual patterns, `any` disjunctions, and
+                // macro-bearing files whenever no macro body contains a needle.
+                let bottom_up_hits: Option<Vec<(usize, usize)>> =
+                    if let Some(required) = compiled.active_required() {
+                        (!expanded.any_body_matches(content, |b| required.find(b).is_some())).then(
+                            || {
+                                let len = required.needle().len();
+                                required
+                                    .find_iter(content.as_bytes())
+                                    .map(|pos| (pos, pos + len))
+                                    .collect()
+                            },
+                        )
+                    } else if let Some(ac) = any_ac.as_ref() {
+                        (!expanded.any_body_matches(content, |b| ac.find(b).is_some())).then(|| {
+                            ac.find_overlapping_iter(content.as_bytes())
+                                .map(|m| (m.start(), m.end()))
+                                .collect()
+                        })
+                    } else {
+                        None
+                    };
+                if let Some(hits) = bottom_up_hits {
+                    let candidates =
+                        collect_containing_candidates(tree.root_node(), hits, deadline, |node| {
+                            compiled.matches_candidate(node)
+                        })?;
+                    for candidate in candidates {
+                        let mut captures = CaptureEnv::default();
+                        if compiled.matches(candidate, None, &document, &mut captures)? {
+                            let source = expanded.source_for(candidate, captures.trees())?;
+                            found.push(candidate, || {
+                                let (values, ranges) = captures.into_maps();
+                                to_structural_match_with_context(
+                                    &source,
+                                    candidate,
+                                    content,
+                                    document.lines(),
+                                    values,
+                                    ranges,
+                                )
+                            });
+                        }
+                    }
+                    return Ok(());
+                }
                 expanded.visit_nodes(deadline, &mut |candidate, ancestors, seen| {
                     if !compiled.matches_candidate(candidate) {
                         return Ok(());
@@ -391,30 +452,18 @@ fn run_compiled_pattern(
     expanded.name_hiding_bodies(found);
     // Built on the first match: most parsed files have none.
     let line_index = std::cell::OnceCell::new();
-    if !expanded.has_bodies()
-        && let Some(required) = compiled.active_required()
+    if let Some(required) = compiled.active_required()
+        && !expanded.any_body_matches(content, |b| required.find(b).is_some())
     {
         let needle_len = required.needle().len();
-        let root = tree.root_node();
-        let mut seen_ids = std::collections::HashSet::new();
-        let mut candidates = Vec::new();
-        let mut segment = Vec::new();
-        for pos in required.find_iter(content.as_bytes()) {
-            ExecutionError::check(deadline)?;
-            segment.clear();
-            let mut cur = root.descendant_for_byte_range(pos, pos + needle_len);
-            while let Some(node) = cur {
-                if !seen_ids.insert(node.id()) {
-                    break;
-                }
-                if node.is_named() && compiled.matches_candidate(node) {
-                    segment.push(node);
-                }
-                cur = node.parent();
-            }
-            candidates.extend(segment.iter().rev().copied());
-        }
-        candidates.sort_by_key(|node| (node.start_byte(), std::cmp::Reverse(node.end_byte())));
+        let candidates = collect_containing_candidates(
+            tree.root_node(),
+            required
+                .find_iter(content.as_bytes())
+                .map(|pos| (pos, pos + needle_len)),
+            deadline,
+            |node| compiled.matches_candidate(node),
+        )?;
         for candidate in candidates {
             let mut captures = CaptureEnv::default();
             if compiled.matches(candidate, content, &mut captures, deadline)? {
@@ -458,6 +507,47 @@ fn run_compiled_pattern(
         }
         Ok(())
     })
+}
+
+/// Collect every unique named node matching `matches_candidate` along the
+/// root-to-leaf path containing each `(start, end)` hit span via a single
+/// top-down `TreeCursor` descent (`O(depth)` per hit instead of `O(depth²)`
+/// repeated `Node::parent()` climbs), preserving preorder `(start, Reverse(end))`.
+fn collect_containing_candidates<'t>(
+    root: tree_sitter::Node<'t>,
+    hits: impl IntoIterator<Item = (usize, usize)>,
+    deadline: Deadline,
+    matches_candidate: impl Fn(tree_sitter::Node<'t>) -> bool,
+) -> Result<Vec<tree_sitter::Node<'t>>, ExecutionError> {
+    let mut cursor = root.walk();
+    let mut seen_ids =
+        std::collections::HashSet::with_hasher(foldhash::fast::FixedState::default());
+    let mut candidates = Vec::new();
+    for (start, end) in hits {
+        ExecutionError::check(deadline)?;
+        cursor.reset(root);
+        loop {
+            let node = cursor.node();
+            if node.start_byte() > start || node.end_byte() < end {
+                break;
+            }
+            if seen_ids.insert(node.id()) && node.is_named() && matches_candidate(node) {
+                candidates.push(node);
+            }
+            if cursor.goto_first_child_for_byte(start).is_none() {
+                break;
+            }
+            // Skip any zero-width sibling (e.g. a MISSING recovery token) seated
+            // right at `start` so we inspect the real child covering `start..end`.
+            while end > start && cursor.node().end_byte() <= start {
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+    }
+    candidates.sort_by_key(|node| (node.start_byte(), std::cmp::Reverse(node.end_byte())));
+    Ok(candidates)
 }
 
 /// A matched node its macro body's re-parse could not read: no match, but

@@ -53,10 +53,11 @@ import {
   isRecord,
   nativeWorkspaceRoot,
   octocode,
+  octocodeCliOverride,
   pool,
 } from './lib.ts';
 import type { BuiltGraph } from './graph-pages.ts';
-import type { Emit, SectionData } from './types.ts';
+import type { Declaration, Emit, SectionData } from './types.ts';
 
 /** Bumped when an entry's layout or meaning changes: every key changes with it. */
 export const CACHE_FORMAT = 1;
@@ -298,12 +299,23 @@ interface ChunkMeta {
   format: number;
   key: string;
   parts: ChunkParts;
-  /** Absolute config paths outside the chunk's files → digest (null: absent), checked again on every lookup. */
+  /** Original section path when stored (used to distinguish clone rebinds from in-place replacements). */
+  sectionPath?: string;
+  /** Config paths outside the chunk's files (relative to sectionDir when possible, else absolute) → digest (null: absent). */
   inputs: Record<string, string | null>;
-  snapshot: { id: string; counts: unknown };
+  snapshot: { id: string; counts: unknown; digest?: string };
   /** The engine's own record of its versions, from the snapshot manifest when it could be read. */
   reported?: Record<string, unknown>;
   at: string;
+}
+
+const TIMESTAMPED_SNAPSHOT = /^\d{8}T\d{6}Z-(.+?)(?:-\d+)?$/;
+
+function isTimestampEquivalentSnapshot(a: string, b: string): boolean {
+  if (a === b) return true;
+  const ma = TIMESTAMPED_SNAPSHOT.exec(a);
+  const mb = TIMESTAMPED_SNAPSHOT.exec(b);
+  return Boolean(ma && mb && ma[1] === mb[1]);
 }
 
 /** A chunk's lookup: its key, the entry that answers it (null on a miss) and why it missed. */
@@ -425,9 +437,39 @@ interface LspGroup {
 interface LspGroupParts {
   engine: string;
   server: string;
+  settings: string;
+  level: 'server';
   configs: string;
   context: string;
   digest: string | null;
+}
+
+/** Content-addressed binding context for LSP probe caching (decoupled from timestamped snapshot IDs). */
+export interface ProbeCacheContext {
+  /** Declared symbol surface in the repository (file, name, kind, exported, params, returns). */
+  declarations?: readonly Pick<
+    Declaration,
+    'file' | 'name' | 'kind' | 'exported' | 'params' | 'returns'
+  >[];
+  /** Scope options that bound which files are visible to the workspace. */
+  options?: {
+    exclude?: readonly string[];
+    scopes?: readonly string[];
+    maxDepth?: number;
+    file?: string | null;
+  };
+  /** Direct local imports (`source -> target`) so editing an imported file invalidates its importers. */
+  imports?: readonly { source: string; target: string }[];
+  /** Legacy fallback snapshot IDs when declarations are not supplied. */
+  snapshots?: readonly string[];
+}
+
+const MAX_ROUTE_MEMO = 16;
+const processRouteMemo = new Map<string, Promise<Map<string, string> | null>>();
+
+function fileStampSync(path: string): string {
+  const s = statSync(path, { throwIfNoEntry: false });
+  return s?.isFile() ? `${s.size}:${s.mtimeMs}:${s.ctimeMs}` : 'absent';
 }
 
 /** The cache of one build or refresh: settings, the identities every key shares, and the record of lookups. */
@@ -440,6 +482,7 @@ export class RunCache {
     engine: string;
     package: { version: string; code: string };
     settings: string;
+    lspSettings: string;
     workspace: string;
   }>;
   private routes?: Promise<Map<string, string> | null>;
@@ -464,12 +507,21 @@ export class RunCache {
   // The parts every key shares, read once per run.
   private identities() {
     this.shared ??= (async () => {
-      const [engine, workspace, settings] = await Promise.all([
+      const [engine, workspace] = await Promise.all([
         engineDigest(),
         nativeWorkspaceRoot(),
-        settingsDigest(),
       ]);
-      return { engine, package: packageIdentity(), settings, workspace };
+      const [settings, lspSettings] = await Promise.all([
+        settingsDigest(workspace, false),
+        settingsDigest(workspace, true),
+      ]);
+      return {
+        engine,
+        package: packageIdentity(),
+        settings,
+        lspSettings,
+        workspace,
+      };
     })();
     return this.shared;
   }
@@ -587,7 +639,7 @@ export class RunCache {
         file: request.file,
         cross: request.cross,
       },
-      section: request.section,
+      section: request.file ? basename(request.section) : request.id,
       files,
     };
     const key = cacheKey(parts);
@@ -595,15 +647,22 @@ export class RunCache {
     const meta = this.readMeta(dir);
     let reason: MissReason | undefined;
     if (meta) {
-      const now = await fileDigests(Object.keys(meta.inputs));
-      const changed = Object.keys(meta.inputs).find(
-        p => now[p] !== meta.inputs[p]
+      const inputEntries = Object.entries(meta.inputs);
+      const resolvedInputs = inputEntries.map(([p]) =>
+        isAbsolute(p) ? p : resolve(request.sectionDir, p)
       );
-      if (changed)
+      const now = await fileDigests(resolvedInputs);
+      const changedIdx = inputEntries.findIndex(
+        ([, digest], i) => now[resolvedInputs[i]] !== digest
+      );
+      if (changedIdx >= 0) {
+        const [rawPath, beforeDigest] = inputEntries[changedIdx];
+        const absPath = resolvedInputs[changedIdx];
         reason = {
           part: 'input',
-          detail: `${changed} ${short(meta.inputs[changed])} → ${short(now[changed])}`,
+          detail: `${rawPath} ${short(beforeDigest)} → ${short(now[absPath])}`,
         };
+      }
     } else reason = diffChunk(parts, this.nearestChunk(request.section, key));
     const hit = !reason;
     const record = (r?: MissReason) =>
@@ -622,17 +681,37 @@ export class RunCache {
       restore: async (out, snap) => {
         // A hit's lookup found the entry.
         const m = meta!;
-        // Matching totals alone cannot prove that two snapshots bind the same edges.
+        const countsMatch =
+          canonical(snap.counts) === canonical(m.snapshot.counts);
+        let idCompatible =
+          snap.graph === m.snapshot.id ||
+          isTimestampEquivalentSnapshot(snap.graph, m.snapshot.id);
         if (
-          snap.graph !== m.snapshot.id ||
-          canonical(snap.counts) !== canonical(m.snapshot.counts)
+          !idCompatible &&
+          TIMESTAMPED_SNAPSHOT.test(snap.graph) &&
+          TIMESTAMPED_SNAPSHOT.test(m.snapshot.id) &&
+          m.sectionPath &&
+          resolve(request.section) !== resolve(m.sectionPath)
         ) {
+          // Content-identical clone at a different directory gets a distinct slug/root_tag in its timestamped snapshot ID.
+          idCompatible = true;
+        }
+        if (!idCompatible && countsMatch && m.snapshot.digest) {
+          const freshManifest = await snapshotManifest(snap.graph);
+          if (
+            freshManifest?.digest &&
+            freshManifest.digest === m.snapshot.digest
+          ) {
+            idCompatible = true;
+          }
+        }
+        // Matching totals alone cannot prove that two non-timestamped snapshots bind the same edges.
+        if (!idCompatible || !countsMatch) {
           record({
             part: 'engine',
-            detail:
-              snap.graph !== m.snapshot.id
-                ? `native snapshot changed from ${m.snapshot.id} to ${snap.graph}`
-                : `native snapshot ${snap.graph} has different counts`,
+            detail: !idCompatible
+              ? `native snapshot changed from ${m.snapshot.id} to ${snap.graph}`
+              : `native snapshot ${snap.graph} has different counts`,
           });
           return null;
         }
@@ -642,7 +721,7 @@ export class RunCache {
             gunzipSync(readFileSync(join(dir, 'data.json.gz'))).toString('utf8')
           );
           if (
-            restored.snapshot.id !== snap.graph ||
+            restored.snapshot.id !== m.snapshot.id ||
             !existsSync(join(dir, 'evidence', 'ingest.json.gz'))
           )
             throw new Error('missing or inconsistent snapshot evidence');
@@ -651,13 +730,45 @@ export class RunCache {
           record({ part: 'cache', detail: 'corrupt section data' });
           return null;
         }
+        const needsRebind =
+          snap.graph !== m.snapshot.id ||
+          resolve(request.section) !== resolve(restored.section);
         mkdirSync(out, { recursive: true });
         copyTree(join(dir, 'evidence'), join(out, 'evidence'));
-        copyFileSync(
-          join(dir, 'data.json.gz'),
-          join(out, 'data.json.gz'),
-          constants.COPYFILE_FICLONE
-        );
+        if (needsRebind) {
+          const snapRoot = snap.root
+            ? resolve(snap.root)
+            : restored.snapshot.root;
+          const queryRoot =
+            snap.root &&
+            statSync(snap.root, { throwIfNoEntry: false })?.isFile()
+              ? dirname(snap.root)
+              : (snap.root ?? restored.snapshot.queryRoot);
+          restored = {
+            ...restored,
+            section: resolve(request.section),
+            snapshot: {
+              ...restored.snapshot,
+              id: snap.graph,
+              root: snapRoot,
+              queryRoot,
+            },
+          };
+          writeAtomic(
+            join(out, 'evidence', 'ingest.json.gz'),
+            gzipSync(JSON.stringify(snap))
+          );
+          writeAtomic(
+            join(out, 'data.json.gz'),
+            gzipSync(JSON.stringify(restored))
+          );
+        } else {
+          copyFileSync(
+            join(dir, 'data.json.gz'),
+            join(out, 'data.json.gz'),
+            constants.COPYFILE_FICLONE
+          );
+        }
         touch(join(dir, 'meta.json'));
         record();
         return restored;
@@ -665,7 +776,15 @@ export class RunCache {
       store: async (out, data) => {
         // A frozen copy's snapshot lives in that result directory only; a failed chunk has no result.
         if (data.frozen) return;
-        await this.storeChunk(key, parts, out, data, ids.workspace);
+        await this.storeChunk(
+          key,
+          parts,
+          request.section,
+          request.sectionDir,
+          out,
+          data,
+          ids.workspace
+        );
       },
     };
   }
@@ -673,15 +792,14 @@ export class RunCache {
   private async storeChunk(
     key: string,
     parts: ChunkParts,
+    sectionPath: string,
+    sectionDir: string,
     out: string,
     data: SectionData,
     workspace: string
   ) {
     try {
       const manifest = await snapshotManifest(data.snapshot.id);
-      const sectionDir = statSync(parts.section).isDirectory()
-        ? parts.section
-        : dirname(parts.section);
       const inside = (p: string) =>
         !relative(sectionDir, p).startsWith('..') &&
         parts.files[relative(sectionDir, p).split(sep).join('/')] !== undefined;
@@ -692,12 +810,26 @@ export class RunCache {
       const paths = [...conventional, ...(manifest?.inputs ?? [])].filter(
         p => !inside(p)
       );
+      const rawInputs = await fileDigests(paths);
+      const inputs = Object.fromEntries(
+        Object.entries(rawInputs).map(([absPath, digest]) => {
+          const rel = relative(sectionDir, absPath);
+          const storedKey =
+            rel && !isAbsolute(rel) ? rel.split(sep).join('/') : absPath;
+          return [storedKey, digest];
+        })
+      );
       const meta: ChunkMeta = {
         format: CACHE_FORMAT,
         key,
         parts,
-        inputs: await fileDigests(paths),
-        snapshot: { id: data.snapshot.id, counts: data.snapshot.counts },
+        sectionPath: resolve(sectionPath),
+        inputs,
+        snapshot: {
+          id: data.snapshot.id,
+          counts: data.snapshot.counts,
+          ...(manifest?.digest && { digest: manifest.digest }),
+        },
         ...(manifest?.reported && { reported: manifest.reported }),
         at: new Date().toISOString(),
       };
@@ -746,7 +878,7 @@ export class RunCache {
         rmSync(stage, { recursive: true, force: true });
         if (trash) rmSync(trash, { recursive: true, force: true });
       }
-      const index = this.sectionIndex(parts.section);
+      const index = this.sectionIndex(sectionPath);
       let keys: string[] = [];
       try {
         const known = readJson(index);
@@ -758,7 +890,7 @@ export class RunCache {
       writeAtomic(
         index,
         JSON.stringify({
-          section: parts.section,
+          section: sectionPath,
           keys: [key, ...keys.filter(k => k !== key)].slice(0, 16),
         })
       );
@@ -770,39 +902,64 @@ export class RunCache {
   // ---- LSP answers ----
 
   // Each extension's route identity, from the engine's own route listing; null when it cannot be read (the LSP
-  // answers are then neither read nor written).
+  // answers are then neither read nor written). Memoized across RunCache instances by engine, workspace, env, and config stamps.
   private serverRoutes() {
     this.routes ??= (async () => {
       try {
-        const answer = await octocode(['lsp-server', 'status', '--json']);
-        const routes =
-          isRecord(answer) && Array.isArray(answer.routes)
-            ? (answer.routes as Route[])
-            : null;
-        if (!routes) throw new Error('no routes in `lsp-server status`');
-        return new Map(
-          routes.flatMap(r => {
-            if (typeof r.extension !== 'string' || !r.server) return [];
-            const { command, args = [], source, languageId } = r.server;
-            const executables = [command ?? '', ...args].filter(
-              p => p && (isAbsolute(p) || p === command)
+        const ids = await this.identities();
+        const home = getOctocodeHome();
+        const routeMemoKey = cacheKey({
+          engine: ids.engine,
+          workspace: ids.workspace,
+          path: process.env.PATH ?? '',
+          home,
+          cli: octocodeCliOverride() ?? '',
+          globalLsp: fileStampSync(join(home, 'lsp-servers.json')),
+          projectLsp: fileStampSync(
+            join(ids.workspace, '.octocode', 'lsp-servers.json')
+          ),
+        });
+        let cached = processRouteMemo.get(routeMemoKey);
+        if (!cached) {
+          cached = (async () => {
+            const answer = await octocode(['lsp-server', 'status', '--json']);
+            const routes =
+              isRecord(answer) && Array.isArray(answer.routes)
+                ? (answer.routes as Route[])
+                : null;
+            if (!routes) throw new Error('no routes in `lsp-server status`');
+            return new Map(
+              routes.flatMap(r => {
+                if (typeof r.extension !== 'string' || !r.server) return [];
+                const { command, args = [], source, languageId } = r.server;
+                const executables = [command ?? '', ...args].filter(
+                  p => p && (isAbsolute(p) || p === command)
+                );
+                return [
+                  [
+                    r.extension.replace(/^\./, ''),
+                    cacheKey({
+                      command,
+                      args,
+                      source,
+                      languageId,
+                      initializationOptions: r.server.initializationOptions,
+                      available: r.available,
+                      stamps: executables.map(executableStamp),
+                    }),
+                  ] as const,
+                ];
+              })
             );
-            return [
-              [
-                r.extension.replace(/^\./, ''),
-                cacheKey({
-                  command,
-                  args,
-                  source,
-                  languageId,
-                  initializationOptions: r.server.initializationOptions,
-                  available: r.available,
-                  stamps: executables.map(executableStamp),
-                }),
-              ] as const,
-            ];
-          })
-        );
+          })();
+          if (processRouteMemo.size >= MAX_ROUTE_MEMO) processRouteMemo.clear();
+          processRouteMemo.set(routeMemoKey, cached);
+          cached.catch(() => {
+            if (processRouteMemo.get(routeMemoKey) === cached)
+              processRouteMemo.delete(routeMemoKey);
+          });
+        }
+        return await cached;
       } catch (error) {
         this.note(
           `LSP answers not cached: the language server routes are unknown (${errorMessage(error).split('\n')[0]})`
@@ -816,7 +973,7 @@ export class RunCache {
   /** The LSP answers cache for probes under `root` (lsp.ts ProbeCache); null when it is off or cannot key. */
   async probes(
     root: string,
-    snapshots: readonly string[]
+    contextInput: readonly string[] | ProbeCacheContext
   ): Promise<ProbeCache | null> {
     if (!this.settings.enabled) return null;
     const [ids, routes] = await Promise.all([
@@ -824,14 +981,63 @@ export class RunCache {
       this.serverRoutes(),
     ]);
     if (!routes) return null;
-    // Old readers treated compact span rows as empty answers. Invalidate
-    // only those probe entries, without evicting native section evidence.
-    const context = cacheKey({
-      snapshots: snapshots.toSorted(),
-      compactCallees: true,
-    });
+    // Key binding context by symbol-surface fingerprint + scope options instead of timestamped snapshot IDs,
+    // so a 1-line body edit preserves unchanged files' LSP cache entries while declaration/scope changes invalidate.
+    let context: string;
+    const importsByFile = new Map<string, string[]>();
+    if (Array.isArray(contextInput)) {
+      context = cacheKey({
+        snapshots: contextInput.toSorted(),
+        compactCallees: true,
+      });
+    } else {
+      const ctx = contextInput as ProbeCacheContext;
+      if (ctx.imports) {
+        for (const edge of ctx.imports) {
+          if (edge.target.startsWith('pkg:')) continue;
+          const list = importsByFile.get(edge.source) ?? [];
+          if (!list.includes(edge.target)) list.push(edge.target);
+          importsByFile.set(edge.source, list);
+        }
+      }
+      if (ctx.declarations) {
+        const symbolSurface = ctx.declarations
+          .map(d => [
+            d.file,
+            d.name,
+            d.kind,
+            d.exported,
+            d.params ?? null,
+            d.returns ?? null,
+          ])
+          .toSorted((a, b) => {
+            const ka = `${String(a[0])}\0${String(a[1])}\0${String(a[2])}`;
+            const kb = `${String(b[0])}\0${String(b[1])}\0${String(b[2])}`;
+            return ka < kb ? -1 : ka > kb ? 1 : 0;
+          });
+        context = cacheKey({
+          symbolSurface,
+          options: ctx.options
+            ? {
+                exclude: (ctx.options.exclude ?? []).toSorted(),
+                scopes: ctx.options.scopes
+                  ? [...ctx.options.scopes].toSorted()
+                  : null,
+                maxDepth: ctx.options.maxDepth ?? null,
+                file: ctx.options.file ?? null,
+              }
+            : null,
+          compactCallees: true,
+        });
+      } else {
+        context = cacheKey({
+          snapshots: (ctx.snapshots ?? []).toSorted(),
+          compactCallees: true,
+        });
+      }
+    }
     const groups = new Map<string, LspGroup>();
-    const pending: { key: string; entry: LspEntry }[] = [];
+    const pending: { key: string; relFile: string; entry: LspEntry }[] = [];
     const entryFile = (key: string) =>
       join(this.home, 'lsp', shard(key), `${key}.json`);
     const groupIndex = (file: string) =>
@@ -848,6 +1054,8 @@ export class RunCache {
             parts: {
               engine: ids.engine,
               server: routes.get(ext) ?? `none:${ext}`,
+              settings: ids.lspSettings,
+              level: 'server',
               configs: await this.configsOf(dirname(abs), ids.workspace),
               context,
               digest: await fileDigest(abs),
@@ -879,7 +1087,13 @@ export class RunCache {
         const last =
           isRecord(index) && Array.isArray(index.records) && index.records[0];
         if (isRecord(last)) {
-          for (const part of ['engine', 'server', 'configs'] as const)
+          for (const part of [
+            'engine',
+            'server',
+            'settings',
+            'level',
+            'configs',
+          ] as const)
             if (last[part] !== parts[part])
               return {
                 part,
@@ -955,6 +1169,7 @@ export class RunCache {
         const key = keyOf(p, g.parts);
         pending.push({
           key,
+          relFile: p.file,
           entry: {
             format: CACHE_FORMAT,
             key,
@@ -968,7 +1183,7 @@ export class RunCache {
         });
       },
       flush: async () => {
-        for (const { key, entry } of pending)
+        for (const { key, relFile, entry } of pending)
           try {
             // An edit while the server answered: the answer may be of the new text, the key is of the old.
             if (
@@ -976,7 +1191,13 @@ export class RunCache {
               groups.get(entry.file)?.parts.digest
             )
               continue;
-            entry.deps = await fileDigests(entry.callees.map(c => c.path));
+            const depPaths = [
+              ...entry.callees.map(c => c.path),
+              ...(importsByFile.get(relFile) ?? []).map(target =>
+                join(root, target)
+              ),
+            ];
+            entry.deps = await fileDigests(depPaths);
             writeAtomic(entryFile(key), JSON.stringify(entry));
           } catch (error) {
             this.note(`LSP entry not written: ${errorMessage(error)}`);
@@ -1102,54 +1323,31 @@ function diffChunk(parts: ChunkParts, previous: ChunkMeta | null): MissReason {
 
 // ---- what the engine reads besides the tree ----
 
-const settingsMemo = new Map<string, Promise<string[]>>();
-// The Octocode config files the engine reads (global and project .octocoderc and .env), keyed by engine workspace root.
-async function settingsFiles(): Promise<string[]> {
-  let rootKey: string;
-  try {
-    rootKey = await nativeWorkspaceRoot();
-  } catch {
-    return [];
-  }
-  let pending = settingsMemo.get(rootKey);
-  if (!pending) {
-    pending = (async () => {
-      const answer = await octocode(['config', '--json']);
-      const files: string[] = [];
-      const add = (v: unknown) => {
-        if (isRecord(v) && typeof v.path === 'string') files.push(v.path);
-      };
-      if (isRecord(answer)) {
-        add(answer.configFile);
-        add(answer.projectConfigFile);
-        if (isRecord(answer.envFiles)) {
-          add(answer.envFiles.global);
-          add(answer.envFiles.project);
-        }
-      }
-      return files;
-    })();
-    settingsMemo.set(rootKey, pending);
-    pending.catch(() => {
-      if (settingsMemo.get(rootKey) === pending) settingsMemo.delete(rootKey);
-    });
-  }
-  try {
-    return await pending;
-  } catch {
-    return [];
-  }
+// The four deterministic Octocode config/env file paths for a workspace root (zero subprocesses, always current with env/cwd).
+function settingsFiles(rootKey: string): string[] {
+  const home = getOctocodeHome();
+  return [
+    join(home, '.octocoderc'),
+    join(rootKey, '.octocode', '.octocoderc'),
+    join(home, '.env'),
+    join(rootKey, '.octocode', '.env'),
+  ];
 }
 
-// Variables that name this process's tools or home directory, not an engine setting: the engine digest and cache path already isolate them.
+// Variables that name this process's tools, transport tuning, or home directory, not an engine setting.
 const NOT_SETTINGS = new Set([
   'OCTOCODE_CLI',
   'OCTOCODE_CODING_AGENT',
   'OCTOCODE_LANE',
   'OCTOCODE_GRAPH_STDIO',
+  'OCTOCODE_GRAPH_STDIO_IDLE_MS',
+  'OCTOCODE_GRAPH_CONTRACT_CACHE',
   'OCTOCODE_NATIVE_BIN',
   'OCTOCODE_HOME',
 ]);
+
+// Variables that affect LSP routing only, never AST graph extraction (`chunks/`).
+const LSP_ONLY_SETTINGS = new Set(['OCTOCODE_LSP_ROUTER']);
 
 /**
  * Every setting's environment variable, derived directly from `@octocodeai/config`'s `CONFIG_FIELDS`.
@@ -1159,29 +1357,62 @@ export const SETTING_ENV: ReadonlySet<string> = new Set(
 );
 
 // The Octocode environment variables and config files, as one digest: the engine's settings come from them.
-async function settingsDigest() {
+async function settingsDigest(rootKey: string, includeLspOnly: boolean) {
   const env = Object.fromEntries(
     Object.entries(process.env)
       .filter(
         ([k]) =>
-          (k.startsWith('OCTOCODE_') && !NOT_SETTINGS.has(k)) ||
-          SETTING_ENV.has(k)
+          ((k.startsWith('OCTOCODE_') && !NOT_SETTINGS.has(k)) ||
+            SETTING_ENV.has(k)) &&
+          (includeLspOnly || !LSP_ONLY_SETTINGS.has(k))
       )
       .toSorted(([a], [b]) => (a < b ? -1 : 1))
   );
-  return cacheKey({ env, files: await fileDigests(await settingsFiles()) });
+  if (includeLspOnly && !('OCTOCODE_LSP_ROUTER' in env)) {
+    env.OCTOCODE_LSP_ROUTER = 'default';
+  }
+  return cacheKey({ env, files: await fileDigests(settingsFiles(rootKey)) });
 }
 
+const MAX_GRAPH_HOME_MEMO = 64;
 const graphHomeMemo = new Map<string, Promise<string>>();
-// Where the engine keeps snapshots: its configured graph home, else <workspace>/.octocode/graph, keyed by engine workspace root.
+
+function configFilesMentionGraphHome(files: readonly string[]): boolean {
+  for (const file of files) {
+    try {
+      if (!existsSync(file)) continue;
+      const text = readFileSync(file, 'utf8');
+      if (/\b(?:OCTOCODE_GRAPH_HOME|graphHome|graph_home|graph)\b/.test(text))
+        return true;
+    } catch {
+      /* unreadable config file falls back cleanly */
+    }
+  }
+  return false;
+}
+
+// Where the engine keeps snapshots: its configured graph home, else <workspace>/.octocode/graph.
+// Avoids spawning `config get OCTOCODE_GRAPH_HOME` in the common case (env var or no custom config) and invalidates if env/cwd/files change.
 async function graphHome(): Promise<string | null> {
+  const envGraphHome = process.env.OCTOCODE_GRAPH_HOME?.trim();
+  if (envGraphHome) return envGraphHome;
   let rootKey: string;
   try {
     rootKey = await nativeWorkspaceRoot();
   } catch {
     return null;
   }
-  let pending = graphHomeMemo.get(rootKey);
+  const files = settingsFiles(rootKey);
+  if (!configFilesMentionGraphHome(files)) {
+    return join(rootKey, '.octocode', 'graph');
+  }
+  const memoKey = cacheKey({
+    rootKey,
+    home: getOctocodeHome(),
+    cli: octocodeCliOverride() ?? '',
+    stamps: files.map(fileStampSync),
+  });
+  let pending = graphHomeMemo.get(memoKey);
   if (!pending) {
     pending = (async () => {
       const answer = await octocode([
@@ -1198,9 +1429,10 @@ async function graphHome(): Promise<string | null> {
         return answer.value;
       return join(rootKey, '.octocode', 'graph');
     })();
-    graphHomeMemo.set(rootKey, pending);
+    if (graphHomeMemo.size >= MAX_GRAPH_HOME_MEMO) graphHomeMemo.clear();
+    graphHomeMemo.set(memoKey, pending);
     pending.catch(() => {
-      if (graphHomeMemo.get(rootKey) === pending) graphHomeMemo.delete(rootKey);
+      if (graphHomeMemo.get(memoKey) === pending) graphHomeMemo.delete(memoKey);
     });
   }
   try {
@@ -1210,7 +1442,7 @@ async function graphHome(): Promise<string | null> {
   }
 }
 
-// The engine's manifest of a snapshot: the configs it read (`inputs`, absolute) and the versions it was built with.
+// The engine's manifest of a snapshot: the configs it read (`inputs`, absolute), its binary digest, and the versions it was built with.
 async function snapshotManifest(id: string) {
   const home = await graphHome();
   if (!home) return null;
@@ -1219,6 +1451,7 @@ async function snapshotManifest(id: string) {
     if (!isRecord(m) || typeof m.root !== 'string') return null;
     const root = m.root;
     return {
+      digest: typeof m.digest === 'string' ? m.digest : undefined,
       inputs: isRecord(m.inputs)
         ? Object.keys(m.inputs).map(p => resolve(root, p))
         : [],

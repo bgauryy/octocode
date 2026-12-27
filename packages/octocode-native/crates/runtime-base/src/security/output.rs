@@ -167,13 +167,8 @@ impl ContentSecurity {
     /// [`Self::seal_output`] of a value some of whose leaves a tool judged
     /// against their whole source (`judged`, held beside the value): a
     /// marked leaf whose text still has the marked digest keeps that whole
-    /// judgment without rescanning a fragment out of context. A value marked
-    /// as served as written ([`JudgedLeaves::as_written`]) is passed as it
-    /// is, and the envelope is held ([`Sanitized::held`]): it is not
-    /// judged, so no copy of it reaches a file. Only the source text such a
-    /// row shows passes as written (`judged::written_leaves`): its
-    /// paths, calls and notes are judged. An error row is never served as
-    /// written. Every other leaf passes the full gate.
+    /// judgment without rescanning a fragment out of context. Every other
+    /// leaf passes the full gate.
     /// `own` is the text of the rows the value answers: where a leaf repeats
     /// a string of it, the gate leaves those bytes as the caller sent them
     /// ([`Self::sanitize_response_leaf`]). A marked leaf is text of a file
@@ -181,81 +176,58 @@ impl ContentSecurity {
     /// masked last ([`Self::redact_pii`]).
     pub fn seal_judged<E>(
         &self,
-        mut value: Value,
+        value: Value,
         judged: &JudgedLeaves,
         own: &Admitted,
         pii: super::Pii,
         check: impl Fn() -> Result<(), E>,
     ) -> Result<Sanitized, E> {
+        self.seal_counted(value, judged, own, pii, check)
+            .map(|(sealed, _)| sealed)
+    }
+
+    /// [`Self::seal_judged`], and what its walk found: whether the gate
+    /// changed anything, and each row's placeholders before it. A value with
+    /// nothing to hide is walked once: the pass that masks personal data
+    /// runs only when the first walk met some, or replaced a text (which can
+    /// part a word from what follows it). It is a pass of its own because a
+    /// secret can hold an address: masked first, the secret's other copies
+    /// would no longer match it.
+    pub(crate) fn seal_counted<E>(
+        &self,
+        mut value: Value,
+        judged: &JudgedLeaves,
+        own: &Admitted,
+        pii: super::Pii,
+        check: impl Fn() -> Result<(), E>,
+    ) -> Result<(Sanitized, super::walk::Walked), E> {
         check()?;
-        // The source text a row served as written shows, taken out first:
-        // nothing in it is judged, and no value hidden elsewhere is looked
-        // for in it. The row's paths, calls and notes stay and are judged.
-        // An error row (`errorCode`) echoes the caller's input and the
-        // runtime's words, never a file's text: it is judged as every tool's
-        // error row is, wherever it is marked.
-        let mut pointers = Vec::new();
-        for pointer in judged.written() {
-            if let Some(row) = value.pointer(pointer)
-                && row.get("errorCode").is_none()
-            {
-                super::judged::written_leaves(row, pointer, &mut pointers);
-            }
-        }
-        let written = super::walk::Held::take_at(&mut value, pointers);
-        #[cfg(test)]
-        let honored: Vec<(String, String)> = {
-            let mut honored: Vec<(String, String)> = judged
-                .verified(&value)
-                .map(|(text, source)| (text.to_owned(), source.to_owned()))
-                .collect();
-            for value in written.values() {
-                string_leaves(value, &mut |text| {
-                    honored.push((text.to_owned(), "as written".to_owned()));
-                });
-            }
-            honored
-        };
-        #[cfg(not(test))]
-        let honored = Vec::new();
-        let mut held = written.values().any(|value| !value.is_null());
+        #[cfg_attr(not(test), expect(unused_mut, reason = "only tests keep them"))]
+        let mut honored: Vec<(String, String)> = Vec::new();
+        let (mut held, mut personal) = (false, false);
         let messages = super::walk::Messages::Authored;
-        super::walk::sanitize_judged_json(
+        let mut walked = super::walk::sanitize_judged_json(
             &mut value,
             judged,
             own,
             messages,
             &mut |text, path, source| {
                 held |= path.is_some_and(crate::policy::discovery::is_sensitive_repository_file);
+                personal = personal || (pii.any() && self.redact_pii(text, pii).is_some());
+                #[cfg(test)]
+                honored.extend(source.map(|source| (text.to_owned(), source.to_owned())));
                 Ok(match source {
                     Some(_) => None,
                     None => self.sanitize_response_leaf(text, own),
                 })
             },
         )?;
-        written.restore(&mut value);
-        if pii.any() {
+        if pii.any() && (personal || walked.changed) {
             check()?;
-            sanitize_json(&mut value, &mut |text, _| Ok(self.redact_pii(text, pii)))?;
+            walked.changed |=
+                sanitize_json(&mut value, &mut |text, _| Ok(self.redact_pii(text, pii)))?;
         }
-        Ok(Sanitized::of(value, held, honored, own))
-    }
-}
-
-/// Tests: every key and string leaf of `value`, for the fixed-point check of
-/// a value served as written.
-#[cfg(test)]
-fn string_leaves(value: &Value, out: &mut impl FnMut(&str)) {
-    match value {
-        Value::String(text) => out(text),
-        Value::Array(items) => items.iter().for_each(|item| string_leaves(item, out)),
-        Value::Object(fields) => {
-            for (key, field) in fields {
-                out(key);
-                string_leaves(field, out);
-            }
-        }
-        _ => {}
+        Ok((Sanitized::of(value, held, honored, own), walked))
     }
 }
 

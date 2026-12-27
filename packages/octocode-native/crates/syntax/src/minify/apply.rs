@@ -3,15 +3,16 @@
 //! comments and strings are. When no grammar can do that safely, even
 //! trailing spaces may be literal content, so return the source unchanged.
 
+use super::data_lines::{self, Data};
 use super::grammars::Spacing;
+pub use super::layout::Comments;
 use super::layout::{Indent, Region, lay_out};
 use super::syntax;
 use octocode_engine::text::extension_of;
 
 /// Documents whose whitespace and `#` or `//` lines can all be content.
-pub(crate) const STAYS_AS_IT_IS: &[&str] = &[
-    "md", "markdown", "mdx", "yaml", "yml", "toml", "json", "jsonc", "json5",
-];
+pub(crate) const STAYS_AS_IT_IS: &[&str] =
+    &["md", "markdown", "mdx", "yaml", "yml", "toml", "json5"];
 
 /// One line of a compact view. `text` keeps its line ending, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,22 +66,32 @@ pub struct Lexing(Layout);
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Layout {
     AsIs,
+    /// `.json` or `.jsonc`: no grammar, only leading and trailing spaces go.
+    Data(Data),
     Fallback(CompactFallback),
     Grammar(Vec<Region>, Indent, Spacing),
 }
 
 impl Lexing {
     /// Visit rows in source order without retaining a copy of each line.
-    /// The caller supplies the same whole source used for lexing.
-    pub fn visit_lines(&self, content: &str, mut emit: impl FnMut(usize, &str)) {
+    /// The caller supplies the same whole source used for lexing. One lexing
+    /// serves either `comments` choice: it holds where comments are, not
+    /// what becomes of them.
+    pub fn visit_lines(
+        &self,
+        content: &str,
+        comments: Comments,
+        mut emit: impl FnMut(usize, &str),
+    ) {
         match &self.0 {
             Layout::AsIs | Layout::Fallback(_) => {
                 for (index, line) in content.split_inclusive('\n').enumerate() {
                     emit(index + 1, line);
                 }
             }
+            Layout::Data(data) => data_lines::visit(content, *data, emit),
             Layout::Grammar(regions, indent, spacing) => {
-                lay_out(content, regions, *indent, *spacing, emit);
+                lay_out(content, regions, *indent, *spacing, comments, emit);
             }
         }
     }
@@ -121,10 +132,14 @@ impl Lexing {
 #[must_use]
 pub fn lex(content: &str, file_path: &str, stop: &dyn Fn() -> bool) -> Lexing {
     let extension = extension_of(file_path, true, "txt");
+    if let Some(data) = Data::of(&extension) {
+        return Lexing(Layout::Data(data));
+    }
     if STAYS_AS_IT_IS.contains(&extension.as_str()) {
         return Lexing(Layout::AsIs);
     }
-    Lexing(match syntax::lex(content, &extension, stop) {
+    let grammar_ext = crate::grammar::grammar_extension(content, &extension);
+    Lexing(match syntax::lex(content, grammar_ext, stop) {
         Ok(lexed) => Layout::Grammar(lexed.regions, lexed.indent, lexed.spacing),
         Err(reason) => Layout::Fallback(reason),
     })
@@ -134,7 +149,7 @@ pub fn lex(content: &str, file_path: &str, stop: &dyn Fn() -> bool) -> Lexing {
 #[must_use]
 pub fn compact_view(content: &str, lexing: &Lexing) -> CompactView {
     let mut lines = Vec::new();
-    lexing.visit_lines(content, |line, text| {
+    lexing.visit_lines(content, Comments::Drop, |line, text| {
         lines.push(KeptLine {
             line,
             text: text.to_owned(),

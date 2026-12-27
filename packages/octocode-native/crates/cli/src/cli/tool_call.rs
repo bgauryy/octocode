@@ -1,11 +1,12 @@
 //! One tool command: its JSON input, where it runs, and what an interrupt does.
 use super::commands::{self, ToolArgs};
-use super::output::Printed;
+use super::interrupt::{Answered, CANCELLING, Interrupted, drain_after_interrupt};
+use super::output::{Printed, progress_printer, stderr_is_terminal};
 use super::tool_package::ToolPackage;
 use super::{OutputMode, cli_host, serve, start_failed};
 use octocode_contract_types::ErrorCode;
 use octocode_native::runtime::{Channel, HostLifetime, HostOptions, RuntimeError, ToolRuntime};
-use octocode_runtime_base::contracts::text_query;
+use octocode_runtime_base::contracts::text_field;
 use octocode_runtime_base::id::ToolId;
 use serde_json::Value;
 
@@ -92,22 +93,6 @@ pub(super) fn in_process_runtime(
     Ok(runtime)
 }
 
-/// Where a CLI call's progress lines (a build's stages, a rate-limit wait, a
-/// language server starting) go: to stderr as notes when it is a `terminal`,
-/// for a person watching the call; nowhere otherwise, since a program reading
-/// the streams gets them only when the call ends, beside the result that
-/// already says what it needs. MCP relays progress by its own token.
-pub(in crate::cli) fn progress_printer(
-    terminal: bool,
-) -> Option<impl Fn(&str) + Send + Sync + 'static> {
-    terminal.then_some(|line: &str| eprintln!("{}", octocode_io::notice::as_note(line)))
-}
-
-pub(in crate::cli) fn stderr_is_terminal() -> bool {
-    use std::io::IsTerminal;
-    std::io::stderr().is_terminal()
-}
-
 /// The JSON input of a tool command, supplied inline or through --input;
 /// with `--content -`, stdin is its one row's `content`.
 pub(super) fn tool_input(tool: &str, args: &ToolArgs) -> Result<Value, String> {
@@ -179,7 +164,7 @@ pub(super) fn with_content(tool: &str, mut query: Value, content: String) -> Res
         ));
     }
     row.insert("content".into(), Value::String(content));
-    let bytes = serde_json::to_vec(&query).map_or(usize::MAX, |json| json.len());
+    let bytes = octocode_engine::json_size::bytes_or(&query, usize::MAX);
     if !u64::try_from(bytes).is_ok_and(|bytes| bytes <= commands::MAX_QUERY_BYTES) {
         return Err(content_too_large());
     }
@@ -188,7 +173,7 @@ pub(super) fn with_content(tool: &str, mut query: Value, content: String) -> Res
 
 /// The JSON form's query text, parsed.
 fn parse_query(tool: &str, text: Option<String>) -> Result<Value, String> {
-    let text_field = ToolId::from_name(tool).and_then(text_query::field);
+    let text_field = ToolId::from_name(tool).and_then(text_field);
     let query_text = text.ok_or_else(|| {
         let cli = ToolPackage::for_name(tool).cli();
         let form = if text_field.is_some() {
@@ -207,36 +192,6 @@ fn parse_query(tool: &str, text: Option<String>) -> Result<Value, String> {
     }
     serde_json::from_str::<Value>(&query_text)
         .map_err(|parse_error| format!("Invalid JSON query: {parse_error}"))
-}
-
-/// What an interrupted call says while its cancelled work drains.
-pub(in crate::cli) const CANCELLING: &str = "Cancelling; press Ctrl-C again to exit now.";
-
-#[derive(Debug, PartialEq, Eq)]
-pub(in crate::cli) enum Interrupted {
-    /// The cancelled work finished.
-    Drained,
-    /// A second interrupt arrived first.
-    Forced,
-}
-
-/// Wait for cancelled `execution` to finish, unless `second` (the next
-/// interrupt) arrives first.
-pub(in crate::cli) async fn drain_after_interrupt<T>(
-    execution: impl std::future::Future<Output = T>,
-    second: impl std::future::Future,
-) -> Interrupted {
-    tokio::select! {
-        _ = execution => Interrupted::Drained,
-        _ = second => Interrupted::Forced,
-    }
-}
-
-/// A tool call that ended: as printed, or with an exit code and nothing to
-/// print (an interrupt).
-pub(in crate::cli) enum Answered {
-    Printed(Box<Printed>),
-    Exit(u8),
 }
 
 /// Execute one tool call and print its result. Exits with the code of the

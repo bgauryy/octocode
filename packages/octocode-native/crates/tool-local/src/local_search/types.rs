@@ -275,6 +275,10 @@ pub struct LocalSearchResult {
     pub status: SearchStatus,
     #[serde(flatten)]
     pub stats: SearchStats,
+    /// The patterns each file's `termCounts` count, in their order, as the
+    /// caller wrote them; empty where no file states term counts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub terms: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<SearchFile>,
     #[serde(skip_serializing_if = "Option::is_none")]

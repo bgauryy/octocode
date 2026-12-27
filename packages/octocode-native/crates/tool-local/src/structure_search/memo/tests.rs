@@ -6,6 +6,7 @@ use std::time::Duration;
 static ONES: PageMemo<Proven<PathBuf>> = PageMemo::new();
 
 fn put_one(snapshot: &str, policy: &str, root: &std::path::Path, file: &std::path::Path) {
+    octocode_engine::stamp::settle_written_so_far();
     let (size, modified) = observed(file).expect("listed file");
     let listed = vec![Seen {
         path: file,
@@ -94,6 +95,7 @@ fn directory_row_uses_the_walks_zero_size_convention() {
         modified,
     };
     let paths = octocode_runtime_base::test_support::workspace_policy(root.path());
+    octocode_engine::stamp::settle_written_so_far();
     let stamp =
         proof(root.path(), &paths, vec![seen(0)], &[]).expect("a directory stamps at size 0");
     assert!(stamp.holds(), "nothing changed since the walk");
@@ -129,6 +131,7 @@ fn a_nested_repository_exclude_and_a_linked_rule_decide_the_proof() {
             modified,
         }]
     };
+    octocode_engine::stamp::settle_written_so_far();
     let stamp = proof(root.path(), &paths, listed(), &[]).expect("stamped");
     assert!(stamp.holds());
     std::thread::sleep(Duration::from_millis(20));
@@ -140,4 +143,34 @@ fn a_nested_repository_exclude_and_a_linked_rule_decide_the_proof() {
     assert!(!stamp.holds(), "the nested repository's rules changed");
     std::os::unix::fs::symlink(&exclude, nested.join(".gitignore")).expect("link");
     assert!(proof(root.path(), &paths, listed(), &[]).is_none());
+}
+
+#[test]
+fn unsettled_recent_edit_is_not_cached_by_structure_search_memo() {
+    let root = tempfile::tempdir().expect("root");
+    let file = root.path().join("fresh.rs");
+    std::fs::write(&file, "pub fn fresh() {}\n").expect("write");
+    // Date the file ahead so it is strictly unsettled under any clock.
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .expect("open")
+        .set_modified(octocode_engine::stamp::settle_clock() + Duration::from_secs(3600))
+        .expect("future mtime");
+    let (size, modified) = observed(&file).expect("observed");
+    let paths = octocode_runtime_base::test_support::workspace_policy(root.path());
+    assert!(
+        proof(
+            root.path(),
+            &paths,
+            vec![Seen {
+                path: &file,
+                size,
+                modified,
+            }],
+            &[],
+        )
+        .is_none(),
+        "unsettled entry must not be accepted into structure_search memo"
+    );
 }

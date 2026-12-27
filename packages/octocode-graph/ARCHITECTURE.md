@@ -7,6 +7,7 @@ This package turns native graph evidence into saved repository graphs and serves
 | Owner | Responsibility |
 |---|---|
 | `src/cli.ts`, `src/index.ts` | Public CLI routing and JavaScript exports. Native `graphBuild` / `graphQuery` preserve the engine's envelopes |
+| `contract/` (source checkout only) | Descriptions, schemas and routes of native `graphBuild` / `graphQuery`; `@octocodeai/config` joins them with core and generates the native contract |
 | `src/runtime/api.ts` | Saved graph build, open, refresh and comparison operations used by CLI, MCP and library callers |
 | `src/runtime/lib.ts`, `lib/pin-cli.ts`, `tools.ts`, `all-pages.ts` | Resolve and pin the native engine, load its published limits, execute calls over a persistent multiplexed NDJSON `octocode-mcp serve --stdio` worker (with `execFile` fallback) and reconstruct paged evidence |
 | `pipeline.ts`, `build-plan.ts`, `plan.ts`, `section.ts`, `stitch.ts` | Plan work, extract and combine native evidence, then publish the graph |
@@ -20,7 +21,7 @@ This package turns native graph evidence into saved repository graphs and serves
 | `mcp-server.ts`, `tool-contracts.ts`, `tool-cli.ts` | Register each saved handler with one input and output contract. MCP and generated commands share the registration and return the same structured data. The CLI lazy-loads the bundled private `mcp-to-cli` library for discovery and tool names. Local commands use the same argument checker as stdio. The viewer, wiki, build and rule handlers load their heavier dependencies on demand. |
 | `serve.ts`, `src/assets/`, `src/browser/` | Adapt the shared operations to MCP, the live viewer and offline replay |
 
-Paths without a prefix in this table are relative to `src/runtime/`. Tool input and output types are generated from the native contract; this package does not own a second native schema.
+Paths without a prefix in this table are relative to `src/runtime/`. The runtime's tool input and output types are generated from the native contract; `contract/` is the only authored native schema.
 
 ## Evidence flow
 
@@ -43,13 +44,13 @@ flowchart LR
 
 The run event stream records phases, native calls, coverage and publication. The graph and the event log serve different consumers: queries read graph state, while replay reconstructs the timeline. A graph published before confirmation finishes must disclose the remaining work.
 
-Package boundaries partition export targets, not binding context. `build-plan.ts` keeps these plans separate. The root snapshot is the authority for callers, cycles and findings; its `SectionData` is stored once. A native scope refusal may refine the semantic plan, in which case `bindingScopePartitioned` discloses incomplete cross-snapshot binding.
+Package boundaries partition export targets, not binding context, by default. `build-plan.ts` keeps these plans separate (`--whole` also merges export partitions into one group). The root snapshot is the authority for callers, cycles and findings; its `SectionData` is stored once. Passing `--partitioned`, or hitting a native scope refusal that refines the semantic plan, splits into parallel snapshots and sets `bindingScopePartitioned` to disclose incomplete cross-snapshot binding.
 
 ## Reuse and invalidation
 
 Each section requests one native snapshot and follows its resume calls. Cache reuse requires matching ID and counts. On a miss, export reads the same snapshot. Workers persist compressed evidence before advancing a page, bounding the queue of pending writes.
 
-Native reads, searches and AST calls share a persistent `octocode-mcp serve --stdio` worker per pinned binary and workspace. Live queries and builds decode the same compact or structured native call rows. Unreadable rows leave a probe partial and uncached. A changed semantic snapshot invalidates cached LSP answers, including empty answers whose missing target may now exist.
+Native reads, searches and AST calls share a persistent `octocode-mcp serve --stdio` worker per pinned binary and workspace. Live queries and builds decode the same compact or structured native call rows. Unreadable rows leave a probe partial and uncached. A changed semantic snapshot invalidates cached LSP answers, including empty answers whose missing target can now exist.
 
 Explicit directory selections use independent native snapshots and retain unresolved call evidence for later stitching. The source budget applies to the combined inventory before ingest. A scoped refresh reuses current sections, and an extension revalidates its selection into a separate result. Saved diffs preserve the original graph identities while comparing only shared scope when selections differ.
 

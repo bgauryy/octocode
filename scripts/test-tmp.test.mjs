@@ -11,7 +11,10 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   ENV_NAMES,
+  SHORT_PREFIX,
   SOCKET_PATH_MAX,
+  prepareTemp,
+  removeRoot,
   resolveTemp,
   rootFor,
   sweepDead,
@@ -266,26 +269,85 @@ test(
 );
 
 test(
-  'a checkout too deep for its sockets is refused before anything is created when home is also too deep',
+  'a checkout and a home both too deep get a short /tmp symlink, removed with the root',
   { skip: !posix },
   t => {
     const { deep, copy, cwd } = deepCheckout(t);
-    const marker = path.join(deep, 'ran');
     const run = runWrapper(
       cwd,
-      nodeEval(
-        `require('node:fs').writeFileSync(${JSON.stringify(marker)}, '')`
-      ),
+      nodeEval(REPORT),
       { env: { ...process.env, HOME: deep } },
       copy
     );
-    assert.equal(run.status, 2);
-    assert.match(run.stderr, /sockaddr_un/);
-    assert.match(run.stderr, new RegExp(`${SOCKET_PATH_MAX}`));
-    assert.equal(fs.existsSync(marker), false);
-    assert.equal(fs.existsSync(path.join(deep, '.octocode')), false);
+    assert.equal(run.status, 0, run.stderr);
+    const seen = JSON.parse(run.stdout);
+    assert.equal(socketProblem(seen.tmpdir, process.getuid()), null);
+    assert.ok(
+      seen.tmpdir.startsWith(path.join('/tmp', SHORT_PREFIX)),
+      seen.tmpdir
+    );
+    assert.equal(fs.existsSync(seen.tmpdir), false, 'symlink removed');
   }
 );
+
+test('a checkout, a home and the short dir all too deep is refused before anything is created', t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'test-tmp-deep-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const long = path.join(base, 'x'.repeat(SOCKET_PATH_MAX));
+  const resolved = resolveTemp(long, long, 1, {
+    platform: 'linux',
+    uid: 0,
+    home: long,
+    shortDir: long,
+  });
+  assert.match(resolved.problem, /sockaddr_un/);
+  assert.equal(resolved.exposed, resolved.root);
+  assert.equal(fs.existsSync(long), false);
+});
+
+test('the socket reserve covers a serve test socket for any uid', () => {
+  // <TMPDIR>/.tmpXXXXXX/octocode-<uid>/serve-<16 hex>.sock plus NUL
+  for (const uid of [0, 501, 1234567]) {
+    const serve = `/.tmpXXXXXX/octocode-${uid}/serve-${'0'.repeat(16)}.sock`;
+    assert.ok(socketReserve(uid) >= Buffer.byteLength(serve) + 1, String(uid));
+  }
+});
+
+test('prepareTemp creates the root, a unique name per call, and sweeps dead roots', t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'test-tmp-prep-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const parent = path.join(repo, '.octocode', 'tmp', 't');
+  fs.mkdirSync(path.join(parent, `old-${2 ** 22 + 777}`), { recursive: true });
+  const one = prepareTemp(repo, repo, process.pid, { name: 'rust1' });
+  const two = prepareTemp(repo, repo, process.pid, { name: 'rust2' });
+  t.after(() => {
+    removeRoot(one.root, one.exposed);
+    removeRoot(two.root, two.exposed);
+  });
+  assert.notEqual(one.root, two.root);
+  assert.ok(fs.existsSync(one.root) && fs.existsSync(two.root));
+  assert.equal(fs.existsSync(path.join(parent, `old-${2 ** 22 + 777}`)), false);
+});
+
+test('outsideRepo keeps the physical root under <home>/.octocode/tmp/t with no package.json', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'th-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const created = prepareTemp(REPO, REPO, process.pid, {
+    home,
+    name: 'rust1',
+    outsideRepo: true,
+  });
+  t.after(() => removeRoot(created.root, created.exposed));
+  assert.equal(created.problem, null);
+  assert.equal(
+    created.root,
+    path.join(home, '.octocode', 'tmp', 't', `rust1-${process.pid}`)
+  );
+  assert.equal(
+    fs.existsSync(path.join(created.root, 'package.json')),
+    false
+  );
+});
 
 test('startup sweep removes roots of dead pids and keeps live ones and other names', t => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'test-tmp-sweep-'));

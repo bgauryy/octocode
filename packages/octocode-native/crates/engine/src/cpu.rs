@@ -10,9 +10,73 @@
 //! call that starts later shrinks the fan-outs started after it.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
+
+static NEXT_COORD_SCOPE_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static COORD_SCOPE: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Allocate the next monotonic non-zero query/coordinate scope identifier.
+#[must_use]
+pub(crate) fn next_coord_scope_id() -> u64 {
+    NEXT_COORD_SCOPE_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// RAII guard for one query's directory-coordinate caching scope.
+///
+/// While non-zero (and propagated to worker threads via [`with_coord_scope`] or
+/// [`run_parallel`]), index persistence implementations may reuse resolved
+/// directory coordinates per thread for the duration of the active query
+/// without retaining stale entries across requests.
+pub struct CoordScopeGuard {
+    prev: u64,
+    id: u64,
+}
+
+impl CoordScopeGuard {
+    /// Non-zero scope identifier active while this guard is held.
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+impl Drop for CoordScopeGuard {
+    fn drop(&mut self) {
+        COORD_SCOPE.with(|cell| cell.set(self.prev));
+    }
+}
+
+/// Enter a fresh non-zero directory-coordinate scope for the current query.
+#[must_use]
+pub fn enter_coord_scope() -> CoordScopeGuard {
+    let id = next_coord_scope_id();
+    let prev = COORD_SCOPE.with(|cell| cell.replace(id));
+    CoordScopeGuard { prev, id }
+}
+
+/// Active directory-coordinate scope id (`0` outside any query).
+#[must_use]
+pub fn current_coord_scope() -> u64 {
+    COORD_SCOPE.with(Cell::get)
+}
+
+/// Execute `f` with `scope` installed as the thread's directory-coordinate scope.
+pub fn with_coord_scope<R>(scope: u64, f: impl FnOnce() -> R) -> R {
+    struct Restore(u64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            COORD_SCOPE.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(COORD_SCOPE.with(|cell| cell.replace(scope)));
+    f()
+}
 
 /// The cores one process shares among the calls computing on them.
 #[derive(Debug)]
@@ -184,6 +248,7 @@ where
     let f = &f;
     let stop = crate::deep_stack::current_stop();
     let contain_scope = crate::contain::current();
+    let coord_scope = current_coord_scope();
     #[cfg(any(test, feature = "test-hooks"))]
     let settled = crate::stamp::settled_through();
     let slots = (0..workers)
@@ -196,9 +261,13 @@ where
             let contain_scope = contain_scope.clone();
             octocode_io::notice::carried(move || {
                 let run_worker = || {
-                    crate::contain::adopt(contain_scope, || match stop_ref {
-                        Some(flag) => crate::deep_stack::while_stoppable(flag, || f(worker_idx)),
-                        None => f(worker_idx),
+                    with_coord_scope(coord_scope, || {
+                        crate::contain::adopt(contain_scope, || match stop_ref {
+                            Some(flag) => {
+                                crate::deep_stack::while_stoppable(flag, || f(worker_idx))
+                            }
+                            None => f(worker_idx),
+                        })
                     })
                 };
                 let outcome = catch_unwind(AssertUnwindSafe(|| {

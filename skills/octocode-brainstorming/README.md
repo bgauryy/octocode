@@ -82,6 +82,7 @@ Each script takes `--help`.
 | `verify-claims.mjs` | Checks that each quote is on its page. |
 | `fetch-asset.mjs` | Shows a download plan, then saves PDF or data evidence once approved. |
 | `pool-options.mjs` | Group duplicate ideas and count distinct options from each pass. |
+| [`rank-sources.mjs`](scripts/rank-sources.mjs) | [Prioritize evidence for competing options](references/rank-sources.md) without dropping low-scoring sources. |
 | `render-report.mjs`, `residue-scan.mjs` | Render reports as HTML; find tool leftovers in a draft. |
 
 Maintainers: this folder's `package.json` builds `scripts/keys.mjs` from `@octocodeai/config` (`yarn build`). Edit `src/keys.mjs`, not the built file. Run `yarn test` to test.

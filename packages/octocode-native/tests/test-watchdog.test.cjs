@@ -6,7 +6,18 @@ const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { BASE, PREFIX } = require('../scripts/test-tmpdir.cjs');
+
+const REPO = path.resolve(__dirname, '..', '..', '..');
+/** A test temp root is a repo root or its short alias; never in the OS temp dir. */
+function assertRepoRoot(root) {
+  const home = process.env.HOME || require('node:os').homedir();
+  const ok = [path.join(REPO, '.octocode', 'tmp', 't', 'rust'), path.join(home, '.octocode', 'tmp', 't') + path.sep].some(p => root.startsWith(p));
+  assert.ok(ok, root);
+  assert.ok(!root.startsWith(require('node:os').tmpdir() + path.sep) && !root.startsWith('/tmp/octocode-rust-test-'), root);
+}
+const leftovers = () => [require('node:os').tmpdir(), '/tmp'].flatMap(dir => {
+  try { return require('node:fs').readdirSync(dir).filter(n => /^(octocode-rust-test-|octocode-engine-test-)/.test(n)).map(n => path.join(dir, n)); } catch { return []; }
+});
 
 const WATCHDOG = path.join(__dirname, '..', 'scripts', 'test-watchdog.cjs');
 const { PIPE_DRAIN_MS, supervise } = require(WATCHDOG);
@@ -57,10 +68,11 @@ function run(t, ...args) {
   });
 }
 
-/** The test binary ran with a private TMPDIR under BASE, gone once the watchdog exited. */
+/** The test binary ran with a private TMPDIR under the repo's .octocode/tmp/t, gone once the watchdog exited. */
 function assertRemovedRoot(log) {
   const root = readFileSync(log, 'utf8');
-  assert.ok(root.startsWith(path.join(BASE, PREFIX)), root);
+  assertRepoRoot(root);
+  assert.deepEqual(leftovers(), [], 'nothing left in the OS temp dir');
   assert.equal(existsSync(root), false, `${root} removed`);
 }
 

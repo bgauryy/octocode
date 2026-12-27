@@ -22,7 +22,7 @@ doctest = false
 name = "integration"
 path = "tests/main.rs"
 
-# PageReplayMemo latency and retained bytes across byte caps (prints tables).
+# Latency of a first page, its saved continuation and a recomputed one (prints tables).
 [[bench]]
 name = "page_replay"
 harness = false
@@ -38,6 +38,9 @@ name = "contract_layout"
 harness = false
 
 [features]
+tree-sitter-cuda = ["octocode-lsp/tree-sitter-cuda"]
+tree-sitter-scala = ["octocode-lsp/tree-sitter-scala"]
+
 # Dev-loop feature unification, enabled by `build:dev` and `test:rust` but never
 # by release builds: the features the test selection's dev-dependencies turn on
 # (the dev-dependencies below; `getrandom/std` and `sys_rng` from the engine's
@@ -51,7 +54,8 @@ harness = false
 # above them; `hyper` and `hyper-util` carry the features wiremock turns on. No
 # dev-dependency turns on tokio's `test-util`: tests move time through injected
 # clocks instead of tokio's paused clock.
-dev-unify = ["octocode-engine/test-hooks", "octocode-runtime-base/test-support", "octocode-providers/test-support", "getrandom/std", "getrandom/sys_rng", "octocode-tools-shared/test-support", "octocode-tool-graph/test-support", "octocode-tool-lsp/test-support", "octocode-tool-github/test-support", "octocode-tool-local/test-support", "octocode-tool-ast/test-support", "octocode-tool-packages/test-support", "octocode-tool-clasify/test-support", "dep:hyper", "dep:hyper-util", "dep:getrandom", "dep:zerocopy"]
+# Exercise both optional grammars in the development build and test selection.
+dev-unify = ["tree-sitter-cuda", "tree-sitter-scala", "octocode-engine/test-hooks", "octocode-runtime-base/test-support", "octocode-providers/test-support", "getrandom/std", "getrandom/sys_rng", "octocode-tools-shared/test-support", "octocode-tool-graph/test-support", "octocode-tool-lsp/test-support", "octocode-tool-github/test-support", "octocode-tool-local/test-support", "octocode-tool-ast/test-support", "octocode-tool-packages/test-support", "octocode-tool-clasify/test-support", "dep:hyper", "dep:hyper-util", "dep:getrandom", "dep:zerocopy"]
 
 [dependencies]
 octocode-runtime-base = { path = "../runtime-base" }

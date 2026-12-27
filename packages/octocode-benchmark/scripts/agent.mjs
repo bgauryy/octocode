@@ -106,7 +106,7 @@ if (session) {
 } else if (existsSync(join(lane, 'session')))
   throw Error('Use a separate round for individual answers');
 mkdirSync(cache, { recursive: true });
-let server;
+let server, nativeSha256;
 if (source) {
   let command =
     role === 'v19'
@@ -131,6 +131,7 @@ if (source) {
     const sha = createHash('sha256').update(readFileSync(local)).digest('hex');
     if (sha !== JSON.parse(read(join(root, 'build.json'))).sha256)
       throw Error('Changed MCP binary');
+    nativeSha256 = sha;
     command = local;
   }
   server = { command, args: [], env: { HOME: cache, TMPDIR: cache } };
@@ -146,6 +147,16 @@ const token = judge
       encoding: 'utf8',
     }).trim();
 const profile = { id, model, role, completed: false };
+if (nativeSha256) profile.nativeSha256 = nativeSha256;
+if (role === 'v19') profile.packageVersion = '19.1.0';
+if (role === 'gh' && session) {
+  const version = execFileSync('gh', ['--version'], { encoding: 'utf8' });
+  profile.ghVersion = /^gh version ([\d.]+)/.exec(version)?.[1] ?? null;
+}
+if (session)
+  profile.questionsSha256 = createHash('sha256')
+    .update(JSON.stringify(questions))
+    .digest('hex');
 let workspace, log, stderr, child, start, failure, cleanupFailure;
 /** @type {Promise<number> | undefined} */
 let done;
@@ -525,6 +536,7 @@ async function run() {
       log: event =>
         log.write(`${JSON.stringify({ ms: elapsed(), ...event })}\n`),
     });
+    profile.agentVersion = rpc.agentVersion;
     profile.exit = await done;
     if (profile.exit) throw Error('Octocode run failed');
     if (session) {

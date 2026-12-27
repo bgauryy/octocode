@@ -55,17 +55,17 @@
     <!-- Card 1 -->
     <rect x="0" y="0" width="356" height="96" rx="10" fill="#111927" fill-opacity="0.92" stroke="#243247" stroke-width="1.2" />
     <rect x="16" y="18" width="3" height="15" rx="1.5" fill="#57e389" />
-    <text x="26" y="30" font-size="13.5" font-weight="600" fill="#94a3b8">Uncached Input &amp; Context (627.9k)</text>
-    <text x="18" y="64" font-size="21" font-weight="700" fill="#67e8f9">-32.6% vs v19 | -16.0% vs gh</text>
-    <text x="18" y="83" font-size="12" font-weight="500" fill="#64748b">15.25M total context (-16.5% v19 | -19.4% gh)</text>
+    <text x="26" y="30" font-size="13.5" font-weight="600" fill="#94a3b8">Uncached Input &amp; Context (625.8k)</text>
+    <text x="18" y="64" font-size="21" font-weight="700" fill="#67e8f9">-32.8% vs v19 | -16.3% vs gh</text>
+    <text x="18" y="83" font-size="12" font-weight="500" fill="#64748b">110.4k ctx/req (-8.0% v19 | -13.0% gh · 1 compact)</text>
 
     <!-- Card 2 -->
     <g transform="translate(378, 0)">
       <rect x="0" y="0" width="356" height="96" rx="10" fill="#111927" fill-opacity="0.92" stroke="#243247" stroke-width="1.2" />
       <rect x="16" y="18" width="3" height="15" rx="1.5" fill="#57e389" />
-      <text x="26" y="30" font-size="13.5" font-weight="600" fill="#94a3b8">Speed, Calls &amp; Errors (39.6m · 133c)</text>
-      <text x="18" y="64" font-size="20.5" font-weight="700" fill="#67e8f9">-27.6% Time | 1.50% Err Rate</text>
-      <text x="18" y="83" font-size="12" font-weight="500" fill="#64748b">0/30 failed turns · 2/133 errs · -44.4% payload</text>
+      <text x="26" y="30" font-size="13.5" font-weight="600" fill="#94a3b8">Speed, Spills &amp; Payload (39.9m · 0 spills)</text>
+      <text x="18" y="64" font-size="20.5" font-weight="700" fill="#67e8f9">-27.2% Wall | -44.0% P95</text>
+      <text x="18" y="83" font-size="12" font-weight="500" fill="#64748b">0/30 failed · 0/161 &gt;19KB spills · -43.0% payload</text>
     </g>
 
     <!-- Card 3 -->
@@ -74,7 +74,7 @@
       <rect x="16" y="18" width="3" height="15" rx="1.5" fill="#57e389" />
       <text x="26" y="30" font-size="13.5" font-weight="600" fill="#94a3b8">Live Memory, Surface &amp; CPU</text>
       <text x="18" y="64" font-size="20.5" font-weight="700" fill="#67e8f9">11–33.5 MB RSS | 32×–60× CPU</text>
-      <text x="18" y="83" font-size="12" font-weight="500" fill="#64748b">4,700-tok default startup (-74.5% vs 18,414 v19)</text>
+      <text x="18" y="83" font-size="12" font-weight="500" fill="#64748b">4,265-tok default startup (-76.8% vs 18,414 v19)</text>
     </g>
 
     <!-- Card 4 -->
@@ -82,8 +82,8 @@
       <rect x="0" y="0" width="362" height="96" rx="10" fill="#111927" fill-opacity="0.92" stroke="#243247" stroke-width="1.2" />
       <rect x="16" y="18" width="3" height="15" rx="1.5" fill="#57e389" />
       <text x="26" y="30" font-size="13.5" font-weight="600" fill="#94a3b8">Research Quality (120 Blind Reviews)</text>
-      <text x="18" y="64" font-size="20.5" font-weight="700" fill="#67e8f9">9.87/10 Qual | 4.92/5 Depth</text>
-      <text x="18" y="83" font-size="12" font-weight="500" fill="#64748b">9–2 wins vs v19 (4.5×) · 4–3 wins vs gh · 28/30 sup</text>
+      <text x="18" y="64" font-size="20.5" font-weight="700" fill="#67e8f9">9.97/10 Qual | 4.92/5 Depth</text>
+      <text x="18" y="83" font-size="12" font-weight="500" fill="#64748b">7–1 wins vs v19 (7.0×) · 4–2 wins vs gh (2.0×)</text>
     </g>
   </g>
 
@@ -125,8 +125,8 @@
 
       <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
       <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
-      <rect x="64" y="71" width="266" height="17" rx="4" fill="url(#v20Bar)" />
-      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">15.25M <tspan fill="#57e389">(-16.5% v19 | -19.4% gh)</tspan></text>
+      <rect x="64" y="71" width="318" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">18.22M <tspan fill="#57e389">(-13.0% ctx/req vs gh)</tspan></text>
     </g>
 
     <!-- Metric L2: Uncached Input (max 931.2k -> 330px) -->
@@ -144,8 +144,8 @@
 
       <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
       <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
-      <rect x="64" y="71" width="223" height="17" rx="4" fill="url(#v20Bar)" />
-      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">627.9k <tspan fill="#57e389">(-32.6% v19 | -16.0% gh)</tspan></text>
+      <rect x="64" y="71" width="222" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">625.8k <tspan fill="#57e389">(-32.8% v19 | -16.3% gh)</tspan></text>
     </g>
 
     <!-- Metric L3: Returned Tool Payload (max 1405.9 kB -> 330px) -->
@@ -163,8 +163,8 @@
 
       <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
       <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
-      <rect x="64" y="71" width="183" height="17" rx="4" fill="url(#v20Bar)" />
-      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">781.4 kB <tspan fill="#57e389">(-44.4% v19 | -14.1% gh)</tspan></text>
+      <rect x="64" y="71" width="188" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">800.9 kB <tspan fill="#57e389">(-43.0% v19 | -12.0% gh)</tspan></text>
     </g>
 
     <!-- Metric L4: Speed / 30-Turn Wall Time + Median/P95 (max 3285.3s -> 330px) -->
@@ -182,8 +182,8 @@
 
       <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
       <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
-      <rect x="64" y="71" width="239" height="17" rx="4" fill="url(#v20Bar)" />
-      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">39.6m (64.9s / 206.8s) <tspan fill="#57e389">-27.6% v19</tspan></text>
+      <rect x="64" y="71" width="240" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">39.9m (72.7s / 169.8s) <tspan fill="#57e389">-44.0% P95</tspan></text>
     </g>
 
     <!-- Metric L5: Tool Calls & Model Requests (max 160 calls -> 330px) -->
@@ -201,8 +201,8 @@
 
       <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
       <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
-      <rect x="64" y="71" width="274" height="17" rx="4" fill="url(#v20Bar)" />
-      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">133 calls · 143 req <tspan fill="#57e389">(-27c / -9r vs v19)</tspan></text>
+      <rect x="64" y="71" width="330" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">161 calls · 165 req <tspan fill="#57e389">(97/271 auto-minified)</tspan></text>
     </g>
 
     <!-- Metric L6: Failures, Genuine Tool Errors & >19KB Spills (max 3 errs -> 330px) -->
@@ -220,8 +220,8 @@
 
       <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
       <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
-      <rect x="64" y="71" width="220" height="17" rx="4" fill="url(#v20Bar)" />
-      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">2 / 133 (1.50%) <tspan fill="#57e389">· 5 spills (6.8× fewer)</tspan></text>
+      <rect x="64" y="71" width="110" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">1 invalidInput (+3 notFound) <tspan fill="#57e389">· 0 spills (-100%)</tspan></text>
     </g>
   </g>
 
@@ -238,18 +238,18 @@
       <text x="0" y="13" font-size="12.5" font-weight="700" fill="#cbd5e1" letter-spacing="0.4">BLIND QUALITY (/ 10)</text>
       <text x="0" y="36" font-size="13" fill="#94a3b8">gh CLI</text>
       <rect x="64" y="23" width="330" height="17" rx="4" fill="#1a2436" />
-      <rect x="64" y="23" width="326" height="17" rx="4" fill="url(#ghBar)" />
-      <text x="694" y="36" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">9.88 / 10</text>
+      <rect x="64" y="23" width="327" height="17" rx="4" fill="url(#ghBar)" />
+      <text x="694" y="36" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">9.90 / 10</text>
 
       <text x="0" y="60" font-size="13" fill="#94a3b8">v19.1.0</text>
       <rect x="64" y="47" width="330" height="17" rx="4" fill="#1a2436" />
-      <rect x="64" y="47" width="324" height="17" rx="4" fill="url(#v19Bar)" />
-      <text x="694" y="60" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">9.83 / 10</text>
+      <rect x="64" y="47" width="325" height="17" rx="4" fill="url(#v19Bar)" />
+      <text x="694" y="60" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">9.85 / 10</text>
 
       <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
       <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
-      <rect x="64" y="71" width="326" height="17" rx="4" fill="url(#v20Bar)" />
-      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">9.87 / 10 <tspan fill="#57e389">(+0.04 vs v19 · parity gh)</tspan></text>
+      <rect x="64" y="71" width="329" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">9.93 gh | 9.97 v19 <tspan fill="#57e389">(+0.03 gh · +0.12 v19)</tspan></text>
     </g>
 
     <!-- Metric R2: Blind Depth (/5 -> 330px) -->
@@ -257,18 +257,18 @@
       <text x="0" y="13" font-size="12.5" font-weight="700" fill="#cbd5e1" letter-spacing="0.4">BLIND EVIDENCE DEPTH (/ 5)</text>
       <text x="0" y="36" font-size="13" fill="#94a3b8">gh CLI</text>
       <rect x="64" y="23" width="330" height="17" rx="4" fill="#1a2436" />
-      <rect x="64" y="23" width="325" height="17" rx="4" fill="url(#ghBar)" />
-      <text x="694" y="36" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">4.92 / 5.00</text>
+      <rect x="64" y="23" width="318" height="17" rx="4" fill="url(#ghBar)" />
+      <text x="694" y="36" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">4.82 / 5.00</text>
 
       <text x="0" y="60" font-size="13" fill="#94a3b8">v19.1.0</text>
       <rect x="64" y="47" width="330" height="17" rx="4" fill="#1a2436" />
-      <rect x="64" y="47" width="312" height="17" rx="4" fill="url(#v19Bar)" />
-      <text x="694" y="60" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">4.73 / 5.00</text>
+      <rect x="64" y="47" width="314" height="17" rx="4" fill="url(#v19Bar)" />
+      <text x="694" y="60" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">4.75 / 5.00</text>
 
       <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
       <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
       <rect x="64" y="71" width="325" height="17" rx="4" fill="url(#v20Bar)" />
-      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">4.92 gh | 4.83 v19 <tspan fill="#57e389">(+0.11 vs v19)</tspan></text>
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">4.88 gh | 4.92 v19 <tspan fill="#57e389">(+0.07 gh · +0.17 v19)</tspan></text>
     </g>
 
     <!-- Metric R3: Unanimous Claim Support (/30 -> 330px) -->
@@ -281,31 +281,31 @@
 
       <text x="0" y="60" font-size="13" fill="#94a3b8">v19.1.0</text>
       <rect x="64" y="47" width="330" height="17" rx="4" fill="#1a2436" />
-      <rect x="64" y="47" width="286" height="17" rx="4" fill="url(#v19Bar)" />
-      <text x="694" y="60" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">26 / 30</text>
+      <rect x="64" y="47" width="275" height="17" rx="4" fill="url(#v19Bar)" />
+      <text x="694" y="60" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">25 / 30</text>
 
       <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
       <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
       <rect x="64" y="71" width="308" height="17" rx="4" fill="url(#v20Bar)" />
-      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">28/30 gh | 27/30 v19 <tspan fill="#57e389">(+1 vs v19)</tspan></text>
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">28/30 gh | 27/30 v19 <tspan fill="#57e389">(+2 vs v19)</tspan></text>
     </g>
 
-    <!-- Metric R4: Unanimous Blind Wins (max 9 wins -> 297px) -->
+    <!-- Metric R4: Unanimous Blind Wins (max 7 wins -> 297px) -->
     <g transform="translate(22, 408)">
       <text x="0" y="13" font-size="12.5" font-weight="700" fill="#cbd5e1" letter-spacing="0.4">UNANIMOUS BLIND WINS (HEAD-TO-HEAD)</text>
       <text x="0" y="39" font-size="12.5" fill="#94a3b8">v20 vs v19</text>
       <rect x="68" y="23" width="326" height="13" rx="3.5" fill="#1a2436" />
       <rect x="68" y="23" width="297" height="13" rx="3.5" fill="url(#v20Bar)" />
       <rect x="68" y="39" width="326" height="13" rx="3.5" fill="#1a2436" />
-      <rect x="68" y="39" width="66" height="13" rx="3.5" fill="url(#v19Bar)" />
-      <text x="694" y="42" text-anchor="end" font-size="13" font-weight="700" fill="#f8fafc">9 – 2 wins <tspan fill="#57e389">(4.5× · 13 ties, 6 splits)</tspan></text>
+      <rect x="68" y="39" width="42" height="13" rx="3.5" fill="url(#v19Bar)" />
+      <text x="694" y="42" text-anchor="end" font-size="13" font-weight="700" fill="#f8fafc">7 – 1 wins <tspan fill="#57e389">(7.0× · 13 ties, 9 splits)</tspan></text>
 
       <text x="0" y="76" font-size="12.5" fill="#94a3b8">v20 vs gh</text>
       <rect x="68" y="60" width="326" height="13" rx="3.5" fill="#1a2436" />
-      <rect x="68" y="60" width="132" height="13" rx="3.5" fill="url(#v20Bar)" />
+      <rect x="68" y="60" width="170" height="13" rx="3.5" fill="url(#v20Bar)" />
       <rect x="68" y="76" width="326" height="13" rx="3.5" fill="#1a2436" />
-      <rect x="68" y="76" width="99" height="13" rx="3.5" fill="url(#ghBar)" />
-      <text x="694" y="79" text-anchor="end" font-size="13" font-weight="700" fill="#f8fafc">4 – 3 wins <tspan fill="#57e389">(+1 net · 14 ties, 9 splits)</tspan></text>
+      <rect x="68" y="76" width="85" height="13" rx="3.5" fill="url(#ghBar)" />
+      <text x="694" y="79" text-anchor="end" font-size="13" font-weight="700" fill="#f8fafc">4 – 2 wins <tspan fill="#57e389">(2.0× · 14 ties, 10 splits)</tspan></text>
     </g>
 
     <!-- Sub-divider: Engine Surface, Memory & CPU (Lower is better) -->
@@ -321,8 +321,8 @@
 
       <text x="0" y="69" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
       <rect x="64" y="56" width="330" height="18" rx="4" fill="#1a2436" />
-      <rect x="64" y="56" width="84" height="18" rx="4" fill="url(#v20Bar)" />
-      <text x="694" y="70" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">4,700 tok · 11–33.5 MB <tspan fill="#57e389">(-74.5% | 4–12×)</tspan></text>
+      <rect x="64" y="56" width="76" height="18" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="70" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">4,265 tok · 11–33.5 MB <tspan fill="#57e389">(-76.8% | 4–12×)</tspan></text>
     </g>
 
     <!-- Metric R6: Per-Call Peak RSS & CPU -->
@@ -343,6 +343,6 @@
   <!-- Footer Pill -->
   <g transform="translate(360, 1046)" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
     <rect x="0" y="0" width="880" height="36" rx="18" fill="#111927" stroke="#243247" stroke-width="1.2" />
-    <text x="440" y="23" text-anchor="middle" font-size="13.5" font-weight="600" fill="#94a3b8">@octocodeai/octocode-mcp@20.4.0 · 4,700-tok Startup (-74.5% vs v19) · 0/30 Failed Turns · 16 Tools Verified · 0 E2E Failures</text>
+    <text x="440" y="23" text-anchor="middle" font-size="13.5" font-weight="600" fill="#94a3b8">@octocodeai/octocode-mcp@20.4.0 · 4,265-tok Startup (-76.8% vs v19) · 0/30 Failed Turns · 1,297/1,297 E2E Checks · 21 Skills</text>
   </g>
 </svg>

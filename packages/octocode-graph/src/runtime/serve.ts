@@ -50,10 +50,11 @@ import {
 import type { RefreshedPayload, RunEvent, RunOptions } from './types.ts';
 import { writeServerInfo } from './lib/served.ts';
 import { errorMessage } from './lib.ts';
+import { withOutLock } from './out-lock.ts';
 import { graphCommand } from './invocation.ts';
 
 const usage =
-  () => `usage: ${graphCommand()} serve <file-or-directory> [--out <dir>] [--whole] [--scope <subdir> ...] [--max-files N] [--lsp smart|all|off] [--jobs N] [--ingest-jobs N] [--exclude a,b]
+  () => `usage: ${graphCommand()} serve <file-or-directory> [--out <dir>] [--whole | --partitioned] [--prod] [--scope <subdir> ...] [--max-files N] [--max-depth N] [--lsp smart|all|off] [--jobs N] [--ingest-jobs N] [--exclude a,b]
                  [--port N] [--no-open] [--exit-when-done]
        ${graphCommand()} serve --replay <result-dir> [--port N] [--no-open]
   Builds <root> chunk by chunk and streams every graph, LSP and AST page to the viewer as it arrives.
@@ -427,16 +428,18 @@ async function runRefresh(ctx: ServerContext): Promise<RefreshResult> {
   ctx.chat.system('Refreshing the graph from the files on disk…');
   let summary: RefreshedPayload | undefined;
   try {
-    await refreshRun({
-      root,
-      out: ctx.out,
-      emit: event => {
-        if (event.type === 'refreshed')
-          summary = event as RunEvent & RefreshedPayload;
-        ctx.L.emit(event, true);
-      },
-      signal: ctx.refreshAbort.signal,
-      publish: ctx.publish,
+    await withOutLock(ctx.out, async () => {
+      await refreshRun({
+        root,
+        out: ctx.out,
+        emit: event => {
+          if (event.type === 'refreshed')
+            summary = event as RunEvent & RefreshedPayload;
+          ctx.L.emit(event, true);
+        },
+        signal: ctx.refreshAbort!.signal,
+        publish: ctx.publish,
+      });
     });
   } catch (error) {
     ctx.L.emit(
@@ -902,15 +905,17 @@ async function build(ctx: ServerContext): Promise<BuildResult> {
   const t0 = Date.now();
   let error: Error | null = null;
   try {
-    await runPipeline({
-      // startServer resolved the root of every build (only a replay has none).
-      root: ctx.root!,
-      out: ctx.out,
-      opts: ctx.opts,
-      emit: ctx.L.emit,
-      signal: ctx.controller.signal,
-      publish: ctx.publish,
-    });
+    await withOutLock(ctx.out, () =>
+      runPipeline({
+        // startServer resolved the root of every build (only a replay has none).
+        root: ctx.root!,
+        out: ctx.out,
+        opts: ctx.opts,
+        emit: ctx.L.emit,
+        signal: ctx.controller.signal,
+        publish: ctx.publish,
+      })
+    );
   } catch (e) {
     error = e instanceof Error ? e : new Error(String(e));
     ctx.L.emit({ type: 'error', message: error.message });

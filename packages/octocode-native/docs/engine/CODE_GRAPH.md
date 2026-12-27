@@ -27,7 +27,7 @@ The graph is syntax evidence: `structureSearch`, `graphBuild` and `graphQuery` s
 |---|---|
 | Plan | The routed rust-analyzer config (command, env allowlist) runs `scip <cargo workspace root> --output <tmp>`. It is bounded by the caller's deadline and cancel, and kills the process tree. |
 | Cache | The index is kept at `<graph home>/scip/<root tag>/<key>.scip`, written atomically. The key hashes every `.rs`, `Cargo.toml`, `Cargo.lock` and `rust-toolchain*` file under the workspace root, the server's `--version` and the consent. A file lock makes concurrent chunk builds of one workspace run it once. A changed key runs it again. |
-| Link | Each SCIP document path is rebased from the workspace root to the graph scope. At a syntax call site whose name token holds exactly one SCIP reference to a mapped declaration, the edge targets that declaration with resolution `scip` and confidence high. This confirms, replaces or resolves the syntax answer. Ambiguous or unmapped sites keep the syntax result, and no edge is added where syntax recorded no call. |
+| Link | Each SCIP document path is rebased from the workspace root to the graph scope. Each `.rs` file is bound one at a time, extracting only the called-token spellings before dropping the file's text buffer immediately. At a syntax call site whose name token holds exactly one SCIP reference to a mapped declaration, the edge targets that declaration with resolution `scip` and confidence high. This confirms, replaces or resolves the syntax answer. Ambiguous or unmapped sites keep the syntax result, and no edge is added where syntax recorded no call. |
 | State | `graphBuild.scip` is `indexed` or `failed`, read from the snapshot manifest, so a reused snapshot states it too. On `failed`, a warning names the reason, the snapshot keeps syntax edges only, and the next build retries. Coverage `basis` is `syntax+scip` for an indexed snapshot. Without consent nothing is spawned and both fields read as before. |
 
 On `packages/octocode-native`, a full index took about 200 s and 6.6 to 6.9 GB of memory. A small crate takes a few seconds.
@@ -79,11 +79,13 @@ Point lookups stay selective unless the snapshot's topology is already retained,
 then answers them. The parsed manifest, the home's snapshot index and each snapshot's
 verified section layout are kept per process under the same stamp proofs, shared
 without copies; a query with no explicit snapshot checks only the one `latest` names.
-Readers, source blocks,
-page/projection budgets and initial-walk freshness checks stay query-local. Retained
-tables use the shared memory budget and remain charged while readers hold them after
-eviction. This bounds retention, not transient decode or process RSS. Separate CLI
-processes cannot share this memory cache. `graphBuild`
+Readers, source blocks and
+page/projection budgets stay query-local; concurrent queries on the same snapshot and
+scope coalesce in-flight freshness checks and debounce `last-read` lease renewals
+(`< 1 s`). Retained tables use the shared memory budget and coordinate with active
+ingest build charges through the process-wide `ProcessMemoryEnvelope`, remaining
+charged while readers hold them after eviction. Separate CLI processes cannot share
+this memory cache. `graphBuild`
 writes, so it runs in the calling process and prints its progress (`graphBuild:
 scanning …`, `parsed N/M files`, `linked …`, `encoding snapshot`, `published`)
 on stderr while stdout keeps the result. For a bulk walk, a larger
@@ -103,8 +105,11 @@ directory once, takes one `lstat` per source (a settled stamp proves it unread),
 checks sources on the engine CPU pool in index-ordered claims, so its first difference
 is the one a sequential pass finds. The reuse points
 `latest` at that snapshot unless it already names it (a reuse writes nothing it
-must sync) and renews its read lease; any doubt rebuilds, and `refresh`
-always rebuilds. A query that names no snapshot in another workspace's home is told
+must sync), renews its read lease (debounced `< 1 s`), and reads its persisted
+`skippedDisclosure` from `manifest.json` so an unchanged, scope-proven reuse runs
+zero repository walks; any doubt rebuilds, and `refresh`
+always rebuilds. A fresh build captures its settled scope proof in a single walk
+against a pre-walk settle clock. A query that names no snapshot in another workspace's home is told
 the home it searched and every allowed `.octocode/graph` above the scope holding a
 snapshot of it, because the home follows the workspace the runtime starts in.
 Retention never removes a snapshot a reader used within the continuation lease,
@@ -383,7 +388,9 @@ at its `exportLine`, a critical file by `dependents` to its `farthestDepth`.
   name with an extension, a path or a whole string literal, never a bare word:
   a sentence's closing dot (`the test oracle.`) is no extension; some exports alone keep 90; a
   `test-only` file counts only mentions outside tests and its importers), or a mentioned
-  file imports it (the finding names that file), or no mention scan ran. `minTier` defaults to 90; `minTier: 60` shows all, and
+  file imports it (the finding names that file), or no mention scan ran. The mention
+  scan enforces `PathPolicy` before reading any file (withheld/secret files are never
+  read or cited) and skips walking when no candidate stems or names need checking. `minTier` defaults to 90; `minTier: 60` shows all, and
   `summary.hiddenBelowTier` counts the rest.
 - `baseline` (a snapshot ID of the same scope) labels findings `new` or
   `existing` and lists `baseline.resolvedFindings`. `summary.health` reports
@@ -736,7 +743,10 @@ the runs. Rust files no manifest encloses still link module paths by syntax,
 and one `unsupported-linking` diagnostic counts them. A Python
 module's attributes are its top-level definitions and the names its imports
 bind, so `from pkg import X` follows `pkg/__init__.py` re-exports; `from m import
-*` binds names without a leading underscore (`__all__` is not read). Python
+*` honors `__all__` when defined (including listed `_name`s, while unlisted
+top-level definitions stay private to `import *` and explicit `from m import
+name` still resolves any attribute), falling back to names without a leading
+underscore when `__all__` is absent. Python
 `@decorator` lines are `decorates` calls owned by the enclosing scope, and an
 import in a branch `typing.TYPE_CHECKING` keeps from running is a type import.
 The file's names for the constant are followed (`import typing as t`,
@@ -895,9 +905,10 @@ forms retain their source occurrence with `constructor-target-unavailable`,
 unassessed sites are excluded from the eligible linkage denominator, counted
 separately and inspectable through `unresolved`. Parser recovery takes precedence
 over binding admission. No argument becomes an invocation through this process.
-A bump of `GRAPH_FACTS_SCHEMA_VERSION`, `ANALYSIS_VERSION` or `FORMAT_VERSION`
-invalidates earlier extraction, binding or storage representations: rebuild older
-snapshots with the current binary. A call to a name whose only declaration parsed
+A bump of `GRAPH_FACTS_SCHEMA_VERSION` (currently 50), `ANALYSIS_VERSION`
+(currently 57) or `FORMAT_VERSION` invalidates earlier extraction, binding or
+storage representations: rebuild older snapshots with the current binary. A
+call to a name whose only declaration parsed
 recovered reports `recovered-declaration`, not `not-declared-in-repo`.
 
 A bare call whose callee the file binds to a parameter, a local variable or a
@@ -1075,7 +1086,7 @@ rather than linked by a name guess.
 | Language | Not linked |
 |---|---|
 | TypeScript, TSX, JavaScript | Types only a checker settles: an overloaded callee's argument, `import("..").T`, and members whose declared type names a type parameter. Declared types do link across files: class fields and parameter properties, imported interface and alias members (`app.scene.m()`), `T["k"]` with a literal key, parameters of a function its declarator annotates with an alias (`const f: A = ({ scene }) => ..`), and properties destructured from a typed value; a chain may pass the same class (through an inherited member) or the same alias again. Members of `await import()`; a conditional of two requires (`c ? require(a) : require(b)`); a `require` through a wrapper function; a scope `require` whose name a nested scope declares again. A guarded loader (`root._ \|\| require(..)`) and a UMD wrapper's CommonJS-branch export link at medium |
-| Python | The standard-library module list is generated (`skills-dev/octocode-graph-dev/scripts/gen-python-stdlib.mjs` → `import_resolution/aliases/python_stdlib.txt`: the interpreter's `sys.stdlib_module_names` at a pinned Python line plus typeshed `VERSIONS` entries with an upper bound at a pinned typeshed commit; the file header names both), so a private stdlib module (`_socket`) is never bound to another tree; `cls()`; `__all__` is not read; a constructor call links to the class, not `__init__`; `self` inside a nested function |
+| Python | The standard-library module list is generated (`skills-dev/octocode-graph-dev/scripts/gen-python-stdlib.mjs` → `import_resolution/aliases/python_stdlib.txt`: the interpreter's `sys.stdlib_module_names` at a pinned Python line plus typeshed `VERSIONS` entries with an upper bound at a pinned typeshed commit; the file header names both), so a private stdlib module (`_socket`) is never bound to another tree; `cls()`; `from m import *` honors static `__all__` lists/tuples (dynamic `__all__` mutations are not evaluated); a constructor call links to the class, not `__init__`; `self` inside a nested function |
 | Go | an explicit type argument applied to one value (`F[T]` with a single argument, which the grammar reads as a type conversion); function values, type switches and method-chain return types. A `NewT()` result is typed `T` from the constructor's name only when no declaration of `NewT` is found; a declared result type (an interface included) wins |
 | Rust | calls inside macros other than std/core forwarding macros (`assert_eq!`, `format!`, `vec!`, …), `json!` values and `tokio`/`futures` `join!`/`try_join!` arguments; untyped closure parameters. A trait default method is matched to its implementing type by name |
 | Java | argument-type overload selection (complete parameter/argument lists filter incompatible arities, including varargs; same-arity overloads remain candidates and unknown lists stay unfiltered); method references (`Foo::bar`); untyped lambda parameters; `this(..)` and `super(..)` delegation (`constructor-binding-not-assessed`); record accessors and anonymous-class bodies |
@@ -1145,6 +1156,19 @@ bounds. These are input and table limits, not a hard process-memory
 budget; decoded tables, witnesses and algorithm state also consume memory.
 
 ## Evaluation
+
+The 24 December 2026 Wave-2 efficiency check (`GRAPH_FACTS_SCHEMA_VERSION = 50`,
+`ANALYSIS_VERSION = 57`) compared the pinned post-Wave-2 binary against the
+pre-RFC baseline across 12 clean language battery cases (`c`, `cpp`, `csharp`,
+`go`, `java`, `javascript`, `python`, `rust`, `scala`, `typescript`, `cuda`,
+`tsx`). All 12 workflows and caller-page walks completed with **0 regressions**,
+unchanged recall and precision on every row, and `reused: true` on every
+unchanged rebuild. Total `ingest.ms` across the 12 cases dropped from
+`77,520 ms` to `62,999 ms` (**-18.7%**), with every language beating baseline
+(`c` `10,349 → 7,268 ms`, `cpp` `8,066 → 5,791 ms`, `csharp` `2,979 → 2,083 ms`,
+`go` `20,164 → 15,948 ms`, `java` `6,204 → 4,898 ms`, `python` `8,662 → 7,190 ms`,
+`rust` `5,233 → 4,793 ms`, `tsx` `5,573 → 5,212 ms`, and incremental reuse down
+`10%–63%`).
 
 The 13 December 2026 grammar check compared graph facts 46 and 47 on
 15 language cases. Caller-file recall and precision against lexical probes

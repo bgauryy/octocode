@@ -485,8 +485,8 @@ fn a_load_past_the_deadline_returns_by_it_naming_the_open_work() {
         waited < deadline + crate::lsp_search::tests::DEADLINE_SLACK,
         "the call ends by its deadline: {waited:?} / {row}"
     );
-    assert_eq!(row["status"], "empty", "{row}");
-    assert_eq!(row["category"], "languageServerIndexing", "{row}");
+    assert_eq!(row["lsp"]["level"], "syntax", "{row}");
+    assert_eq!(row["isPartial"], true, "{row}");
     assert_eq!(
         row["partialReasons"],
         json_fixture(r#"["languageServerIndexing"]"#),
@@ -519,7 +519,13 @@ fn a_load_the_open_starts_ends_its_wait_at_the_deadline() {
         waited < deadline + crate::lsp_search::tests::DEADLINE_SLACK,
         "the call ends by its deadline: {waited:?} / {row}"
     );
-    assert_eq!(row["category"], "languageServerIndexing", "{row}");
+    assert_eq!(row["lsp"]["level"], "syntax", "{row}");
+    assert_eq!(row["isPartial"], true, "{row}");
+    assert_eq!(
+        row["partialReasons"],
+        json_fixture(r#"["languageServerIndexing"]"#),
+        "{row}"
+    );
     crate::lsp_search::tests::assert_still_working(&row, "fake-lsp.js is still working: Loading; ");
     assert_eq!(server.asked(), 0, "a loading server is not asked: {row}");
 }

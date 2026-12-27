@@ -91,6 +91,9 @@ function partialLines(D: GraphData) {
     ...(coverage.scopes
       ? [`Selected directories: ${coverage.scopes.join(', ')}`]
       : []),
+    ...(coverage.maxDepth !== undefined
+      ? [`Max depth: ${coverage.maxDepth}`]
+      : []),
     `COVERAGE PARTIAL: ${why}${chunks}. Counts and metrics cover observed evidence. Details: data.json coverage.partialChunks, coverage.notBuilt and snapshot.partialReasons.`,
   ];
 }

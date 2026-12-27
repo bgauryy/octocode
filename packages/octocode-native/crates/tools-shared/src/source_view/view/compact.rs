@@ -4,11 +4,12 @@ use crate::page_memo::PageMemo;
 use crate::source_view::extraction::OMISSION_LINE;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::response::numbered::{GAP, push_numbered};
-use octocode_syntax::minify::apply::{AS_IS_REASON, Lexing, lex};
+use octocode_syntax::minify::apply::{AS_IS_REASON, Comments, Lexing, lex};
 
 /// Where each source's comments and literals are, by its digest and path, so
 /// later pages lay out lines without parsing again. Only byte offsets are
-/// kept, never source text.
+/// kept, never source text. A lexing says where comments are, not what
+/// becomes of them, so auto and compact pages share one entry.
 static LEXINGS: PageMemo<Arc<Lexing>> = PageMemo::reusable();
 
 /// `viewFallback.reason` of a compact read served as content: compact kept
@@ -166,6 +167,7 @@ pub(super) fn rendered(
     path: &str,
     source_lines: Option<&[usize]>,
     track_matches: bool,
+    comments: Comments,
     cancel: &impl CancellationCheck,
 ) -> Result<Rendered, &'static str> {
     let source = if source_lines.is_some() {
@@ -186,7 +188,7 @@ pub(super) fn rendered(
     let mut output = String::with_capacity(selected.len());
     let mut rows = Vec::new();
     let mut wanted = source_lines.map(|lines| lines.iter().copied().peekable());
-    layout.visit_lines(source, |line, text| {
+    layout.visit_lines(source, comments, |line, text| {
         if let Some(wanted) = &mut wanted {
             // Advance past removed lines, preserving gaps between windows.
             while let Some(number) = wanted.next_if(|&number| number < line) {

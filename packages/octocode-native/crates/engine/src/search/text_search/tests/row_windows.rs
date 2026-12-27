@@ -139,3 +139,48 @@ fn a_search_without_row_windows_shows_the_long_line_whole() {
     assert_eq!(row.value, line);
     assert_eq!(row.window_start, None);
 }
+
+/// Ranking `k` non-merging windows on one long line steps over its bytes at
+/// most once (`O(line)`), never `O(k * line)` per window, while keeping the
+/// declaration rank on the introduced name and `0` on every later window.
+#[test]
+fn row_window_line_rank_is_linear_and_exact() {
+    let t = TmpDir::new();
+    let windows = 500;
+    let gap = "x".repeat(400);
+    let mut decl_line = String::from("pub fn needle() { ");
+    for _ in 1..windows {
+        decl_line.push_str(&gap);
+        decl_line.push_str("needle(); ");
+    }
+    decl_line.push_str("}\n");
+
+    let mut json_line = String::from("{\"root\":true");
+    for i in 0..windows {
+        json_line.push_str(&format!(",\"k{i}\":\"{gap}needle\""));
+    }
+    json_line.push_str("}\n");
+
+    for (name, line, first_rank) in [
+        ("decl.rs", decl_line, crate::types::DECLARATION_RANK),
+        ("blob.json", json_line, 0),
+    ] {
+        let line_bytes = line.len();
+        let file = t.write(name, line);
+        let options = line_search(file.to_string_lossy().into_owned(), "needle");
+        let before = crate::search::declaration::stepped();
+        let result = search(options).expect("search ok");
+        let stepped = crate::search::declaration::stepped() - before;
+        let rows = &result.files[0].matches;
+        assert_eq!(rows.len(), windows, "{name}");
+        assert_eq!(rows[0].rank, Some(first_rank), "{name} first window");
+        assert!(
+            rows[1..].iter().all(|row| row.rank == Some(0)),
+            "{name} later windows must rank 0"
+        );
+        assert!(
+            stepped <= line_bytes,
+            "{name}: declaration rank stepped over {stepped} bytes of a {line_bytes}-byte line"
+        );
+    }
+}

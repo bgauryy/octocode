@@ -107,38 +107,91 @@ pub(super) fn admit(path: &str) -> Option<MacroArgs> {
 
 /// `text` (a file prefix ending at a `json!` body that starts at `start`)
 /// with the body read as one Rust expression, byte for byte the same length:
-/// each object key and its `:` become spaces, and object braces become
-/// brackets, so `{"k": f(x), "j": [g()]}` reads as `[     f(x),      [g()]]`.
-/// Every value keeps its bytes and position; string contents are untouched.
+/// each JSON object key and its `:` become spaces, and JSON object braces
+/// become brackets, so `{"k": f(x), "j": [g()]}` reads as
+/// `[     f(x),      [g()]]`.
+///
+/// Rust char literals (`'"'`), raw strings (`r#"..."#`), comments, and nested
+/// Rust struct literals or block expressions (`Foo { a: f() }`, `{ let x = g(); x }`)
+/// are preserved untouched so their `{`/`}` and `"` are never corrupted.
 pub(super) fn json_shaped(text: &str, start: usize) -> String {
     let bytes = text.as_bytes();
     let mut out = bytes.to_vec();
+    // Stack of open `{`: `true` if rewritten as a JSON object `[`, `false` if
+    // kept as a Rust struct/block `{`.
+    let mut brace_is_json: Vec<bool> = Vec::new();
     let mut i = start;
     while i < bytes.len() {
+        let in_rust_brace = brace_is_json.last().copied() == Some(false);
+        // Line and block comments.
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            let mut depth = 1usize;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Raw strings: `r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`.
+        if let Some(raw_end) = rust_raw_string_end(bytes, i) {
+            i = raw_end;
+            continue;
+        }
+        // Rust char literal (`'"'`, `'\''`, `'a'`, `'\n'`), distinguishing
+        // lifetimes (`'a` without closing `'`).
+        if bytes[i] == b'\''
+            && let Some(char_end) = rust_char_literal_end(bytes, i)
+        {
+            i = char_end;
+            continue;
+        }
         match bytes[i] {
             b'"' => {
                 let end = string_end(bytes, i);
-                let mut after = end;
-                while after < bytes.len() && bytes[after].is_ascii_whitespace() {
-                    after += 1;
-                }
-                if bytes.get(after) == Some(&b':') && bytes.get(after + 1) != Some(&b':') {
-                    for byte in &mut out[i..=after] {
-                        if *byte != b'\n' {
-                            *byte = b' ';
-                        }
+                if !in_rust_brace && brace_is_json.last().copied() == Some(true) {
+                    let mut after = end;
+                    while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+                        after += 1;
                     }
-                    i = after + 1;
-                } else {
-                    i = end;
+                    if bytes.get(after) == Some(&b':') && bytes.get(after + 1) != Some(&b':') {
+                        for byte in &mut out[i..=after] {
+                            if *byte != b'\n' {
+                                *byte = b' ';
+                            }
+                        }
+                        i = after + 1;
+                        continue;
+                    }
                 }
+                i = end;
             }
             b'{' => {
-                out[i] = b'[';
+                let is_json = !in_rust_brace && looks_like_json_object(bytes, i);
+                if is_json {
+                    out[i] = b'[';
+                }
+                brace_is_json.push(is_json);
                 i += 1;
             }
             b'}' => {
-                out[i] = b']';
+                if brace_is_json.pop() == Some(true) {
+                    out[i] = b']';
+                }
                 i += 1;
             }
             _ => i += 1,
@@ -146,6 +199,113 @@ pub(super) fn json_shaped(text: &str, start: usize) -> String {
     }
     // Only whole keys and ASCII braces changed: still UTF-8.
     String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
+}
+
+/// Whether `{` at `open` opens a JSON object (empty `{}` or first non-ws token
+/// is a double-quoted key followed by `:`) rather than a Rust struct literal
+/// (`Foo { a: 1 }`) or Rust block (`{ let x = 1; x }`).
+fn looks_like_json_object(bytes: &[u8], open: usize) -> bool {
+    // A `{` preceded by an identifier, `>`, or `)` is a Rust struct literal or
+    // block (`Foo { ... }`, `if cond { ... }`), never a JSON object.
+    let mut prev = open;
+    while prev > 0 && bytes[prev - 1].is_ascii_whitespace() {
+        prev -= 1;
+    }
+    if prev > 0 {
+        let before = bytes[prev - 1];
+        if before.is_ascii_alphanumeric() || matches!(before, b'_' | b'>' | b')') {
+            return false;
+        }
+    }
+    let mut at = open + 1;
+    while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+        at += 1;
+    }
+    match bytes.get(at) {
+        Some(b'}') => true,
+        Some(b'"') => {
+            let end = string_end(bytes, at);
+            let mut after = end;
+            while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+                after += 1;
+            }
+            bytes.get(after) == Some(&b':') && bytes.get(after + 1) != Some(&b':')
+        }
+        _ => false,
+    }
+}
+
+/// If `bytes[start..]` starts a Rust raw string (`r"..."`, `r#"..."#`,
+/// `br#"..."#`, `cr#"..."#`), return the byte index right after its closing
+/// delimiter.
+fn rust_raw_string_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let prev_is_ident =
+        start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+    if prev_is_ident {
+        return None;
+    }
+    let mut i = start;
+    if matches!(bytes.get(i), Some(b'b' | b'c')) && bytes.get(i + 1) == Some(&b'r') {
+        i += 2;
+    } else if bytes.get(i) == Some(&b'r') {
+        i += 1;
+    } else {
+        return None;
+    }
+    let mut hashes = 0usize;
+    while bytes.get(i) == Some(&b'#') {
+        hashes += 1;
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'"') {
+        return None;
+    }
+    i += 1;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let mut count = 0usize;
+            while count < hashes && bytes.get(i + 1 + count) == Some(&b'#') {
+                count += 1;
+            }
+            if count == hashes {
+                return Some(i + 1 + hashes);
+            }
+        }
+        i += 1;
+    }
+    Some(bytes.len())
+}
+
+/// If `bytes[start..]` starts a Rust character literal (`'a'`, `'"'`, `'\''`,
+/// `'\x7f'`, `'\u{1234}'`) rather than a lifetime (`'a`), return the index just
+/// past its closing `'`.
+fn rust_char_literal_end(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'\'') {
+        return None;
+    }
+    let next = *bytes.get(start + 1)?;
+    if next == b'\\' {
+        let mut i = start + 2;
+        if i < bytes.len() {
+            i += 1;
+        }
+        let limit = (start + 16).min(bytes.len());
+        while i < limit {
+            if bytes[i] == b'\'' {
+                return Some(i + 1);
+            }
+            if bytes[i] == b'\n' {
+                return None;
+            }
+            i += 1;
+        }
+        return None;
+    }
+    // Single scalar char literal (1..=4 UTF-8 bytes) followed immediately by `'`.
+    let rest = std::str::from_utf8(bytes.get(start + 1..)?).ok()?;
+    let ch = rest.chars().next()?;
+    let close = start + 1 + ch.len_utf8();
+    (bytes.get(close) == Some(&b'\'')).then_some(close + 1)
 }
 
 /// The index just past the string literal opening at `start` (its escapes

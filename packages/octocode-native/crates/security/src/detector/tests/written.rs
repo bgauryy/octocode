@@ -163,3 +163,15 @@ fn a_yaml_block_of_words_or_a_template_reads_as_written() {
         untouched(text);
     }
 }
+
+/// The `Basic` scheme and its credential share a line: an identifier on the next
+/// line, after a comment that ends in the word, is code, not a credential.
+#[test]
+fn a_basic_scheme_takes_only_a_credential_on_its_own_line() {
+    untouched("    // Basic\n    targetOptionDeclaration,\n");
+    hides(
+        "Authorization: Basic YWFhYTphYWFhYWFhYWFhYWFhYQ\n",
+        &["YWFhYTphYWFhYWFhYWFhYWFhYQ"],
+        ValueForm::Config,
+    );
+}

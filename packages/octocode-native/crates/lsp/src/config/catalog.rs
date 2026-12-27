@@ -17,6 +17,24 @@ pub fn detect_language_id(file_path: &str) -> Option<String> {
         .or_else(|| grammar_for_file(file_path).map(|spec| spec.language_id.to_owned()))
 }
 
+/// Detect the LSP `languageId` for `file_path` within `workspace_root`,
+/// consulting configured `lsp-servers.json` entries (user and trusted project
+/// ancestors) before falling back to [`detect_language_id`].
+#[must_use]
+pub fn detect_language_id_for_workspace(
+    file_path: &str,
+    workspace_root: &str,
+    options: &LspDiscoveryOptions,
+) -> Option<String> {
+    if let Some(extension) = extension_key(file_path)
+        && let Some(language_id) =
+            super::user_config::user_language_id_for_extension(&extension, workspace_root, options)
+    {
+        return Some(language_id);
+    }
+    detect_language_id(file_path)
+}
+
 /// The language server for `file_path`: a user `lsp-servers.json` entry,
 /// then the built-in server (a managed install before `PATH`).
 pub fn default_server_for_file(
@@ -284,7 +302,8 @@ const SERVER_ROUTES: &[(&[&str], ServerSpec)] = &[
     ),
     (
         &[
-            ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".inl", ".ipp", ".tpp", ".cppm", ".ixx",
+            ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".inl", ".ipp", ".tpp", ".cppm",
+            ".ixx",
         ],
         ServerSpec {
             language_id: "cpp",

@@ -1,6 +1,6 @@
-//! A structureSearch code-shape or lspSearch source serves its rows as
-//! written to the agent (docs/SECURITY.md "Source as written"), but what a
-//! clasify row captures of it for the provider hides every value its file's
+//! A structureSearch code-shape or lspSearch source matches its files as
+//! written, but what the agent sees and what a clasify row captures of it for
+//! the provider hide every value its file's
 //! whole-source judgment hides, as a read of the file does: a value secret
 //! only by its context (a credential's name beside it, the lines of a key
 //! block) included, and lookalikes the read shows reach the provider.

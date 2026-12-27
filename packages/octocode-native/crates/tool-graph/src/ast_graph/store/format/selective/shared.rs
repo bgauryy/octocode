@@ -6,15 +6,21 @@
 //! the snapshot renders its declarations and origins without reading them.
 use super::super::sources::OriginBlock;
 use super::DeclarationRec;
-use octocode_engine::stamp::{Link, Proof};
+use crate::ast_graph::store::snapshots::SnapshotVerify;
+use octocode_engine::stamp::Proof;
 use octocode_engine::text::analysis::SourceDescriptors;
 use octocode_tools_shared::page_memo::{PageMemo, Proven};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-static CATALOGS: PageMemo<Proven<SourceDescriptors>> = PageMemo::reusable();
-static ORIGINS: PageMemo<Proven<OriginBlock>> = PageMemo::reusable();
-static DECLARATIONS: PageMemo<Proven<Vec<DeclarationRec>>> = PageMemo::reusable();
+struct Verified<T> {
+    value: Arc<T>,
+    verify: Arc<SnapshotVerify>,
+}
+
+static CATALOGS: PageMemo<Proven<Verified<SourceDescriptors>>> = PageMemo::reusable();
+static ORIGINS: PageMemo<Proven<Verified<OriginBlock>>> = PageMemo::reusable();
+static DECLARATIONS: PageMemo<Proven<Verified<Vec<DeclarationRec>>>> = PageMemo::reusable();
 
 #[cfg(test)]
 thread_local! {
@@ -57,10 +63,11 @@ pub(super) struct Shared {
 enum Stamp {
     /// Not captured yet: the reader has read nothing shareable.
     Uncaptured,
-    /// Settled when captured: what the reader reads is kept under it.
-    Settled(Proof),
-    /// Unknown or unsettled: nothing the reader reads is kept.
-    Unsettled,
+    /// Captured: what the reader reads is kept under its proof and unsettled
+    /// byte verifier.
+    Ready(Proof, Arc<SnapshotVerify>),
+    /// Unknown or unreadable: nothing the reader reads is kept.
+    Unavailable,
 }
 
 impl Shared {
@@ -72,25 +79,19 @@ impl Shared {
         }
     }
 
-    /// The proof that authorizes keeping what this reader reads from now
-    /// on, captured before its first such read; unknown or unsettled stamps
-    /// authorize nothing.
-    pub(super) fn proof(&mut self) -> Option<Proof> {
+    /// The proof and unsettled-byte verifier authorizing keeping what this
+    /// reader reads from now on, captured before its first such read.
+    pub(super) fn proof(&mut self) -> Option<(Proof, Arc<SnapshotVerify>)> {
         if matches!(self.stamp, Stamp::Uncaptured) {
-            self.stamp = match Proof::capture(
-                [self.graph.clone()],
-                Link::Follow,
-                Some(octocode_engine::stamp::settle_clock()),
-            )
-            .filter(Proof::holds)
-            {
-                Some(proof) => Stamp::Settled(proof),
-                None => Stamp::Unsettled,
+            let limit = crate::ast_graph::limits::LIMITS.snapshot_bytes as u64;
+            self.stamp = match SnapshotVerify::capture_single(&self.graph, None, limit) {
+                Some((proof, verify)) => Stamp::Ready(proof, Arc::new(verify)),
+                None => Stamp::Unavailable,
             };
         }
         match &self.stamp {
-            Stamp::Settled(proof) => Some(proof.clone()),
-            Stamp::Uncaptured | Stamp::Unsettled => None,
+            Stamp::Ready(proof, verify) => Some((proof.clone(), Arc::clone(verify))),
+            Stamp::Uncaptured | Stamp::Unavailable => None,
         }
     }
 
@@ -98,73 +99,104 @@ impl Shared {
         format!("{}:{}:{index}", self.key, String::from_utf8_lossy(&tag))
     }
 
+    fn current<T: Send + Sync + 'static>(
+        memo: &PageMemo<Proven<Verified<T>>>,
+        key: &str,
+    ) -> Option<Arc<T>> {
+        let hit = memo.current(key, "")?;
+        if hit.verify.holds() {
+            Some(Arc::clone(&hit.value))
+        } else {
+            memo.evict(key);
+            None
+        }
+    }
+
     /// The snapshot's checked catalog when a reader kept it.
     pub(super) fn catalog(&self) -> Option<Arc<SourceDescriptors>> {
-        CATALOGS.current(&self.key, "")
+        Self::current(&CATALOGS, &self.key)
     }
 
     /// Keeps the checked catalog, read under `proof`, for later readers.
-    pub(super) fn keep_catalog(&self, proof: Option<Proof>, catalog: &Arc<SourceDescriptors>) {
-        if let Some(proof) = proof {
-            let weight =
-                octocode_engine::json_size::bytes_or(&**catalog, 0).saturating_add(proof.weight());
+    pub(super) fn keep_catalog(
+        &self,
+        proof: Option<(Proof, Arc<SnapshotVerify>)>,
+        catalog: &Arc<SourceDescriptors>,
+    ) {
+        if let Some((proof, verify)) = proof {
+            let weight = octocode_engine::json_size::bytes_or(&**catalog, 0)
+                .saturating_add(proof.weight())
+                .saturating_add(verify.weight());
             CATALOGS.put_proven(
                 self.key.clone(),
                 String::new(),
                 weight,
                 proof,
-                Arc::clone(catalog),
+                Arc::new(Verified {
+                    value: Arc::clone(catalog),
+                    verify,
+                }),
             );
         }
     }
 
     /// `SRCO` block `index` when a reader kept it.
     pub(super) fn origins(&self, index: usize) -> Option<Arc<OriginBlock>> {
-        ORIGINS.current(&self.block_key(*b"SRCO", index), "")
+        Self::current(&ORIGINS, &self.block_key(*b"SRCO", index))
     }
 
     /// Keeps checked `SRCO` block `index`, read under `proof`.
     pub(super) fn keep_origins(
         &self,
-        proof: Option<Proof>,
+        proof: Option<(Proof, Arc<SnapshotVerify>)>,
         index: usize,
         block: &Arc<OriginBlock>,
     ) {
-        if let Some(proof) = proof {
-            let weight = block.weight().saturating_add(proof.weight());
+        if let Some((proof, verify)) = proof {
+            let weight = block
+                .weight()
+                .saturating_add(proof.weight())
+                .saturating_add(verify.weight());
             ORIGINS.put_proven(
                 self.block_key(*b"SRCO", index),
                 String::new(),
                 weight,
                 proof,
-                Arc::clone(block),
+                Arc::new(Verified {
+                    value: Arc::clone(block),
+                    verify,
+                }),
             );
         }
     }
 
     /// `DECL` block `index` when a reader kept it.
     pub(super) fn declarations(&self, index: usize) -> Option<Arc<Vec<DeclarationRec>>> {
-        DECLARATIONS.current(&self.block_key(*b"DECL", index), "")
+        Self::current(&DECLARATIONS, &self.block_key(*b"DECL", index))
     }
 
     /// Keeps checked `DECL` block `index`, read under `proof`.
     pub(super) fn keep_declarations(
         &self,
-        proof: Option<Proof>,
+        proof: Option<(Proof, Arc<SnapshotVerify>)>,
         index: usize,
         declarations: &Arc<Vec<DeclarationRec>>,
     ) {
-        if let Some(proof) = proof {
+        if let Some((proof, verify)) = proof {
             let weight = declarations
                 .len()
                 .saturating_mul(std::mem::size_of::<DeclarationRec>())
-                .saturating_add(proof.weight());
+                .saturating_add(proof.weight())
+                .saturating_add(verify.weight());
             DECLARATIONS.put_proven(
                 self.block_key(*b"DECL", index),
                 String::new(),
                 weight,
                 proof,
-                Arc::clone(declarations),
+                Arc::new(Verified {
+                    value: Arc::clone(declarations),
+                    verify,
+                }),
             );
         }
     }

@@ -572,3 +572,402 @@ fn a_clean_record_takes_the_digest_its_judge_already_took() {
         )))
     );
 }
+
+#[test]
+fn case_insensitive_class_intersection_bails_out_to_full_scan_with_zero_false_negatives() {
+    let content = "axyz\n";
+    let path = std::path::PathBuf::from("/virtual/class_intersection_case_i.rs");
+    let stamp = dummy_stamp(content.len() as u64, 8_000_001);
+    record_bytes(&path, stamp, content.as_bytes(), None);
+
+    // Under `(?i)` / CaseRule::Insensitive, `[a-z&&[A-Z]]` matches `a`/`A` in
+    // ripgrep/regex-syntax, whereas HIR literal extraction can fold it away.
+    // Must bail out to full scan (`None`) so `"axyz"` is never falsely rejected.
+    let opts = TextSearchOptions {
+        pattern: "([a-z&&[A-Z]]xyz|abc)".to_owned(),
+        syntax: PatternSyntax::Regex,
+        case: CaseRule::Insensitive,
+        ..TextSearchOptions::default()
+    };
+    assert!(
+        TrigramQuery::for_text_search(&opts, &opts.pattern, true, true).is_none(),
+        "case-insensitive ClassSet::BinaryOp must disable trigram pre-filtering"
+    );
+
+    let inline_flag = TextSearchOptions {
+        pattern: "(?i)([a-z&&[A-Z]]xyz|abc)".to_owned(),
+        syntax: PatternSyntax::Regex,
+        case: CaseRule::Sensitive,
+        ..TextSearchOptions::default()
+    };
+    assert!(
+        TrigramQuery::for_text_search(&inline_flag, &inline_flag.pattern, true, true).is_none(),
+        "inline (?i) with ClassSet::BinaryOp must disable trigram pre-filtering"
+    );
+}
+
+#[test]
+fn hir_and_pcre2_trigram_extraction_captures_inner_literals_and_has_zero_false_negatives() {
+    use grep_matcher::Matcher as _;
+
+    // 1. Inner literals, word boundaries (-w), and conservative PCRE2 literals build non-empty queries.
+    let inner = TextSearchOptions {
+        pattern: r"fn\s+authenticate_session\(".to_owned(),
+        syntax: PatternSyntax::Regex,
+        case: CaseRule::Sensitive,
+        ..TextSearchOptions::default()
+    };
+    assert!(TrigramQuery::for_text_search(&inner, &inner.pattern, true, true).is_some());
+
+    let word_bound = TextSearchOptions {
+        pattern: "authenticate_session".to_owned(),
+        syntax: PatternSyntax::Regex,
+        case: CaseRule::Sensitive,
+        whole_word: Some(true),
+        ..TextSearchOptions::default()
+    };
+    assert!(TrigramQuery::for_text_search(&word_bound, &word_bound.pattern, true, true).is_some());
+
+    let pcre = TextSearchOptions {
+        pattern: r"(?<=fn\s)authenticate_session(?!_mock)".to_owned(),
+        syntax: PatternSyntax::Pcre2,
+        case: CaseRule::Sensitive,
+        ..TextSearchOptions::default()
+    };
+    assert!(TrigramQuery::for_text_search(&pcre, &pcre.pattern, true, true).is_some());
+
+    // Negative lookahead / optional quantifier must NOT require optional or negated text.
+    let opt_pcre = TextSearchOptions {
+        pattern: r"(?:authenticate_session)?(?!forbidden_tok)".to_owned(),
+        syntax: PatternSyntax::Pcre2,
+        case: CaseRule::Sensitive,
+        ..TextSearchOptions::default()
+    };
+    assert!(
+        TrigramQuery::for_text_search(&opt_pcre, &opt_pcre.pattern, true, true).is_none(),
+        "optional and negative-lookaround PCRE2 branches must not require trigrams"
+    );
+
+    // 2. Differential corpus test: for every (pattern, corpus), if the real
+    //    grep-regex / grep-pcre2 matcher finds a hit, TrigramQuery MUST NEVER
+    //    report proven_absent == true.
+    let corpus = [
+        "pub fn authenticate_session(tok: &str) -> bool { true }\n",
+        "fn authenticate_session_mock() {}\n",
+        "let foo = 123; let bar_baz = 456;\n",
+        "ALPHA_BETA_GAMMA\nalpha_beta_gamma\n",
+        "prefix middle_token suffix\n",
+        "aXbXc\naxyz\nabc\n",
+        "nothing matches here at all\n",
+    ];
+    let rust_patterns = [
+        (r"fn\s+authenticate_session\(", CaseRule::Sensitive, false),
+        (r"foo.*bar_baz", CaseRule::Sensitive, false),
+        (r"(alpha_beta|middle_token)", CaseRule::Insensitive, false),
+        (r"(?:foo|bar_baz)+", CaseRule::Sensitive, false),
+        (r"authenticate_session", CaseRule::Sensitive, true),
+        (r"(?i)([a-z&&[A-Z]]xyz|abc)", CaseRule::Sensitive, false),
+        (
+            r"prefix.*(?:middle_token|other_token)",
+            CaseRule::Sensitive,
+            false,
+        ),
+        (r"(optional_lit)?middle_token", CaseRule::Sensitive, false),
+    ];
+    for (idx, text) in corpus.iter().enumerate() {
+        let path = std::path::PathBuf::from(format!("/virtual/diff_corpus_{idx}.rs"));
+        let stamp = dummy_stamp(text.len() as u64, 8_100_000 + idx as u64);
+        record_bytes(&path, stamp, text.as_bytes(), None);
+        for &(pat, case, word) in &rust_patterns {
+            let opts = TextSearchOptions {
+                pattern: pat.to_owned(),
+                syntax: PatternSyntax::Regex,
+                case,
+                whole_word: word.then_some(true),
+                ..TextSearchOptions::default()
+            };
+            let mut builder = grep_regex::RegexMatcherBuilder::new();
+            builder.case_insensitive(matches!(case, CaseRule::Insensitive));
+            builder.word(word);
+            let matcher = builder.build(pat).expect("valid rust regex");
+            let matched = matcher.is_match(text.as_bytes()).expect("match");
+            if let Some(q) = TrigramQuery::for_text_search(&opts, pat, true, true)
+                && matched
+            {
+                assert!(
+                    !q.proven_absent(&path, stamp),
+                    "FALSE NEGATIVE: Rust pattern `{pat}` (case={case:?}, word={word}) matched corpus[{idx}] but trigram rejected it"
+                );
+            }
+        }
+        let pcre_patterns = [
+            (
+                r"(?<=fn\s)authenticate_session(?!_mock)",
+                CaseRule::Sensitive,
+            ),
+            (r"(?i)alpha_beta(?!_never)", CaseRule::Sensitive),
+            (r"(?:middle_token|bar_baz)", CaseRule::Sensitive),
+            (r"prefix\s+middle_token", CaseRule::Insensitive),
+        ];
+        for &(pat, case) in &pcre_patterns {
+            let opts = TextSearchOptions {
+                pattern: pat.to_owned(),
+                syntax: PatternSyntax::Pcre2,
+                case,
+                ..TextSearchOptions::default()
+            };
+            let mut builder = crate::search::pcre2_native::Pcre2MatcherBuilder::new();
+            builder.caseless(matches!(case, CaseRule::Insensitive));
+            let matcher = builder.build(pat).expect("valid pcre2");
+            let matched = matcher.is_match(text.as_bytes()).expect("pcre match");
+            if let Some(q) = TrigramQuery::for_text_search(&opts, pat, true, true)
+                && matched
+            {
+                assert!(
+                    !q.proven_absent(&path, stamp),
+                    "FALSE NEGATIVE: PCRE2 pattern `{pat}` matched corpus[{idx}] but trigram rejected it"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn adaptive_bloom_sizing_and_merged_pack_codec_roundtrip() {
+    // Small unique trigram count -> Sorted.
+    let small = "let x = 1; let y = 2;\n";
+    assert!(matches!(build_filter(small.as_bytes()), Filter::Sorted(_)));
+
+    // Medium unique trigram count (~400 unique) -> Bloom1K.
+    let mut medium = String::new();
+    for i in 0..200 {
+        medium.push_str(&format!("id_{i:03}_aa "));
+    }
+    assert!(matches!(
+        build_filter(medium.as_bytes()),
+        Filter::Bloom1K(_)
+    ));
+
+    // Larger unique trigram count (~2500 unique) -> Bloom4K.
+    let mut large = String::new();
+    for i in 0..1600 {
+        let a = (b'a' + (i % 26) as u8) as char;
+        let b = (b'a' + ((i / 26) % 26) as u8) as char;
+        let c = (b'0' + ((i / 676) % 10) as u8) as char;
+        large.push_str(&format!("{a}{b}{c}_{i:04} "));
+    }
+    assert!(matches!(
+        build_filter(large.as_bytes()),
+        Filter::Bloom4K(_) | Filter::Bloom16K(_)
+    ));
+
+    // Zero-clone merged pack codec matches encode_subtree_pack byte-for-byte after hydration.
+    use std::path::PathBuf;
+    let dir_a = SubtreeDirEntries {
+        dir: PathBuf::from("/virtual/pack_a"),
+        entries: vec![PersistedFileIndex {
+            file_name: "a.rs".into(),
+            stamp: dummy_stamp(10, 1),
+            ascii_only: true,
+            judged_masked: Some(0),
+            line_count: Some(1),
+            sha256: Some([0x11; 32]),
+            filter: PersistedFilter::Sorted(vec![100, 200].into_boxed_slice()),
+        }],
+    };
+    let dir_b = SubtreeDirEntries {
+        dir: PathBuf::from("/virtual/pack_b"),
+        entries: vec![PersistedFileIndex {
+            file_name: "b.rs".into(),
+            stamp: dummy_stamp(20, 2),
+            ascii_only: true,
+            judged_masked: Some(0),
+            line_count: Some(2),
+            sha256: None,
+            filter: PersistedFilter::Bloom1K(Box::new([0x55; 128])),
+        }],
+    };
+    let existing = encode_subtree_pack(&[dir_a.clone(), dir_b.clone()]).expect("existing pack");
+    let existing_view = PackView::parse(&existing).expect("existing view");
+    let updated_a = PersistedFileIndex {
+        file_name: "a.rs".into(),
+        stamp: dummy_stamp(30, 3),
+        ascii_only: true,
+        judged_masked: Some(0),
+        line_count: Some(3),
+        sha256: Some([0x22; 32]),
+        filter: PersistedFilter::Sorted(vec![300].into_boxed_slice()),
+    };
+    let mut dirty = std::collections::BTreeMap::new();
+    let mut dir_updates = std::collections::BTreeMap::new();
+    dir_updates.insert("a.rs".to_owned(), updated_a.clone());
+    dirty.insert(PathBuf::from("/virtual/pack_a"), dir_updates);
+    let merged = encode_merged_subtree_pack(Some(&existing_view), &dirty).expect("merged pack");
+    let decoded = decode_subtree_pack(&merged).expect("merged pack must have valid CRC and layout");
+    assert_eq!(decoded.len(), 2);
+    let by_dir: std::collections::HashMap<_, _> =
+        decoded.into_iter().map(|d| (d.dir, d.entries)).collect();
+    assert_eq!(by_dir[&PathBuf::from("/virtual/pack_a")], vec![updated_a]);
+    assert_eq!(by_dir[&PathBuf::from("/virtual/pack_b")], dir_b.entries);
+}
+
+#[test]
+fn sparse_directory_hydration_uses_compact_bloom1k_and_rejects_absent_query() {
+    use std::path::PathBuf;
+
+    let dir = PathBuf::from("/virtual/sparse_pack_dir_901");
+    let pack = encode_subtree_pack(&[SubtreeDirEntries {
+        dir: dir.clone(),
+        entries: vec![
+            PersistedFileIndex {
+                file_name: "one.rs".into(),
+                stamp: dummy_stamp(24, 9_100_001),
+                ascii_only: true,
+                judged_masked: Some(0),
+                line_count: Some(1),
+                sha256: Some([0x33; 32]),
+                filter: PersistedFilter::from(&build_filter(b"fn alpha_sparse_one() {}\n")),
+            },
+            PersistedFileIndex {
+                file_name: "two.rs".into(),
+                stamp: dummy_stamp(24, 9_100_002),
+                ascii_only: true,
+                judged_masked: Some(0),
+                line_count: Some(1),
+                sha256: Some([0x44; 32]),
+                filter: PersistedFilter::from(&build_filter(b"fn brava_sparse_two() {}\n")),
+            },
+        ],
+    }])
+    .expect("encode sparse pack");
+
+    assert!(hydrate_subtree_pack(&pack));
+    let summary = DIR_SUMMARIES
+        .get("/virtual/sparse_pack_dir_901")
+        .expect("dir summary populated");
+    assert!(
+        matches!(summary.value.union_bloom, dir_summary::DirBloom::Bloom1K(_)),
+        "sparse Sorted-only directory must hydrate into Bloom1K without 16 KiB bloom"
+    );
+
+    let absent_q = TrigramQuery::for_text_search(
+        &TextSearchOptions {
+            pattern: "completely_missing_token_xyz".to_owned(),
+            syntax: PatternSyntax::Literal,
+            case: CaseRule::Sensitive,
+            ..TextSearchOptions::default()
+        },
+        "completely_missing_token_xyz",
+        true,
+        true,
+    )
+    .expect("query");
+    assert!(
+        !summary.value.admits(&absent_q),
+        "sparse dir summary must reject absent literal"
+    );
+
+    let present_q = TrigramQuery::for_text_search(
+        &TextSearchOptions {
+            pattern: "alpha_sparse_one".to_owned(),
+            syntax: PatternSyntax::Literal,
+            case: CaseRule::Sensitive,
+            ..TextSearchOptions::default()
+        },
+        "alpha_sparse_one",
+        true,
+        true,
+    )
+    .expect("query");
+    assert!(
+        summary.value.admits(&present_q),
+        "sparse dir summary must admit present literal"
+    );
+}
+
+#[test]
+fn memory_clear_invalidates_thread_local_dir_eval_and_store_load_caches() {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct CountingStore {
+        id: u64,
+        loads: AtomicUsize,
+    }
+    impl IndexPersistence for CountingStore {
+        fn ensure_directory_loaded(&self, _parent_dir: &Path) {
+            self.loads.fetch_add(1, Ordering::Relaxed);
+        }
+        fn record_file(&self, _path: &Path, _entry: PersistedFileIndex) {}
+        fn flush(&self) {}
+        fn serves_unchanged(&self, _path: &Path, _bytes: &[u8]) -> bool {
+            true
+        }
+        fn store_id(&self) -> u64 {
+            self.id
+        }
+    }
+
+    let dir = PathBuf::from("/virtual/clear_epoch_invalidation_902");
+    let file = dir.join("one.rs");
+    let stamp = dummy_stamp(24, 9_200_001);
+    let pack = encode_subtree_pack(&[SubtreeDirEntries {
+        dir: dir.clone(),
+        entries: vec![PersistedFileIndex {
+            file_name: "one.rs".into(),
+            stamp,
+            ascii_only: true,
+            judged_masked: Some(0),
+            line_count: Some(1),
+            sha256: Some([0x55; 32]),
+            filter: PersistedFilter::from(&build_filter(b"fn alpha_clear_epoch_probe() {}\n")),
+        }],
+    }])
+    .expect("encode pack");
+
+    assert!(hydrate_subtree_pack(&pack));
+    let absent_q = TrigramQuery::for_text_search(
+        &TextSearchOptions {
+            pattern: "definitely_not_present_token_902".to_owned(),
+            syntax: PatternSyntax::Literal,
+            case: CaseRule::Sensitive,
+            ..TextSearchOptions::default()
+        },
+        "definitely_not_present_token_902",
+        true,
+        true,
+    )
+    .expect("query");
+    assert!(
+        dir_summary::proven_absent_in_dir(&absent_q, &file).is_some(),
+        "warm DIR_SUMMARIES hit should populate LAST_DIR_EVAL"
+    );
+
+    let store = CountingStore {
+        id: 90_201,
+        loads: AtomicUsize::new(0),
+    };
+    // query_id == 0 must never cache in LAST_STORE_DIR.
+    dir_summary::ensure_dir_loaded_once(0, &dir, &store);
+    dir_summary::ensure_dir_loaded_once(0, &dir, &store);
+    assert_eq!(store.loads.load(Ordering::Relaxed), 2);
+
+    // Non-zero query_id deduplicates within one MEMORY epoch.
+    dir_summary::ensure_dir_loaded_once(absent_q.query_id, &dir, &store);
+    dir_summary::ensure_dir_loaded_once(absent_q.query_id, &dir, &store);
+    assert_eq!(store.loads.load(Ordering::Relaxed), 3);
+
+    // MEMORY.clear() must invalidate BOTH LAST_DIR_EVAL and LAST_STORE_DIR!
+    crate::memory::MEMORY.clear();
+    assert!(
+        dir_summary::proven_absent_in_dir(&absent_q, &file).is_none(),
+        "LAST_DIR_EVAL must invalidate after MEMORY.clear()"
+    );
+    dir_summary::ensure_dir_loaded_once(absent_q.query_id, &dir, &store);
+    assert_eq!(
+        store.loads.load(Ordering::Relaxed),
+        4,
+        "LAST_STORE_DIR must invalidate after MEMORY.clear()"
+    );
+}

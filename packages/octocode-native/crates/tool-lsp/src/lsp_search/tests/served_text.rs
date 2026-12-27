@@ -1,6 +1,6 @@
-//! Server-written text as lspSearch serves it: as the server wrote it, the
-//! values it quotes from the file or from elsewhere included. All secrets
-//! are fake.
+//! Server-written text as lspSearch serves it: as the server wrote it, but
+//! for the quoted values a read of the file hides and those no file of the
+//! row shows. All secrets are fake.
 
 use super::*;
 use octocode_runtime_base::execution::cancel::NeverCancel;
@@ -103,11 +103,11 @@ fn served_hover(source: &str, hover: &str) -> (Value, String) {
 /// character: an `_` before it is written `\_`.
 const KELVIN: char = '\u{212A}';
 
-/// A doc comment holding a labelled secret: the hover shows it as the
-/// server wrote it (clangd escapes the `_` as markdown, `secret\_Key`),
-/// key and value, and the row says nothing was redacted.
+/// A doc comment holding a labelled secret: the hover hides its value, as a
+/// read of the file does, and keeps its key as the server wrote it (clangd
+/// escapes the `_` as markdown, `secret\_Key`).
 #[test]
-fn a_hover_shows_a_labelled_secret_as_the_server_wrote_it() {
+fn a_hover_hides_a_labelled_secret_and_keeps_its_key() {
     if !octocode_runtime_base::test_support::require_node() {
         return;
     }
@@ -117,40 +117,40 @@ fn a_hover_shows_a_labelled_secret_as_the_server_wrote_it() {
         "### function `f`  \n\n---\n→ `int`  \n{{\"secret\\_{KELVIN}ey\":\"{value}\"}}  \n\n---\n```cpp\nint f(void)\n```"
     );
     let (row, text) = served_hover(&source, &hover);
+    assert!(!row.to_string().contains(value), "{row}");
     assert!(
-        text.contains(&format!("{{\"secret\\_{KELVIN}ey\":\"{value}\"}}")),
-        "the key and its value as written: {text}"
+        text.contains(&format!("{{\"secret\\_{KELVIN}ey\":\"[REDACTED")),
+        "the key as written: {text}"
     );
-    assert!(row.get("redacted").is_none(), "{row}");
+    assert_eq!(row["redacted"], true, "{row}");
 }
 
-/// What the server quotes from elsewhere, escaped or not, is shown as it
-/// wrote it: a literal no file of the row holds, an escaped name the file
-/// does not spell, and a secret value the server escaped.
+/// A quoted value the server escaped is the file's own when it reads so
+/// unescaped: one the file shows stays, one it hides is hidden, and so is a
+/// value no file of the row holds.
 #[test]
-fn a_hover_shows_what_the_server_quotes_from_elsewhere() {
+fn a_hover_hides_a_quoted_value_the_files_do_not_show() {
     if !octocode_runtime_base::test_support::require_node() {
         return;
     }
     let secret = "Fake_Value_9876xyz";
-    let source = format!("/** {{\"secret_key\":\"{secret}\"}} */\nint f(void);\n");
+    let source =
+        format!("/** {{\"secret_key\":\"{secret}\", \"mode\":\"other_name\"}} */\nint f(void);\n");
     let escaped = secret.replace('_', "\\_");
     let hover = format!(
         "### function `f`\n{{\"secret\\_key\":\"{escaped}\"}}\nconst p: \"Zq81ElsewhereOnly\" | \"other\\_name\""
     );
     let (row, text) = served_hover(&source, &hover);
-    for shown in [
-        escaped.as_str(),
-        "\"Zq81ElsewhereOnly\"",
-        "\"other\\_name\"",
-        "\"secret\\_key\"",
-    ] {
+    for shown in ["\"other\\_name\"", "\"secret\\_key\""] {
         assert!(text.contains(shown), "{shown} as written: {text}");
     }
-    assert!(row.get("redacted").is_none(), "{row}");
+    for hidden in [escaped.as_str(), "Zq81ElsewhereOnly"] {
+        assert!(!row.to_string().contains(hidden), "{hidden}: {row}");
+    }
+    assert_eq!(row["redacted"], true, "{row}");
 }
 
-/// Rows carry source as written, so the path policy is the boundary: a
+/// The path policy comes before masking: a
 /// credential file (`.env`, a private key) is never an anchor. The request
 /// is refused before any server starts, with a path-policy code, and the
 /// refusal quotes nothing the file holds.

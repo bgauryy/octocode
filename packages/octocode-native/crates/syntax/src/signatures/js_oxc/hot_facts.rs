@@ -1,7 +1,7 @@
 //! Bounded cross-call memo of derived, arena-free Oxc semantic facts for
 //! hot JS/TS files (`reference_sites` and `local_binding_scope`).
 //!
-//! Analogous to `HOT_TREES` in `structural/octo/matching.rs`: draws on
+//! Analogous to `HOT_TREES` in `grammar/hot_trees.rs`: draws on
 //! [`octocode_engine::memory::MEMORY`], respects the same 512 KiB source-byte
 //! cap and `MEMORY.limit() / 8` per-entry ceiling, and releases automatically
 //! under memory pressure or idle eviction. No Oxc arena reference escapes.

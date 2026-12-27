@@ -77,7 +77,7 @@ impl SnippetReadPolicy {
     pub fn shared_text(&self, path: &str) -> Option<SharedText> {
         match self.shared_read(path)? {
             CachedRead::Source(source) => Some(SharedText {
-                content: source.content.clone(),
+                content: Arc::clone(&source.content),
                 warning: source.warning,
                 stamp: source.stamp,
             }),
@@ -144,7 +144,7 @@ pub(super) async fn snippets_from_locations(
 /// One file's snippet source, split into lines once, with how it was
 /// decoded and the settled stamp the file had before the read.
 pub(super) struct CachedSource {
-    pub(super) content: String,
+    pub(super) content: Arc<str>,
     pub(super) lines: LineIndex,
     pub(super) warning: Option<&'static str>,
     pub(super) stamp: Option<SourceStamp>,
@@ -155,7 +155,7 @@ pub(super) struct CachedSource {
 /// states how a non-UTF-8 file was decoded, and the settled stamp the file
 /// had before the read.
 pub struct SharedText {
-    pub content: String,
+    pub content: Arc<str>,
     pub warning: Option<&'static str>,
     pub stamp: Option<SourceStamp>,
 }
@@ -245,7 +245,7 @@ async fn read_snippet_source(path: PathBuf) -> Result<SharedText> {
             .and_then(|meta| SourceStamp::settled(&meta, octocode_engine::stamp::settle_clock()));
         read_admitted_file(&path, crate::MAX_LSP_SOURCE_BYTES).map(|(content, warning)| {
             SharedText {
-                content,
+                content: Arc::from(content),
                 warning,
                 stamp,
             }
@@ -394,11 +394,8 @@ pub(super) fn slice_range_content(source: &CachedSource, range: &LspRange) -> St
         return String::new();
     }
     let end = range.end.line as usize;
-    let last_inclusive = if range.end.character == 0 {
-        match end.checked_sub(1) {
-            Some(v) => v,
-            None => return String::new(),
-        }
+    let last_inclusive = if range.end.character == 0 && end > start {
+        end - 1
     } else {
         end
     };

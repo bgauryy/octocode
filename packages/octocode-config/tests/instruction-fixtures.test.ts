@@ -3,7 +3,7 @@ import {
   MCP_INSTRUCTION_CORE_CHARS,
   MCP_INSTRUCTION_PARTS,
   mcpInstructions,
-} from '@octocodeai/octocode-core/mcp';
+} from '../src/contracts/mcp.ts';
 import { instructionFixtures } from '../scripts/tool-contract/instruction-fixtures.ts';
 
 describe('instruction fixtures', () => {

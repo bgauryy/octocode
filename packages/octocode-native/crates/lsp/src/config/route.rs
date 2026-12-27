@@ -199,6 +199,14 @@ struct Question {
 static ROUTES: Memo<Question, Kept<Option<Route>>> =
     Memo::new(&octocode_engine::memory::MEMORY).reusable();
 
+/// Reusable process-budgeted memo for sibling `config` modules.
+pub(super) const fn reusable_config_memo<
+    K: std::hash::Hash + Eq + Ord + Clone + Send + 'static,
+    V: Send + Sync + 'static,
+>() -> Memo<K, V> {
+    Memo::new(&octocode_engine::memory::MEMORY).reusable()
+}
+
 /// The route for `extension` in `workspace_root`: kept while its inputs hold,
 /// else `resolve()`.
 pub(super) fn kept_route(

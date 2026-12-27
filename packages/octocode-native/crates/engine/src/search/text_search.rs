@@ -1,7 +1,7 @@
 //! Octocode's in-process text search: a gitignore-aware parallel walk feeding
 //! a line-oriented regex searcher, with no external binary. Built on
 //!   * `grep-searcher` + `grep-regex` for line-oriented matching,
-//!   * `grep-pcre2` for lookaround and backreferences,
+//!   * `pcre2_native` (`pcre2-sys`) for lookaround and backreferences,
 //!   * `ignore` for the gitignore-aware walk, include globs and file types.
 //!
 //! It returns a `TextSearchResult` with byte and time stats from the walk.
@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 mod collect;
 mod file_search;
-mod judge_gate;
+pub(super) mod judge_gate;
 mod listed;
 mod mode;
 mod open_gate;
@@ -39,10 +39,9 @@ pub mod written;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use file_search::{DURING_SEARCH_READ, ReadRace};
 pub use listed::{count_listed, listable};
-pub(crate) use pcre2::{
-    ACTIVE_PCRE2_WORKERS, MAX_ACTIVE_PCRE2_WORKERS, Pcre2WorkerSlot, pcre2_builder,
-    release_worker_slot, try_acquire_worker_slot,
-};
+pub(crate) use pcre2::pcre2_builder;
+#[cfg(test)]
+pub(crate) use pcre2::{release_worker_slot, try_acquire_worker_slot};
 pub use stream::{Anchor, Landmark, Pin, Prepare, Stream, Streamed, Streaming};
 pub use window::{Clock, Earlier, Pause, Resume, SearchWindow, Searched, Windowed};
 

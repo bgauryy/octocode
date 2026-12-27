@@ -252,10 +252,7 @@ fn source_hint(code: ErrorCode) -> Option<&'static str> {
         ErrorCode::StaleSnapshot | ErrorCode::ResponseSnapshotExpired => {
             crate::response::output::NO_HINT
         }
-        ErrorCode::SourceMismatch => {
-            "Restart the original request without its cursor; never invent or edit a cursor."
-        }
-        ErrorCode::InvalidPagination | ErrorCode::UnsupportedResponsePagination => {
+        ErrorCode::InvalidPagination => {
             "Copy the emitted continuation input unchanged. If it is no longer valid, restart the original request."
         }
         _ => return None,
@@ -299,9 +296,7 @@ fn execution_hint(code: ErrorCode) -> Option<&'static str> {
 
 fn provider_hint(code: ErrorCode) -> Option<&'static str> {
     Some(match code {
-        ErrorCode::ProviderError
-        | ErrorCode::ClassificationProviderError
-        | ErrorCode::ClassificationProviderUnavailable => TRANSIENT_HINT,
+        ErrorCode::ProviderError | ErrorCode::ClassificationProviderUnavailable => TRANSIENT_HINT,
         ErrorCode::ClassificationQuotaExhausted => {
             "Restore provider quota before retrying classification, or inspect the original sources without classification."
         }
@@ -313,15 +308,11 @@ fn provider_hint(code: ErrorCode) -> Option<&'static str> {
         }
         ErrorCode::ClassificationContextEmpty
         | ErrorCode::ClassificationContextFailed
-        | ErrorCode::ClassificationContextUnavailable
-        | ErrorCode::CandidateIneligible => {
+        | ErrorCode::ClassificationContextUnavailable => {
             "Inspect the source acquisition error and use an emitted source read. Unavailable or unjudged evidence is not irrelevant."
         }
         ErrorCode::ClassificationContextTooLarge | ErrorCode::ClassificationStateTooLarge => {
             "Narrow the classification source scope, or inspect bounded source ranges directly; preserve unknown candidates as a coverage gap."
-        }
-        ErrorCode::InvalidClassificationView => {
-            "Choose a supported evidence view or inspect the source without classification."
         }
         ErrorCode::GitUnavailable => "Install or expose git on PATH before retrying the clone.",
         ErrorCode::CheckoutDirty => {
@@ -330,7 +321,7 @@ fn provider_hint(code: ErrorCode) -> Option<&'static str> {
         ErrorCode::CommitMismatch => {
             "Verify the requested revision and checkout commit; do not substitute a different revision as evidence."
         }
-        ErrorCode::CacheUnavailable | ErrorCode::PersistentStorageDisabled => {
+        ErrorCode::PersistentStorageDisabled => {
             "Check storage configuration and access; use GitHub read tools when a persistent local checkout is unavailable."
         }
         ErrorCode::GitFailed => {
@@ -347,9 +338,6 @@ fn provider_hint(code: ErrorCode) -> Option<&'static str> {
         }
         ErrorCode::Policy => {
             "The refusal follows the user's configuration: use an authorized source, and leave any opt-in it names to the user."
-        }
-        ErrorCode::InvalidGraphQuery => {
-            "Inspect the graphQuery schema and correct the rejected operation or fields; do not retry the same query unchanged."
         }
         _ => return None,
     })

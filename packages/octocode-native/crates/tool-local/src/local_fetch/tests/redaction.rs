@@ -366,6 +366,55 @@ fn auto_view_uses_redacted_bytes_for_both_decisions() {
             text.matches("[REDACTED]").count(),
             if whole { 8 } else { 2 }
         );
-        assert_eq!(text.contains("long comment"), !whole);
+        // Auto drops spare layout only: the comment stays in both reads.
+        assert!(text.contains("long comment"), "{text}");
     }
+}
+
+/// A value the whole-source judgment hides is hidden wherever the file
+/// repeats it, in every view and on a page that holds only the repeat; an
+/// ordinary word a credential also has stays.
+#[test]
+fn a_repeated_secret_is_hidden_in_every_view_and_page() {
+    const VALUE: &str = "Zk82Lmq9Rt5Xw3Bn";
+    let t = Fixture::new();
+    let paths = Paths(t.0.clone());
+    let security = octocode_runtime_base::security::ContentSecurity::new();
+    let p = t.0.join("a.ts");
+    let filler = "export const filler = 1;\n".repeat(40);
+    let source = format!(
+        "send(\"{VALUE}\");\nexport const apiKey = \"{VALUE}\";\nexport function login(as = \"{VALUE}\") {{ return as; }}\n{filler}send(\"{VALUE}\", \"{VALUE}\");\n// https://user:password@host/\nexport const field = \"password\";\n"
+    );
+    fs::write(&p, &source).expect("fixture");
+    for query in [
+        serde_json::json!({"view": "content"}),
+        serde_json::json!({"view": "compact"}),
+        serde_json::json!({"view": "auto"}),
+        serde_json::json!({"view": "symbols"}),
+        serde_json::json!({"ranges": [{"startLine": 1, "endLine": 1}]}),
+        serde_json::json!({"ranges": [{"startLine": 44, "endLine": 46}]}),
+        serde_json::json!({"matchString": ["send("]}),
+    ] {
+        let read = fetch_with(&qj(&p, query.clone()), &paths, &security);
+        let shown = read.content.as_deref().expect("content");
+        assert!(!shown.contains(VALUE), "{query}: {shown}");
+    }
+    let last = serde_json::json!({"ranges": [{"startLine": 44, "endLine": 46}]});
+    let read = fetch_with(&qj(&p, last), &paths, &security);
+    let shown = read.content.as_deref().expect("content");
+    assert_eq!(
+        shown.matches("[REDACTED-TOKENASSIGNMENT]").count(),
+        2,
+        "{shown}"
+    );
+    assert!(
+        shown.contains("export const field = \"password\";"),
+        "{shown}"
+    );
+    assert!(
+        read.warnings.iter().any(|w| w.contains("on lines 44-45 ")),
+        "{:?}",
+        read.warnings
+    );
+    assert_eq!(read.total_lines, Some(source.lines().count()));
 }

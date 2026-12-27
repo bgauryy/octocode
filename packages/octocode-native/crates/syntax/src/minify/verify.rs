@@ -13,7 +13,7 @@ use super::apply::{CompactFallback, KeptLine, apply_content_view_minification};
 use super::grammars::{Lexis, Spacing};
 use super::layout::RegionKind;
 use super::lexis::{Piece, spans};
-use crate::signatures::extractor::{parse_with_deadline, whole_file_deadline};
+use crate::signatures::extractor::whole_file_deadline;
 
 /// A verified compact view.
 #[derive(Clone, Copy, Debug)]
@@ -109,8 +109,16 @@ pub fn verify(path: &str, source: &str) -> Result<Verified, VerifyError> {
 /// The leaf tokens of `source`, without comments, an `ERROR` node as one
 /// token of its text; whether the grammar read all of it.
 fn tokens<'a>(source: &'a str, language: &Language) -> Result<(Vec<Token<'a>>, bool), String> {
-    let tree = parse_with_deadline(source, language, whole_file_deadline())
-        .map_err(|failure| format!("{failure:?}"))?;
+    let tree = crate::grammar::hot_trees::parse_tree_cached_with(
+        source,
+        None,
+        None,
+        language,
+        Some(whole_file_deadline()),
+        &|| false,
+        crate::grammar::hot_trees::TreeCacheMode::LookupOnly,
+    )
+    .map_err(|failure| format!("{failure:?}"))?;
     let mut out = Vec::new();
     let mut cursor = tree.walk();
     loop {

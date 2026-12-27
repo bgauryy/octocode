@@ -4,7 +4,7 @@ Load when attaching Chrome DevTools or an inspector client to a Node process, la
 
 ## Attach with Chrome DevTools
 
-Verify PID, command name, owner and the selected runtime first. Launch your own local target with `node --inspect=127.0.0.1:9229 app.mjs`; use `--inspect-brk` only when startup must pause until a debugger resumes it. Select an available port per process. In Chrome, open `chrome://inspect`, configure the loopback endpoint if needed, and choose **inspect** for that exact target (or open dedicated DevTools for Node).
+Verify PID, command name, owner and the selected runtime first. Set `entry` to the path of your Node entry file. Launch your own local target with `node --inspect=127.0.0.1:9229 "$entry"`; use `--inspect-brk` only when startup must pause until a debugger resumes it. Select an available port per process. In Chrome, open `chrome://inspect`, configure the loopback endpoint if needed, and choose **inspect** for that exact target (or open dedicated DevTools for Node).
 
 Use **Sources** for conditional breakpoints, exception pauses, stacks and locals. Use **Performance** to record one workload window, stop and save; inspect the same selected interval in **Bottom-Up** (self cost) and **Call Tree** (inclusive callers). Use **Memory** for allocation sampling or approved snapshot comparison. The former JS Profiler panel is deprecated. Browser-page DevTools and dedicated Node DevTools are different targets: a page recording does not automatically capture backend Node CPU.
 

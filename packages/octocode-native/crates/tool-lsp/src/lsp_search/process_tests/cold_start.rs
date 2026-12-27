@@ -269,9 +269,13 @@ fn a_start_past_the_deadline_returns_by_it_and_the_next_call_reuses_the_server()
         "the call ends by its deadline, not the start's end: {waited:?} / {first}"
     );
     assert_row_contract(ToolId::LspSearch, &first);
-    assert_eq!(first["status"], "empty", "{first}");
-    assert_eq!(first["category"], "languageServerIndexing", "{first}");
+    assert_eq!(first["lsp"]["level"], "syntax", "{first}");
     assert_eq!(first["isPartial"], true, "{first}");
+    assert_eq!(
+        first["partialReasons"],
+        serde_json::json!(["languageServerIndexing"]),
+        "{first}"
+    );
     let rerun = crate::lsp_search::failure::same_query_rerun(&query);
     assert!(
         first["related"]

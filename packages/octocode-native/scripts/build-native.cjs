@@ -3,7 +3,7 @@
  * Builds and stages the native `octocode-mcp` binary (CLI and MCP server).
  *
  * Usage:
- *   build-native.cjs [--release]
+ *   build-native.cjs [--release [--grammar cuda] [--grammar scala]]
  *   build-native.cjs --release --target <platform> [--target <platform>...]
  *   build-native.cjs --release --all [--jobs N]
  *   build-native.cjs --check [--target <platform>... | --all] [--jobs N]
@@ -43,6 +43,7 @@ const { expectedFingerprint, isDebugBuild, stageFile, verifyBinaryRuns } = requi
 const { finishCargoRun, isCargoProgress, parseCargoLine } = require('./target-hygiene.cjs');
 
 const ROOT = join(__dirname, '..');
+const OPTIONAL_GRAMMARS = ['cuda', 'scala'];
 
 /** A command-line mistake: `main` prints it with the usage text and exits 2. */
 class UsageError extends Error {}
@@ -51,6 +52,7 @@ function usage(message) {
   if (message) console.error(`build-native: ${message}`);
   console.error(
     'Usage: build-native.cjs [--release | --check | --debug] [--target <platform>... | --all] [--jobs N]\n' +
+      '       [--grammar cuda] [--grammar scala] (release only, dev builds include both)\n' +
       '       [--lto-fat] [--pgo | --pgo-use <file.profdata>]   (PGO and --lto-fat imply --release)\n' +
       `Platforms: ${Object.keys(PLATFORMS).join(', ')}`,
   );
@@ -69,6 +71,7 @@ function parseOptions(argv) {
         check: { type: 'boolean', default: false },
         all: { type: 'boolean', default: false },
         target: { type: 'string', multiple: true, default: [] },
+        grammar: { type: 'string', multiple: true, default: [] },
         jobs: { type: 'string' },
         pgo: { type: 'boolean', default: false },
         'pgo-use': { type: 'string' },
@@ -86,6 +89,11 @@ function parseOptions(argv) {
   if (pgo && pgoUse !== undefined) throw new UsageError('--pgo and --pgo-use are exclusive');
   if (pgoUse !== undefined && !pgoUse) throw new UsageError('--pgo-use needs a .profdata path');
   const optimized = pgo || pgoUse !== undefined || ltoFat;
+  const grammars = [...new Set(values.grammar)];
+  for (const name of grammars) {
+    if (!OPTIONAL_GRAMMARS.includes(name)) throw new UsageError(`unknown grammar ${name}: choose ${OPTIONAL_GRAMMARS.join(' or ')}`);
+  }
+  if (grammars.length && !values.release && !optimized) throw new UsageError('--grammar requires --release');
   if (optimized && debug) throw new UsageError('--pgo, --pgo-use and --lto-fat are release-only optimizations: they cannot combine with --debug');
   if (optimized && check) throw new UsageError('--pgo, --pgo-use and --lto-fat build a binary: they cannot combine with --check');
   const targets = all ? Object.keys(PLATFORMS) : target;
@@ -94,6 +102,7 @@ function parseOptions(argv) {
   if (jobCount !== null && !(Number.isInteger(jobCount) && jobCount > 0)) throw new UsageError('--jobs must be a positive integer');
   return {
     release: values.release || optimized,
+    grammars,
     check,
     all,
     targets,
@@ -211,15 +220,14 @@ const MACOS_FLOOR = '11.0';
 /**
  * Release artifacts name no path of the machine that built them. Rust paths
  * map through `--remap-path-prefix` (the last matching prefix wins, so the
- * most specific comes last); C build scripts map through `-ffile-prefix-map`,
- * except clang-cl on Windows, which takes no such flag.
+ * most specific comes last). C and C++ use the same prefixes for __FILE__.
  */
-function pathRemaps(os) {
+function pathRemaps() {
   const repo = join(ROOT, '..', '..');
   const cargoHome = process.env.CARGO_HOME || join(homedir(), '.cargo');
   const maps = [[homedir(), '/home'], [cargoHome, '/cargo'], [repo, '/octocode']];
   const rustflags = maps.map(([from, to]) => `--remap-path-prefix=${from}=${to}`);
-  const cflags = os === 'win32' ? null : [process.env.CFLAGS, '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', ...maps.map(([from, to]) => `-ffile-prefix-map=${from}=${to}`)].filter(Boolean).join(' ');
+  const cflags = maps.map(([from, to]) => `-ffile-prefix-map=${from}=${to}`);
   return { rustflags, cflags };
 }
 
@@ -229,18 +237,25 @@ function pathRemaps(os) {
  * the path remaps in the target's `--config` rustflags; `ltoFat` overrides the
  * profile's LTO.
  */
-function hostsCommand(platform, { release = false, check = false, ltoFat = false, rustflags: extraRustflags = [] }, dir) {
+function hostsCommand(platform, { release = false, check = false, ltoFat = false, grammars = [], rustflags: extraRustflags = [] }, dir) {
   const target = platform && PLATFORMS[platform];
   const shipped = target || PLATFORMS[hostPlatform];
   const env = {};
   // `--config` arrays join the config file's: the Windows crt-static flags stay.
   const releaseConfig = [];
   if (release) {
-    const { rustflags, cflags } = pathRemaps(shipped.os);
+    const { rustflags, cflags } = pathRemaps();
     releaseConfig.push('--config', `target.${shipped.triple}.rustflags=${JSON.stringify([...rustflags, ...extraRustflags])}`);
     // Fat LTO for this build only: a --config override, Cargo.toml stays thin.
     if (ltoFat) releaseConfig.push('--config', 'profile.release.lto="fat"');
-    if (cflags) env.CFLAGS = env.CXXFLAGS = cflags;
+    if (shipped.os !== 'win32') {
+      env.CFLAGS = env.CXXFLAGS = [process.env.CFLAGS, '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', ...cflags].filter(Boolean).join(' ');
+    } else if (platform && needsCrossLinker(platform)) {
+      // clang-cl reads CL for both C and C++. Setting TARGET_CFLAGS instead
+      // would replace cargo-xwin's SDK include paths.
+      const remaps = cflags.map(flag => `"/clang:${flag}"`);
+      env.CL = [process.env.CL, ...remaps].filter(Boolean).join(' ');
+    }
     if (shipped.os === 'darwin') env.MACOSX_DEPLOYMENT_TARGET = MACOS_FLOOR;
   }
   const subcommand = check ? 'check' : 'build';
@@ -261,6 +276,7 @@ function hostsCommand(platform, { release = false, check = false, ltoFat = false
     '--bins',
     // Dev builds share compiled crates with `test:rust` (see crates/runtime `dev-unify`).
     ...(release ? ['--release', ...releaseConfig] : ['--features', 'octocode-native/dev-unify']),
+    ...(grammars.length ? ['--features', grammars.map(name => `tree-sitter-${name}`).join(',')] : []),
     ...(target ? ['--target', triple] : []),
     '--target-dir', dir,
     // Lists every unit's outputs, fresh ones included: target-hygiene.cjs records them.
@@ -787,6 +803,7 @@ else
     crossToolLock,
     firstErrorLine,
     hostsCommand,
+    OPTIONAL_GRAMMARS,
     missingTools,
     orderTargetsForParallelism,
     platformSummary,

@@ -146,6 +146,33 @@ async fn registry_and_github_rules_fire_with_the_contract_levels() {
     }
 }
 
+/// A registry's reason may or may not end its sentence: the caution ends once.
+#[test]
+fn a_yank_reason_ends_with_one_full_stop() {
+    for (reason, why) in [
+        (
+            Some("Broken build."),
+            "The registry yanked this version: Broken build.",
+        ),
+        (
+            Some("Broken build"),
+            "The registry yanked this version: Broken build.",
+        ),
+        (Some(" "), "The registry yanked this version."),
+        (None, "The registry yanked this version."),
+    ] {
+        let found = registry_cautions(
+            contract(),
+            &Registered {
+                yanked: true,
+                yanked_reason: reason.map(str::to_owned),
+                ..registered(Some("https://github.com/o/r"))
+            },
+        );
+        assert_eq!(found[0]["why"], why, "{reason:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_failed_trust_read_is_disclosed_and_keeps_the_osv_source() {
     let reason = "GitHub rate limit spent; resets at 2999-01-01T00:00:00Z.";

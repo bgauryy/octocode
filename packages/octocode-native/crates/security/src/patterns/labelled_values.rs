@@ -753,7 +753,7 @@ macro_rules! password_key {
 /// Names of a secret or of a private key.
 macro_rules! secret_key {
     () => {
-        r"(?:(?:client[_-]?)?secret(?:[_-]?key)?|private[_-]?key)"
+        r"(?:(?:client[_-]?)?secret(?:[_-]?(?:access[_-]?)?key)?|private[_-]?key)"
     };
 }
 
@@ -809,7 +809,10 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
         name: "secretAssignment",
         regex: concat!(
             "(?i)(?:",
-            named_default!(secret_key!(), "(?:SECRET(?:_?KEY)?|PRIVATE_?KEY)"),
+            named_default!(
+                secret_key!(),
+                "(?:SECRET(?:_?(?:ACCESS_?)?KEY)?|PRIVATE_?KEY)"
+            ),
             "|",
             query_key!(secret_key!()),
             query_value!(),

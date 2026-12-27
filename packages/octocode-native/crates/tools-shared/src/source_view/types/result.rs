@@ -226,8 +226,12 @@ impl LocalFetchResult {
     }
     /// The matched line ranges this page shows: each clipped to the page's
     /// source lines, so a later page never restates hits an earlier one sent.
-    /// Without source lines (a byte page) only the first page carries them.
+    /// A minified page's are clipped where its rows are read. Without source
+    /// lines (a byte page) only the first page carries them.
     fn page_match_ranges(&self) -> Vec<LineRange> {
+        if self.view == Some(ReadView::Compact) {
+            return self.match_ranges.clone();
+        }
         if self.source_line_ranges.is_empty() {
             let first_page = self.pagination.as_ref().is_none_or(|page| page.offset == 0);
             return if first_page {

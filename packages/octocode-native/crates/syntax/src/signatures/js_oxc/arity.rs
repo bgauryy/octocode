@@ -34,8 +34,12 @@ pub(in crate::signatures) fn arguments(arguments: &[Argument]) -> Option<u32> {
     u32::try_from(arguments.len()).ok()
 }
 
-/// Whether `file` is TypeScript: JavaScript omits arguments freely, so only
-/// a TypeScript declaration's parameter list bounds its calls.
-pub(super) fn is_typescript(file: &str) -> bool {
-    matches!(file.rsplit('.').next(), Some("ts" | "tsx" | "mts" | "cts"))
+/// Whether `ext` (a dialect/parser extension, case-insensitive) is TypeScript:
+/// JavaScript omits arguments freely, so only a TypeScript declaration's
+/// parameter list bounds its calls.
+pub(super) fn is_typescript_ext(ext: &str) -> bool {
+    ext.eq_ignore_ascii_case("ts")
+        || ext.eq_ignore_ascii_case("tsx")
+        || ext.eq_ignore_ascii_case("mts")
+        || ext.eq_ignore_ascii_case("cts")
 }

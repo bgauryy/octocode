@@ -504,6 +504,7 @@ fn build(
         ..IngestOptions::of_query(query, root.clone())
     };
     let mut out = ingest(&options, paths, security, context, cargo);
+    let snapshot_dir = out.value["dir"].as_str().map(PathBuf::from);
     if let Some(object) = out.value.as_object_mut() {
         // The scope sits inside the workspace: named relative to it, like every
         // local evidence path.
@@ -540,7 +541,14 @@ fn build(
             octocode_runtime_base::response::result::attach_related(&mut out.value, lead);
         }
     }
-    if let Err(error) = skipped::note_skipped(query, &root, paths, context, &mut out.value) {
+    if let Err(error) = skipped::note_skipped(
+        query,
+        &root,
+        snapshot_dir.as_deref(),
+        paths,
+        context,
+        &mut out.value,
+    ) {
         return GraphOutput::error(error.code, error.message);
     }
     resume_paused(&mut out, query);
@@ -662,5 +670,8 @@ fn result(out: GraphOutput) -> DomainResult {
 mod pages;
 
 mod skipped;
+#[cfg(test)]
+pub(in crate::ast_graph::store) use skipped::SKIPPED_WALKS;
+pub(in crate::ast_graph::store) use skipped::collect_disclosure as skipped_disclosure;
 #[cfg(test)]
 mod tests;

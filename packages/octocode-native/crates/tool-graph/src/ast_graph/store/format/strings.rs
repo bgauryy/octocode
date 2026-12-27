@@ -25,6 +25,22 @@ impl Strings {
         !self.built.is_empty() && self.ends.is_empty()
     }
 
+    /// Builds a packed string dictionary from `texts` with exact capacity.
+    pub(crate) fn from_packed(texts: &[&str]) -> Self {
+        let total: usize = texts.iter().map(|text| text.len()).sum();
+        let mut text = String::with_capacity(total);
+        let mut ends = Vec::with_capacity(texts.len());
+        for value in texts {
+            text.push_str(value);
+            ends.push(text.len());
+        }
+        Self {
+            built: Vec::new(),
+            text,
+            ends,
+        }
+    }
+
     pub(crate) fn allocated_bytes(&self) -> usize {
         if self.is_built() {
             self.built.capacity() * std::mem::size_of::<String>()

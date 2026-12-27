@@ -85,8 +85,8 @@ fn a_cold_outline_reads_the_saved_one_without_parsing_and_keeps_no_source_text()
         let parsed = {
             let saved = SavedOutlines::new(dir.clone(), BUILD_IDENTITY);
             let before = fresh_outlines();
-            let parsed =
-                outline_of(text.as_bytes(), &source, &security, Some(&saved)).expect("an outline");
+            let parsed = outline_of(text.as_bytes(), None, &source, &security, Some(&saved))
+                .expect("an outline");
             assert_eq!(fresh_outlines(), before + 1, "{file} is parsed once");
             parsed
         };
@@ -96,7 +96,7 @@ fn a_cold_outline_reads_the_saved_one_without_parsing_and_keeps_no_source_text()
         OUTLINES.evict(&octocode_engine::digest::sha256(text.as_bytes()));
         let restarted = SavedOutlines::new(dir.clone(), BUILD_IDENTITY);
         let before = fresh_outlines();
-        let read = outline_of(text.as_bytes(), &source, &security, Some(&restarted))
+        let read = outline_of(text.as_bytes(), None, &source, &security, Some(&restarted))
             .expect("the saved outline");
         assert_eq!(fresh_outlines(), before, "{file} is read back, not parsed");
         assert_eq!(rows(&read), rows(&parsed));
@@ -151,6 +151,7 @@ fn a_saved_outline_that_does_not_fit_its_text_is_parsed_again() {
     let before = fresh_outlines();
     let parsed = outline_of(
         text.as_bytes(),
+        None,
         &source,
         &ContentSecurity::new(),
         Some(&saved),
@@ -215,7 +216,16 @@ fn without_a_store_nothing_is_saved() {
     let home = Fixture::new();
     let text = rust_source();
     let source = home.0.join("src/memory.rs");
-    assert!(outline_of(text.as_bytes(), &source, &ContentSecurity::new(), None).is_some());
+    assert!(
+        outline_of(
+            text.as_bytes(),
+            None,
+            &source,
+            &ContentSecurity::new(),
+            None
+        )
+        .is_some()
+    );
     assert!(
         std::fs::read_dir(&home.0)
             .expect("home")

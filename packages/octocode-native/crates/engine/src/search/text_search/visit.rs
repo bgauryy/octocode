@@ -420,7 +420,8 @@ impl WalkScope<'_> {
                 // error of the file's own.
                 Err(error)
                     if (error.kind() == std::io::ErrorKind::Interrupted
-                        || super::file_search::is_stopped_read(&error))
+                        || super::file_search::is_stopped_read(&error)
+                        || crate::search::pcre2_native::is_cancelled_io_error(&error))
                         && files.halted() =>
                 {
                     return None;
@@ -532,6 +533,14 @@ impl WalkScope<'_> {
                             state.record_grown(path, prefix.len);
                             Some((file, meta, outcome))
                         }
+                        Err(error)
+                            if (error.kind() == std::io::ErrorKind::Interrupted
+                                || super::file_search::is_stopped_read(&error)
+                                || crate::search::pcre2_native::is_cancelled_io_error(&error))
+                                && files.halted() =>
+                        {
+                            None
+                        }
                         Err(error) => {
                             self.record_failure(state, path, &error);
                             None
@@ -574,6 +583,10 @@ impl WalkScope<'_> {
                 (utf16, false),
             )?,
         };
+        if let Some(served) = &served {
+            kept.masked = served.masked_spans();
+        }
+        kept.not_utf8 |= !utf16 && std::str::from_utf8(prefix).is_err();
         kept.utf8_bom = kept.matched_lines > 0 && !utf16 && crate::text::bom_len(prefix) > 0;
         Ok(kept)
     }

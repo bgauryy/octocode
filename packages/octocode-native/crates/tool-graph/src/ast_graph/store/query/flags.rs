@@ -77,10 +77,13 @@ impl Flags {
                 )));
             }
         };
-        let listed = matches!(options.op.as_str(), "witnesses" | "unresolved" | "symbols");
+        let listed = matches!(
+            options.op.as_str(),
+            "witnesses" | "unresolved" | "symbols" | "map"
+        );
         if !options.targets.is_empty() && !listed {
             return Err(invalid(format!(
-                "`{}` takes one target; several apply to witnesses, unresolved and symbols",
+                "`{}` takes one target; several apply to witnesses, unresolved, symbols and map",
                 options.op
             )));
         }

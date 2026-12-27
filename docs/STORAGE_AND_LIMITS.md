@@ -76,6 +76,6 @@ Stop any separate MCP processes first. Then run this from the workspace whose gr
 octocode-mcp cache clear --json
 ```
 
-The command removes saved pages, provider answers, captures and materialized files in the home, plus this workspace's graph checkpoints. Cursors issued before the clear can stop working. Clones, their Git stores, published graphs, credentials and installed language servers survive. The graph package's `graph-cache` also survives; prune it with `octocode-graph cache prune --max-bytes N`. [CLI cache command](OCTOCODE_CLI.md#clear-tool-caches)
+The command removes saved pages, provider answers, captures and materialized files in the home, plus this workspace's graph checkpoints. The checkpoint of a graph build that is still running stays, so the build can finish: `inUse` in the JSON reply lists each one, and the text reply gives their number. Repeat the command after those builds end to clear them too. Cursors issued before the clear can stop working. Clones, their Git stores, published graphs, credentials and installed language servers survive. The graph package's `graph-cache` also survives; prune it with `octocode-graph cache prune --max-bytes N`. [CLI cache command](OCTOCODE_CLI.md#clear-tool-caches)
 
 [All user guides](README.md) · [Configuration](CONFIGURATION.md) · [Read paged results](TOOL_DATA_CONTRACT.md#executable-continuations)

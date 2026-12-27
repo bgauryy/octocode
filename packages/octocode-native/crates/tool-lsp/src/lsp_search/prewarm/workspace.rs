@@ -9,7 +9,7 @@
 //! at most [`prewarm_capacity`]; a workspace with no supported file starts
 //! nothing.
 use super::{Cause, Gate, LspExecutionConfig, Planned, plan, prewarm_capacity, start, state};
-use octocode_lsp::config::detect_language_id;
+use octocode_lsp::config::{LspDiscoveryOptions, detect_language_id_for_workspace};
 use octocode_lsp::family::family_of;
 use octocode_lsp::pool::LspClientPool;
 use octocode_runtime_base::policy::path::PathPolicy;
@@ -60,9 +60,9 @@ pub fn schedule_workspace(
 }
 
 /// The language family of a file's server: the family's first id, or the
-/// language id itself.
-fn family(file: &Path) -> Option<String> {
-    let language = detect_language_id(&file.to_string_lossy())?;
+/// language id itself (including custom `lsp-servers.json` entries).
+fn family(file: &Path, root: &str, discovery: &LspDiscoveryOptions) -> Option<String> {
+    let language = detect_language_id_for_workspace(&file.to_string_lossy(), root, discovery)?;
     Some(family_of(&language).map_or(language, |family| family[0].to_owned()))
 }
 
@@ -100,10 +100,12 @@ pub(super) fn workspace_plans(
             .1 += 1;
     }
     // family → server key → (files, representative plan).
+    let discovery = execution.discovery_ref();
+    let root_str = root.to_string_lossy();
     let mut servers: BTreeMap<String, BTreeMap<String, (usize, Planned)>> = BTreeMap::new();
     let planned = groups
         .into_values()
-        .filter_map(|(file, count)| Some((family(&file)?, file, count)))
+        .filter_map(|(file, count)| Some((family(&file, &root_str, discovery)?, file, count)))
         .take(PLANNED_GROUPS);
     for (family, file, count) in planned {
         let Some(planned) = plan(paths, execution, &file) else {

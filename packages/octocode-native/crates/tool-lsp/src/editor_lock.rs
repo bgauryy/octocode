@@ -14,10 +14,15 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 mod directory;
-use directory::{Directory, directory};
+pub(crate) use directory::Directory;
+use directory::directory;
+use octocode_engine::stamp::{SourceStamp, settle_clock};
+use octocode_tools_shared::page_memo::PageMemo;
 
 /// The lock file's `version` this client understands.
 const LOCK_VERSION: u32 = 1;
+/// Upper bound on an IDE bridge lock JSON file (64 KiB).
+const LOCK_FILE_BYTE_LIMIT: u64 = 64 * 1024;
 
 /// A lock file as the extension wrote it.
 #[derive(Clone, Deserialize)]
@@ -90,17 +95,24 @@ impl Hints {
 /// Whether the lock directory exists and holds anything to judge (a
 /// refusal included): the one stat a call with no editor pays, before any
 /// work to resolve its workspace.
+#[cfg(test)]
 pub(crate) fn may_apply(home: &Path) -> bool {
-    match directory(&home.join("ide")) {
+    match inspect_directory(home) {
         Directory::Absent => false,
         Directory::Refused(_) => true,
         Directory::Files(files) => !files.is_empty(),
     }
 }
 
-/// Discover the lock whose editor can answer for `file` (a canonical path).
-pub(super) fn discover(home: &Path, file: &Path, hints: impl FnOnce() -> Hints) -> Discovery {
-    let files = match directory(&home.join("ide")) {
+/// Inspect `<home>/ide` once so callers can both skip early when absent/empty
+/// and pass the listing into [`editor_lock_from_directory`] without running
+/// `directory()` a second time.
+pub(crate) fn inspect_directory(home: &Path) -> Directory {
+    directory(&home.join("ide"))
+}
+
+fn discover_in(dir: Directory, file: &Path, hints: impl FnOnce() -> Hints) -> Discovery {
+    let files = match dir {
         Directory::Absent => return Discovery::Absent,
         Directory::Refused(reason) => return Discovery::Refused(reason),
         Directory::Files(files) => files,
@@ -108,7 +120,7 @@ pub(super) fn discover(home: &Path, file: &Path, hints: impl FnOnce() -> Hints) 
     let mut live = Vec::new();
     let mut refused = None;
     for path in files {
-        let lock = match read(&path) {
+        let (lock, canonical_folders) = match read(&path) {
             // A file that is not a lock of this protocol is not ours to judge.
             Read::Foreign => continue,
             // Not opened: only its name says whose editor it claims to be.
@@ -118,12 +130,15 @@ pub(super) fn discover(home: &Path, file: &Path, hints: impl FnOnce() -> Hints) 
                 }
                 continue;
             }
-            Read::Lock(lock) => lock,
+            Read::Lock {
+                lock,
+                canonical_folders,
+            } => (lock, canonical_folders),
         };
         if !pid_alive(lock.pid) {
             continue;
         }
-        let Some(depth) = lock.folder_depth(file) else {
+        let Some(depth) = folder_depth_in(&canonical_folders, file) else {
             continue;
         };
         match &lock.refusal {
@@ -147,18 +162,24 @@ pub(super) fn discover(home: &Path, file: &Path, hints: impl FnOnce() -> Hints) 
         })
 }
 
-impl Lock {
-    /// Components of the most specific workspace folder that contains
-    /// `file`; `None` when no folder does.
-    fn folder_depth(&self, file: &Path) -> Option<usize> {
-        self.workspace_folders
-            .iter()
-            .map(|folder| std::fs::canonicalize(folder).unwrap_or_else(|_| folder.clone()))
-            .filter(|folder| file.starts_with(folder))
-            .map(|folder| folder.components().count())
-            .max()
-    }
+/// Components of the most specific pre-canonicalized workspace folder that
+/// contains `file`; `None` when no folder does.
+fn folder_depth_in(canonical_folders: &[PathBuf], file: &Path) -> Option<usize> {
+    canonical_folders
+        .iter()
+        .filter(|folder| file.starts_with(folder))
+        .map(|folder| folder.components().count())
+        .max()
+}
 
+fn canonicalize_folders(folders: &[PathBuf]) -> Vec<PathBuf> {
+    folders
+        .iter()
+        .map(|folder| std::fs::canonicalize(folder).unwrap_or_else(|_| folder.clone()))
+        .collect()
+}
+
+impl Lock {
     /// Sort key: ancestor pid, terminal match, then the most specific folder.
     fn rank(&self, hints: &Hints, depth: usize) -> (usize, bool, std::cmp::Reverse<usize>) {
         let ancestor = hints
@@ -194,10 +215,65 @@ fn names_editor(terminal: &str, ide: &str) -> bool {
 enum Read {
     /// Not a lock of this protocol.
     Foreign,
-    /// A lock, trusted or (with its `refusal`) not.
-    Lock(Lock),
+    /// A lock, trusted or (with its `refusal`) not, with pre-canonicalized
+    /// workspace folders.
+    Lock {
+        lock: Lock,
+        canonical_folders: Vec<PathBuf>,
+    },
     /// A symbolic link named like the lock of process `pid`: never opened.
     Symlink { pid: u32, reason: String },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LockMetaKey {
+    stamp: SourceStamp,
+    #[cfg(unix)]
+    uid: u32,
+    #[cfg(unix)]
+    mode: u32,
+}
+
+impl LockMetaKey {
+    fn from_metadata(meta: &std::fs::Metadata, now: std::time::SystemTime) -> Option<Self> {
+        let stamp = SourceStamp::settled(meta, now)?;
+        #[cfg(unix)]
+        let (uid, mode) = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.uid(), meta.mode())
+        };
+        Some(Self {
+            stamp,
+            #[cfg(unix)]
+            uid,
+            #[cfg(unix)]
+            mode,
+        })
+    }
+}
+
+#[derive(Clone)]
+struct CachedLock {
+    meta: LockMetaKey,
+    parsed: Option<Lock>,
+}
+
+static LOCK_CACHE: PageMemo<CachedLock> = PageMemo::reusable();
+const LOCK_CACHE_POLICY: &str = "editor-lock-file";
+
+fn cached_lock_weight(path: &Path, parsed: Option<&Lock>) -> usize {
+    let lock_bytes = parsed.map_or(0, |lock| {
+        std::mem::size_of::<Lock>()
+            + lock.ide.len()
+            + lock.token.len()
+            + lock.refusal.as_ref().map_or(0, String::len)
+            + lock
+                .workspace_folders
+                .iter()
+                .map(|p| p.as_os_str().len() + std::mem::size_of::<PathBuf>())
+                .sum::<usize>()
+    });
+    path.as_os_str().len() + std::mem::size_of::<CachedLock>() + lock_bytes
 }
 
 /// Why the lock `path` was not used.
@@ -211,8 +287,10 @@ fn refusal(path: &Path, problem: &str) -> String {
 
 /// The entry at `path`. A lock that is not safe to trust (see [`untrusted`])
 /// keeps its `refusal` and loses its token; a symbolic link is not opened.
+/// Settled regular lock files are memoized by `(path, SourceStamp, uid, mode)`
+/// while `workspace_folders` are canonicalized fresh so repointed symlinks are
+/// always observed.
 fn read(path: &Path) -> Read {
-    use std::io::Read as _;
     let Ok(entry) = std::fs::symlink_metadata(path) else {
         return Read::Foreign;
     };
@@ -229,27 +307,73 @@ fn read(path: &Path) -> Read {
     if !entry.is_file() {
         return Read::Foreign;
     }
-    let Ok(mut file) = open_without_following(path) else {
+    let key = path.to_string_lossy().into_owned();
+    let now = settle_clock();
+    let entry_key = LockMetaKey::from_metadata(&entry, now);
+    if let Some(meta_key) = entry_key
+        && let Some(cached) = LOCK_CACHE
+            .get(&key, LOCK_CACHE_POLICY, |cached| {
+                (cached.meta == meta_key).then(|| cached.parsed.clone())
+            })
+            .flatten()
+    {
+        return match cached {
+            Some(lock) => {
+                let canonical_folders = canonicalize_folders(&lock.workspace_folders);
+                Read::Lock {
+                    lock,
+                    canonical_folders,
+                }
+            }
+            None => Read::Foreign,
+        };
+    }
+    let Ok(file) = open_without_following(path) else {
         return Read::Foreign;
     };
     let Some(metadata) = file.metadata().ok().filter(std::fs::Metadata::is_file) else {
         return Read::Foreign;
     };
-    let mut text = String::new();
-    if file.read_to_string(&mut text).is_err() {
-        return Read::Foreign;
+    let opened_key = LockMetaKey::from_metadata(&metadata, now);
+    let parsed = (|| {
+        let bytes = octocode_io::read::read_limited(file, LOCK_FILE_BYTE_LIMIT)
+            .ok()
+            .flatten()?;
+        let text = String::from_utf8(bytes).ok()?;
+        let mut lock = serde_json::from_str::<Lock>(&text)
+            .ok()
+            .filter(|lock| lock.version == LOCK_VERSION && !lock.token.is_empty())?;
+        if let Some(problem) = untrusted(&metadata) {
+            lock.token.clear();
+            lock.refusal = Some(refusal(path, problem));
+        }
+        Some(lock)
+    })();
+    match opened_key {
+        Some(meta_key) => {
+            let weight = cached_lock_weight(path, parsed.as_ref());
+            LOCK_CACHE.put(
+                key,
+                LOCK_CACHE_POLICY.to_owned(),
+                weight,
+                CachedLock {
+                    meta: meta_key,
+                    parsed: parsed.clone(),
+                },
+            );
+        }
+        None => LOCK_CACHE.evict(&key),
     }
-    let Some(mut lock) = serde_json::from_str::<Lock>(&text)
-        .ok()
-        .filter(|lock| lock.version == LOCK_VERSION && !lock.token.is_empty())
-    else {
-        return Read::Foreign;
-    };
-    if let Some(problem) = untrusted(&metadata) {
-        lock.token.clear();
-        lock.refusal = Some(refusal(path, problem));
+    match parsed {
+        Some(lock) => {
+            let canonical_folders = canonicalize_folders(&lock.workspace_folders);
+            Read::Lock {
+                lock,
+                canonical_folders,
+            }
+        }
+        None => Read::Foreign,
     }
-    Read::Lock(lock)
 }
 
 /// Opens `path` unless it is a symbolic link by then (it was not one when
@@ -285,9 +409,13 @@ fn untrusted(_: &std::fs::Metadata) -> Option<&'static str> {
     None
 }
 
-/// Whether a process with `pid` runs.
+/// Whether a process with `pid` runs. PID 0 is never a valid editor process
+/// (on Unix `kill(0, 0)` would probe our own process group).
 #[cfg(unix)]
-fn pid_alive(pid: u32) -> bool {
+pub(crate) fn pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
     let Ok(raw) = libc::pid_t::try_from(pid) else {
         return false;
     };
@@ -298,7 +426,10 @@ fn pid_alive(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn pid_alive(pid: u32) -> bool {
+pub(crate) fn pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
     use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -337,13 +468,14 @@ fn ancestors(_: u32) -> Vec<u32> {
     Vec::new()
 }
 
-/// The editor lock that answers for `path` (canonical) in `workspace`:
-/// none for code Octocode fetched (no editor is asked about code the server
-/// rung would refuse to open), else the live, trusted lock whose folders hold
-/// the file ([`discover`]).
-pub(crate) fn editor_lock(
+/// The editor lock that answers for `path` (canonical) in `workspace`, reusing
+/// an already-inspected [`Directory`] so `<home>/ide` is checked once per
+/// request: none for code Octocode fetched (no editor is asked about code the
+/// server rung would refuse to open), else the live, trusted lock whose
+/// folders hold the file.
+pub(crate) fn editor_lock_from_directory(
     discovery: &octocode_lsp::config::LspDiscoveryOptions,
-    home: &std::path::Path,
+    dir: Directory,
     path: &str,
     workspace: &str,
     hints: impl FnOnce() -> Hints,
@@ -351,5 +483,8 @@ pub(crate) fn editor_lock(
     if discovery.opens_fetched_code(path, workspace) {
         return Discovery::Absent;
     }
-    discover(home, Path::new(path), hints)
+    discover_in(dir, Path::new(path), hints)
 }
+
+#[cfg(test)]
+mod tests;

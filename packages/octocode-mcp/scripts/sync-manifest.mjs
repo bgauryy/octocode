@@ -14,8 +14,8 @@ import { configFieldEnvName, TOOL_PRESETS } from '@octocodeai/config';
 import {
   getPublicToolCatalog,
   TOOL_NAMES,
-  TOOL_POLICIES,
   toolPackage,
+  toolPolicy,
 } from '@octocodeai/config/schema';
 
 const check = process.argv.includes('--check');
@@ -38,13 +38,13 @@ const cloneEnv = gateEnv('tools.enableClone');
 function describe(tool) {
   const text = tool.title;
   const requiredEnv = [];
-  const section = sectionEnv[TOOL_POLICIES[tool.name].section];
+  const section = sectionEnv[toolPolicy(tool.name).section];
   if (section) requiredEnv.push(section);
   if (tool.name === TOOL_NAMES.GITHUB_CLONE_REPO) requiredEnv.push(cloneEnv);
   if (!requiredEnv.length) return text;
   // A preset stands in for the section switches, never for a credential: clasify still needs its key.
   const presets =
-    TOOL_POLICIES[tool.name].section === 'clasify'
+    toolPolicy(tool.name).section === 'clasify'
       ? []
       : Object.entries(TOOL_PRESETS)
           .filter(([, tools]) => tools.includes(tool.name))

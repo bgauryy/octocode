@@ -105,9 +105,11 @@ fn selector_mismatch(item: &ValidationIssue, depth: usize, selectors: &[String])
             .is_some_and(|field| selectors.contains(field))
 }
 
-/// The failed branches whose selector fields (`operation`, `ecosystem`, …) all
-/// accept the value: their enum issues are the value's own. When no branch's
-/// selectors match, every branch competes and all of them count.
+/// The failed branches whose selector fields (`operation`, `ecosystem`, …)
+/// accept the most of the value: their enum issues are the value's own. When no
+/// branch's selectors all match, those one selector away count: a value they
+/// name for that selector runs beside the others (`view` beside the sent
+/// `operation`), where one of a branch further away would be refused again.
 pub(super) fn selected_failures<'a>(
     failures: &'a [Vec<ValidationIssue>],
     path: &[String],
@@ -116,10 +118,10 @@ pub(super) fn selected_failures<'a>(
     // A mismatch selects against a branch only when the sent value is one
     // some form pins the selector to: a value no form takes (`view: "bogus"`
     // beside `operation: "stats"`) is the chosen form's own error.
-    let matched = failures
-        .iter()
-        .filter(|issues| {
-            !issues.iter().any(|item| {
+    let mismatches = |issues: &[ValidationIssue]| {
+        issues
+            .iter()
+            .filter(|item| {
                 item.path.starts_with(path)
                     && selector_mismatch(item, path.len(), selectors)
                     && item
@@ -128,14 +130,14 @@ pub(super) fn selected_failures<'a>(
                         .zip(item.path.last())
                         .is_none_or(|(sent, field)| selectors.value_known(field, sent))
             })
-        })
+            .count()
+    };
+    let fewest = failures.iter().map(|issues| mismatches(issues)).min();
+    failures
+        .iter()
         .map(Vec::as_slice)
-        .collect::<Vec<_>>();
-    if matched.is_empty() {
-        failures.iter().map(Vec::as_slice).collect()
-    } else {
-        matched
-    }
+        .filter(|issues| Some(mismatches(issues)) == fewest)
+        .collect()
 }
 
 /// One field's allowed literals across the failed branches, and the former

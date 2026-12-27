@@ -297,3 +297,117 @@ fn blocked_section_parallel_wave_matches_immediate_body_sealing_byte_for_byte() 
     assert_eq!(par_table, seq_table);
     assert_eq!(par_cursor.into_inner(), seq_cursor.into_inner());
 }
+
+#[test]
+fn encoder_topology_tables_matches_decoded_topology_and_deduplicates_strings() {
+    let mut tables = GraphTables {
+        strings: [
+            "src/a.rs",
+            "src/b.rs",
+            "rust",
+            "digest_a",
+            "digest_b",
+            "crates/core",
+            "core",
+            "cargo;library",
+            "main_fn",
+            "bin_target",
+            "import",
+            "src/a.rs", // duplicate record string (e.g. after redaction)
+            "ev_only_occ",
+            "digest_a", // duplicate colliding across STRS and STRE
+            "graph-analysis:1/facts:1",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Strings>(),
+        nodes: vec![
+            NodeRec {
+                kind: NodeKind::File,
+                flags: 0,
+                key: 0,
+                name: 11,
+                detail: 2,
+                file: 0,
+                parent: NONE,
+                line: NONE,
+                end_line: NONE,
+            },
+            NodeRec {
+                kind: NodeKind::File,
+                flags: 0,
+                key: 1,
+                name: 1,
+                detail: 2,
+                file: 1,
+                parent: NONE,
+                line: NONE,
+                end_line: NONE,
+            },
+        ],
+        edges: vec![EdgeRec {
+            src: 0,
+            dst: 1,
+            kind: EdgeKind::Imports,
+            confidence: Confidence::High,
+            detail: 10,
+            line: 1,
+            test: false,
+        }],
+        witnesses: vec![WitnessRec {
+            edge: EdgeRec {
+                src: 0,
+                dst: 1,
+                kind: EdgeKind::Imports,
+                confidence: Confidence::High,
+                detail: 10,
+                line: 1,
+                test: false,
+            },
+            provenance: ProvenanceRec {
+                source_digest: 13,
+                source_start: NONE,
+                source_end: NONE,
+                source_origin: NONE,
+                derivation_version: 14,
+            },
+            argument: NONE,
+            occurrence: 12,
+            import_kind: NONE,
+        }],
+        digests: vec![(0, 3), (1, 4)],
+        components: vec![(0, 5, 6, 7), (1, 5, 6, 7)],
+        entries: vec![(0, 8), (1, 9)],
+        ..Default::default()
+    };
+    tables.sources = super::super::evidence_tests::origins_fixture(&[(0, 3), (1, 4)]);
+    tables.index();
+
+    let encoder = Encoder::new(&tables);
+    let in_mem = encoder.topology_tables();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let graph_path = dir.path().join("graph.bin");
+    let (_, digest, built_topo) =
+        write_for_publish(&tables, &graph_path, &LIMITS, &NeverCancel, true).expect("publish");
+    let built_topo = built_topo.expect("topology built");
+    let mut reader = SnapshotReader::open(&graph_path, &digest, &NeverCancel).expect("open reader");
+    let decoded = reader
+        .topology_tables(&NeverCancel)
+        .expect("decode topology");
+
+    for actual in [&in_mem, &built_topo] {
+        assert_eq!(actual.strings, decoded.strings);
+        assert_eq!(actual.nodes, decoded.nodes);
+        assert_eq!(actual.edges, decoded.edges);
+        assert_eq!(actual.out_offsets, decoded.out_offsets);
+        assert_eq!(actual.in_offsets, decoded.in_offsets);
+        assert_eq!(actual.in_edges, decoded.in_edges);
+        assert_eq!(actual.key_index, decoded.key_index);
+        assert_eq!(actual.name_index, decoded.name_index);
+        assert_eq!(actual.diagnostics, decoded.diagnostics);
+        assert_eq!(actual.digests, decoded.digests);
+        assert_eq!(actual.stamps, decoded.stamps);
+        assert_eq!(actual.components, decoded.components);
+        assert_eq!(actual.entries, decoded.entries);
+    }
+}

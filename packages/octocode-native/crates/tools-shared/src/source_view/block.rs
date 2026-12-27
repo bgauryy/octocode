@@ -414,11 +414,46 @@ pub(super) fn hit_owners<'a, T>(
     })
 }
 
+/// The hits on a declaration's doc comment that mention another declaration
+/// whose name line is hit too: the reader asked for that one, and the comment
+/// is no head of its own.
+fn mentions(
+    content: &str,
+    hits: &[usize],
+    by_hit: &[Option<&(&Declared, (usize, usize))>],
+) -> std::collections::HashSet<usize> {
+    let owned = || {
+        hits.iter()
+            .zip(by_hit)
+            .filter_map(|(&hit, owner)| owner.map(|(declared, _)| (hit, *declared)))
+    };
+    let named: std::collections::HashSet<&str> = owned()
+        .filter(|(hit, declared)| *hit == declared.line)
+        .map(|(_, declared)| declared.name.as_str())
+        .collect();
+    if named.is_empty() || owned().all(|(hit, declared)| hit >= declared.line) {
+        return std::collections::HashSet::new();
+    }
+    let lines: Vec<&str> = content.lines().collect();
+    owned()
+        .filter(|(hit, declared)| {
+            *hit < declared.line
+                && lines.get(hit - 1).is_some_and(|line| {
+                    line.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+                        .any(|word| word != declared.name && named.contains(word))
+                })
+        })
+        .map(|(hit, _)| hit)
+        .collect()
+}
+
 /// Replace each match window with the innermost declaration containing the
 /// matched line, whatever its length: the read's pages bound what one
 /// response holds. When some hit is a declaration's own head, only those
-/// hits widen: a call site of the declared name keeps its window instead of
-/// reading its caller whole. Each widened declaration is named in `blocks`.
+/// hits widen: a call site of the declared name, or another declaration's
+/// doc comment mentioning it ([`mentions`]), keeps its window instead of
+/// reading that declaration whole. Each widened declaration is named in
+/// `blocks`.
 pub(super) fn widen_matches(
     content: &str,
     path: &str,
@@ -437,6 +472,7 @@ pub(super) fn widen_matches(
     let owners: Vec<(&Declared, (usize, usize))> =
         outline.declared.iter().zip(spans.iter().copied()).collect();
     let by_hit: Vec<_> = hit_owners(&owners, hits, |&(_, span)| span).collect();
+    let mentions = mentions(content, hits, &by_hit);
     // A declaration's own head: its doc comment through its name line.
     let declaration_first = hits
         .iter()
@@ -458,7 +494,9 @@ pub(super) fn widen_matches(
         .zip(windows)
         .zip(by_hit)
         .map(|((&hit, window), owner)| match owner.copied() {
-            Some((declared, span)) if declaration_first && hit > declared.line => {
+            Some((declared, span))
+                if declaration_first && (hit > declared.line || mentions.contains(&hit)) =>
+            {
                 call_sites.push((hit, span));
                 window
             }

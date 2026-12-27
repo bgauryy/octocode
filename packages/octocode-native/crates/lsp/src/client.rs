@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{
     Arc, Mutex as StdMutex,
-    atomic::{AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use tokio::process::Child;
 use tokio::sync::Mutex;
@@ -40,6 +40,65 @@ pub use snippets::{
     SNIPPET_CONTENT_WITHHELD, SharedText, SnippetPathAuthorizer, SnippetReadPolicy,
 };
 pub use watched::{WatchedFileUpdate, WatchedSnapshot};
+
+/// Owned shared-access guard on a client's open-document set. Multiple
+/// concurrent queries (references, definition, callers, hover) hold this
+/// simultaneously; [`NativeLspClient::exclusive_document_set`] waits for all
+/// active shared guards to drop before tearing down the document set.
+#[must_use = "holds shared access to the client's open document set"]
+pub struct DocumentSetReadGuard(
+    #[expect(dead_code, reason = "RAII guard held solely for its Drop unlock")]
+    tokio::sync::OwnedRwLockReadGuard<()>,
+);
+
+/// Owned exclusive-access guard on a client's open-document set. Required
+/// before calling [`NativeLspClient::close_all_documents_exclusive`] so
+/// `workspaceSymbol` never closes documents out from under sibling concurrent
+/// batch rows.
+#[must_use = "holds exclusive access to the client's open document set"]
+pub struct DocumentSetWriteGuard(
+    #[expect(dead_code, reason = "RAII guard held solely for its Drop unlock")]
+    tokio::sync::OwnedRwLockWriteGuard<()>,
+);
+
+/// 16-slot ring buffer of [`CallId`]s whose open documents were already
+/// checked against disk, avoiding ping-pong re-reads across concurrent batch
+/// rows.
+struct CheckedCalls {
+    slots: [AtomicU64; 16],
+    cursor: AtomicUsize,
+}
+
+impl CheckedCalls {
+    fn new() -> Self {
+        Self {
+            slots: std::array::from_fn(|_| AtomicU64::new(0)),
+            cursor: AtomicUsize::new(0),
+        }
+    }
+
+    fn contains(&self, id: u64) -> bool {
+        id != 0
+            && self
+                .slots
+                .iter()
+                .any(|slot| slot.load(Ordering::Acquire) == id)
+    }
+
+    fn record(&self, id: u64) {
+        if id == 0 || self.contains(id) {
+            return;
+        }
+        let idx = self.cursor.fetch_add(1, Ordering::Relaxed) % self.slots.len();
+        self.slots[idx].store(id, Ordering::Release);
+    }
+
+    fn clear(&self) {
+        for slot in &self.slots {
+            slot.store(0, Ordering::Release);
+        }
+    }
+}
 
 pub(super) const REQUEST_TIMEOUT_MS: u32 = 30_000;
 /// After the first `didOpen` of a document, how long
@@ -105,6 +164,9 @@ struct NativeLspClientInner {
     // concurrent `request`/`notify` (its writer + pending map are each
     // `Arc<Mutex<..>>`), so cloned handles are safe to use in parallel.
     connection: Mutex<Option<Arc<JsonRpcConnection>>>,
+    /// Lock-free mirror of whether `connection` is installed and open; updated
+    /// on connection start, failure (`Shared::fail_with`), and stop.
+    alive: Arc<AtomicBool>,
     stderr_task: Mutex<Option<stderr::StderrDrain>>,
     stderr_lines: Arc<StdMutex<VecDeque<String>>>,
     capabilities: StdMutex<Option<Value>>,
@@ -130,6 +192,19 @@ struct NativeLspClientInner {
     /// through the notification write, so `didOpen v1` always reaches the
     /// server before `didChange v2` of the same document.
     sync_lock: Mutex<()>,
+    /// Number of in-flight `close_document` calls; gates the lock-free warm
+    /// fast-path in `sync_document_with_stamp` so a concurrent close never
+    /// races with a fast-path unchanged return.
+    in_flight_closes: AtomicUsize,
+    /// Serializes `workspace/didChangeWatchedFiles` captures and notifications
+    /// independently of `sync_lock` so blocking watched-file walks never stall
+    /// concurrent `open_document` / `didChange` calls.
+    watched_lock: Mutex<()>,
+    /// Coordinates concurrent operations that depend on the open-document set
+    /// (shared read guard) against workspace-wide operations that reset it via
+    /// `close_all_documents` (exclusive write guard). Outermost operation lock:
+    /// always acquired before `sync_lock` / `connection` / `child`.
+    document_set_mode: Arc<tokio::sync::RwLock<()>>,
     /// Open-document lifecycle state: `uri -> last sent version`, bounded by an
     /// LRU cap. Drives the LSP `didOpen` (once) → `didChange` (incrementing
     /// version) → `didClose` protocol so servers never see a second `didOpen`
@@ -137,15 +212,19 @@ struct NativeLspClientInner {
     /// (with a `didClose`) once the cap is exceeded so the set cannot grow
     /// without bound over a long session.
     open_docs: StdMutex<OpenDocuments>,
-    /// The [`CallId`] whose first request last brought the open documents
-    /// in line with their files (`0`: none).
-    documents_checked_for: AtomicU64,
+    /// Recent [`CallId`]s whose first request brought the open documents in
+    /// line with their files (16-slot ring buffer so concurrent batch rows do
+    /// not ping-pong).
+    documents_checked_for: CheckedCalls,
     /// The project config files (compile database, `.clangd`) of every
     /// directory this server resolved a document through, as they were when
     /// it first looked. The server never re-reads them for a document it
     /// holds, so a change replaces the server (see
     /// [`NativeLspClient::project_config_changed`]).
     project_config: StdMutex<ProjectConfigWatch>,
+    /// Constant mirror of `project_config.is_active()` for lock-free warm-pool
+    /// fast-path checks.
+    has_project_config_watch: bool,
     /// Windows: owns the Job Object enforcing the server's memory cap; must
     /// outlive the child and be released only after the child is reaped
     /// (closing a kill-on-close job hard-kills the tree). Unit on Unix, where
@@ -253,14 +332,15 @@ impl NativeLspClient {
         // safe defaults; user-supplied options still win key by key.
         let mut config = config;
         crate::config::apply_server_default_options(&mut config, None, None);
-        let project_config = {
+        let (project_config, has_project_config_watch) = {
             let names = crate::config::project_config_files(&config.command);
-            let fixed = if names.is_empty() {
-                Vec::new()
-            } else {
+            let active = !names.is_empty();
+            let fixed = if active {
                 crate::clangd_database::fixed_database_files(&config)
+            } else {
+                Vec::new()
             };
-            ProjectConfigWatch::new(names).with_files(fixed)
+            (ProjectConfigWatch::new(names).with_files(fixed), active)
         };
         Self {
             inner: Arc::new(NativeLspClientInner {
@@ -269,6 +349,7 @@ impl NativeLspClient {
                 instance: NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 child: Mutex::new(None),
                 connection: Mutex::new(None),
+                alive: Arc::new(AtomicBool::new(false)),
                 stderr_task: Mutex::new(None),
                 stderr_lines: Arc::new(StdMutex::new(VecDeque::new())),
                 capabilities: StdMutex::new(None),
@@ -282,9 +363,13 @@ impl NativeLspClient {
                 project_loads: StdMutex::default(),
                 activity: Arc::new(AtomicUsize::new(0)),
                 sync_lock: Mutex::new(()),
+                in_flight_closes: AtomicUsize::new(0),
+                watched_lock: Mutex::new(()),
+                document_set_mode: Arc::new(tokio::sync::RwLock::new(())),
                 open_docs: StdMutex::new(OpenDocuments::new(MAX_OPEN_DOCUMENTS)),
-                documents_checked_for: AtomicU64::new(0),
+                documents_checked_for: CheckedCalls::new(),
                 project_config: StdMutex::new(project_config),
+                has_project_config_watch,
                 memory_cap_guard: StdMutex::new(None),
                 memory_watchdog: StdMutex::new(None),
                 resident_bytes: Arc::new(AtomicU64::new(0)),
@@ -296,6 +381,22 @@ impl NativeLspClient {
         }
     }
 
+    /// Acquire shared access to this client's open-document set so concurrent
+    /// `close_all_documents()` calls wait until this operation finishes.
+    pub async fn shared_document_set(&self) -> DocumentSetReadGuard {
+        DocumentSetReadGuard(Arc::clone(&self.inner.document_set_mode).read_owned().await)
+    }
+
+    /// Acquire exclusive access to this client's open-document set before
+    /// closing all open documents (e.g., per-member `workspaceSymbol`).
+    pub async fn exclusive_document_set(&self) -> DocumentSetWriteGuard {
+        DocumentSetWriteGuard(
+            Arc::clone(&self.inner.document_set_mode)
+                .write_owned()
+                .await,
+        )
+    }
+
     /// Who starts this client's process.
     #[must_use]
     pub fn launch(&self) -> Launch {
@@ -304,6 +405,7 @@ impl NativeLspClient {
 
     /// Forget everything learned from the previous server process.
     fn reset_session_state(&self) {
+        self.inner.alive.store(false, Ordering::Release);
         {
             let mut capabilities = self
                 .inner
@@ -351,6 +453,7 @@ impl NativeLspClient {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             open_docs.clear();
         }
+        self.inner.documents_checked_for.clear();
         {
             let mut project_config = self
                 .inner
@@ -367,6 +470,15 @@ impl NativeLspClient {
 
 impl Drop for NativeLspClientInner {
     fn drop(&mut self) {
+        // Abort the memory watchdog before reaping the child so it cannot
+        // sample a recycled PID.
+        {
+            let mut watchdog = self
+                .memory_watchdog
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *watchdog = None;
+        }
         self.connection.get_mut().take();
         if let Some(drain) = self.stderr_task.get_mut().take() {
             drain.abort();
@@ -407,6 +519,7 @@ impl Drop for NativeLspClientInner {
 #[must_use = "a lease marks the client busy only while it is held"]
 pub struct LspLease {
     activity: Arc<AtomicUsize>,
+    pool_over_budget: Option<(u64, u64)>,
 }
 
 impl LspLease {
@@ -414,7 +527,21 @@ impl LspLease {
         activity.fetch_add(1, Ordering::AcqRel);
         Self {
             activity: Arc::clone(activity),
+            pool_over_budget: None,
         }
+    }
+
+    pub(crate) fn with_pool_over_budget(mut self, over_budget: Option<(u64, u64)>) -> Self {
+        self.pool_over_budget = over_budget;
+        self
+    }
+
+    /// Pool resident bytes and budget captured inline under the pool lock
+    /// when this lease was acquired, if a busy server other than the newest
+    /// held the pool over budget.
+    #[must_use]
+    pub fn pool_over_budget(&self) -> Option<(u64, u64)> {
+        self.pool_over_budget
     }
 }
 

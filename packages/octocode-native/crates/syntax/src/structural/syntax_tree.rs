@@ -13,7 +13,6 @@ use crate::signatures::extractor::whole_file_deadline;
 use octocode_engine::text::LineIndex;
 use octocode_engine::text::extension_of;
 
-use super::octo::parse_tree_with_deadline;
 use super::types::StructuralDiagnostic;
 use crate::signatures::languages;
 
@@ -181,9 +180,13 @@ pub fn inspect_with_extension(
         );
     }
     let limit = requested_limit.min(MAX_NODE_LIMIT);
-    let ext = extension
-        .map(str::to_owned)
-        .unwrap_or_else(|| extension_of(file_path, true, "txt"));
+    let ext = extension.map_or_else(
+        || {
+            let path_ext = extension_of(file_path, true, "txt");
+            crate::grammar::grammar_extension(content, &path_ext).to_owned()
+        },
+        str::to_owned,
+    );
 
     let Some(entry) = languages::find_entry(&ext).filter(|entry| {
         entry.admits(octocode_engine::text::analysis::AnalysisOperation::SyntaxTree)
@@ -197,9 +200,33 @@ pub fn inspect_with_extension(
     };
 
     let deadline = whole_file_deadline();
-    let tree = match parse_tree_with_deadline(&entry.language, content, deadline) {
+    let tree = match crate::grammar::hot_trees::parse_tree_cached(
+        content,
+        None,
+        &entry.language,
+        Some(deadline),
+        &|| false,
+    ) {
         Ok(tree) => tree,
-        Err(error) => return failed(error.code, error.stage, error.message, file_path),
+        Err(crate::signatures::extractor::ParseFailure::Language(message)) => {
+            return failed("structural.parse.failed", "parse", message, file_path);
+        }
+        Err(crate::signatures::extractor::ParseFailure::Interrupted) => {
+            return failed(
+                crate::structural::octo::PARSE_INTERRUPTED,
+                "parse",
+                "Structural parsing exceeded its execution deadline",
+                file_path,
+            );
+        }
+        Err(crate::signatures::extractor::ParseFailure::Unbounded) => {
+            return failed(
+                "structural.parse.failed",
+                "parse",
+                "The grammar's error recovery stopped being linear in this file, so it was not parsed",
+                file_path,
+            );
+        }
     };
 
     let line_index = LineIndex::tree_sitter(content);
@@ -244,7 +271,7 @@ pub fn inspect_with_extension(
         included_parent,
     }) = pending.pop()
     {
-        if Instant::now() >= deadline {
+        if crate::signatures::extractor::is_stopped() || Instant::now() >= deadline {
             status = "partial".to_owned();
             diagnostics.push(diagnostic(
                 "syntaxTree.budget.deadline",

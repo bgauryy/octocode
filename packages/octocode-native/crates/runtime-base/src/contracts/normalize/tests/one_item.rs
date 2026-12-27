@@ -118,7 +118,7 @@ fn a_list_of_one_reads_as_the_value_its_field_takes() {
         wrong.extend(findings);
     }
     let takes_fields =
-        |tool: &ToolId| !bills(*tool) && crate::contracts::text_query::field(*tool).is_none();
+        |tool: &ToolId| !bills(*tool) && crate::contracts::text_field(*tool).is_none();
     for tool in ToolId::ALL.into_iter().filter(takes_fields) {
         let [checked, exampled, lists, skipped] = found.entry(tool.as_str()).or_default();
         println!(

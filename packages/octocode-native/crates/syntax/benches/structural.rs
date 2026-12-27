@@ -49,12 +49,38 @@ fn typescript_source(blocks: usize) -> String {
 
 fn bench_structural_search(c: &mut Criterion) {
     let pattern = "console.log($MSG)";
+    let combined_rule = serde_json::json!({
+        "kind": "call_expression",
+        "pattern": "console.log($MSG)"
+    });
+    let keyword_pattern = "await $EXPR";
     let mut group = c.benchmark_group("structural_search_ts");
     for &blocks in &[8_usize, 60, 240] {
         let source = typescript_source(blocks);
         group.throughput(Throughput::Bytes(source.len() as u64));
+        // Cold: bypasses HOT_TREES so every iteration measures real Tree-sitter
+        // parsing + compilation + matching.
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}B", source.len())),
+            BenchmarkId::new("cold_pattern", format!("{}B", source.len())),
+            &source,
+            |b, source| {
+                b.iter(|| {
+                    octocode_io::memo::with_cache_bypass(true, || {
+                        let result = search_detailed(
+                            black_box(source.as_str()),
+                            black_box("service.ts"),
+                            None,
+                            black_box(Some(pattern)),
+                            black_box(None),
+                        );
+                        black_box(result.matches.len())
+                    })
+                });
+            },
+        );
+        // Warm: exercises HOT_TREES O(1) tree clone + bottom-up memmem matching.
+        group.bench_with_input(
+            BenchmarkId::new("warm_pattern", format!("{}B", source.len())),
             &source,
             |b, source| {
                 b.iter(|| {
@@ -63,6 +89,40 @@ fn bench_structural_search(c: &mut Criterion) {
                         black_box("service.ts"),
                         None,
                         black_box(Some(pattern)),
+                        black_box(None),
+                    );
+                    black_box(result.matches.len())
+                });
+            },
+        );
+        // Warm combined rule (`kind` + `pattern`) hitting generalized bottom-up memmem.
+        group.bench_with_input(
+            BenchmarkId::new("warm_combined_rule", format!("{}B", source.len())),
+            &source,
+            |b, source| {
+                b.iter(|| {
+                    let result = search_detailed(
+                        black_box(source.as_str()),
+                        black_box("service.ts"),
+                        None,
+                        black_box(None),
+                        black_box(Some(&combined_rule)),
+                    );
+                    black_box(result.matches.len())
+                });
+            },
+        );
+        // Warm keyword-only pattern hitting non-identifier `required_literal` memmem.
+        group.bench_with_input(
+            BenchmarkId::new("warm_keyword_pattern", format!("{}B", source.len())),
+            &source,
+            |b, source| {
+                b.iter(|| {
+                    let result = search_detailed(
+                        black_box(source.as_str()),
+                        black_box("service.ts"),
+                        None,
+                        black_box(Some(keyword_pattern)),
                         black_box(None),
                     );
                     black_box(result.matches.len())

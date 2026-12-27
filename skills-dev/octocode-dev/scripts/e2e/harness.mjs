@@ -70,34 +70,6 @@ export const warningsOf = reply => [
   ...rows(reply).flatMap(row => row?.warnings ?? []),
 ];
 
-/** Compare the complete row contracts. MCP places references at the
- * request root and can inherit required row fields from a shared scope. */
-export function querySchemaDifferences(cli, input) {
-  const fields = input.properties;
-  const row = fields?.queries?.items;
-  if (!row || !cli) return ['missing query schema'];
-  const expected = { ...cli };
-  if (cli.required) {
-    const required = cli.required.filter(key => !Object.hasOwn(fields, key));
-    if (required.length) expected.required = required;
-    else delete expected.required;
-  }
-  const actual = { ...row };
-  if (input.$defs) actual.$defs = input.$defs;
-  const diff = differences(expected, actual);
-  for (const [key, field] of Object.entries(fields)) {
-    const local = cli.properties?.[key];
-    if (!local) continue;
-    // Repeated scope fields may omit the description already on the row.
-    const shape = schema =>
-      Object.fromEntries(
-        Object.entries(schema).filter(([name]) => name !== 'description')
-      );
-    differences(shape(local), shape(field), `shared.${key}`, diff);
-  }
-  return diff;
-}
-
 /** Values of `operation` and `view` a tool's input schema names, found at any depth. */
 export function selectorValues(schema) {
   const found = { operation: new Set(), view: new Set() };

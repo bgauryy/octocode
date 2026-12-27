@@ -132,6 +132,7 @@ fn twenty_snapshot_searches_reuse_persistent_worker_scratch() {
             })),
             note_judged: None,
         }),
+        streamed: None,
     };
 
     let cores = crate::cpu::host_cores();
@@ -229,6 +230,7 @@ fn lpt_schedules_tail_large_file_in_first_wave_and_preserves_exact_walk_order() 
             })),
             note_judged: None,
         }),
+        streamed: None,
     };
 
     let workers = crate::cpu::host().share().max(1);

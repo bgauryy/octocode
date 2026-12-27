@@ -25,9 +25,16 @@ pub fn seal<E>(
     check: impl Fn() -> Result<(), E>,
 ) -> Result<crate::security::Sanitized, E> {
     let envelope = envelope(tool, rows);
-    let before = placeholders_per_row(&envelope);
-    let mut sealed = security.seal_judged(envelope, judged, own, pii, check)?;
-    sealed.edit(|value| warn_redacted_rows(value, &before));
+    let (mut sealed, walked) = security.seal_counted(envelope, judged, own, pii, check)?;
+    let before = walked.placeholders;
+    sealed.edit(|value| {
+        if walked.changed {
+            warn_redacted_rows(value, &before);
+        } else {
+            // Nothing was replaced: each row holds what it held.
+            envelope::flag_redacted_rows(value, &before, &before);
+        }
+    });
     Ok(sealed)
 }
 

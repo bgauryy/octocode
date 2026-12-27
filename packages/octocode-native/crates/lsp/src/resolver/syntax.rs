@@ -140,7 +140,7 @@ fn candidate_from_node(
         // that literal's, which the walk reaches on its own.
         let name = canonical_symbol_name(language_id, symbol_name);
         (0..)
-            .map_while(|order| find_symbol_in_line(text, name, order))
+            .map_while(|order| find_symbol_in_line(text, name, order, true))
             .find(|offset| !within_literal(node, node.start_byte() + offset))?
     };
     // Tree-sitter rows count only `\n`; derive the line from the byte offset

@@ -47,7 +47,7 @@ All settings are optional. This skill's scripts read only `SCRAPING_ANT` through
 | Setting | What it does | Default |
 |---|---|---|
 | `SCRAPING_ANT` | ScrapingAnt API credential used by this skill. Enables `--provider scrapingant` and the non-`html` modes. | not set |
-| `OCTOCODE_TYPESAFE_KEY` | TypeSafe classification key. A nonblank value exposes `clasify` and the read-tool classifiers in MCP and the CLI; without one, a CLI `clasify` call says where to get a key. | not set |
+| `OCTOCODE_TYPESAFE_KEY` | A trusted key enables `clasify` when the session allows it. Preview approved excerpts before a paid evaluation. Verify any lead against the original page or capture. | not set |
 | `OCTOCODE_HOME` | Folder that holds your home `.env`. | `~/.octocode` |
 | `CI`, `DISPLAY`, `WAYLAND_DISPLAY` | Read by `render-report.mjs`: the page stays closed in CI, or on Linux without a display. | not set |
 | `TMPDIR` | Where the `--provider cdp` runner writes its temporary page body (mode `0600`); the `octocode-browser-tools` sandbox points it under `.octocode/octocode-browser-tools/tmp/`. | the runner's `TMPDIR` |

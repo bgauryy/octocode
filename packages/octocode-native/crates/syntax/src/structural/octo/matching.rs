@@ -45,133 +45,15 @@ impl Deadline {
     }
 }
 
-struct HotTree {
-    language: Language,
-    tree: tree_sitter::Tree,
-}
-
-struct StampedHotTree {
-    stamp: octocode_engine::stamp::SourceStamp,
-    content_len: usize,
-    language: Language,
-    tree: tree_sitter::Tree,
-}
-
-type HotTreeKey = ([u8; 32], usize, usize);
-type StampedHotTreeKey = (String, usize);
-
-/// Upper source-byte ceiling for cross-query [`HOT_TREES`] retention (`512 KiB`)
-/// so pathological multi-megabyte syntax trees never thrash [`octocode_engine::memory::MEMORY`].
-const HOT_TREE_SOURCE_BYTE_CAP: usize = 512 * 1024;
-
-/// Bounded cross-call tree cache drawing on [`octocode_engine::memory::MEMORY`]: keeps
-/// parsed syntax trees so consecutive `structureSearch` queries over overlapping
-/// candidate files clone `tree_sitter::Tree` (`ts_tree_copy`, $O(1)$) instead
-/// of re-parsing unchanged bytes.
-static HOT_TREES: octocode_io::memo::Memo<HotTreeKey, HotTree> =
-    octocode_io::memo::Memo::with_cost_tier(
-        &octocode_engine::memory::MEMORY,
-        octocode_io::memo::CostTier::Expensive,
-    )
-    .reusable();
-
-/// Settled-file fast path over [`HOT_TREES`]: skips SHA-256 hashing over full
-/// source bytes when a workspace file's [`octocode_engine::stamp::SourceStamp`] is
-/// settled and unchanged.
-static STAMPED_HOT_TREES: octocode_io::memo::Memo<StampedHotTreeKey, StampedHotTree> =
-    octocode_io::memo::Memo::with_cost_tier(
-        &octocode_engine::memory::MEMORY,
-        octocode_io::memo::CostTier::Expensive,
-    )
-    .reusable();
-
-#[cfg(test)]
-static HOT_TREE_MISS_PARSES: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
-fn parse_with_hot_memo(
-    path: Option<&std::path::Path>,
-    language: &Language,
-    content: &str,
-    deadline: Deadline,
-) -> Result<tree_sitter::Tree, ExecutionError> {
-    if deadline.0.is_some_and(|at| Instant::now() >= at) {
-        return parse_tree_with_deadline(language, content, deadline.parse_by());
-    }
-    let bytes = content.as_bytes();
-    if bytes.len() > HOT_TREE_SOURCE_BYTE_CAP {
-        #[cfg(test)]
-        HOT_TREE_MISS_PARSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return parse_tree_with_deadline(language, content, deadline.parse_by());
-    }
-    let cost = crate::structural::parse_cost(bytes);
-    let can_retain = cost <= octocode_engine::memory::MEMORY.limit() / 8;
-    let slot = crate::signatures::node_kinds::language_slot(language);
-
-    if let Some(path) = path
-        && let Ok(meta) = std::fs::symlink_metadata(path)
-        && let Some(settled) = octocode_engine::stamp::SourceStamp::settled(
-            &meta,
-            octocode_engine::stamp::settle_clock(),
-        )
-    {
-        let key = (path.to_string_lossy().into_owned(), slot);
-        if let Some(hit) = STAMPED_HOT_TREES.get(&key)
-            && hit.value.stamp == settled
-            && hit.value.content_len == bytes.len()
-            && hit.value.language == *language
-        {
-            return Ok(hit.value.tree.clone());
-        }
-        #[cfg(test)]
-        HOT_TREE_MISS_PARSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tree = parse_tree_with_deadline(language, content, deadline.parse_by())?;
-        if can_retain {
-            STAMPED_HOT_TREES.insert(
-                key,
-                StampedHotTree {
-                    stamp: settled,
-                    content_len: bytes.len(),
-                    language: language.clone(),
-                    tree: tree.clone(),
-                },
-                cost.max(64),
-                None,
-            );
-        }
-        return Ok(tree);
-    }
-
-    let key = (
-        octocode_engine::digest::sha256_digest(bytes),
-        bytes.len(),
-        slot,
-    );
-    if let Some(hit) = HOT_TREES.get(&key)
-        && hit.value.language == *language
-    {
-        return Ok(hit.value.tree.clone());
-    }
-    #[cfg(test)]
-    HOT_TREE_MISS_PARSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tree = parse_tree_with_deadline(language, content, deadline.parse_by())?;
-    if can_retain {
-        HOT_TREES.insert(
-            key,
-            HotTree {
-                language: language.clone(),
-                tree: tree.clone(),
-            },
-            cost.max(64),
-            None,
-        );
-    }
-    Ok(tree)
-}
-
 impl ExecutionError {
     pub(in crate::structural) fn check(deadline: Deadline) -> Result<(), Self> {
-        if deadline.0.is_some_and(|at| Instant::now() >= at) {
+        if crate::signatures::extractor::is_stopped() {
+            Err(Self::limit(
+                PARSE_INTERRUPTED,
+                "match",
+                "Structural matching was cancelled",
+            ))
+        } else if deadline.0.is_some_and(|at| Instant::now() >= at) {
             Err(Self::limit(
                 MATCH_DEADLINE,
                 "match",
@@ -253,6 +135,7 @@ pub(in crate::structural) struct Found<'a> {
 type SharedTrees<'a> = (
     &'a crate::structural::files::TreeShare,
     &'a std::path::Path,
+    Option<octocode_engine::stamp::SourceStamp>,
     &'a octocode_engine::search::walk::Stop<'a>,
 );
 
@@ -310,13 +193,16 @@ impl<'a> Found<'a> {
 
     /// Parse the source at `path` through `trees`: once for every scan
     /// beside this one that matches the same text ([`Self::parse`]).
+    /// `regular_settled_stamp` must be captured BEFORE reading source bytes
+    /// and only for regular files (`meta.is_file()`).
     pub(in crate::structural) fn share_trees(
         &mut self,
         trees: &'a crate::structural::files::TreeShare,
         path: &'a std::path::Path,
+        regular_settled_stamp: Option<octocode_engine::stamp::SourceStamp>,
         stop: &'a octocode_engine::search::walk::Stop<'a>,
     ) {
-        self.trees = Some((trees, path, stop));
+        self.trees = Some((trees, path, regular_settled_stamp, stop));
     }
 
     /// The tree of `content` by `language`, as
@@ -330,10 +216,21 @@ impl<'a> Found<'a> {
         deadline: super::Deadline,
     ) -> Result<tree_sitter::Tree, ExecutionError> {
         match self.trees {
-            Some((trees, path, stop)) => trees.tree((path, language, content), stop, || {
-                parse_with_hot_memo(Some(path), language, content, deadline)
-            }),
-            None => parse_with_hot_memo(None, language, content, deadline),
+            Some((trees, path, regular_settled_stamp, stop)) => {
+                trees.tree((path, language, content), stop, || {
+                    crate::grammar::hot_trees::parse_with_hot_memo(
+                        regular_settled_stamp.map(|stamp| (path, stamp)),
+                        language,
+                        content,
+                        deadline.0,
+                    )
+                    .map_err(walk::map_parse_failure)
+                })
+            }
+            None => {
+                crate::grammar::hot_trees::parse_with_hot_memo(None, language, content, deadline.0)
+                    .map_err(walk::map_parse_failure)
+            }
         }
     }
 
@@ -629,10 +526,11 @@ pub(super) fn listed_ranges(nodes: &[Node<'_>], text: &str) -> Vec<ListedRange> 
         .iter()
         .enumerate()
         .filter(|(_, node)| {
-            node.is_named()
-                || node_text(**node, text)
-                    .chars()
-                    .any(|c| c.is_alphanumeric() || c == '_')
+            !node.is_extra()
+                && (node.is_named()
+                    || node_text(**node, text)
+                        .chars()
+                        .any(|c| c.is_alphanumeric() || c == '_'))
         })
         .map(|(index, node)| (index, raw_range(*node)))
         .collect()
@@ -667,6 +565,3 @@ pub(in crate::structural) fn node_text<'a>(node: Node<'_>, source: &'a str) -> &
         .get(node.start_byte()..node.end_byte())
         .unwrap_or_default()
 }
-
-#[cfg(test)]
-mod tests;

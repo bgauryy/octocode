@@ -679,21 +679,6 @@ pub fn number_read_rows(tool: ToolId, structured: &mut Value) {
     }
 }
 
-/// What [`number_read_row`] would do to a source read row, measured in UTF-16
-/// code units without allocating the numbered `content` string.
-pub(crate) struct ReadRowMeasure {
-    /// UTF-16 code units of `content` after numbering (JSON string body),
-    /// when `number_file_row` numbers it; `None` when `content` stays verbatim.
-    pub numbered_text_units: Option<usize>,
-    /// Whether `number_file_row` removes `sourceLineRanges`.
-    pub drop_source_line_ranges: bool,
-    /// Whether `number_read_row` removes `startLine`, `endLine`, `returnedLines`.
-    pub drop_window_fields: bool,
-    /// Whether `number_read_row` removes `matchedLines`: the rows' marks
-    /// state it.
-    pub drop_matched_lines: bool,
-}
-
 fn u64_decimal_digits(mut n: u64) -> usize {
     let mut digits = 1usize;
     while n >= 10 {
@@ -701,52 +686,6 @@ fn u64_decimal_digits(mut n: u64) -> usize {
         digits += 1;
     }
     digits
-}
-
-fn measure_numbered_lines(
-    content: &str,
-    ranges: &[(u64, u64)],
-    layout: Layout<'_>,
-) -> Option<usize> {
-    use octocode_engine::json_size::string_body_units;
-    let gap_units = gap_units();
-    let mut units = 0usize;
-    walk_rows(content, ranges, layout, |row| {
-        units = units.saturating_add(match row {
-            Row::Gap => gap_units,
-            Row::Numbered(line, _, record) => row_units(line, record),
-            Row::Unreturned(line, _, body) => {
-                row_units(line, body).saturating_add(string_body_units(EMPTY_LINE))
-            }
-            Row::Bare(record) => string_body_units(record),
-        });
-    })?;
-    Some(units)
-}
-
-/// Measure the exact effect of [`number_read_row`] on `data` without cloning
-/// or formatting the numbered `content` string.
-pub(crate) fn measure_read_row(data: &Value) -> ReadRowMeasure {
-    if let Some(row) = FileRow::of(data)
-        && let Some(content) = data.get("content").and_then(Value::as_str)
-        && let Some(units) = measure_numbered_lines(content, &row.ranges, row.layout())
-    {
-        return ReadRowMeasure {
-            numbered_text_units: Some(units),
-            drop_source_line_ranges: true,
-            drop_window_fields: true,
-            drop_matched_lines: marks_state_hits(content, &row.ranges, row.layout()),
-        };
-    }
-    let gutter = gutter_numbered(data);
-    ReadRowMeasure {
-        numbered_text_units: None,
-        drop_source_line_ranges: false,
-        drop_window_fields: gutter,
-        // Marking a view's rows keeps its length: only the field goes.
-        drop_matched_lines: gutter
-            && hit_lines(data).is_some_and(|hits| view_states_hits(data, &hits)),
-    }
 }
 
 /// The key under which a reader hands publication what its row leads with:

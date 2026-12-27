@@ -65,7 +65,7 @@ pub(super) fn forms() -> Vec<Form> {
 pub(super) fn all_forms() -> Vec<Form> {
     examples()
         .into_iter()
-        .filter(|(tool, _)| crate::contracts::text_query::field(*tool).is_none())
+        .filter(|(tool, _)| crate::contracts::text_field(*tool).is_none())
         .map(|(tool, row)| {
             let contract: &'static Value = crate::contracts::tool_contract(tool).expect("contract");
             let query = &contract["querySchema"];

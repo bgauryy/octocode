@@ -484,6 +484,58 @@ async fn minify_default_states_the_view_of_local_reads_that_leave_it_out() {
     assert!(comment.to_string().contains("// TODO: tidy"), "{comment}");
 }
 
+/// With `output.minifyDefault` off, a ghGetFileContent read that omits view
+/// is served `auto` when it loads a file (whole, `ranges` or `block`): spare
+/// layout goes and every comment stays. A plain `matchString` quote stays
+/// exact, and a localFetch read is never changed.
+#[tokio::test]
+async fn the_smart_default_serves_auto_to_github_file_loads_and_exact_to_quotes() {
+    use base64::Engine as _;
+    let source = "// TODO: tidy\nfn add(a: i32, b: i32) -> i32 {\n        let sum   =   a + b;\n        let twice   =   sum * 2;\n        twice // done\n}\n";
+    let server = MockServer::builder().start().await;
+    let sha = "2222222222222222222222222222222222222222";
+    octocode_test_support::mock_http::list_in_trees(&server, "o", "r", "lib.rs").await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/o/r/contents/lib.rs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "type":"file","encoding":"base64","sha":"3333333333333333333333333333333333333333",
+            "content":base64::engine::general_purpose::STANDARD.encode(source)})))
+        .mount(&server)
+        .await;
+    let home = tempfile::tempdir().expect("home");
+    let cwd = tempfile::tempdir().expect("cwd");
+    std::fs::write(cwd.path().join("lib.rs"), source).expect("file");
+    let api = format!("{}/api/v3", server.uri());
+    let rc = json!({"github":{"apiUrl":api},"output":{"minifyDefault":false}});
+    let runtime = runtime(home.path(), cwd.path(), &rc);
+    let read = |extra: Value| {
+        let runtime = &runtime;
+        async move {
+            let mut row = json!({"owner":"o","repo":"r","path":"lib.rs","ref":sha});
+            row.as_object_mut()
+                .expect("row")
+                .extend(extra.as_object().expect("extra").clone());
+            data(&call(runtime, "ghGetFileContent", row).await).clone()
+        }
+    };
+    let whole = read(json!({})).await;
+    assert_eq!(whole["minified"], json!(true), "{whole}");
+    assert!(
+        whole.to_string().contains("// TODO: tidy"),
+        "comments stay: {whole}"
+    );
+    assert!(
+        whole.to_string().contains("// done"),
+        "comments stay: {whole}"
+    );
+    let quote = read(json!({"matchString": ["sum"]})).await;
+    assert!(quote.get("minified").is_none(), "{quote}");
+    let exact = read(json!({"view": "content"})).await;
+    assert!(exact.get("minified").is_none(), "{exact}");
+    let local = data(&call(&runtime, "localFetch", json!({"path": "lib.rs"})).await).clone();
+    assert!(local.get("minified").is_none(), "{local}");
+}
+
 /// The same setting states the view of a ghGetFileContent read.
 #[tokio::test]
 async fn minify_default_states_the_view_of_github_reads_that_leave_it_out() {

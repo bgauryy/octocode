@@ -351,3 +351,37 @@ describe('workspaceSymbol scope', () => {
     }
   });
 });
+
+describe('dirty buffer reporting', () => {
+  beforeEach(() => ctx.bridge.start());
+
+  it('reports dirty: true and contentSha256 when TextDocument has unsaved edits', async () => {
+    host.open.mockResolvedValue({
+      uri: vsUri(),
+      languageId: 'typescript',
+      isDirty: true,
+      getText: () => 'export const modified = 1;\n',
+    });
+    host.execute.mockResolvedValue([{ uri: vsUri(), range: range() }]);
+    const reply = await lsp(at('definition'));
+    expect(reply.status).toBe(200);
+    expect(reply.json.dirty).toBe(true);
+    expect(typeof reply.json.contentSha256).toBe('string');
+    expect((reply.json.contentSha256 as string).length).toBe(64);
+    expect(Array.isArray(reply.json.result)).toBe(true);
+  });
+
+  it('omits dirty when TextDocument is clean', async () => {
+    host.open.mockResolvedValue({
+      uri: vsUri(),
+      languageId: 'typescript',
+      isDirty: false,
+      getText: () => 'export const clean = 1;\n',
+    });
+    host.execute.mockResolvedValue([{ uri: vsUri(), range: range() }]);
+    const reply = await lsp(at('definition'));
+    expect(reply.status).toBe(200);
+    expect(reply.json.dirty).toBeUndefined();
+    expect(reply.json.contentSha256).toBeUndefined();
+  });
+});

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
  * Build script for @octocodeai/config.
- * Uses esbuild (fast) for JS output + tsc --emitDeclarationOnly for .d.ts files.
+ * Uses esbuild for the library entry's JS and tsc for its .d.ts files and for the contract hubs.
  *
  * The published package has zero runtime dependencies; build-only validation
  * is completed before esbuild emits the self-contained runtime.
- * esbuild produces a self-contained ESM file for each entry point.
+ * esbuild produces a self-contained ESM file for the library entry.
  */
 
 import * as esbuild from 'esbuild';
@@ -22,7 +22,11 @@ const tscBin = require.resolve('typescript/bin/tsc');
 
 await rm('dist', { recursive: true, force: true });
 
-const shared = {
+// Library entry: self-contained ESM file (octocode-browser-tools copies dist/index.js directly).
+// Consumers that bundle from source can alias @octocodeai/config to src/index.ts for tree-shaking.
+await esbuild.build({
+  entryPoints: ['src/index.ts'],
+  outfile: 'dist/index.js',
   bundle: true,
   platform: 'node',
   format: 'esm',
@@ -30,28 +34,13 @@ const shared = {
   // Mark all Node built-ins as external — no need to bundle them.
   external: ['node:fs', 'node:os', 'node:path', 'node:process', 'fs', 'os', 'path'],
   sourcemap: true,
-};
-
-// Library entry: self-contained ESM file (octocode-browser-tools copies dist/index.js directly).
-// Consumers that bundle from source can alias @octocodeai/config to src/index.ts for tree-shaking.
-await esbuild.build({
-  ...shared,
-  entryPoints: ['src/index.ts'],
-  outfile: 'dist/index.js',
 });
 
-// Contract hub entry: thin re-export of @octocodeai/octocode-core so research-tool
-// surfaces import contracts from "@octocodeai/config/schema". Core (and
-// its Zod dependency) are marked external — never bundled here — so the source
-// of truth stays in octocode-core and the zero-dep dist/index.js is untouched.
-await esbuild.build({
-  ...shared,
-  external: [...shared.external, '@octocodeai/octocode-core', '@octocodeai/octocode-core/*', 'zod'],
-  entryPoints: ['src/contracts/schema.ts'],
-  outdir: 'dist/contracts',
-});
-
-// Generate TypeScript declarations (uses workspace tsc, not global PATH).
-execFileSync(process.execPath, [tscBin, '--emitDeclarationOnly', '--outDir', 'dist', '-p', 'tsconfig.build.json'], { stdio: 'inherit', cwd: __dirname });
+// tsconfig.build.json: the library's declarations. tsconfig.contracts.json: the contract hubs
+// ("@octocodeai/config/schema" and "/mcp"), which join @octocodeai/octocode-core with the graph
+// tools' contract (packages/octocode-graph/contract). They are compiled file by file, never bundled:
+// a bundle hoists core's imports above the graph registration, and core then refuses it as late.
+for (const project of ['tsconfig.build.json', 'tsconfig.contracts.json'])
+  execFileSync(process.execPath, [tscBin, '-p', project], { stdio: 'inherit', cwd: __dirname });
 
 console.log('✓ @octocodeai/config built → dist/');

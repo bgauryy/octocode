@@ -54,22 +54,26 @@ fn check_session(workspace: &Workspace, env: &[(&str, &str)], enabled: bool) {
         json!({"uri":"octocode://research/tool-flow"}),
     );
     let flow = guide["result"]["contents"][0]["text"].as_str().unwrap();
-    assert!(flow.contains("localSearch") && flow.contains("## Carry"));
-    let resources = server.request("resources/list", json!({}));
-    for text in [
-        instructions,
-        search["description"].as_str().unwrap(),
-        flow,
-        &resources.to_string(),
-        &listed.to_string(),
-    ] {
-        assert_eq!(
-            text.to_ascii_lowercase().contains("clasify"),
-            enabled,
-            "{env:?}"
-        );
-        assert!(!text.contains(VALUE));
+    assert!(flow.contains("localSearch") && flow.contains("## Recover"));
+    if names == ["localSearch"] {
+        assert!(!flow.contains("## Carry"), "no handoff is available");
+    } else {
+        assert!(flow.contains("## Carry"));
     }
+    let resources = server.request("resources/list", json!({}));
+    let names_clasify = |text: &str| text.to_ascii_lowercase().contains("clasify");
+    for (what, text) in [
+        ("instructions", instructions),
+        ("tool-flow", flow),
+        ("resources/list", &resources.to_string()),
+        ("tools/list", &listed.to_string()),
+    ] {
+        assert_eq!(names_clasify(text), enabled, "{what} {env:?}");
+        assert!(!text.contains(VALUE), "{what} {env:?}");
+    }
+    // The instructions own the route to clasify, so no reader repeats it.
+    let search = search["description"].as_str().unwrap();
+    assert!(!names_clasify(search), "{env:?}: {search}");
     assert_eq!(instructions.contains("next.readUnsettled"), enabled);
     assert_eq!(flow.contains("hitsWithoutContext"), enabled);
     let output = server.request(

@@ -340,12 +340,38 @@ fn serves_the_2026_era_over_stdio() {
     assert!(server.finish().success());
 }
 
-/// With the scout enabled the complete guide matches its skill sources.
-/// The keyless projection is checked in the clasify session tests.
+/// The research launcher cannot serve graph tools, even on its full preset.
+/// All other instructions must survive in the order the skill gives them.
+fn research_guide() -> String {
+    let guide = support::tool_flow_guide();
+    let mut graph = false;
+    let mut lines = Vec::new();
+    for line in guide.lines() {
+        if line.starts_with("## ") {
+            graph = line == "## Graph";
+        }
+        if !graph && !line.contains("graphBuild") && !line.contains("graphQuery") {
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
+}
+
+/// With all research tools enabled the guide matches its skill sources.
+/// Clone needs a persistent workspace even with the full preset.
 #[test]
 fn the_tool_flow_is_readable_as_a_resource() {
     let workspace = Workspace::new();
-    let mut server = Server::start_with(&workspace, &[("OCTOCODE_TYPESAFE_KEY", "fixture-key")]);
+    let persistent = workspace.persistent_cli();
+    let mut server = Server::start_persistent(
+        &persistent,
+        &[
+            ("OCTOCODE_TOOLS_PRESET", "full"),
+            ("OCTOCODE_TYPESAFE_KEY", "fixture-key"),
+            ("OCTOCODE_ENABLE_CLONE", "true"),
+            ("OCTOCODE_ENABLE_SECURITY", "true"),
+        ],
+    );
     let init = server.request(
         "initialize",
         json_fixture(
@@ -453,8 +479,8 @@ fn the_tool_flow_is_readable_as_a_resource() {
     );
     let references = support::research_references();
     // Follow every sibling link from the tool flow: each must be listed and
-    // read back as its skill source (the tool flow as its parts joined, any
-    // other as its one file). A link with a path segment points into the
+    // read back as its research guidance (the tool flow as its research
+    // sections, any other as its file). A link with a path segment points into the
     // installed skill, outside the served references.
     let mut pending = vec![uri.to_string()];
     let mut read_uris = Vec::new();
@@ -467,12 +493,12 @@ fn the_tool_flow_is_readable_as_a_resource() {
             .as_str()
             .unwrap_or_else(|| panic!("{current} is not readable: {read}"));
         let source = if current == uri {
-            support::tool_flow_guide()
+            research_guide()
         } else {
             let file = current.rsplit('/').next().expect("file");
             std::fs::read_to_string(references.join(file)).expect("skill file")
         };
-        assert_eq!(text, source, "{current}");
+        assert_eq!(text.trim_end(), source.trim_end(), "{current}");
         assert!(
             listed_uris.contains(&current.as_str()),
             "{current} unlisted"

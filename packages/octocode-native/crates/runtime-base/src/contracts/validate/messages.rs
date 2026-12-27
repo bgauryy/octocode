@@ -8,7 +8,6 @@ use super::{ContractValidationError, Keeping, ValidationIssue};
 use examples::{EXAMPLE, call_reference, picked_by, satisfied_by_another_fix};
 use row_terms::sent_row;
 use serde_json::Value;
-pub(crate) use vocabulary::FOREIGN_WORDS;
 pub(super) use vocabulary::core_examples;
 use vocabulary::{forms_clause, translated, unknown_field_message};
 
@@ -235,7 +234,7 @@ fn repaired_reference(tool_name: &str, request: &Value) -> Vec<String> {
 /// (`text_query::meant_text`). `None` for any other request.
 fn flat_text_example(tool_name: &str, sent: &Value) -> Option<String> {
     let tool = crate::id::ToolId::from_name(tool_name)?;
-    let field = crate::contracts::text_query::field(tool)?;
+    let field = crate::contracts::text_field(tool)?;
     let text = crate::contracts::text_query::meant_text(tool, sent.as_object()?)?;
     let request = serde_json::json!({ "queries": [{ field: text }] });
     check(tool_name, &request).ok()?;

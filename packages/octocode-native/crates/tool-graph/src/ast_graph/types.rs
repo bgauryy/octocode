@@ -378,6 +378,23 @@ pub(crate) enum ImportOutcome {
     Unscanned,
 }
 
+/// The shared `workspace_walk` snapshot collected by a directory scan,
+/// together with the pre-walk settle clock and repository markers so
+/// `settled_scope_proof` and `skipped_disclosure` reuse it with zero
+/// extra filesystem walks.
+#[derive(Clone)]
+pub(crate) struct WalkSnapshotCapture {
+    pub snapshot: std::sync::Arc<octocode_engine::search::walk::WalkSnapshot>,
+    pub started: std::time::SystemTime,
+    pub markers_before: Vec<std::path::PathBuf>,
+}
+
+impl std::fmt::Debug for WalkSnapshotCapture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WalkSnapshotCapture")
+    }
+}
+
 /// The linked graph of one scan: per-file facts and the file graph. The
 /// build's intermediate model, never stored or queried itself: ingest
 /// projects it into the persisted [`super::store::tables`].
@@ -411,6 +428,9 @@ pub(crate) struct BuiltGraph {
     /// Snapshot rows the build certainly projects: the scan's nodes and
     /// `contains` edges, plus each distinct file edge `add_edge` links.
     pub tally: super::limits::Tally,
+    /// Live reservation against the process memory envelope for the linked
+    /// facts kept in this build; released once projection frees them.
+    pub build_charge: super::limits::SharedBuildCharge,
     pub languages: Vec<(String, u32, String)>,
     /// Import tallies indexed by [`ImportOutcome`].
     pub imports: [u32; 6],
@@ -423,6 +443,9 @@ pub(crate) struct BuiltGraph {
         std::collections::HashSet<(usize, u32, Box<str>), foldhash::fast::FixedState>,
     pub diagnostics: Vec<Diagnostic>,
     pub namespace_targets: FileSet,
+    /// Shared `workspace_walk` snapshot from directory extraction, reused for
+    /// `settled_scope_proof` and `skipped_disclosure`, then released before encoding.
+    pub walk_snapshot: Option<WalkSnapshotCapture>,
     /// Set when extraction paused at its call's budget; then nothing else is.
     pub paused: Option<ExtractionPause>,
 }

@@ -4,7 +4,7 @@
 use crate::id::ToolId;
 use serde_json::Value;
 
-use super::ValidationIssue;
+use super::issue::ValidationIssue;
 
 pub(super) fn expand(tool: ToolId, input: &mut Value) -> Result<(), Box<ValidationIssue>> {
     if tool != ToolId::GhGetFileContent || input.get("cursor").is_some() {

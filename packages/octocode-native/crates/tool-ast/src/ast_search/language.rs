@@ -5,7 +5,17 @@
 use octocode_contract_types::ErrorCode;
 
 use octocode_runtime_base::response::result::ToolError;
+use octocode_syntax::signatures::languages::missing_optional_grammar;
 use octocode_tools_shared::display_name;
+
+fn omitted_parser(name: &str) -> ToolError {
+    ToolError::new(
+        ErrorCode::LanguageUnsupported,
+        format!(
+            "This build omits the optional {name} grammar. Use a build with --grammar {name}, or use localFetch for text."
+        ),
+    )
+}
 
 /// The parser of a file whose extension the selected family shares with
 /// another grammar (`.h` is C's, and C++'s family parses it too), as the
@@ -71,14 +81,17 @@ pub(super) fn require_grammar(
     {
         return Ok(());
     }
-    let mut error = ToolError::new(
-        ErrorCode::LanguageRequired,
-        format!(
-            "No grammar inferred for {} ({}). Set parser to the source grammar.",
-            display_name(path),
-            extension_label(path)
+    let extension = extension_label(path);
+    let mut error = match missing_optional_grammar(&extension) {
+        Some(name) => omitted_parser(name),
+        None => ToolError::new(
+            ErrorCode::LanguageRequired,
+            format!(
+                "No grammar inferred for {} ({extension}). Set parser to the source grammar.",
+                display_name(path),
+            ),
         ),
-    );
+    };
     if let Some(read) = super::output::unsupported_read(given) {
         error.calls = Some(Box::new(serde_json::json!({ "read": read })));
     }
@@ -141,6 +154,11 @@ fn validate_registered_language(
             .any(|entry| entry.admits(operation))
             && !provider.is_some_and(|entry| entry.admits(operation))
         {
+            if provider.is_none()
+                && let Some(name) = missing_optional_grammar(language)
+            {
+                return Err(omitted_parser(name));
+            }
             return Err(ToolError::new(
                 if provider.is_some() {
                     ErrorCode::CapabilityUnavailable

@@ -1,58 +1,11 @@
 use super::super::sample::schemas_at;
-use super::super::{ValidationIssue, query_label, sibling_requirement, switches, tool_query_pair};
+use super::super::{ValidationIssue, query_label, sibling_requirement, switches};
 use super::{
     Row, alone_rule, misplaced_request_field, operation_takes, takes_value, whole_request_field,
 };
+use crate::contracts::foreign_words::FOREIGN_WORDS;
+use crate::contracts::schema_facts::tool_query_pair;
 use serde_json::Value;
-
-/// Words other tools and command lines use for a declared field, which no
-/// spelling distance finds, each with the declared fields it may mean, most
-/// likely first. Data only: a pair applies to a tool whose row declares the
-/// target (`unknown_field_message`), and nothing is read by it.
-pub(crate) const FOREIGN_WORDS: &[(&str, &[&str])] = &[
-    (
-        "pattern",
-        &["matchString", "keywords", "nameRegex", "include"],
-    ),
-    ("query", &["matchString", "keywords"]),
-    ("regex", &["matchString", "nameRegex"]),
-    ("keywords", &["matchString"]),
-    ("matchString", &["keywords"]),
-    ("branch", &["ref"]),
-    ("tag", &["ref"]),
-    ("sha", &["ref"]),
-    ("commit", &["ref"]),
-    ("commitSha", &["ref"]),
-    ("glob", &["include"]),
-    ("globs", &["include"]),
-    ("lang", &["fileType", "parser", "extensions"]),
-    ("language", &["fileType", "parser", "extensions"]),
-    ("path", &["include"]),
-    ("paths", &["path", "include"]),
-    ("file", &["path", "include"]),
-    ("files", &["path", "include"]),
-    ("filename", &["path", "include"]),
-    ("name", &["nameRegex", "symbolFilter", "include"]),
-    ("dir", &["path"]),
-    ("directory", &["path"]),
-    ("folder", &["path"]),
-    ("lines", &["ranges"]),
-    ("pr", &["number"]),
-    ("issue", &["number"]),
-    ("since", &["modifiedAt", "filters"]),
-    ("until", &["modifiedAt", "filters"]),
-    ("maxResults", &["limit"]),
-    ("limit", &["ranges"]),
-    ("code", &["content"]),
-    ("snippet", &["content"]),
-    ("context", &["background", "contextLines"]),
-    ("baseBranch", &["baseRef"]),
-    ("headBranch", &["headRef", "ref"]),
-    ("headRef", &["ref"]),
-    ("headSha", &["ref"]),
-    ("headCommitSha", &["ref"]),
-    ("repository", &["repo"]),
-];
 
 /// Declared fields that hold a regular expression: a text that does not
 /// compile (a glob such as `*.md`) is no reading of them. Data only.
@@ -279,6 +232,15 @@ pub(super) fn unknown_field_message(
         } else {
             format!("'{field}' is a request field: put it beside queries, not in {query}.")
         };
+    }
+    // The field a request holds alone (`cursor`), of a value its own form
+    // refuses, beside another form's fields: known, and never both.
+    if let [_] = issue.path.as_slice()
+        && whole_request_field(tool_name).is_some_and(|alone| alone == field)
+    {
+        return format!(
+            "'{field}' is not allowed beside queries: omit it to run them, or send {{\"{field}\":\"…\"}} from next alone."
+        );
     }
     // Beside the field a request holds alone (`cursor`), a request field (an
     // empty `queries` too) is no form's: a resumed call is that field and

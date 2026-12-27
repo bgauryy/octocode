@@ -10,6 +10,7 @@ use crate::lsp_search::locations::{
 };
 use crate::lsp_search::ops::{dedupe_diagnostics, diagnostic_items};
 use crate::lsp_search::ops::{flag_scan_only, scan_only, scan_row};
+use crate::lsp_search::quoted::DeclaringFiles;
 use crate::lsp_search::render::items;
 use crate::lsp_search::source::{SourceCache, filter_authorized_items};
 use crate::lsp_search::{LspSearchQuery, Op, cancellable, lsp_search_query};
@@ -54,22 +55,7 @@ impl Question<'_, '_> {
             Op::TypeDefinition => self.locations("typeDefinition", "typeDefinition").await,
             Op::Implementation => self.implementation().await,
             Op::References => self.references().await,
-            Op::Hover => {
-                let hover = self.ask("hover", self.anchor()).await?;
-                Ok(if hover.is_null() {
-                    no_answer(
-                        query,
-                        "noHover",
-                        "hoverProvider returned no hover at this position",
-                    )
-                } else {
-                    json!({
-                        "lsp": { "serverAvailable": true, "provider": "hoverProvider" },
-                        "operation": "hover",
-                        "hover": public_hover(hover)
-                    })
-                })
-            }
+            Op::Hover => self.hover().await,
             Op::DocumentSymbols => {
                 let mut symbols = self
                     .ask("documentSymbols", json!({ "path": self.path }))
@@ -95,13 +81,13 @@ impl Question<'_, '_> {
                 let report = self
                     .ask("diagnostics", json!({ "path": self.path }))
                     .await?;
-                let found = diagnostic_items(Some(report));
-                Ok(items_payload(
-                    query,
-                    "diagnostics",
-                    dedupe_diagnostics(found),
-                    self.budget,
-                ))
+                let mut found = diagnostic_items(Some(report));
+                let mut files = DeclaringFiles::of(self.path, self.sources, self.security).await;
+                let unknown = files.mask_diagnostics(&mut found, self.sources).await;
+                let mut row =
+                    items_payload(query, "diagnostics", dedupe_diagnostics(found), self.budget);
+                files.settle(&mut row, unknown);
+                Ok(row)
             }
             Op::WorkspaceSymbol => self.workspace_symbol().await,
             Op::Callers | Op::Callees | Op::Supertypes | Op::Subtypes => {
@@ -175,6 +161,40 @@ impl Question<'_, '_> {
         Ok(row)
     }
 
+    /// The editor's hover, judged with the files that declare its symbol, as
+    /// a server's is.
+    async fn hover(self) -> Result<Value, Fault> {
+        let hover = self.ask("hover", self.anchor()).await?;
+        if hover.is_null() {
+            return Ok(no_answer(
+                self.query,
+                "noHover",
+                "hoverProvider returned no hover at this position",
+            ));
+        }
+        let mut row = json!({
+            "lsp": { "serverAvailable": true, "provider": "hoverProvider" },
+            "operation": "hover",
+            "hover": public_hover(hover)
+        });
+        let mut files = DeclaringFiles::of(self.path, self.sources, self.security).await;
+        for method in ["definition", "typeDefinition"] {
+            if method == "typeDefinition" && !files.leave_unknown(&row, self.line) {
+                break;
+            }
+            match self.ask(method, self.anchor()).await {
+                Ok(answer) => {
+                    let found = snippets::snippets_of(&answer, self.sources).await;
+                    files.add_found(Ok(found), self.sources).await?;
+                }
+                Err(Fault::Stop(failure)) => return Err(Fault::Stop(failure)),
+                Err(Fault::Fallback(_)) => files.unsettled(),
+            }
+        }
+        files.mask_hover(&mut row, self.line);
+        Ok(row)
+    }
+
     /// What the declaration the anchor resolves to (the editor's definition
     /// answer) lets a heritage scan read, with that declaration; a definition the
     /// editor cannot give leaves no scan.
@@ -198,6 +218,9 @@ impl Question<'_, '_> {
         let answer = self.ask("references", self.anchor()).await?;
         let mut found = snippets::from_locations(&answer, self.sources).await;
         crate::lsp_search::roles::assign_roles(&mut found, self.sources, self.cancel, None).await?;
+        if lsp_search_query::include_declaration(self.query) == Some(false) {
+            found.retain(|row| row["role"] != "declaration");
+        }
         Ok(self.page_of("references", found).await)
     }
 
@@ -237,10 +260,11 @@ impl Question<'_, '_> {
             params["path"] = json!(self.path);
         }
         let answer = self.ask("workspaceSymbol", params).await?;
-        let symbols = items(&filter_authorized_items(answer, self.sources.policy()))
+        let mut symbols = items(&filter_authorized_items(answer, self.sources.policy()))
             .iter()
             .map(public_workspace_symbol)
             .collect::<Vec<_>>();
+        crate::lsp_search::ops::rank_workspace_symbols(&mut symbols, &name, &self.scope.root);
         Ok(items_payload(query, "symbols", json!(symbols), self.budget))
     }
 }

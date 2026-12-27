@@ -137,7 +137,7 @@ fn page_blocks(value: &Value, out: &mut Vec<(String, u64, u64, Option<u64>)>) {
                 fields.get("unit").and_then(Value::as_str),
                 fields.get("offset").and_then(Value::as_u64),
                 fields.get("length").and_then(Value::as_u64),
-                follow::is_page(fields),
+                text::is_page(fields),
             ) {
                 out.push((
                     unit.to_owned(),

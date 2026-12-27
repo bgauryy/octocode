@@ -121,7 +121,7 @@ async fn host_options_environment_controls_embedded_tool_availability() {
     })
     .expect("embedded runtime with explicit environment");
     assert!(runtime.is_available("structureSearch"));
-    let catalog = runtime.catalog();
+    let catalog = runtime.catalog().expect("machine catalog");
     {
         let name = "ghCloneRepo";
         assert!(!runtime.is_available(name), "{name}");
@@ -163,7 +163,7 @@ async fn runtime_catalog_lists_available_tools() {
             .all(|tool| tool["outputSchema"].is_object()),
         "internal output schemas must remain available for runtime validation"
     );
-    let catalog = runtime.catalog();
+    let catalog = runtime.catalog().expect("machine catalog");
     assert_eq!(catalog["fingerprint"], internal["fingerprint"]);
     support::checks::assert_absent(&catalog, "outputSchema");
     assert!(

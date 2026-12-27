@@ -6,6 +6,7 @@
 mod block;
 pub mod default_view;
 pub mod extraction;
+pub mod invisible;
 pub use extraction::match_spans;
 mod key_outline;
 pub mod local_query;

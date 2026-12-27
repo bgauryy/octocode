@@ -106,6 +106,12 @@ pub fn execute_local_search_with_index(
     alternates.offer_dead_terms(&mut row);
     // Spans that are the caller's one term state only where they are.
     row.derived_value = local_search_query::derived_value(query).map(str::to_owned);
+    if row.files.iter().any(|file| file.term_counts.is_some()) {
+        row.terms = local_search_query::patterns(query)
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
+    }
     if let Some(next) = row.next.as_mut() {
         local_search_query::as_written(next, query, joined);
     }
@@ -398,8 +404,14 @@ pub(super) fn shape_page(
         files: std::mem::take(&mut window),
         stats: parsed.stats.clone(),
     };
-    let (mut layout, outlines, keys) =
-        cut_window(scope, &mut window, page_budget, &walking, learned)?;
+    let (mut layout, outlines, keys) = cut_window(
+        scope,
+        &mut window,
+        page_budget,
+        &walking,
+        learned,
+        stream.map(|facts| &facts.prepared_cut),
+    )?;
     // Where the walk goes on after this page, from the cut as made.
     let mut walk = stream.and_then(|facts| {
         let cut = walk_cut(facts, &window.files, &layout.shown, layout.list);
@@ -491,10 +503,11 @@ fn cut_window(
     page_budget: usize,
     walking: &Walking,
     learned: &super::manifest::Learned,
+    prepared_cut: Option<&super::verify::PreparedOutlines>,
 ) -> Result<(Layout, CutOutlines, super::enclosing::KeyPaths), ToolError> {
     let mut cut = CutOutlines::default();
     let mut outline = |files: &[(usize, &octocode_engine::types::TextSearchFile)]| {
-        outline_for_cut(scope, files, &mut cut)
+        outline_for_cut(scope, files, &mut cut, prepared_cut)
     };
     let mut pricing = NamePricing::new(learned.prices.by_index(&window.files), &mut outline);
     let mut layout = Layout::cut(
@@ -597,7 +610,7 @@ fn shape_stored_page(
         totals: ranks.iter().map(|(_, total)| *total as usize).collect(),
     };
     let (mut layout, outlines, keys) =
-        cut_window(scope, &mut window, page_budget, &walking, learned)?;
+        cut_window(scope, &mut window, page_budget, &walking, learned, None)?;
     layout.placed(offset, total_rows);
     let ((view, outlines), redacted) = verify_window(
         scope,

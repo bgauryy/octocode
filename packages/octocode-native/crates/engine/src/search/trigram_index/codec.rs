@@ -105,7 +105,7 @@ pub struct PackView<'a> {
     dirs: &'a [PackDirRecord],
     entries: &'a [PackEntryRecord],
     filters: &'a [u8],
-    strings: &'a [u8],
+    strings: &'a str,
 }
 
 impl<'a> PackView<'a> {
@@ -158,10 +158,14 @@ impl<'a> PackView<'a> {
         let entries =
             <[PackEntryRecord]>::ref_from_bytes(bytes.get(entries_offset..entries_end)?).ok()?;
         let filters = bytes.get(filters_offset..filters_end)?;
-        let strings = bytes.get(strings_offset..strings_end)?;
+        let strings_bytes = bytes.get(strings_offset..strings_end)?;
+        // Validate the entire contiguous UTF-8 string slab once in a single
+        // SIMD pass; per-record lookups then need only O(1) bounds/boundary
+        // slicing (`str::get`) with zero repeated `simdutf8` scans.
+        let strings = simdutf8::basic::from_utf8(strings_bytes).ok()?;
 
         for dir in dirs {
-            let _ = slice_str(strings, dir.path_offset.get(), dir.path_len.get())?;
+            let _ = slice_validated_str(strings, dir.path_offset.get(), dir.path_len.get())?;
         }
         for entry in entries {
             let dir_idx = usize::try_from(entry.dir_index.get()).ok()?;
@@ -171,7 +175,7 @@ impl<'a> PackView<'a> {
             if (entry.flags & !KNOWN_FLAGS) != 0 || entry.reserved != [0, 0] {
                 return None;
             }
-            let _ = slice_str(strings, entry.name_offset.get(), entry.name_len.get())?;
+            let _ = slice_validated_str(strings, entry.name_offset.get(), entry.name_len.get())?;
             validate_filter_bounds(
                 filters,
                 entry.filter_kind,
@@ -208,12 +212,12 @@ impl<'a> PackView<'a> {
     pub fn dir_path(&self, index: u32) -> Option<&'a str> {
         let idx = usize::try_from(index).ok()?;
         let rec = self.dirs.get(idx)?;
-        slice_str(self.strings, rec.path_offset.get(), rec.path_len.get())
+        slice_validated_str(self.strings, rec.path_offset.get(), rec.path_len.get())
     }
 
     #[must_use]
     pub fn entry_name(&self, entry: &PackEntryRecord) -> Option<&'a str> {
-        slice_str(self.strings, entry.name_offset.get(), entry.name_len.get())
+        slice_validated_str(self.strings, entry.name_offset.get(), entry.name_len.get())
     }
 
     #[must_use]
@@ -276,10 +280,10 @@ pub(super) const fn record_sha256(rec: &PackEntryRecord) -> Option<[u8; 32]> {
     }
 }
 
-fn slice_str(strings: &[u8], offset: u32, len: u32) -> Option<&str> {
-    let start = usize::try_from(offset).ok()?;
-    let end = start.checked_add(usize::try_from(len).ok()?)?;
-    simdutf8::basic::from_utf8(strings.get(start..end)?).ok()
+fn slice_validated_str(strings: &str, offset: u32, len: u32) -> Option<&str> {
+    let start = offset as usize;
+    let end = start.checked_add(len as usize)?;
+    strings.get(start..end)
 }
 
 fn validate_filter_bounds(
@@ -345,8 +349,15 @@ fn runtime_filter_from_record(
     offset: u32,
     elem_len: u32,
 ) -> Option<Filter> {
-    let (start, end) = validate_filter_bounds(filters, kind, offset, elem_len)?;
-    let slice = filters.get(start..end)?;
+    let start = offset as usize;
+    let byte_len = match kind {
+        FILTER_KIND_SORTED => (elem_len as usize).checked_mul(size_of::<U32>())?,
+        FILTER_KIND_BLOOM_1K => 128 * size_of::<U64>(),
+        FILTER_KIND_BLOOM_4K => 512 * size_of::<U64>(),
+        FILTER_KIND_BLOOM_16K => 2048 * size_of::<U64>(),
+        _ => return None,
+    };
+    let slice = filters.get(start..start.checked_add(byte_len)?)?;
     match kind {
         FILTER_KIND_SORTED => Some(Filter::Sorted(decode_sorted_box(slice)?)),
         FILTER_KIND_BLOOM_1K => Some(Filter::Bloom1K(decode_bloom_box::<128>(slice)?)),
@@ -488,6 +499,204 @@ pub fn encode_subtree_pack(dirs: &[SubtreeDirEntries]) -> Option<Vec<u8>> {
                 reserved: [0, 0],
                 sha256: entry.sha256.unwrap_or([0u8; 32]),
             });
+        }
+    }
+
+    let dirs_offset = u32::try_from(size_of::<PackHeader>()).ok()?;
+    let dirs_bytes =
+        u32::try_from(dir_records.len().checked_mul(size_of::<PackDirRecord>())?).ok()?;
+    let entries_offset = dirs_offset.checked_add(dirs_bytes)?;
+    let entries_bytes = u32::try_from(
+        entry_records
+            .len()
+            .checked_mul(size_of::<PackEntryRecord>())?,
+    )
+    .ok()?;
+    let filters_offset = entries_offset.checked_add(entries_bytes)?;
+    let filters_len = u32::try_from(filters.len()).ok()?;
+    let strings_offset = filters_offset.checked_add(filters_len)?;
+    let strings_len = u32::try_from(strings.len()).ok()?;
+    let total_len = usize::try_from(strings_offset.checked_add(strings_len)?).ok()?;
+
+    let mut out = Vec::with_capacity(total_len);
+    let placeholder = PackHeader {
+        magic: PACK_MAGIC,
+        payload_crc32: U32::new(0),
+        version_flags: U32::new(0),
+        dir_count: U32::new(u32::try_from(dir_records.len()).ok()?),
+        entry_count: U32::new(u32::try_from(entry_records.len()).ok()?),
+        dirs_offset: U32::new(dirs_offset),
+        entries_offset: U32::new(entries_offset),
+        filters_offset: U32::new(filters_offset),
+        filters_len: U32::new(filters_len),
+        strings_offset: U32::new(strings_offset),
+        strings_len: U32::new(strings_len),
+    };
+    out.extend_from_slice(placeholder.as_bytes());
+    out.extend_from_slice(dir_records.as_slice().as_bytes());
+    out.extend_from_slice(entry_records.as_slice().as_bytes());
+    out.extend_from_slice(&filters);
+    out.extend_from_slice(&strings);
+
+    let mut crc = Crc32Hasher::new();
+    crc.update(out.get(size_of::<PackHeader>()..)?);
+    let final_header = PackHeader {
+        payload_crc32: U32::new(crc.finalize()),
+        ..placeholder
+    };
+    out.get_mut(..size_of::<PackHeader>())?
+        .copy_from_slice(final_header.as_bytes());
+    Some(out)
+}
+
+/// Zero-clone incremental `.pack` merge: copies unchanged filter byte slices
+/// directly from `existing` (without allocating or re-encoding `PersistedFilter`
+/// boxes) and overlays `updates` on top in a single CRC32 pass.
+#[must_use]
+pub fn encode_merged_subtree_pack(
+    existing: Option<&PackView<'_>>,
+    updates: &std::collections::BTreeMap<
+        PathBuf,
+        std::collections::BTreeMap<String, PersistedFileIndex>,
+    >,
+) -> Option<Vec<u8>> {
+    use std::collections::BTreeMap;
+
+    let Some(view) = existing else {
+        let groups: Vec<SubtreeDirEntries> = updates
+            .iter()
+            .filter(|(_, entries)| !entries.is_empty())
+            .map(|(dir, entries)| SubtreeDirEntries {
+                dir: dir.clone(),
+                entries: entries.values().cloned().collect(),
+            })
+            .collect();
+        return encode_subtree_pack(&groups);
+    };
+
+    enum MergedEntry<'a> {
+        Existing(&'a PackEntryRecord),
+        Updated {
+            entry: &'a PersistedFileIndex,
+            existing: Option<&'a PackEntryRecord>,
+        },
+    }
+
+    let mut by_dir: BTreeMap<&str, BTreeMap<&str, MergedEntry<'_>>> = BTreeMap::new();
+    for rec in view.entries() {
+        let dir_str = view.dir_path(rec.dir_index.get())?;
+        let name_str = view.entry_name(rec)?;
+        by_dir
+            .entry(dir_str)
+            .or_default()
+            .insert(name_str, MergedEntry::Existing(rec));
+    }
+    for (dir_path, entries) in updates {
+        let Some(dir_str) = dir_path.to_str() else {
+            continue;
+        };
+        let dir_map = by_dir.entry(dir_str).or_default();
+        for (name, entry) in entries {
+            let prev = match dir_map.get(name.as_str()) {
+                Some(MergedEntry::Existing(rec)) => Some(*rec),
+                _ => None,
+            };
+            dir_map.insert(
+                name.as_str(),
+                MergedEntry::Updated {
+                    entry,
+                    existing: prev,
+                },
+            );
+        }
+    }
+
+    let total_entries: usize = by_dir.values().map(BTreeMap::len).sum();
+    let mut dir_records = Vec::with_capacity(by_dir.len());
+    let mut entry_records = Vec::with_capacity(total_entries);
+    let mut filters = Vec::with_capacity(view.filters.len().saturating_add(updates.len() * 64));
+    let mut strings = Vec::with_capacity(view.strings.len().saturating_add(updates.len() * 48));
+
+    for (dir_str, entries) in by_dir {
+        if entries.is_empty() {
+            continue;
+        }
+        let dir_index = u32::try_from(dir_records.len()).ok()?;
+        let (path_offset, path_len) = push_string(&mut strings, dir_str)?;
+        dir_records.push(PackDirRecord {
+            path_offset,
+            path_len,
+        });
+
+        for (name_str, merged) in entries {
+            let (name_offset, name_len) = push_string(&mut strings, name_str)?;
+            match merged {
+                MergedEntry::Existing(rec) => {
+                    let (start, end) = validate_filter_bounds(
+                        view.filters,
+                        rec.filter_kind,
+                        rec.filter_offset.get(),
+                        rec.filter_len.get(),
+                    )?;
+                    while !filters.len().is_multiple_of(8) {
+                        filters.push(0);
+                    }
+                    let filter_offset = u32::try_from(filters.len()).ok()?;
+                    filters.extend_from_slice(view.filters.get(start..end)?);
+                    while !filters.len().is_multiple_of(8) {
+                        filters.push(0);
+                    }
+                    entry_records.push(PackEntryRecord {
+                        dir_index: U32::new(dir_index),
+                        name_offset,
+                        name_len,
+                        filter_offset: U32::new(filter_offset),
+                        ..*rec
+                    });
+                }
+                MergedEntry::Updated { entry, existing } => {
+                    let same_stamp = existing.filter(|rec| stamp_of_record(rec) == entry.stamp);
+                    let judged_masked = entry
+                        .judged_masked
+                        .or_else(|| same_stamp.and_then(record_judged_masked));
+                    let line_count = entry
+                        .line_count
+                        .or_else(|| same_stamp.and_then(record_line_count));
+                    let sha256 = entry.sha256.or_else(|| same_stamp.and_then(record_sha256));
+                    let (filter_kind, filter_offset, filter_len) =
+                        push_filter(&mut filters, &entry.filter)?;
+                    let mut flags = 0u8;
+                    if entry.ascii_only {
+                        flags |= FLAG_ASCII_ONLY;
+                    }
+                    if judged_masked.is_some() {
+                        flags |= FLAG_HAS_JUDGED_MASKED;
+                    }
+                    if line_count.is_some() {
+                        flags |= FLAG_HAS_LINE_COUNT;
+                    }
+                    if sha256.is_some() {
+                        flags |= FLAG_HAS_SHA256;
+                    }
+                    entry_records.push(PackEntryRecord {
+                        size: U64::new(entry.stamp.size),
+                        modified_ns: U64::new(entry.stamp.modified_ns),
+                        changed_ns: U64::new(entry.stamp.changed_ns),
+                        inode: U64::new(entry.stamp.inode),
+                        dir_index: U32::new(dir_index),
+                        name_offset,
+                        name_len,
+                        judged_masked: U32::new(judged_masked.unwrap_or(0)),
+                        line_count: U32::new(line_count.unwrap_or(0)),
+                        filter_offset,
+                        filter_len,
+                        flags,
+                        filter_kind,
+                        reserved: [0, 0],
+                        sha256: sha256.unwrap_or([0u8; 32]),
+                    });
+                }
+            }
         }
     }
 

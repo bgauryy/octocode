@@ -98,12 +98,13 @@ fn tsgo_starts_without_network_typing_acquisition() {
 }
 
 #[test]
-fn server_defaults_touch_only_rust_analyzer_and_are_idempotent() {
-    let mut config = crate::types::LspLanguageServerConfig {
-        command: "/opt/bin/gopls".to_owned(),
+fn server_defaults_apply_headless_options_and_are_idempotent() {
+    // Unknown server stays untouched.
+    let mut unknown = crate::types::LspLanguageServerConfig {
+        command: "/opt/bin/custom-unknown-lsp".to_owned(),
         args: None,
         workspace_root: "/w".to_owned(),
-        language_id: Some("go".to_owned()),
+        language_id: Some("custom".to_owned()),
         document_language_ids: Default::default(),
         initialization_options: None,
         env: None,
@@ -111,11 +112,76 @@ fn server_defaults_touch_only_rust_analyzer_and_are_idempotent() {
         source: Default::default(),
         light_load: false,
     };
-    crate::config::apply_server_default_options(&mut config, None, None);
-    assert!(config.initialization_options.is_none());
+    crate::config::apply_server_default_options(&mut unknown, None, None);
+    assert!(unknown.initialization_options.is_none());
 
-    config.command = "C:/tools/Rust-Analyzer.exe".to_owned();
-    config.initialization_options = Some(json!({"checkOnSave": true}));
+    // gopls gets headless defaults + GOMEMLIMIT and is idempotent.
+    let mut gopls = crate::types::LspLanguageServerConfig {
+        command: "/opt/bin/gopls".to_owned(),
+        args: None,
+        workspace_root: "/w".to_owned(),
+        language_id: Some("go".to_owned()),
+        document_language_ids: Default::default(),
+        initialization_options: None,
+        env: None,
+        max_memory_mb: Some(4096),
+        source: Default::default(),
+        light_load: false,
+    };
+    crate::config::apply_server_default_options(&mut gopls, None, None);
+    let once_gopls = gopls.initialization_options.clone();
+    crate::config::apply_server_default_options(&mut gopls, None, None);
+    assert_eq!(gopls.initialization_options, once_gopls);
+    let gopls_opts = once_gopls.expect("gopls options");
+    assert_eq!(gopls_opts.pointer("/staticcheck"), Some(&json!(false)));
+    assert_eq!(gopls_opts.pointer("/vulncheck"), Some(&json!("Off")));
+    assert_eq!(
+        gopls.env.as_ref().and_then(|e| e.get("GOMEMLIMIT")),
+        Some(&"3584MiB".to_owned())
+    );
+
+    // basedpyright gets openFilesOnly + NODE_OPTIONS heap cap and is idempotent.
+    let mut py = crate::types::LspLanguageServerConfig {
+        command: "/opt/bin/basedpyright-langserver".to_owned(),
+        args: None,
+        workspace_root: "/w".to_owned(),
+        language_id: Some("python".to_owned()),
+        document_language_ids: Default::default(),
+        initialization_options: None,
+        env: None,
+        max_memory_mb: Some(4096),
+        source: Default::default(),
+        light_load: false,
+    };
+    crate::config::apply_server_default_options(&mut py, None, None);
+    let once_py = py.initialization_options.clone();
+    crate::config::apply_server_default_options(&mut py, None, None);
+    assert_eq!(py.initialization_options, once_py);
+    let py_opts = once_py.expect("basedpyright options");
+    assert_eq!(
+        py_opts.pointer("/python/analysis/diagnosticMode"),
+        Some(&json!("openFilesOnly"))
+    );
+    assert!(
+        py.env
+            .as_ref()
+            .and_then(|e| e.get("NODE_OPTIONS"))
+            .is_some_and(|v| v.contains("--max-old-space-size=3584"))
+    );
+
+    // rust-analyzer defaults merge under user keys and are idempotent.
+    let mut config = crate::types::LspLanguageServerConfig {
+        command: "C:/tools/Rust-Analyzer.exe".to_owned(),
+        args: None,
+        workspace_root: "/w".to_owned(),
+        language_id: Some("rust".to_owned()),
+        document_language_ids: Default::default(),
+        initialization_options: Some(json!({"checkOnSave": true})),
+        env: None,
+        max_memory_mb: None,
+        source: Default::default(),
+        light_load: false,
+    };
     crate::config::apply_server_default_options(&mut config, None, None);
     let once = config.initialization_options.clone();
     crate::config::apply_server_default_options(&mut config, None, None);
@@ -203,15 +269,22 @@ fn clangd_jdtls_and_metals_routes_start_headless() {
         light_load: false,
     };
     crate::config::apply_server_default_options(&mut config, None, None);
+    let once_args = config.args.clone();
     crate::config::apply_server_default_options(&mut config, None, None);
+    assert_eq!(config.args, once_args, "clangd defaults are idempotent");
+    let clangd_args = config.args.as_deref().unwrap_or_default();
     assert_eq!(
-        config.args.as_deref().unwrap_or_default(),
+        &clangd_args[..4],
         [
             "--background-index",
             "--log=verbose",
             "--clang-tidy=false",
-            "--pch-storage=memory"
+            "--pch-storage=disk"
         ]
+    );
+    assert!(
+        clangd_args.get(4).is_some_and(|arg| arg.starts_with("-j=")),
+        "clangd adds bounded -j=<n>: {clangd_args:?}"
     );
     config.command = "jdtls".to_owned();
     config.args = Some(vec!["-data".to_owned(), "/mine".to_owned()]);

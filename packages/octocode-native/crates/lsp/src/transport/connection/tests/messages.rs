@@ -240,7 +240,7 @@ fn connection_caches_push_diagnostics_for_bounded_on_demand_reads() {
             .await;
         let document = [("file:///workspace/a.ts".to_owned(), Some(3))];
         let report = connection
-            .wait_for_push_diagnostics(&document, 1_000)
+            .wait_for_push_diagnostics(&document, 1_000, 0)
             .await
             .pop()
             .flatten()
@@ -252,7 +252,7 @@ fn connection_caches_push_diagnostics_for_bounded_on_demand_reads() {
         connection.clear_push_diagnostics("file:///workspace/a.ts");
         assert!(
             connection
-                .wait_for_push_diagnostics(&document, 1)
+                .wait_for_push_diagnostics(&document, 1, 0)
                 .await
                 .pop()
                 .flatten()

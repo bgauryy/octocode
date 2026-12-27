@@ -1,18 +1,22 @@
 //! Stream a staged snapshot one section at a time.
 use super::*;
 /// Writes sections one at a time within `limits`; publication owns the
-/// staged path and final rename.
+/// staged path and final rename. When `build_topology` is true, also returns
+/// the remapped topology [`GraphTables`] so the publisher can pre-populate
+/// `SnapshotReads` without re-decoding `graph.bin` on the first post-build query.
 pub(crate) fn write_for_publish(
     tables: &GraphTables,
     path: &std::path::Path,
     limits: &Limits,
     cancel: &dyn CancellationCheck,
-) -> Result<(usize, String), ToolError> {
+    build_topology: bool,
+) -> Result<(usize, String, Option<GraphTables>), ToolError> {
     let encoder = checked_encoder(tables, limits, cancel)?;
     let mut file = octocode_io::atomic::create_new(path, 0o600).map_err(io_error)?;
-    let result = write_snapshot(&encoder, &mut file, limits, cancel)?;
+    let (written, digest) = write_snapshot(&encoder, &mut file, limits, cancel)?;
     crate::ast_graph::durable::sync_file(&file, path).map_err(io_error)?;
-    Ok(result)
+    let topology = build_topology.then(|| encoder.topology_tables());
+    Ok((written, digest, topology))
 }
 
 fn io_error(error: std::io::Error) -> ToolError {

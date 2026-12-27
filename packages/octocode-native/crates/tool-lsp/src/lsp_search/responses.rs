@@ -341,11 +341,11 @@ pub(super) async fn sync_watched_files(
                 let root = std::path::PathBuf::from(&scope.root);
                 let covered = scope.fingerprint_roots();
                 let update = blocking_cancellable(cancel, move |stopped| {
-                    octocode_lsp::client::WatchedFileUpdate::of_capture(
+                    octocode_lsp::client::WatchedFileUpdate::of_shared_capture(
                         &root,
                         &covered,
                         previous.as_deref(),
-                        &entries,
+                        entries,
                         &digest,
                         |relative, before, after| {
                             scope::same_file(&root.join(relative), before, after, stopped)

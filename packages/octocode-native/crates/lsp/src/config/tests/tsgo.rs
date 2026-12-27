@@ -165,7 +165,7 @@ fn a_trusted_workspace_tsgo_wins_over_the_bundled_one() {
 /// user's explicit choice and has no fallback.
 #[cfg(unix)]
 #[test]
-fn only_tsgo_serves_requests_concurrently() {
+fn concurrent_servers_are_enabled_while_single_threaded_stay_serial() {
     let config = |command: &str| LspLanguageServerConfig {
         command: command.to_owned(),
         args: None,
@@ -178,14 +178,28 @@ fn only_tsgo_serves_requests_concurrently() {
         source: Default::default(),
         light_load: false,
     };
-    assert!(serves_requests_concurrently(&config(
-        "/i/@typescript/native-preview-darwin-arm64/lib/tsgo"
-    )));
-    assert!(serves_requests_concurrently(&config("tsgo")));
-    assert!(!serves_requests_concurrently(&config(
-        "typescript-language-server"
-    )));
-    assert!(!serves_requests_concurrently(&config("gopls")));
+    for cmd in [
+        "/i/@typescript/native-preview-darwin-arm64/lib/tsgo",
+        "tsgo",
+        "rust-analyzer",
+        "rust-analyzer-1.85",
+        "gopls",
+        "clangd",
+        "clangd-18",
+        "basedpyright-langserver",
+        "pyright-langserver",
+    ] {
+        assert!(
+            serves_requests_concurrently(&config(cmd)),
+            "{cmd} should serve concurrent reads"
+        );
+    }
+    for cmd in ["typescript-language-server", "pylsp", "custom-lsp"] {
+        assert!(
+            !serves_requests_concurrently(&config(cmd)),
+            "{cmd} should stay serialized"
+        );
+    }
 }
 
 /// tsgo answers `workspace/symbol` with at most 256 symbols

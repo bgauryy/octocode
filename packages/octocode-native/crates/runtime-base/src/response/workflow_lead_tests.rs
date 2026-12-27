@@ -288,8 +288,9 @@ fn every_promised_link_is_named_by_the_producing_description() {
         let instructions = crate::contracts::compose_instructions(presentation, |tool| {
             tool == from.as_str() || tool == to.as_str()
         });
+        // A self-link names its own leads below, not its own tool.
         assert!(
-            names_word(&served, to.as_str()),
+            from == to || names_word(&served, to.as_str()),
             "{from}'s served text must name {to}"
         );
         assert!(

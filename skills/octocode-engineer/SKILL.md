@@ -1,13 +1,18 @@
 ---
 name: octocode-engineer
-description: "Load this skill before answering questions or giving advice about refactoring, simplifying existing code, removing duplication, implementing changes or choosing APIs. Invoke before searching for code."
+description: "Implement changes in an existing codebase, refactor or remove duplication. Advise on API design, architecture and trade-offs."
+metadata:
+  labels: "existing codebase, refactor, remove duplication, API design, architecture"
+  related-skills: "octocode-debugging octocode-test-plan octocode-pr-review octocode-generate"
 ---
 
 # Octocode engineer
 
-For advice on unnamed code use the description directly without searching. Suggest the smallest change and a behavior check without editing. Preserve existing defaults and error contracts. Inspect named modules when needed. Under a cap aim for half and count the whole reply.
+For advice on unnamed code, use the description alone. Give the smallest viable change and a behavior check. Stop before editing.
 
-Choose the simplest viable design and matching flow. For restructuring or cleanup apply [change discipline](references/change-discipline.md); open guides for unresolved choices.
+For implementation inspect the affected contract and callers. Preserve defaults and errors unless the requested change requires otherwise. Reproduce the gap, change the owner, then check the new behavior and an unaffected case. For cleanup or restructuring use [change discipline](references/change-discipline.md).
+
+When many callers remain, [scout with `clasify`](references/scout.md) for paths that change state. Verify the actual effect and preserve the caller inventory.
 
 ## Flows
 
@@ -31,9 +36,9 @@ Choose the simplest viable design and matching flow. For restructuring or cleanu
 
 ## Result
 
-Preserve concurrent work and scope; ask only for a fact that changes the choice. For durable output see [saved report](output.md); for HTML use [render-report.mjs](scripts/render-report.mjs). Use `octocode-debugging` for live failures, `octocode-agentic` for agent harnesses, `octocode-brainstorming` for open alternatives, `octocode-hypothesis` for distinguishing experiments, and `octocode-rfc-generator` for formal RFCs.
+Preserve concurrent work. Ask only about blockers. For durable output see [saved report](output.md); for HTML use [render-report.mjs](scripts/render-report.mjs). If installed, use `octocode-debugging` for runtime failures or `octocode-rfc-generator` for a formal proposal.
 
-Lead with the decision and trade-off or removal proof; cite evidence and assumptions. Findings need location, trigger, consequence, confidence and repair or blocker. Include consequential alternatives, checks and gaps.
+Report the change or decision, trade-off, evidence, checks and gaps. For findings give location, trigger, impact, confidence and repair. Justify removals with verified callers and entry points.
 
 - Review — [style](references/writing-tells.md), [scan](scripts/residue-scan.mjs).
 - Delivery — [handoffs](references/protocol-catalog.md), [format](references/presentation.md), [sections](references/report-output.md), [rendering](references/report-render.md).

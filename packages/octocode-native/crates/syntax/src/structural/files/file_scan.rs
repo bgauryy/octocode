@@ -81,8 +81,13 @@ impl FileScan<'_> {
             return Err(Error::cancelled());
         }
         let stamp = metadata.and_then(octocode_engine::stamp::SourceStamp::of);
+        let regular_settled =
+            metadata.and_then(crate::grammar::hot_trees::settled_regular_stamp_of);
         let kind = metadata.map(std::fs::Metadata::file_type);
-        Ok((stamp, self.judged(file_path, (kind, stamp))?))
+        Ok((
+            stamp,
+            self.judged(file_path, (kind, stamp, regular_settled))?,
+        ))
     }
 
     /// [`Self::file`] of a candidate that is `kind` now, stamped `stamp`
@@ -91,8 +96,9 @@ impl FileScan<'_> {
     fn judged(
         &self,
         file_path: &Path,
-        (kind, stamp): (
+        (kind, stamp, regular_settled): (
             Option<std::fs::FileType>,
+            Option<octocode_engine::stamp::SourceStamp>,
             Option<octocode_engine::stamp::SourceStamp>,
         ),
     ) -> Result<FileOutcome> {
@@ -112,7 +118,8 @@ impl FileScan<'_> {
         {
             return Ok(Some(outcome));
         }
-        let (tally, file) = self.read_and_match(file_path, stamp, path_string, &ext)?;
+        let (tally, file) =
+            self.read_and_match(file_path, stamp, regular_settled, path_string, &ext)?;
         if let Some((kept, stamp)) = &kept {
             kept.keep(&ext, *stamp, &tally, &file);
         }
@@ -125,6 +132,7 @@ impl FileScan<'_> {
         &self,
         file_path: &Path,
         stamp: Option<octocode_engine::stamp::SourceStamp>,
+        regular_settled: Option<octocode_engine::stamp::SourceStamp>,
         path_string: String,
         ext: &str,
     ) -> Result<FileTally> {
@@ -222,10 +230,25 @@ impl FileScan<'_> {
             Err(error) => return Err(error.into()),
         };
         let mut source_error = None;
+        let (effective_ext, effective_lang_id) =
+            if octocode_engine::text::extension_of(&path_string, true, "") == ext {
+                let detected = crate::grammar::grammar_extension(source.text(), ext);
+                if detected != ext
+                    && self.matchers.contains_key(detected)
+                    && let Some(detected_entry) = languages::find_entry(detected)
+                {
+                    (detected, detected_entry.language_id)
+                } else {
+                    (ext, entry.language_id)
+                }
+            } else {
+                (ext, entry.language_id)
+            };
         let (tally, mut file) = self.match_source(
             path_string,
-            ext,
-            entry.language_id,
+            effective_ext,
+            effective_lang_id,
+            regular_settled,
             &source,
             &mut source_error,
             budget,
@@ -268,6 +291,7 @@ impl FileScan<'_> {
         path_string: String,
         ext: &str,
         language_id: Option<&str>,
+        regular_settled: Option<octocode_engine::stamp::SourceStamp>,
         admitted: &AdmittedSource<'_>,
         source_error: &mut Option<octocode_engine::text::analysis::SourceError>,
         budget: MapBudget<'_>,
@@ -301,7 +325,7 @@ impl FileScan<'_> {
         let file = std::path::PathBuf::from(&path_string);
         let parsed_as = file.clone();
         if let Some(trees) = self.trees {
-            found.share_trees(trees, &parsed_as, self.stop);
+            found.share_trees(trees, &parsed_as, regular_settled, self.stop);
         }
         let keep_here = self
             .keep_line

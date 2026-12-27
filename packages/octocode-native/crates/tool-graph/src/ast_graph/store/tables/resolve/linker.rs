@@ -270,7 +270,11 @@ impl Linker<'_> {
     /// through a re-export of a glob's module.
     pub(crate) fn glob_hops(&self, bindings: &FileBindings, name: &str, dst: u32) -> bool {
         bindings.wildcards.iter().any(|glob| {
-            let (found, hopped) = self.resolver.exported(glob, name);
+            let (found, hopped) = if bindings.star_public_only {
+                self.resolver.exported_star(glob, name)
+            } else {
+                self.resolver.exported(glob, name)
+            };
             hopped && found.contains(&dst)
         })
     }
@@ -295,9 +299,12 @@ impl Linker<'_> {
                 return None;
             }
             uncertain |= site.bindings.unknown_wildcard;
-            let private = site.bindings.star_public_only && site.name.starts_with('_');
-            for target in site.bindings.wildcards.iter().filter(|_| !private) {
-                let resolved = self.resolver.resolved(target, site.name);
+            for target in &site.bindings.wildcards {
+                let resolved = if site.bindings.star_public_only {
+                    self.resolver.resolved_star(target, site.name)
+                } else {
+                    self.resolver.resolved(target, site.name)
+                };
                 uncertain |= resolved.uncertain;
                 targets.extend(site.accepted(resolved.targets));
             }

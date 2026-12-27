@@ -214,3 +214,165 @@ fn uppercase_identifier_skips_parse_without_anchor_and_bitset_matches_string_pla
     let hits = all_matches(&matcher, "fn hit() { JSON_ASSERT(a, b); }\n").expect("hit");
     assert_eq!(hits.len(), 1);
 }
+
+#[test]
+fn widened_required_literal_and_regex_rule_required_preserve_exact_matches() {
+    use crate::structural::octo::rule::CompiledRule;
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    // 1. Named literal leaves (`primitive_type`, `boolean`, `number_literal`) produce required literals.
+    let prim = CompiledPattern::new(&lang("rs"), "fn $F(x: u32)").expect("prim");
+    assert_eq!(
+        prim.active_required().map(memchr::memmem::Finder::needle),
+        Some(b"u32".as_slice()),
+        "primitive_type u32 must yield a required literal"
+    );
+    let bool_pat = CompiledPattern::new(&lang("rs"), "let $X = true;").expect("bool");
+    assert!(
+        bool_pat.active_required().is_some(),
+        "boolean literal `true` must yield a required literal"
+    );
+    let num_pat = CompiledPattern::new(&lang("rs"), "$X = 42").expect("num");
+    assert_eq!(
+        num_pat
+            .active_required()
+            .map(memchr::memmem::Finder::needle),
+        Some(b"42".as_slice()),
+        "2+ byte numeric literal `42` must yield a required literal"
+    );
+
+    // 2. CompiledRule.regex safely extracts literal prefixes and bails on alternation / (?i) / \xHH.
+    let safe_rule = CompiledRule::new(
+        &lang("rs"),
+        &serde_json::json!({"kind": "identifier", "regex": r"^handle_[A-Z]\w+$"}),
+    )
+    .expect("safe regex rule");
+    assert_eq!(
+        safe_rule
+            .active_required()
+            .map(memchr::memmem::Finder::needle),
+        Some(b"handle_".as_slice())
+    );
+    for unsafe_pat in [
+        "foo|bar",
+        "(?i)handle_req",
+        r"\x41handle",
+        "(?x)handle_req",
+        "a?b",
+        r"a\{foo|bar}baz",
+        r"a\{(?i)foo}bar",
+        "ab{00}",
+        "ab{00,3}",
+    ] {
+        let rule = CompiledRule::new(
+            &lang("rs"),
+            &serde_json::json!({"kind": "identifier", "regex": unsafe_pat}),
+        )
+        .expect("rule compiles");
+        assert!(
+            rule.active_required().is_none(),
+            "regex {unsafe_pat:?} must conservatively disable required literal extraction"
+        );
+    }
+
+    // Direct parser checks for bare non-quantifier `{...}` containing `|` or `(?i)`.
+    for raw in ["{foo|bar}baz", "{(?i)foo}bar", "ab{00}", "ab{00,3}"] {
+        assert!(
+            crate::structural::octo::rule::required_regex_literal(raw).is_none(),
+            "required_regex_literal({raw:?}) must return None"
+        );
+    }
+
+    // Leading-zero non-zero brace quantifier still allows exact required literal (`ab`).
+    let nonzero_brace = CompiledRule::new(
+        &lang("rs"),
+        &serde_json::json!({"kind": "identifier", "regex": "ab{01,3}"}),
+    )
+    .expect("nonzero brace compiles");
+    assert_eq!(
+        nonzero_brace
+            .active_required()
+            .map(memchr::memmem::Finder::needle),
+        Some(b"ab".as_slice())
+    );
+
+    // End-to-end zero-false-negative checks for escaped `{...}` and `{00}` / `{00,3}`.
+    for (kind, pat, sample, expected) in [
+        (
+            "string_content",
+            r"a\{foo|bar}baz",
+            "const S: &str = \"bar}baz\";\n",
+            "bar}baz",
+        ),
+        (
+            "string_content",
+            r"a\{(?i)foo}bar",
+            "const S: &str = \"a{FOO}bar\";\n",
+            "a{FOO}bar",
+        ),
+        ("identifier", "ab{00}", "fn a() {}\n", "a"),
+        ("identifier", "ab{00,3}", "fn a() {}\n", "a"),
+    ] {
+        let matcher = compile_matcher(
+            &lang("rs"),
+            &StructuralQuery::new(None, Some(&serde_json::json!({"kind": kind, "regex": pat})))
+                .expect("query"),
+        )
+        .expect("compile");
+        let hits = all_matches(&matcher, sample).expect("matches");
+        let texts: Vec<&str> = hits.iter().map(|h| h.matched.text.as_str()).collect();
+        assert!(
+            texts.contains(&expected),
+            "regex {pat:?} must match {expected:?} in {sample:?}, got {texts:?}"
+        );
+    }
+
+    // Unnamed siblings directly before/after `$$$` are optional when `$$$` binds empty
+    // and must NEVER be selected as required_literal (zero false negatives), while
+    // non-adjacent keywords (`async`) remain valid required literals.
+    let arrow_pat = CompiledPattern::new(&lang("js"), "($$$P) => $$$B").expect("arrow pattern");
+    assert_ne!(
+        arrow_pat
+            .active_required()
+            .map(memchr::memmem::Finder::needle),
+        Some(b"=>".as_slice()),
+        "unnamed `=>` directly adjacent to `$$$` must not be chosen as required_literal"
+    );
+    let return_pat = CompiledPattern::new(&lang("rs"), "return $$$A").expect("return pat");
+    assert!(
+        return_pat.active_required().is_none(),
+        "unnamed keyword `return` directly adjacent to `$$$` must not be chosen as required_literal"
+    );
+    let return_matcher = compile_matcher(
+        &lang("rs"),
+        &StructuralQuery::new(Some("return $$$A"), None).expect("return query"),
+    )
+    .expect("compile return");
+    let return_hits = all_matches(&return_matcher, "fn f() { return; }\n").expect("return hits");
+    assert_eq!(return_hits.len(), 1, "return $$$A must match empty return;");
+    let async_pat = CompiledPattern::new(&lang("rs"), "async fn $F($$$A) {}").expect("async pat");
+    assert_eq!(
+        async_pat
+            .active_required()
+            .map(memchr::memmem::Finder::needle),
+        Some(b"async".as_slice()),
+        "non-adjacent keyword `async` must still yield a required literal"
+    );
+
+    // 3. End-to-end equivalence with and without prereject on regex rule + literal patterns.
+    let src = "fn handle_One(x: u32) { let ok = true; let n = 42; }\nfn other(y: i64) { let ok = false; let m = 7; }\n";
+    let matcher = compile_matcher(
+        &lang("rs"),
+        &StructuralQuery::new(
+            None,
+            Some(&serde_json::json!({"kind": "identifier", "regex": r"^handle_[A-Z]\w+$"})),
+        )
+        .expect("query"),
+    )
+    .expect("compile");
+    let hits = all_matches(&matcher, src).expect("matches");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].matched.text, "handle_One");
+}

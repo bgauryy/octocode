@@ -46,6 +46,9 @@ pub(crate) struct StreamFacts {
     /// owed at this page's start (a page that finds none there finds them
     /// changed since), and what they counted.
     pub(crate) carried: Carried,
+    /// Settled `CutFile`s prepared during the stream so `outline_for_cut` and
+    /// `verify_shown` reuse them without re-reading or re-hashing the files.
+    pub(crate) prepared_cut: crate::local_search::verify::PreparedOutlines,
 }
 
 /// What a walk's cursor carries from the pages before to the page it
@@ -339,7 +342,7 @@ pub(super) fn scan_stream(
         recorder.abandon();
     }
     let covers = resume.from + u32::from(start > 0);
-    // One read of each matched file serves its outline and its price.
+    // One read of each matched file serves its outline, price, cut, and check.
     let prepared = crate::local_search::verify::PreparedOutlines::default();
     let mut fill = page_fill(
         query,
@@ -366,7 +369,7 @@ pub(super) fn scan_stream(
             recorder_for_fill.abandon();
             fill(file)
         }),
-        prepare: stream_preparer(query, paths, output_root, (limits, saved), prepared),
+        prepare: stream_preparer(query, paths, output_root, (limits, saved), prepared.clone()),
     };
     let streamed = search_stream(
         options,
@@ -411,6 +414,7 @@ pub(super) fn scan_stream(
             start_row: start,
             listed: resume.listed as usize,
             carried: resume.carried,
+            prepared_cut: prepared,
         }),
     })
 }

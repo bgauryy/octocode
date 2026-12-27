@@ -6,7 +6,7 @@ fn tool_calls_have_one_json_language() {
     for tool in octocode_runtime_base::id::ToolId::ALL {
         for json in [r#"{"queries":[{}]}"#, r#"{"cursor":"issued"}"#] {
             assert!(
-                super::super::Args::command()
+                super::super::parse::Args::command()
                     .try_get_matches_from(["octocode-mcp", tool.as_str(), json])
                     .is_ok()
             );
@@ -15,7 +15,7 @@ fn tool_calls_have_one_json_language() {
             for second in [[json, json], ["--input", "query.json"]] {
                 let args = ["octocode-mcp", tool.as_str(), second[0], second[1], json];
                 assert!(
-                    super::super::Args::command()
+                    super::super::parse::Args::command()
                         .try_get_matches_from(args)
                         .is_err(),
                     "{args:?}"
@@ -92,7 +92,7 @@ fn an_input_file_with_a_byte_order_mark_reads_as_its_json() {
 
 #[test]
 fn lean_selects_one_page_and_one_output_format() {
-    use super::super::Args as Root;
+    use super::super::parse::Args as Root;
     use clap::Parser;
     for other in ["--all-pages", "--json"] {
         let err = Root::try_parse_from(["octocode-mcp", "localFetch", "{}", "--lean", other])

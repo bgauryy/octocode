@@ -4,14 +4,6 @@ type Json = Record<string, unknown>;
 const object = (value: unknown): value is Json =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
-/** Lift one query out of the MCP envelope without losing its reference scope. */
-export function queryRow(input: Json): Json {
-  const queries = object(input.properties) && input.properties.queries;
-  const row = object(queries) && queries.items;
-  if (!object(row)) throw new Error('Expected an MCP queries.items schema');
-  return input.$defs ? { ...row, $defs: input.$defs } : row;
-}
-
 const legend = {
   optional: '? optional',
   default: '= default',

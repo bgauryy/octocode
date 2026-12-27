@@ -39,7 +39,7 @@ impl NativeLspClient {
             .map(|(_, uri, version)| (uri.clone(), *version))
             .collect::<Vec<_>>();
         let reports = connection
-            .wait_for_push_diagnostics(&waited, quiet_ms)
+            .wait_for_push_diagnostics(&waited, quiet_ms, 0)
             .await;
         documents
             .into_iter()

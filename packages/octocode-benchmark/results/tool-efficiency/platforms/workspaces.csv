@@ -1,0 +1,11 @@
+package,verification,result,run
+mcp-to-cli,verify:own,pass,remaining workspaces
+octocode-config,verify:own,pass,remaining workspaces
+octocode-native,verify:own,pass,remaining workspaces
+octocode-vscode,verify:own,pass,remaining workspaces
+octocode-mcp,verify:own,pass,remaining workspaces
+octocode-claude-plugin,verify:own,pass,remaining workspaces
+octocode-codex-plugin,verify:own,pass,remaining workspaces
+octocode-graph,verify:own,pass,remaining workspaces
+octocode-agents-communication,verify:own,pass,messaging retry
+octocode-browser-tools,verify:own,pass,browser retry

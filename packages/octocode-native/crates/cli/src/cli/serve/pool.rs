@@ -213,7 +213,6 @@ impl ManagedRuntime {
 /// Active call guard on a [`ManagedRuntime`].
 pub(super) struct RuntimeLease(Arc<ManagedRuntime>);
 
-#[cfg(unix)]
 impl RuntimeLease {
     pub(super) fn managed(&self) -> &Arc<ManagedRuntime> {
         &self.0

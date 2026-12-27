@@ -78,3 +78,49 @@ fn directory_graph_build_partitions_facts_and_markup_from_one_shared_snapshot() 
         }
     }
 }
+
+#[test]
+fn snapshot_walk_populates_exact_file_sizes_for_lpt_scheduling() {
+    let dir = Fixture::new();
+    let small = "export const s = 1;\n";
+    let large = format!("export const big = \"{}\";\n", "x".repeat(8192));
+    dir.write("src/small.ts", small);
+    dir.write("src/large.ts", &large);
+    let root = dir.0.as_path().canonicalize().expect("canonical root");
+    let paths = workspace_policy(&root);
+    let scan = GraphScan {
+        root: root.clone(),
+        ..Default::default()
+    };
+    let options = super::scan_options(&scan, &root, &paths);
+    let discovery = crate::ast_graph::walk_scope::build_admission(&paths, &root);
+    let registry = octocode_syntax::signatures::languages::RegistryView::installed();
+
+    let (walk, _, _) = super::walk_graph_and_markup_from_snapshot(
+        &scan,
+        &options,
+        &root,
+        &paths,
+        &discovery,
+        &|| false,
+        |err| octocode_runtime_base::response::result::ToolError::graph_scan(&err, &NeverCancel),
+        registry,
+    )
+    .expect("snapshot walk succeeds");
+
+    let sizes: std::collections::BTreeMap<&str, Option<i64>> = walk
+        .entries
+        .iter()
+        .map(|entry| (entry.relative_path.as_str(), entry.size))
+        .collect();
+    assert_eq!(
+        sizes.get("src/small.ts").copied().flatten(),
+        Some(i64::try_from(small.len()).unwrap()),
+        "small file size must be populated: {sizes:?}"
+    );
+    assert_eq!(
+        sizes.get("src/large.ts").copied().flatten(),
+        Some(i64::try_from(large.len()).unwrap()),
+        "large file size must be populated for largest_first scheduling: {sizes:?}"
+    );
+}

@@ -276,8 +276,11 @@ async fn a_supervised_start_with_its_caller_is_not_abandoned() {
 async fn concurrent_health_checks_are_deduplicated_and_dead_clients_retry() {
     let pool = Arc::new(pool(4, 60_000));
     let old = FakeClient::new(1);
+    let old_clone = old.clone();
     let installed = pool
-        .acquire("k".into(), "k".into(), || async { Ok(Some(old.clone())) })
+        .acquire("k".into(), "k".into(), move || async move {
+            Ok(Some(old_clone))
+        })
         .await
         .expect("install")
         .expect("client");

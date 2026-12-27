@@ -338,9 +338,19 @@ impl<V: Copy> OrderedWalk<V> {
         if self.max_depth.is_some_and(|max| depth >= max) {
             return;
         }
-        let listing = match self.ahead.as_ref().map(|ahead| ahead.take(&dir, None)) {
+        let listing = match self
+            .ahead
+            .as_ref()
+            .map(|ahead| ahead.take_stoppable(&dir, None, || judge.halted()))
+        {
             Some(Taken::Read(listing)) => listing,
-            _ => read_ahead::read_listing_with(&dir, Detail::Names),
+            Some(Taken::Stopped) => return,
+            _ => {
+                if judge.halted() {
+                    return;
+                }
+                read_ahead::read_listing_with(&dir, Detail::Names)
+            }
         };
         self.directories_read += 1;
         if self.ahead.is_none()

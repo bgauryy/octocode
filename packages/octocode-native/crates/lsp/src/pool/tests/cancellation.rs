@@ -160,6 +160,13 @@ async fn clear_during_start_invalidates_late_completion() {
     assert!(pool.clear("k").await);
     let _ = send.send(());
     assert!(task.await.expect("task").expect("acquire").is_none());
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while late_check.stops.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("supervisor must stop late client after clear");
     assert_eq!(late_check.stops.load(Ordering::SeqCst), 1);
     assert_eq!(pool.len(), 0);
 }

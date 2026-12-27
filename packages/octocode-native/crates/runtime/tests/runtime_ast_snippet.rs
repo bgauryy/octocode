@@ -245,8 +245,7 @@ async fn a_snippet_is_bounded_by_its_published_limit_not_a_query_strings() {
 /// A credential in a snippet does not refuse the row, as it would in a
 /// pattern: the input gate redacts it before the tool receives it, so the
 /// rows are those of a file with that text as a read shows it, and no
-/// channel repeats the credential. A file with the credential itself is
-/// served as written (docs/SECURITY.md "Source as written").
+/// channel repeats the credential. The credential of a file is hidden too.
 #[tokio::test]
 async fn a_credential_in_a_snippet_is_redacted_not_refused() {
     let workspace = Workspace::new();
@@ -269,8 +268,9 @@ async fn a_credential_in_a_snippet_is_redacted_not_refused() {
         let of_file = data(&runtime, support::query_path(&file, row.clone())).await;
         assert!(!of_code.to_string().contains(&token), "{of_code}");
         if row["operation"] == "match" {
-            let as_written = data(&runtime, support::query_path(&written, row.clone())).await;
-            assert!(as_written.to_string().contains(&token), "{as_written}");
+            let masked = data(&runtime, support::query_path(&written, row.clone())).await;
+            assert!(!masked.to_string().contains(&token), "{masked}");
+            assert_eq!(masked["redacted"], true, "{masked}");
         }
         for rows in ["nodes", "files"] {
             let rows_of = |data: &Value| match rows {

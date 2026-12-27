@@ -276,15 +276,24 @@ fn verified_topology(
     let Some(snapshots) = snapshots else {
         return own_topology(&graph, sha256, key, cancel).map(Topology::Kept);
     };
-    let checked = LOOKUP_CHECKED.current(&key, "").is_some();
+    let checked = match LOOKUP_CHECKED.current(&key, "") {
+        Some(verify) if verify.holds() => true,
+        Some(_) => {
+            LOOKUP_CHECKED.evict(&key);
+            false
+        }
+        None => false,
+    };
     if checked && let Some(tables) = snapshots.retained_topology(dir, manifest) {
         return Some(Topology::Read(tables));
     }
-    // Unknown or unsettled stamps never authorize a kept verdict.
+    // Published snapshots are immutable once renamed into place; stamp
+    // identity without a settle-window delay, backed by unsettled byte-digest
+    // verification on hit.
     let proof = octocode_engine::stamp::Proof::capture(
         [graph.clone()],
         octocode_engine::stamp::Link::Follow,
-        Some(octocode_engine::stamp::settle_clock()),
+        None,
     );
     let mut reader = format::SnapshotReader::open(&graph, sha256, cancel).ok()?;
     let tables = snapshots
@@ -292,24 +301,44 @@ fn verified_topology(
         .ok()?;
     if !checked {
         reader.check_lookup(&tables, cancel).ok()?;
-        if let Some(proof) = proof.filter(octocode_engine::stamp::Proof::holds) {
-            let weight = key.len().saturating_add(proof.weight());
-            LOOKUP_CHECKED.put_proven(key, String::new(), weight, proof, std::sync::Arc::new(()));
+        let limit = crate::ast_graph::limits::LIMITS.snapshot_bytes as u64;
+        if let Some(proof) = proof
+            && let Some(verify) = super::super::snapshots::SnapshotVerify::from_proof(
+                proof.clone(),
+                &[(&graph, None, limit)],
+            )
+        {
+            let weight = key
+                .len()
+                .saturating_add(proof.weight())
+                .saturating_add(verify.weight());
+            LOOKUP_CHECKED.put_proven(
+                key,
+                String::new(),
+                weight,
+                proof,
+                std::sync::Arc::new(verify),
+            );
         }
     }
     Some(Topology::Read(tables))
 }
 
+struct VerifiedTopology {
+    tables: std::sync::Arc<format::GraphTables>,
+    verify: super::super::snapshots::SnapshotVerify,
+}
+
 /// Snapshot graphs whose lookup was checked against their topology, by
 /// [`graph_key`], while their stamp holds.
 static LOOKUP_CHECKED: octocode_tools_shared::page_memo::PageMemo<
-    octocode_tools_shared::page_memo::Proven<()>,
+    octocode_tools_shared::page_memo::Proven<super::super::snapshots::SnapshotVerify>,
 > = octocode_tools_shared::page_memo::PageMemo::reusable();
 
 /// Checked topologies a reuse check without the runtime's retained tables
 /// keeps, by [`graph_key`], while their stamp holds.
 static VERIFIED: octocode_tools_shared::page_memo::PageMemo<
-    octocode_tools_shared::page_memo::Proven<format::GraphTables>,
+    octocode_tools_shared::page_memo::Proven<VerifiedTopology>,
 > = octocode_tools_shared::page_memo::PageMemo::reusable();
 
 /// The key of `graph` at digest `sha256`.
@@ -322,20 +351,23 @@ fn graph_key(graph: &Path, sha256: &str) -> String {
 }
 
 /// [`verified_topology`] kept in [`VERIFIED`]: a process with no retained
-/// tables decodes and checks each settled snapshot once.
+/// tables decodes and checks each snapshot once.
 fn own_topology(
     graph: &Path,
     sha256: &str,
     key: String,
     cancel: &dyn CancellationCheck,
 ) -> Option<std::sync::Arc<format::GraphTables>> {
-    if let Some(tables) = VERIFIED.current(&key, "") {
-        return Some(tables);
+    if let Some(cached) = VERIFIED.current(&key, "") {
+        if cached.verify.holds() {
+            return Some(std::sync::Arc::clone(&cached.tables));
+        }
+        VERIFIED.evict(&key);
     }
     let proof = octocode_engine::stamp::Proof::capture(
         [graph.to_path_buf()],
         octocode_engine::stamp::Link::Follow,
-        Some(octocode_engine::stamp::settle_clock()),
+        None,
     );
     let tables = format::SnapshotReader::open(graph, sha256, cancel)
         .and_then(|mut reader| {
@@ -347,14 +379,26 @@ fn own_topology(
         })
         .ok()?;
     let tables = std::sync::Arc::new(tables);
-    if let Some(proof) = proof.filter(octocode_engine::stamp::Proof::holds) {
-        let weight = tables.selective_weight().saturating_add(proof.weight());
+    let limit = crate::ast_graph::limits::LIMITS.snapshot_bytes as u64;
+    if let Some(proof) = proof
+        && let Some(verify) = super::super::snapshots::SnapshotVerify::from_proof(
+            proof.clone(),
+            &[(graph, None, limit)],
+        )
+    {
+        let weight = tables
+            .selective_weight()
+            .saturating_add(proof.weight())
+            .saturating_add(verify.weight());
         VERIFIED.put_proven(
             key,
             String::new(),
             weight,
             proof,
-            std::sync::Arc::clone(&tables),
+            std::sync::Arc::new(VerifiedTopology {
+                tables: std::sync::Arc::clone(&tables),
+                verify,
+            }),
         );
     }
     Some(tables)
@@ -381,7 +425,9 @@ impl std::ops::Deref for Topology {
 /// `graph` at `sha256`.
 #[cfg(test)]
 pub(super) fn keeps_own_topology(graph: &Path, sha256: &str) -> bool {
-    VERIFIED.current(&graph_key(graph, sha256), "").is_some()
+    VERIFIED
+        .current(&graph_key(graph, sha256), "")
+        .is_some_and(|cached| cached.verify.holds())
 }
 
 /// The newest snapshot whose manifest names `root`, with that manifest.

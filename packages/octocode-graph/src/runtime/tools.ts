@@ -306,7 +306,11 @@ function checkPartOrder(marker: RowPart, prior: SavedPart | undefined) {
 
 // Joins rowPart fragments per result index into `rows`, in arrival order. The output schema's
 // collection paths are fetched once, only when a row actually continues.
-function fragmentJoiner(tool: string, schema: CollectionSchema | undefined) {
+function fragmentJoiner(
+  tool: string,
+  schema: CollectionSchema | undefined,
+  cloneUnfragmented: boolean
+) {
   const parts = new Map<number | undefined, SavedPart>(),
     rows: ToolResult[] = [];
   let collection: ((path: string) => boolean) | undefined;
@@ -347,7 +351,7 @@ function fragmentJoiner(tool: string, schema: CollectionSchema | undefined) {
   async function add(row: ToolResult) {
     const marker = row.rowPart;
     if (!marker) {
-      const whole = structuredClone(row);
+      const whole = cloneUnfragmented ? structuredClone(row) : row;
       rows.push(whole);
       return whole;
     }
@@ -379,7 +383,7 @@ function nextResponseCall(page: ToolReply, call: ToolCall): ToolCall | null {
 
 // A batch can state nested fields common to all rows in shared.data on that page.
 function withShared(shared: unknown, own: unknown): unknown {
-  if (own === undefined) return shared;
+  if (own === undefined) return structuredClone(shared);
   if (!isRecord(shared) || !isRecord(own)) return own;
   const inherited = Object.entries(shared).map(([key, value]) => [
     key,
@@ -417,6 +421,8 @@ export function joinEnvelope(joined: Record<string, unknown>, page: ToolReply) {
 
 export interface ReadOptions {
   run?: RunTool;
+  /** Caller guarantees `run` returns freshly parsed objects not shared elsewhere; ignored when `onPage` is set. */
+  ownedRows?: boolean;
   onPage?: (page: ToolReply, call: ToolCall) => void;
   onResult?: (result: ToolResult) => void;
   collectionPaths?: string[];
@@ -430,19 +436,25 @@ export async function readResponse(
   tool: string,
   input: unknown,
   {
-    run = runTool,
-    onPage = () => {},
+    run,
+    ownedRows = false,
+    onPage,
     onResult,
     collectionPaths,
     collectionRefs,
   }: ReadOptions = {}
 ): Promise<ReadReply> {
+  const exec = run ?? runTool;
+  // Only skip cloning unfragmented rows when no `onPage` retains raw pages and rows come from fresh JSON.parse.
+  const cloneUnfragmented =
+    Boolean(onPage) || (run !== undefined && !ownedRows);
   const seen = new Set<string>();
   const fragments = fragmentJoiner(
     tool,
-    collectionPaths ? { collectionPaths, collectionRefs } : undefined
+    collectionPaths ? { collectionPaths, collectionRefs } : undefined,
+    cloneUnfragmented
   );
-  // The joiner already copies each result.
+  // The joiner already copies each result when isolation is required.
   const combined: ReadReply = { results: fragments.rows };
   let call: ToolCall | null = { tool, input };
   do {
@@ -453,8 +465,8 @@ export async function readResponse(
       );
     seen.add(key);
     // A tool prints one JSON object per page: its error fields and its results array are checked before any row is read.
-    const page = (await run(call.tool, call.input)) as ToolReply;
-    onPage(page, call);
+    const page = (await exec(call.tool, call.input)) as ToolReply;
+    onPage?.(page, call);
     if (
       page.errorCode ||
       page.error ||

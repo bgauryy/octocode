@@ -60,13 +60,16 @@ pub fn declared_name(text: &str) -> Option<&str> {
 /// (`fn apply(` for `pub(crate) fn apply<T>(`).
 pub fn declares_name(line: &str, name: &str) -> bool {
     let word = |c: Option<char>| c.is_some_and(crate::text::is_ident_char);
-    !name.is_empty()
-        && line.match_indices(name).any(|(at, _)| {
-            let (before, after) = (line.get(..at), line.get(at + name.len()..));
-            !word(before.and_then(|text| text.chars().next_back()))
-                && !word(after.and_then(|text| text.chars().next()))
-                && line_rank(line.as_bytes(), at) == DECLARATION_RANK
-        })
+    if name.is_empty() {
+        return false;
+    }
+    let mut ranker = LineRank::new(line.as_bytes());
+    line.match_indices(name).any(|(at, _)| {
+        let (before, after) = (line.get(..at), line.get(at + name.len()..));
+        !word(before.and_then(|text| text.chars().next_back()))
+            && !word(after.and_then(|text| text.chars().next()))
+            && ranker.rank(at) == DECLARATION_RANK
+    })
 }
 
 /// Whether `line`, which opens the one declaration `name`, says by itself
@@ -265,6 +268,8 @@ impl Iterator for Words<'_> {
                 .iter()
                 .take_while(|byte| !byte.is_ascii_whitespace())
                 .count();
+        #[cfg(test)]
+        count_stepped(end - self.at);
         self.at = end;
         (end > start).then_some((start, end))
     }
@@ -272,24 +277,99 @@ impl Iterator for Words<'_> {
 
 use crate::types::DECLARATION_RANK;
 
+#[cfg(test)]
+thread_local! {
+    /// Bytes of line text this thread's declaration checks stepped over (tests).
+    static STEPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count_stepped(bytes: usize) {
+    STEPPED.with(|stepped| stepped.set(stepped.get() + bytes));
+}
+
+/// Bytes of line text this thread's declaration checks have stepped over.
+#[cfg(test)]
+pub(in crate::search) fn stepped() -> usize {
+    STEPPED.with(std::cell::Cell::get)
+}
+
+/// State of the one declaration span a line introduces, carried across hits so
+/// `k` windows on a line cost `O(line + k)` rather than `O(line · k)`.
+struct DeclaredSpan {
+    span: std::ops::Range<usize>,
+    cursor: usize,
+    quote: Option<u8>,
+}
+
+/// Resolves whether hits on one line land on the name its declaration
+/// introduces, reading the line's head once and advancing quote/comment state
+/// monotonically only when a hit falls inside the introduced word.
+pub(crate) struct LineRank<'a> {
+    line: &'a [u8],
+    indent: usize,
+    declared: Option<DeclaredSpan>,
+}
+
+impl<'a> LineRank<'a> {
+    pub(crate) fn new(line: &'a [u8]) -> Self {
+        let indent = line
+            .iter()
+            .take_while(|byte| byte.is_ascii_whitespace())
+            .count();
+        #[cfg(test)]
+        count_stepped(indent);
+        let declared = if starts_comment(&line[indent..]) {
+            None
+        } else {
+            introduced_at(line, indent).and_then(|(start, end)| {
+                let (cursor, quote, commented) =
+                    advance_string_or_comment(line, indent, start, None);
+                (!commented).then_some(DeclaredSpan {
+                    span: start..end,
+                    cursor,
+                    quote,
+                })
+            })
+        };
+        Self {
+            line,
+            indent,
+            declared,
+        }
+    }
+
+    pub(crate) fn rank(&mut self, first_match: usize) -> u32 {
+        let first_match = first_match.min(self.line.len());
+        let Some(decl) = &mut self.declared else {
+            return 0;
+        };
+        if !decl.span.contains(&first_match) {
+            return 0;
+        }
+        let (from, start_quote) = if first_match >= decl.cursor {
+            (decl.cursor, decl.quote)
+        } else {
+            (self.indent, None)
+        };
+        let (cursor, quote, commented) =
+            advance_string_or_comment(self.line, from, first_match, start_quote);
+        if commented {
+            self.declared = None;
+            return 0;
+        }
+        decl.cursor = cursor;
+        decl.quote = quote;
+        if quote.is_some() { 0 } else { DECLARATION_RANK }
+    }
+}
+
 /// Class of one matched line: [`DECLARATION_RANK`] when its first match
 /// (starting at byte `first_match`) is the name a declaration introduces
 /// in code, `0` otherwise, including inside a comment or a string literal.
 /// Only the row's `declaration` flag reads it; nothing orders by it.
 pub(crate) fn line_rank(line: &[u8], first_match: usize) -> u32 {
-    let first_match = first_match.min(line.len());
-    let indent = line
-        .iter()
-        .take_while(|byte| byte.is_ascii_whitespace())
-        .count();
-    if starts_comment(&line[indent..])
-        || in_string_or_comment(line, indent, first_match)
-        || !declares_at(line, indent, first_match)
-    {
-        0
-    } else {
-        DECLARATION_RANK
-    }
+    LineRank::new(line).rank(first_match)
 }
 
 fn starts_comment(text: &[u8]) -> bool {
@@ -302,11 +382,16 @@ fn starts_comment(text: &[u8]) -> bool {
         || (text.starts_with(b"--") && next_is_blank(2))
 }
 
-/// Whether byte `end` sits inside a `"`/`` ` `` string or after a `//` or
-/// `/*` comment opener on this line. Single quotes are not tracked: they are
-/// Rust lifetimes and char literals as often as strings.
-fn in_string_or_comment(line: &[u8], start: usize, end: usize) -> bool {
-    let mut quote = None;
+/// Advances quote (`"` / `` ` ``) and line/block comment (`//` / `/*`) state
+/// from `start` up to `end`, returning `(next_cursor, quote, saw_comment)`.
+/// Single quotes are not tracked: they are Rust lifetimes and char literals as
+/// often as strings.
+fn advance_string_or_comment(
+    line: &[u8],
+    start: usize,
+    end: usize,
+    mut quote: Option<u8>,
+) -> (usize, Option<u8>, bool) {
     let mut at = start;
     while at < end {
         let byte = line[at];
@@ -315,12 +400,18 @@ fn in_string_or_comment(line: &[u8], start: usize, end: usize) -> bool {
             Some(open) if byte == open => quote = None,
             Some(_) => {}
             None if byte == b'"' || byte == b'`' => quote = Some(byte),
-            None if byte == b'/' && matches!(line.get(at + 1), Some(b'/' | b'*')) => return true,
+            None if byte == b'/' && matches!(line.get(at + 1), Some(b'/' | b'*')) => {
+                #[cfg(test)]
+                count_stepped(at + 1 - start);
+                return (at, quote, true);
+            }
             None => {}
         }
         at += 1;
     }
-    quote.is_some()
+    #[cfg(test)]
+    count_stepped(at.saturating_sub(start));
+    (at, quote, false)
 }
 
 #[cfg(test)]

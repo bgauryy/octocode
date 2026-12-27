@@ -637,7 +637,7 @@ fn a_client_with_another_path_discovers_and_starts_servers_under_its_own() {
     assert_eq!(started.status.code(), Some(0), "{started:?}");
     let path_b = format!("/usr/bin:/bin:{}", bin.display());
     let lsp = format!(
-        r#"{{"queries":[{{"operation":"documentSymbols","path":"{}"}}]}}"#,
+        r#"{{"queries":[{{"operation":"documentSymbols","locals":true,"path":"{}"}}]}}"#,
         workspace.workspace.join("a.py").display()
     );
     let served = persistent
@@ -716,7 +716,7 @@ fn clients_with_other_spellings_of_one_toolchain_share_one_language_server() {
     counting_language_server(&bin, &marker);
     let persistent = workspace.persistent_cli();
     let lsp = format!(
-        r#"{{"queries":[{{"operation":"documentSymbols","path":"{}"}}]}}"#,
+        r#"{{"queries":[{{"operation":"documentSymbols","locals":true,"path":"{}"}}]}}"#,
         workspace.workspace.join("a.py").display()
     );
     let launches = || std::fs::read_to_string(&marker).map_or(0, |log| log.lines().count());
@@ -768,7 +768,7 @@ fn clients_share_a_language_server_and_keep_their_own_read_roots() {
     let launches = || std::fs::read_to_string(&marker).map_or(0, |log| log.lines().count());
     let symbols = |path: &std::path::Path, extra: &[(&str, &str)]| {
         let lsp = format!(
-            r#"{{"queries":[{{"operation":"documentSymbols","path":"{}"}}]}}"#,
+            r#"{{"queries":[{{"operation":"documentSymbols","locals":true,"path":"{}"}}]}}"#,
             path.display()
         );
         let mut command = persistent.cli();

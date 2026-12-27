@@ -33,25 +33,50 @@ fn capture_name_from_token(token: &str) -> Option<&str> {
     is_capture_name(name).then_some(name)
 }
 
+/// Mask of children in `pattern_children` that may match zero candidate nodes:
+/// every `$$$` (`Multi` / `IgnoredMulti`) and every contiguous run of unnamed
+/// (`!node.is_named()`) siblings directly before or after one.
+pub(super) fn optional_multi_siblings(
+    pattern_children: &[Node<'_>],
+    source: &str,
+    expando: Expando,
+) -> Vec<bool> {
+    let is_multi = |node: Node<'_>| {
+        matches!(
+            meta_from_node(node, source, expando),
+            Some(MetaVar::Multi(_) | MetaVar::IgnoredMulti)
+        )
+    };
+    let mut after_multi = false;
+    let mut optional = vec![false; pattern_children.len()];
+    for (idx, node) in pattern_children.iter().enumerate() {
+        if is_multi(*node) {
+            optional[idx] = true;
+            after_multi = true;
+            let mut back = idx;
+            while back > 0 && !pattern_children[back - 1].is_named() {
+                back -= 1;
+                optional[back] = true;
+            }
+        } else if after_multi && !node.is_named() {
+            optional[idx] = true;
+        } else {
+            after_multi = false;
+        }
+    }
+    optional
+}
+
 /// The fewest candidate children `pattern_children` can match: a `$$$` takes
-/// none, and the punctuation spelled right after one is optional.
+/// none, and punctuation spelled directly before or after one is optional.
 pub(super) fn minimum_candidate_nodes(
     pattern_children: &[Node<'_>],
     source: &str,
     expando: Expando,
 ) -> usize {
-    let mut after_multi = false;
-    pattern_children
-        .iter()
-        .filter(|node| {
-            let multi = matches!(
-                meta_from_node(**node, source, expando),
-                Some(MetaVar::Multi(_) | MetaVar::IgnoredMulti)
-            );
-            let optional = multi || (after_multi && !node.is_named());
-            after_multi = optional;
-            !optional
-        })
+    optional_multi_siblings(pattern_children, source, expando)
+        .into_iter()
+        .filter(|is_opt| !*is_opt)
         .count()
 }
 
@@ -153,9 +178,11 @@ pub(super) fn terminate_block_captures(source: &str, expando: Expando) -> Option
         let (name, tail) = after.split_at(name_len);
         expando.push_multi(&mut out);
         out.push_str(name);
-        if tail.trim_start().starts_with(|ch: char| {
+        let trimmed = tail.trim_start();
+        if trimmed.starts_with(|ch: char| {
             ch == '}' || ch == '@' || ch.is_alphabetic() || expando.matches_leading(ch)
-        }) {
+        }) || expando.starts_with_sigil(trimmed)
+        {
             out.push(';');
             changed = true;
         }
@@ -166,18 +193,12 @@ pub(super) fn terminate_block_captures(source: &str, expando: Expando) -> Option
 }
 
 fn meta_from_text(text: &str, expando: Expando) -> Option<MetaVar<'_>> {
-    let leading = text.chars().next()?;
-    if !expando.matches_leading(leading) {
-        return None;
-    }
-
-    let expando_len = text.chars().take_while(|ch| *ch == leading).count();
-    let rest = text.get(expando_len * leading.len_utf8()..)?;
-    match expando_len {
-        1 if rest == "_" => Some(MetaVar::IgnoredSingle),
-        1 if is_capture_name(rest) => Some(MetaVar::Single(rest)),
-        3 if rest.is_empty() => Some(MetaVar::IgnoredMulti),
-        3 if is_capture_name(rest) => Some(MetaVar::Multi(Some(rest))),
+    let (is_multi, rest) = expando.strip(text)?;
+    match (is_multi, rest) {
+        (false, "_") => Some(MetaVar::IgnoredSingle),
+        (false, name) if is_capture_name(name) => Some(MetaVar::Single(name)),
+        (true, "") => Some(MetaVar::IgnoredMulti),
+        (true, name) if is_capture_name(name) => Some(MetaVar::Multi(Some(name))),
         _ => None,
     }
 }

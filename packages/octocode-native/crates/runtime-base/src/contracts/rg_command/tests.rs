@@ -588,3 +588,14 @@ fn an_empty_pattern_is_refused_where_a_hit_is_counted_or_shown() {
     }
     assert_eq!(decoded("rg -c '' src")["view"], "countLines");
 }
+
+#[test]
+fn boolean_long_flags_reject_attached_values_and_short_flags_preserve_leading_equals() {
+    let err = refused("rg --hidden=false foo src");
+    assert!(err.contains("takes no value"), "{err}");
+    let err_ignore = refused("rg --no-ignore=true foo src");
+    assert!(err_ignore.contains("takes no value"), "{err_ignore}");
+
+    // ripgrep treats `-e=foo` as searching for the literal pattern `=foo`.
+    assert_eq!(decoded("rg -e=foo src")["matchString"], json!(["=foo"]));
+}

@@ -70,8 +70,13 @@ pub(super) fn checked_path(paths: &PathPolicy, target: &Path) -> Result<(), Tool
     Ok(())
 }
 
+/// The folder of every extraction job and its lock file under `base`.
+pub(super) fn jobs_dir(base: &Path) -> PathBuf {
+    base.join("jobs")
+}
+
 pub(in crate::ast_graph) fn job_path(base: &Path, root: &Path) -> PathBuf {
-    base.join("jobs").join(octocode_engine::digest::sha256(
+    jobs_dir(base).join(octocode_engine::digest::sha256(
         root.to_string_lossy().as_bytes(),
     ))
 }

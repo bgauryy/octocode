@@ -10,7 +10,7 @@ use super::super::pool::{
 };
 use super::identity::{call_identity, env_digest};
 use super::same_dir_form;
-use super::sockets::remove_stale_sockets;
+use super::sockets::{remove_if_ours, remove_stale_sockets, socket_identity};
 use super::startup::Startup;
 use super::surface::Surface;
 #[cfg(test)]
@@ -28,9 +28,6 @@ pub(super) const IDLE_EXIT: std::time::Duration = std::time::Duration::from_secs
 /// Minimum interval between hot-path socket `mtime` touches and sibling
 /// socket-directory scans, and the upper bound on the idle-check cadence.
 pub(super) const SOCKET_REFRESH: std::time::Duration = std::time::Duration::from_secs(15);
-
-/// Largest request line a client may send; longer lines are refused unbuffered.
-pub(super) const MAX_REQUEST_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Pause after a failed accept (for example EMFILE) so the loop cannot spin.
 pub(super) const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
@@ -119,7 +116,7 @@ pub(super) struct Daemon {
     pub(super) pace: super::frames::Pace,
     /// Bounded tool-execution concurrency (`MAX_CONNECTIONS`); `stop` frames bypass it.
     pub(super) exec_slots: std::sync::Arc<tokio::sync::Semaphore>,
-    /// The server stopped taking calls ([`serve_on`] left its accept loop).
+    /// The server stopped taking calls ([`serve_on_with_signals`] left its accept loop).
     leaving: tokio::sync::watch::Sender<bool>,
 }
 
@@ -233,6 +230,17 @@ impl Daemon {
         identity: &str,
     ) -> Result<RuntimeLease, String> {
         let key = (same_dir_form(cwd), surface, env_digest(&env));
+        // Fast-path: return a warm lease whose identity matches without
+        // serializing concurrent warm requests on `KeyedFlight`.
+        {
+            let mut runtimes = self.runtimes.borrow_mut();
+            if let Some(managed) = runtimes.get(&key)
+                && managed.identity() == identity
+                && let Some(lease) = managed.try_lease()
+            {
+                return Ok(lease);
+            }
+        }
         loop {
             let ticket = self.building.join(key.clone());
             let _turn = ticket.turn().await;
@@ -313,6 +321,10 @@ pub(super) async fn serve(socket: PathBuf, announce: impl FnOnce(&Startup) -> bo
             return u8::from(outcome != Startup::Existing);
         }
     };
+    // Install stop-signal handlers before announcing Ready: a caller that
+    // sends SIGTERM or SIGHUP as soon as it reads Ready must reach this
+    // handler rather than the default signal disposition.
+    let signals = Signals::register();
     // Ready only once the client took it: a server whose client is gone
     // leaves before it reads a call.
     if !announce(&Startup::Ready) {
@@ -324,7 +336,7 @@ pub(super) async fn serve(socket: PathBuf, announce: impl FnOnce(&Startup) -> bo
     let daemon = std::rc::Rc::new(Daemon::new(socket.clone()));
     daemon.note_fresh_bind();
     // Remove the socket and release `<socket>.lock` together while still ours.
-    serve_on(listener, &daemon, IDLE_EXIT, move || {
+    serve_on_with_signals(listener, &daemon, IDLE_EXIT, signals, move || {
         remove_if_ours(&socket, ours);
         lock.cleanup();
         drop(lock);
@@ -366,6 +378,7 @@ pub(super) async fn shut_down(daemon: &Daemon) {
 /// connections that asked nothing close, and the calls taken finish; a
 /// call's client that stops taking bytes is gone after the frames' silence
 /// ([`super::frames`]).
+#[cfg(test)]
 pub(super) async fn serve_on(
     listener: tokio::net::UnixListener,
     daemon: &std::rc::Rc<Daemon>,
@@ -375,13 +388,43 @@ pub(super) async fn serve_on(
     serve_on_since(listener, daemon, idle, std::time::Instant::now(), leave).await;
 }
 
+async fn serve_on_with_signals(
+    listener: tokio::net::UnixListener,
+    daemon: &std::rc::Rc<Daemon>,
+    idle: std::time::Duration,
+    signals: Signals,
+    leave: impl FnOnce(),
+) {
+    serve_on_since_with_signals(
+        listener,
+        daemon,
+        idle,
+        std::time::Instant::now(),
+        signals,
+        leave,
+    )
+    .await;
+}
+
 /// The idle clock's origin also anchors its checks, so tests can exercise an
 /// expired check with a request already queued, without racing a wall timer.
+#[cfg(test)]
 pub(super) async fn serve_on_since(
     listener: tokio::net::UnixListener,
     daemon: &std::rc::Rc<Daemon>,
     idle: std::time::Duration,
     started: std::time::Instant,
+    leave: impl FnOnce(),
+) {
+    serve_on_since_with_signals(listener, daemon, idle, started, Signals::register(), leave).await;
+}
+
+async fn serve_on_since_with_signals(
+    listener: tokio::net::UnixListener,
+    daemon: &std::rc::Rc<Daemon>,
+    idle: std::time::Duration,
+    started: std::time::Instant,
+    signals: Signals,
     leave: impl FnOnce(),
 ) {
     use std::rc::Rc;
@@ -400,8 +443,10 @@ pub(super) async fn serve_on_since(
     // A fixed schedule: connections arriving between checks do not move it.
     let mut check = tokio::time::interval_at(tokio::time::Instant::from_std(started) + poll, poll);
     let mut next_id = 0u64;
-    let mut terminate = listen(tokio::signal::unix::SignalKind::terminate());
-    let mut hangup = listen(tokio::signal::unix::SignalKind::hangup());
+    let Signals {
+        mut terminate,
+        mut hangup,
+    } = signals;
     loop {
         let accepted = tokio::select! {
             accepted = listener.accept() => accepted,
@@ -501,6 +546,20 @@ pub(super) async fn serve_on_since(
     let _ = daemon.telling_waiters(conn_slots.acquire_many(all)).await;
 }
 
+struct Signals {
+    terminate: Option<tokio::signal::unix::Signal>,
+    hangup: Option<tokio::signal::unix::Signal>,
+}
+
+impl Signals {
+    fn register() -> Self {
+        Self {
+            terminate: listen(tokio::signal::unix::SignalKind::terminate()),
+            hangup: listen(tokio::signal::unix::SignalKind::hangup()),
+        }
+    }
+}
+
 /// A listener for `kind`, or `None` when the process cannot register one.
 fn listen(kind: tokio::signal::unix::SignalKind) -> Option<tokio::signal::unix::Signal> {
     tokio::signal::unix::signal(kind).ok()
@@ -515,22 +574,6 @@ async fn signalled(signal: &mut Option<tokio::signal::unix::Signal>) {
             signal.recv().await;
         }
         None => std::future::pending().await,
-    }
-}
-
-/// The socket file's identity, `(device, inode)`, taken right after bind.
-pub(super) fn socket_identity(path: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(path)
-        .ok()
-        .map(|meta| (meta.dev(), meta.ino()))
-}
-
-/// Remove `path` only while it is still the socket this server bound: a
-/// successor that rebound the path keeps its live socket.
-pub(super) fn remove_if_ours(path: &Path, ours: Option<(u64, u64)>) {
-    if ours.is_some() && socket_identity(path) == ours {
-        let _ = std::fs::remove_file(path);
     }
 }
 

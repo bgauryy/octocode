@@ -259,6 +259,38 @@ async fn an_empty_row_offers_only_its_own_leads_and_no_restated_hint() {
     }
 }
 
+/// `include` globs are read below `path`: a glob that restates `path` finds
+/// nothing, and the reply says so once, listing the rebased glob. A row whose
+/// globs do not restate `path` carries no such hint.
+#[tokio::test]
+async fn an_include_that_restates_path_is_told_once_and_listed_rebased() {
+    let restating = run_empty(json!({
+        "owner":"octo","repo":"demo","keywords":["zzqq"],"path":"src/app",
+        "include":["src/app/v4/*.ts"]
+    }))
+    .await;
+    let hints = format!(
+        "{} {:?}",
+        restating.data["hints"], restating.diagnostics.hints
+    );
+    assert_eq!(hints.matches("relative to path").count(), 1, "{hints}");
+    assert!(hints.contains("src/app/v4/*.ts"), "{hints}");
+    let listing = &octocode_runtime_base::test_support::checks::related_call(
+        &restating.data,
+        "ghStructure",
+        |input| input["queries"][0]["operation"] == "tree",
+    )["input"]["queries"][0];
+    assert_eq!(listing["path"], "src/app", "{}", restating.data);
+    assert_eq!(listing["include"], json!(["v4/*.ts"]), "{}", restating.data);
+    let plain = run_empty(json!({
+        "owner":"octo","repo":"demo","keywords":["zzqq"],"path":"src/app",
+        "include":["v4/*.ts"]
+    }))
+    .await;
+    let hints = format!("{} {:?}", plain.data["hints"], plain.diagnostics.hints);
+    assert!(!hints.contains("relative to path"), "{hints}");
+}
+
 /// Search recovery must obey the same path policy as the file probe.
 #[tokio::test]
 async fn incomplete_empty_recovery_does_not_offer_a_withheld_read_or_clone() {

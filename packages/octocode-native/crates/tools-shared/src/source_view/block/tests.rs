@@ -811,6 +811,43 @@ fn a_doc_comment_hit_reads_the_declaration_below() {
     }
 }
 
+/// A doc comment naming the declaration a read asks for is a mention, not a
+/// head: only the named declaration is read whole. Alone it still reads its own.
+#[test]
+fn a_doc_comment_mention_keeps_its_window_beside_the_named_declaration() {
+    let ts = "/** Uses parseThing to work. */\nfunction other() {\n  const a = 1;\n  return a;\n}\n\nfunction parseThing() {\n  const b = 2;\n  return b;\n}\n";
+    let read = |hits: &[usize]| {
+        let windows = hits
+            .iter()
+            .map(|&hit| LineRange {
+                start: hit,
+                end: hit,
+            })
+            .collect();
+        let (mut blocks, mut warnings) = (vec![], vec![]);
+        let widened = widen_matches(
+            ts,
+            "doc.ts",
+            hits,
+            windows,
+            &mut warnings,
+            &mut blocks,
+            &mut NextCalls::default(),
+        );
+        let names: Vec<String> = blocks.into_iter().map(|block| block.symbol_name).collect();
+        (widened, names, warnings)
+    };
+    let (widened, names, warnings) = read(&[1, 7]);
+    assert_eq!(widened[0], LineRange { start: 1, end: 1 });
+    assert_eq!(widened[1], LineRange { start: 7, end: 10 });
+    assert_eq!(names, ["parseThing"]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let (widened, names, warnings) = read(&[1]);
+    assert_eq!(widened[0].end, 5);
+    assert_eq!(names, ["other"]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
 /// A statement-level call whose last argument is a function (a test, a
 /// route, a registered accessor) is a declaration: a block read inside it
 /// reads the call, named by its first string argument.

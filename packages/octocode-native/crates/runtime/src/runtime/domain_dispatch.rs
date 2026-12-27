@@ -1,6 +1,7 @@
 //! One domain execution path for public tools and Jev's bounded read context.
 mod lsp_row;
 mod registry_row;
+mod source_mask;
 mod source_reader;
 use super::{dispatch, github};
 use octocode_contract_types::{ErrorCode, LspSearchQuery};
@@ -9,7 +10,7 @@ use octocode_github::ProviderError;
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError};
 use octocode_runtime_base::{
     config::ConfigOutput,
-    id::{ToolFamily, ToolId},
+    id::{SourceMasking, ToolFamily, ToolId},
     policy::path::PathPolicy,
     response::outcome::{DomainResult, Upstream},
     security::{CheckedQuery, ContentSecurity},
@@ -241,8 +242,15 @@ impl DomainDispatcher {
         let packages = (matches!(tool, ToolId::ArtifactSearch | ToolId::SecurityCheck)
             && queries.len() > 1)
             .then(octocode_tool_packages::CallShare::new);
-        let local_fetch = (tool == ToolId::LocalFetch && queries.len() > 1)
-            .then(octocode_tool_local::local_fetch::executor::LocalFetchBatchShare::new);
+        let local_fetch = if tool == ToolId::LocalFetch && queries.len() > 1 {
+            let canonical = queries.iter().filter_map(|query| {
+                let path = Path::new(query.get("path")?.as_str()?);
+                Some(self.paths.validate_read(path).ok()?.canonical)
+            });
+            octocode_tool_local::local_fetch::executor::LocalFetchBatchShare::plan(canonical)
+        } else {
+            None
+        };
         let local_prewarm = (tool.family() == ToolFamily::Local
             && tool != ToolId::LspSearch
             && queries.len() > 1
@@ -294,8 +302,9 @@ impl DomainDispatcher {
     ) -> Result<DomainResult, ExecutionError> {
         let _enter = self.handle.enter();
         context.check()?;
+        let started = std::time::SystemTime::now();
         let packages = warm.and_then(|warm| warm.packages.as_ref());
-        let mut result = execute_row(|| match tool.family() {
+        let result = execute_row(|| match tool.family() {
             ToolFamily::GitHub => self.execute_github(tool, query, context, egress, warm),
             ToolFamily::Local if tool == ToolId::LspSearch => {
                 self.execute_lsp(query, context, egress)
@@ -308,6 +317,16 @@ impl DomainDispatcher {
             }
             ToolFamily::Remote => self.execute_artifact(query, context, packages),
         })?;
+        Ok(self.finish_row_output(tool, query, result, started))
+    }
+
+    pub(super) fn finish_row_output(
+        &self,
+        tool: ToolId,
+        query: &CheckedQuery,
+        mut result: DomainResult,
+        started: std::time::SystemTime,
+    ) -> DomainResult {
         if matches!(tool.family(), ToolFamily::Local) {
             // A graph names its own rows from its snapshot root.
             let graph = matches!(tool, ToolId::GraphBuild | ToolId::GraphQuery);
@@ -333,7 +352,17 @@ impl DomainDispatcher {
                     .or_insert(serde_json::Value::String(commit));
             }
         }
-        Ok(result)
+        let masking = tool.source_masking(query["operation"].as_str());
+        if masking == SourceMasking::CitedFiles && result.data.get("errorCode").is_none() {
+            source_mask::mask_sources(
+                query,
+                &mut result.data,
+                &self.paths,
+                &self.security,
+                started,
+            );
+        }
+        result
     }
 
     fn execute_github(
@@ -392,7 +421,7 @@ impl DomainDispatcher {
         let prewarm_query = warms_named_file(prewarm, tool, query).then_some(query);
         // The row already runs on a blocking or scoped worker thread inside
         // the runtime context ([`Self::execute`]): no further thread hop.
-        let discovery = self.lsp_execution_config.discovery();
+        let discovery = self.lsp_execution_config.discovery_ref();
         let env = dispatch::LocalEnv {
             // A graph build's extraction checkpoint (`.facts`) is what a
             // later build reuses: kept only where storage persists and
@@ -409,7 +438,7 @@ impl DomainDispatcher {
                 .graph_home
                 .as_deref()
                 .map(std::path::Path::new),
-            lsp: Some(&discovery),
+            lsp: Some(discovery),
             cargo: self
                 .config
                 .env_value(octocode_runtime_base::config::environment::OCTOCODE_CARGO),
@@ -439,7 +468,7 @@ impl DomainDispatcher {
         // none. The pool bounds it: at most three start at once.
         if let Some(file) =
             prewarm_query.and_then(|query| prewarm::anchor_file(&self.paths, query, &result.data))
-            && batch_prewarm.is_none_or(|batch| batch.should_schedule_anchor(&file, &discovery))
+            && batch_prewarm.is_none_or(|batch| batch.should_schedule_anchor(&file, discovery))
         {
             prewarm::schedule(
                 &self.handle,
@@ -490,6 +519,7 @@ impl DomainDispatcher {
         if self.config.resolved.lsp.prewarm == octocode_runtime_base::config::LspPrewarm::Off
             || tool.family() != ToolFamily::Local
             || tool == ToolId::LspSearch
+            || !prewarm::is_open(&self.lsp_execution_config)
         {
             return;
         }

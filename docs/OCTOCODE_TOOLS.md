@@ -70,7 +70,17 @@ Each hit is one string, `<line>:<text>` with its tags (`in N` names the enclosin
 
 ### `localFetch`
 
-Read a known file. Use `"view":"content"` for exact quotations. For logic, use `"view":"auto"` to let the reader choose once for the entire selection. It keeps fewer than five nonblank source lines exact, even in a large file. After block expansion and redaction, longer selections can compact when the grammar can parse the source, code and matches survive, and estimated savings cover the cost across pages. Use content for comments, literal text or formatting. Check `minified: true` for compact output. An explicit `"view":"compact"` also tries short selections. Omitting `view` leaves `output.minifyDefault` in control.
+Read a known file. Each view drops more than the one before it:
+
+| `view` | What it drops | Use it for |
+|---|---|---|
+| `content` (default) | Blank lines only | Quotations, edits, formatting |
+| `auto` | Indentation and spare spaces; every comment stays | Logic |
+| `compact` | Also comments, except doc comments, safety notes and directives | Long code you will not quote |
+
+Line numbers are always the file's, and `minified: true` marks a row that is not exact. `auto` chooses once for the entire selection, after block expansion and redaction: it keeps fewer than five nonblank lines exact, and a longer selection too unless the format supports it, code and matches survive, and the savings cover the cost across pages. `compact` also tries short selections. JSON and JSONC lose only their indentation in both. Omitting `view` here returns exact text, because an edit needs it; [`output.minifyDefault`](CONFIGURATION.md) can make it `compact`.
+
+A read, or a `localSearch` page, whose text holds bidirectional controls, zero-width or tag characters warns with their kinds and lines. The text itself is unchanged.
 
 `ranges` uses inclusive line numbers starting at 1. Use `matchString` with `block: true` to read the enclosing declaration or Markdown section, or `view: "symbols"` to see an outline. This query reads the `## Install` section of a README.
 
@@ -190,7 +200,7 @@ Carry `owner`, `repo`, `path` and the search result’s `commitSha` into the rea
 
 Read a known path in a repository. For structured data, `matchKeys` locates the first key or element on the hit line. When a line contains several keys, check the actual matched text before attributing the hit to one of them. Use the complete declaration span from the hit in `ranges`. For one known line set both `startLine` and `endLine` to it and add `block: true`. An omitted end runs to the end of the file.
 
-For a condition inside a function, request the matching expression and a few `contextLines`. When you know only names, send them together in `matchString` and use `block: true` for bodies. For the layout inside a file, start with `view: "symbols"`. Use `view: "auto"` for the same selection rules as `localFetch`. The reader chooses from the bytes it already fetched. Follow the returned continuation to keep the same revision and view. Use `view: "content"` for quotations, comments or formatting. An omitted view follows `output.minifyDefault`.
+For a condition inside a function, request the matching expression and a few `contextLines`. When you know only names, send them together in `matchString` and use `block: true` for bodies. For the layout inside a file, start with `view: "symbols"`. The views are those of `localFetch`, but an omitted `view` is `auto` for a whole file, `ranges` or `block: true`, since these files are not edited in place, and `content` for a plain `matchString`. Use `view: "content"` for quotations or formatting. Follow the returned continuation to keep the same revision and view.
 
 For PRs, request `patches` from `ghGetHistoryItem` and follow all pages. Read surrounding code separately at the head for additions and at the compared old revision and path for deletions. A compact source view can hide a change to a comment. The source setting leaves patches and discussion unchanged.
 
@@ -214,7 +224,7 @@ This request finds commits that changed the README in a public repository.
 
 `keywords` takes operators: `["regex", "unicode OR pcre2"]` is `regex` beside either word, and `NOT web` excludes one. A word with a leading dash (`-web`) is text; a warning says so. `labels` must all match; `"bug,ui"` is either one. Commit search has no grouping, so a request that mixes AND and OR there is refused with a ready call that runs one search per combination.
 
-Each row is one line: the pull request or issue number, commit SHA or run id, its date and author, one token per further fact, then the title after the first `: ` ([history rows](TOOL_DATA_CONTRACT.md#read-content)).
+Each row is one line: the pull request or issue number, commit SHA or run id, its date and author, one token per further fact, then the title after the first `: ` ([history rows](TOOL_DATA_CONTRACT.md#read-content)). A `body` requested in `fields` is the one `ghGetHistoryItem` shows: HTML comments GitHub hides are left out with a notice, and comments inside code stay.
 
 `workflowRun` lists a repository's GitHub Actions runs, newest first, filtered by `workflow` (a file name such as `ci.yml`, or an id), `ref` (the branch, tag or commit it ran on), event, status or conclusion, and creation date. `codeScanningAlert` and `dependabotAlert` list security alerts; GitHub serves them only to a token with the `security_events` (or `repo`) scope whose account can see the repository's alerts, and a refusal names what is missing rather than reading as no alerts.
 

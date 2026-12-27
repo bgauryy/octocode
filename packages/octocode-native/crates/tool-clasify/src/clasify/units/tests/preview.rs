@@ -173,6 +173,85 @@ fn an_unpriced_remote_source_preview_names_what_bounds_its_cost() {
     );
 }
 
+#[test]
+fn image_asset_preview_warns_about_unpriced_split_and_duplicated_keys() {
+    let provider = Transient::start();
+    let reader = Judging {
+        evaluator: provider.evaluator(1),
+        handle: provider.executor.handle().clone(),
+    };
+    let preview_warnings = |query: &Value| -> Vec<String> {
+        let RowOutcome::Preview(out) =
+            super::super::super::preview::row(&reader.evaluator, &row(query), &reader, &context())
+        else {
+            panic!("a preview");
+        };
+        out["warnings"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| item.as_str().unwrap().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    // Multi-question image preview with asset key repeated in both content and questions:
+    // warns on unpriced image split ceiling AND duplicate key embedding.
+    let duplicated = json!({
+        "operation": "evaluate",
+        "maxRequests": 5,
+        "content": "Analyze bench.",
+        "assets": {
+            "bench": {"source": {"tool": "localFetch", "query": {"path": "bench.png"}}}
+        },
+        "questions": {
+            "q1": {"type": "noul", "instructions": "Does bench have a chart?"},
+            "q2": {"type": "noul", "instructions": "Does bench have a dark background?"}
+        }
+    });
+    let notes = preview_warnings(&duplicated);
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("No price") && note.contains("up to 3 requests")),
+        "expected unpriced split warning: {notes:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("bench") && note.contains("copy per mention")),
+        "expected duplicate asset mention warning: {notes:?}"
+    );
+
+    // Clean placement: shared asset key once in content object, questions refer to field name.
+    let clean = json!({
+        "operation": "evaluate",
+        "maxRequests": 5,
+        "content": {"chart": "bench_ref"},
+        "assets": {
+            "bench_ref": {"source": {"tool": "localFetch", "query": {"path": "bench.png"}}}
+        },
+        "questions": {
+            "q1": {"type": "noul", "instructions": "Does `chart` have a chart?"}
+        }
+    });
+    let clean_notes = preview_warnings(&clean);
+    assert!(
+        clean_notes
+            .iter()
+            .any(|note| note.contains("No price") && note.contains("at most 5 requests")),
+        "expected single-question image unpriced warning: {clean_notes:?}"
+    );
+    assert!(
+        !clean_notes
+            .iter()
+            .any(|note| note.contains("copy per mention")),
+        "unexpected duplicate mention warning for clean placement: {clean_notes:?}"
+    );
+}
+
 /// A preview priced from a tool's first page says, when the tool has rows
 /// past it, that the price is that page's alone, what remains (a count only
 /// from an exact total) and what bounds the whole walk; a last page says

@@ -103,6 +103,9 @@ pub struct TreeShare {
 /// the parse failed or its scan unwound).
 struct Parse {
     text: Arc<str>,
+    /// Cached [`crate::structural::parse_cost`] charged to `TreeShare::held`
+    /// while this parse is retained (`0` when not held or already released).
+    cost: AtomicUsize,
     tree: Mutex<Parsed>,
     landed: Condvar,
 }
@@ -186,6 +189,7 @@ impl TreeShare {
                 _ => {
                     let lead = Arc::new(Parse {
                         text: Arc::from(text),
+                        cost: AtomicUsize::new(0),
                         tree: Mutex::new(Parsed::UnderWay),
                         landed: Condvar::new(),
                     });
@@ -273,16 +277,14 @@ impl TreeShare {
             return false;
         }
         *held += cost;
+        parse.cost.store(cost, Ordering::Release);
         true
     }
 
     /// Count a replaced parse's tree as no longer kept.
     fn release(&self, parse: &Parse) {
-        if matches!(
-            *parse.tree.lock().unwrap_or_else(PoisonError::into_inner),
-            Parsed::Landed(Some(_))
-        ) {
-            let cost = crate::structural::parse_cost(parse.text.as_bytes());
+        let cost = parse.cost.swap(0, Ordering::AcqRel);
+        if cost > 0 {
             let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
             *held = held.saturating_sub(cost);
         }

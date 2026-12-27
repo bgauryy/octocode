@@ -12,11 +12,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import {
-  canonicalizeTarget,
-  isSensitiveCredentialPath,
-  safeContainedFile,
-} from './contain.ts';
+import { isSensitiveCredentialPath, safeContainedFile } from './contain.ts';
 import { withOutLockSync, writeFileAtomicSync } from './out-lock.ts';
 import type { GraphData, Link } from './types.ts';
 
@@ -82,18 +78,8 @@ export function readProposed(out: string): ProposedLink[] {
     .links;
 }
 
-function isLockedByThisProcess(out: string): boolean {
-  try {
-    const lockPath = join(canonicalizeTarget(out), '.graph-write.lock');
-    const raw = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown };
-    return raw?.pid === process.pid;
-  } catch {
-    return false;
-  }
-}
-
 const lockOutSync = <T>(out: string, fn: () => T): T =>
-  isLockedByThisProcess(out) ? fn() : withOutLockSync(out, fn);
+  withOutLockSync(out, fn);
 
 function writeProposed(out: string, links: ProposedLink[]) {
   writeFileAtomicSync(

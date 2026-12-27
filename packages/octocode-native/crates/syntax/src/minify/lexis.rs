@@ -171,7 +171,13 @@ fn string_end(bytes: &[u8], start: usize, escape: u8) -> usize {
     let mut at = start + 1;
     while at < bytes.len() {
         match bytes[at] {
-            byte if byte == escape => at += 2,
+            byte if byte == escape => {
+                if bytes.get(at + 1) == Some(&b'\r') && bytes.get(at + 2) == Some(&b'\n') {
+                    at += 3;
+                } else {
+                    at += 2;
+                }
+            }
             byte if byte == quote => return at + 1,
             b'\n' => return at,
             _ => at += 1,

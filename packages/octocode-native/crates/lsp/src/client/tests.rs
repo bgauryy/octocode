@@ -25,6 +25,7 @@ mod request_outcomes;
 mod snippet_reads;
 mod start_budget;
 mod stderr_ring;
+mod sync_concurrency;
 
 fn ts_config() -> LspLanguageServerConfig {
     LspLanguageServerConfig {

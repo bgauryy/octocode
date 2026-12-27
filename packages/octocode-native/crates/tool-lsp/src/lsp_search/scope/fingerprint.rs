@@ -78,6 +78,18 @@ impl FingerprintScope<'_> {
 }
 
 fn fingerprint_key(scope: &FingerprintScope<'_>) -> String {
+    let global_file = scope
+        .global_ignore
+        .file()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let global_inputs = scope
+        .global_ignore
+        .inputs()
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("\u{0}");
     [
         scope.root.to_string_lossy().as_ref(),
         &scope
@@ -90,11 +102,48 @@ fn fingerprint_key(scope: &FingerprintScope<'_>) -> String {
         } else {
             ""
         },
+        &global_file,
+        &global_inputs,
     ]
     .join("\u{1}")
 }
 
+/// Threshold of recently-edited (`< FRESH_MTIME`) files kept on the
+/// incremental fast-path before falling back to a full re-walk.
+const FRESH_FAST_PATH_FILE_THRESHOLD: usize = 512;
+
 type WorkspaceProjection = (String, Arc<FastHashSet<PathBuf>>);
+
+fn settled_fingerprint_bytes(
+    found: &Fingerprint,
+    workspace: &Option<WorkspaceProjection>,
+    fresh_paths: &[(PathBuf, String)],
+    proof: &octocode_engine::stamp::Proof,
+) -> usize {
+    let workspace_bytes = workspace.as_ref().map_or(0, |(digest, covered)| {
+        digest.len()
+            + covered
+                .iter()
+                .map(|path| 32 + path.as_os_str().len())
+                .sum::<usize>()
+    });
+    let fresh_bytes: usize = fresh_paths
+        .iter()
+        .map(|(path, rel)| {
+            path.as_os_str().len() + rel.len() + std::mem::size_of::<(PathBuf, String)>()
+        })
+        .sum();
+    std::mem::size_of::<SettledFingerprint>()
+        + found.0.len()
+        + found
+            .1
+            .iter()
+            .map(|(path, stamp)| path.len() + stamp.len() + 2 * std::mem::size_of::<String>())
+            .sum::<usize>()
+        + workspace_bytes
+        + fresh_bytes
+        + proof.weight()
+}
 
 fn obtain_settled_or_walked(
     scope: &FingerprintScope<'_>,
@@ -105,14 +154,22 @@ fn obtain_settled_or_walked(
     if let Some(kept) = FINGERPRINTS.current(&key, ANY_POLICY)
         && observed >= kept.observed
     {
-        let workspace = kept
-            .workspace
-            .as_ref()
-            .map(|(digest, covered)| (digest.clone(), Arc::clone(covered)));
-        return Some((
-            (kept.fingerprint.0.clone(), Arc::clone(&kept.fingerprint.1)),
-            workspace,
-        ));
+        if kept.fresh_paths.is_empty() {
+            let workspace = kept
+                .workspace
+                .as_ref()
+                .map(|(digest, covered)| (digest.clone(), Arc::clone(covered)));
+            return Some((
+                (kept.fingerprint.0.clone(), Arc::clone(&kept.fingerprint.1)),
+                workspace,
+            ));
+        }
+        // Fast-path: directories and all settled files are proved unchanged;
+        // re-stat/hash only the handful of recently-edited files instead of
+        // re-walking the entire repository.
+        if let Some(refreshed) = refresh_fresh_paths(scope, &key, &kept, observed, stopped) {
+            return Some(refreshed);
+        }
     }
     #[cfg(test)]
     WALKS.note(scope.root);
@@ -121,29 +178,15 @@ fn obtain_settled_or_walked(
     let read = Mutex::new(Read::default());
     let found = walked_fingerprint(scope, observed, stopped, &read)?;
     let read = read.into_inner().ok()?;
-    let any_fresh = found
-        .1
-        .values()
-        .any(|stamp| !split_stamp(stamp).1.is_empty());
-    if !any_fresh && let Some(proof) = read.proof(scope.root, started) {
-        let workspace = (scope.server_root.is_none() && !scope.cargo_caches_unloaded)
-            .then(|| derive_workspace_projection(scope.root, scope.include, &found.1));
-        let workspace_bytes = workspace.as_ref().map_or(0, |(digest, covered)| {
-            digest.len()
-                + covered
-                    .iter()
-                    .map(|path| 32 + path.as_os_str().len())
-                    .sum::<usize>()
-        });
-        let bytes = std::mem::size_of::<SettledFingerprint>()
-            + found.0.len()
-            + found
-                .1
-                .iter()
-                .map(|(path, stamp)| path.len() + stamp.len() + 2 * std::mem::size_of::<String>())
-                .sum::<usize>()
-            + workspace_bytes
-            + proof.weight();
+    let fresh_paths = read.fresh.clone();
+    if fresh_paths.len() <= FRESH_FAST_PATH_FILE_THRESHOLD
+        && let Some(proof) = read.proof(scope.root, started)
+    {
+        let workspace =
+            (fresh_paths.is_empty() && scope.server_root.is_none() && !scope.cargo_caches_unloaded)
+                .then(|| derive_workspace_projection(scope.root, scope.include, &found.1));
+        let bytes = settled_fingerprint_bytes(&found, &workspace, &fresh_paths, &proof);
+        let stored_proof = (!fresh_paths.is_empty()).then(|| proof.clone());
         FINGERPRINTS.put_proven(
             key,
             ANY_POLICY.to_owned(),
@@ -153,11 +196,131 @@ fn obtain_settled_or_walked(
                 observed,
                 fingerprint: found.clone(),
                 workspace: workspace.clone(),
+                fresh_paths,
+                proof: stored_proof,
             }),
         );
         return Some((found, workspace));
     }
     Some((found, None))
+}
+
+/// Re-stat (and hash if still within `FRESH_MTIME`) only the `fresh_paths`
+/// recorded by a cached fingerprint whose directories and settled files still
+/// pass their filesystem proof. Promotes newly-settled files into the stored
+/// [`octocode_engine::stamp::Proof`] and writes updated state back into [`FINGERPRINTS`] so subsequent
+/// calls hit the O(1) settled fast-path (or `updates.is_empty()` while files
+/// remain fresh). Returns `None` if any fresh path vanished, turned
+/// non-regular, or failed to stamp, causing a full re-walk.
+fn refresh_fresh_paths(
+    scope: &FingerprintScope<'_>,
+    key: &str,
+    kept: &SettledFingerprint,
+    observed: SystemTime,
+    stopped: &(dyn Fn() -> bool + Sync),
+) -> Option<(Fingerprint, Option<WorkspaceProjection>)> {
+    let settle_now = octocode_engine::stamp::settle_clock();
+    let mut updates: Vec<(&str, String)> = Vec::new();
+    let mut still_fresh: Vec<(PathBuf, String)> = Vec::new();
+    let mut newly_settled: Vec<(PathBuf, octocode_engine::stamp::SourceStamp)> = Vec::new();
+    for (path, rel) in &kept.fresh_paths {
+        if stopped() {
+            return None;
+        }
+        #[cfg(test)]
+        FILE_STATS.note(path);
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if !meta.file_type().is_file() {
+            return None;
+        }
+        let stamp = octocode_engine::stamp::cache_stamp(&meta)?;
+        let fresh = meta.modified().ok().is_none_or(|time| {
+            !observed
+                .duration_since(time)
+                .is_ok_and(|age| age >= FRESH_MTIME)
+        });
+        let content = if fresh {
+            still_fresh.push((path.clone(), rel.clone()));
+            octocode_engine::digest::stamped_sha256(path, Some(stamp), stopped)?
+        } else {
+            if stamp.is_settled_at(settle_now) {
+                newly_settled.push((path.clone(), stamp));
+            } else {
+                still_fresh.push((path.clone(), rel.clone()));
+            }
+            String::new()
+        };
+        let encoded = format!(
+            "{}\u{0}{}\u{0}{}\u{0}{}\u{0}{content}",
+            stamp.size, stamp.modified_ns, stamp.changed_ns, stamp.inode,
+        );
+        if kept.fingerprint.1.get(rel.as_str()).map(String::as_str) != Some(encoded.as_str()) {
+            updates.push((rel.as_str(), encoded));
+        }
+    }
+    if updates.is_empty() && newly_settled.is_empty() {
+        return Some((
+            (kept.fingerprint.0.clone(), Arc::clone(&kept.fingerprint.1)),
+            None,
+        ));
+    }
+    #[cfg(test)]
+    FRESH_REHASHES.note(scope.root);
+    let updated_fingerprint = if updates.is_empty() {
+        (kept.fingerprint.0.clone(), Arc::clone(&kept.fingerprint.1))
+    } else {
+        let mut entries = (*kept.fingerprint.1).clone();
+        for (rel, encoded) in updates {
+            entries.insert(rel.to_owned(), encoded);
+        }
+        let mut hasher = octocode_engine::digest::HashWriter::default();
+        for (index, (rel, stamp)) in entries.iter().enumerate() {
+            if index > 0 {
+                hasher.update(b"\n");
+            }
+            hasher.update(rel.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(stamp.as_bytes());
+        }
+        let digest = hex::encode(hasher.finalize());
+        (digest, Arc::new(entries))
+    };
+    let mut workspace = None;
+    if let Some(base_proof) = &kept.proof {
+        let updated_proof = if newly_settled.is_empty() {
+            base_proof.clone()
+        } else {
+            base_proof
+                .clone()
+                .with_taken(octocode_engine::stamp::Link::Itself, newly_settled)
+        };
+        if still_fresh.is_empty() {
+            workspace = (scope.server_root.is_none() && !scope.cargo_caches_unloaded).then(|| {
+                derive_workspace_projection(scope.root, scope.include, &updated_fingerprint.1)
+            });
+        }
+        let stored_proof = (!still_fresh.is_empty()).then(|| updated_proof.clone());
+        let bytes = settled_fingerprint_bytes(
+            &updated_fingerprint,
+            &workspace,
+            &still_fresh,
+            &updated_proof,
+        );
+        FINGERPRINTS.put_proven(
+            key.to_owned(),
+            ANY_POLICY.to_owned(),
+            bytes,
+            updated_proof,
+            Arc::new(SettledFingerprint {
+                observed,
+                fingerprint: updated_fingerprint.clone(),
+                workspace: workspace.clone(),
+                fresh_paths: still_fresh,
+                proof: stored_proof,
+            }),
+        );
+    }
+    Some((updated_fingerprint, workspace))
 }
 
 fn derive_workspace_projection(
@@ -209,9 +372,15 @@ fn derive_workspace_projection(
 struct SettledFingerprint {
     observed: SystemTime,
     fingerprint: Fingerprint,
-    /// Folded workspace symbol-cache projection when `server_root` is `None`
-    /// and `cargo_caches_unloaded` is `false`.
+    /// Folded workspace symbol-cache projection when `server_root` is `None`,
+    /// `cargo_caches_unloaded` is `false`, and `fresh_paths` is empty.
     workspace: Option<(String, Arc<FastHashSet<PathBuf>>)>,
+    /// Recently-edited (`< FRESH_MTIME`) files excluded from the settled proof
+    /// and re-statted directly on cache hits instead of re-walking the repo.
+    fresh_paths: Vec<(PathBuf, String)>,
+    /// Shared proof retained while `fresh_paths` is non-empty so newly-settled
+    /// files can be attached and promoted back into [`FINGERPRINTS`].
+    proof: Option<octocode_engine::stamp::Proof>,
 }
 
 /// Kept fingerprints, by scope root, server root and family globs, against
@@ -229,10 +398,13 @@ struct Read {
     /// Entered directories, their ignore files, and the Cargo cache tags
     /// watched in place of an unloaded cache directory.
     watched: Vec<PathBuf>,
-    /// The files the walks stamped, each with the stamp its digest line
+    /// The settled files the walks stamped, each with the stamp its digest line
     /// carries: the proof takes it as its own, so a cold walk stats each
     /// file once.
     stamped: Vec<(PathBuf, octocode_engine::stamp::SourceStamp)>,
+    /// Recently-edited (`< FRESH_MTIME`) files recorded as `(path, entry_key)`
+    /// for incremental re-stat on subsequent hits.
+    fresh: Vec<(PathBuf, String)>,
     /// Ignore inputs outside the walks: the walked roots' own and nested
     /// repositories'.
     rules: Vec<PathBuf>,
@@ -263,6 +435,7 @@ impl Read {
     fn absorb(&mut self, other: Self) {
         self.watched.extend(other.watched);
         self.stamped.extend(other.stamped);
+        self.fresh.extend(other.fresh);
         self.rules.extend(other.rules);
         self.untracked |= other.untracked;
     }
@@ -315,6 +488,11 @@ pub(super) static WALKS: super::path_counter::PathCounter = super::path_counter:
 /// Test-only count of the stats the fingerprint walks take of each file.
 #[cfg(test)]
 pub(super) static FILE_STATS: super::path_counter::PathCounter =
+    super::path_counter::PathCounter::new();
+
+/// Test-only count of full entry clones/re-hashes executed inside `refresh_fresh_paths`.
+#[cfg(test)]
+pub(super) static FRESH_REHASHES: super::path_counter::PathCounter =
     super::path_counter::PathCounter::new();
 
 /// The directories a fingerprint walk covers whole: the server's root when
@@ -614,19 +792,19 @@ impl Stamp<'_> {
                 .duration_since(time)
                 .is_ok_and(|age| age >= FRESH_MTIME)
         });
+        let rel = entry_key(self.scope.root, path);
         let content = if fresh {
-            octocode_engine::digest::stamped_sha256(path, Some(stamp), self.stopped).ok_or(())?
+            let hash = octocode_engine::digest::stamped_sha256(path, Some(stamp), self.stopped)
+                .ok_or(())?;
+            read.fresh.push((path.to_path_buf(), rel.clone()));
+            hash
         } else {
+            read.stamped.push((path.to_path_buf(), stamp));
             String::new()
         };
-        read.stamped.push((path.to_path_buf(), stamp));
         Ok(Some(format!(
-            "{}\u{0}{}\u{0}{}\u{0}{}\u{0}{}\u{0}{content}",
-            entry_key(self.scope.root, path),
-            stamp.size,
-            stamp.modified_ns,
-            stamp.changed_ns,
-            stamp.inode,
+            "{rel}\u{0}{}\u{0}{}\u{0}{}\u{0}{}\u{0}{content}",
+            stamp.size, stamp.modified_ns, stamp.changed_ns, stamp.inode,
         )))
     }
 }

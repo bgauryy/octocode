@@ -3,6 +3,7 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
+mod bodies;
 mod follow_ups;
 
 /// A ranking exposes its deciding value; `fields` can also request it,
@@ -481,30 +482,27 @@ fn the_search_terms_are_said_only_where_the_rows_do_not_explain_the_answer() {
     assert_eq!(cut["effectiveQuery"], "fix is:pr repo:o/r", "{cut}");
 }
 
-/// The labels a `labels` filter requires are on every row and in the
-/// request: a row states only its other labels, and none when it has none.
+/// A `labels` pick states every label of a row, the ones the `labels` filter
+/// requires included: a row without them reads as an unlabelled one.
 #[test]
-fn rows_leave_out_the_labels_the_filter_requires() {
-    let mut page = json_fixture(
-        r#"{
-            "issues": [
-                {"number": 1, "labels": ["bug", "area: cli"]},
-                {"number": 2, "labels": ["Bug"]},
-                {"number": 3}
-            ]
-        }"#,
-    );
-    super::rows::drop_filtered_labels(&mut page, "issues", &["bug".to_owned()]);
-    assert_eq!(
-        page["issues"],
-        json_fixture(
-            r#"[
-                {"number": 1, "labels": ["area: cli"]},
-                {"number": 2},
-                {"number": 3}
-            ]"#
-        )
-    );
+fn picked_labels_include_the_ones_the_filter_requires() {
+    for (operation, rows) in [("issue", "issues"), ("pullRequest", "pullRequests")] {
+        let page = shaped_page(
+            json!({
+                "operation": operation, "owner": "o", "repo": "r",
+                "filters": {"labels": ["bug"]}, "fields": ["number", "labels"]
+            }),
+            vec![
+                json!({"number": 1, "labels": [{"name": "bug"}, {"name": "area: cli"}]}),
+                json!({"number": 2, "labels": [{"name": "Bug"}]}),
+            ],
+        );
+        let labels = |index| {
+            crate::gh_search_history::lines::parse::row(&page, rows, index)["labels"].clone()
+        };
+        assert_eq!(labels(0), json!(["bug", "area: cli"]), "{page}");
+        assert_eq!(labels(1), json!(["Bug"]), "{page}");
+    }
 }
 
 /// One shaped page of `items` for the query `row`, its provider total being

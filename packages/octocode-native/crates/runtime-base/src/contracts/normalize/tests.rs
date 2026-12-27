@@ -184,6 +184,34 @@ fn a_non_object_row_is_reported_as_sent() {
     }
 }
 
+/// An empty `cursor` beside the request's own rows asks for no saved page:
+/// the rows run. Alone, or beside a page size, it stays as sent, to be refused.
+#[test]
+fn an_empty_cursor_beside_the_rows_is_no_cursor() {
+    let rows = json_fixture(r#"{"queries": [{"path": "README.md"}]}"#);
+    let bare = json_fixture(r#"{"path": "README.md"}"#);
+    for cursor in [json!(null), json!(""), json!(" ")] {
+        for sent in [
+            with(&rows, "cursor", cursor.clone()),
+            with(&bare, "cursor", cursor.clone()),
+        ] {
+            let (input, notes) = normalized_readings("localFetch", sent.clone());
+            assert_eq!(input, rows, "{sent}");
+            assert!(
+                normalized_input("localFetch", sent.clone()).1.is_empty(),
+                "{sent}: {notes:?}"
+            );
+            crate::contracts::validate("localFetch", input).expect("the rows run");
+        }
+        for sent in [
+            json!({ "cursor": cursor }),
+            json!({ "cursor": cursor, "responseChars": 900 }),
+        ] {
+            assert_eq!(normalized_readings("localFetch", sent.clone()).0, sent);
+        }
+    }
+}
+
 /// A page size beside a cursor stays through normalization: the cursor's
 /// saved walk, once opened, decides whether it needs a note
 /// ([`read_beside_cursor`]); any other field beside a cursor has no reading
@@ -282,4 +310,15 @@ fn history_item_bots_drops_without_discussion_and_stays_when_comments_apply() {
     let (kept, notes) = normalized_readings("ghGetHistoryItem", issue_match.clone());
     assert_eq!(kept, issue_match);
     assert!(notes.is_empty(), "{notes:?}");
+}
+
+/// A caller's `-m` is read without its cap; the note says the cap was
+/// dropped, never that the caller left it out.
+#[test]
+fn a_dropped_cap_is_said_as_dropped() {
+    let sent = json!({"queries":[{"rgCommand":"rg -n -m 3 x src"}]});
+    let (_, notes) = normalized_readings("localSearch", sent);
+    let said = format!("{notes:?}");
+    assert!(said.contains("-m dropped"), "{said}");
+    assert!(!said.contains("without -m"), "{said}");
 }

@@ -274,3 +274,44 @@ fn reflective_type_literals_link_the_named_class() {
     assert_eq!(reflected, ["B.cs#Acme.B"], "{edges:?}");
     assert_eq!(edges.len(), 1, "{edges:?}");
 }
+
+/// C# `foreach` binds its iteration variable scoped to the loop body without
+/// poisoning the enclosing method's argument assessment.
+#[test]
+fn csharp_foreach_keeps_method_arguments_assessed() {
+    let temp = fixture(&[(
+        "Runner.cs",
+        "class Handler {}\nclass item {}\nclass Runner {\n  void Sink(object cb) {}\n  void Run(int[] items) {\n    foreach (var item in items) {\n      Sink(item);\n      Sink(Handler);\n    }\n    Sink(item);\n  }\n}\n",
+    )]);
+    let root = ingested(&temp);
+    let passes = ask_with(root, "witnesses", Some("Runner.cs#Runner.Run"), |o| {
+        o.edges = vec!["passes".into()];
+    });
+    let unresolved = ask_with(root, "unresolved", Some("Runner.cs#Runner.Run"), |o| {
+        o.edges = vec!["passes".into()];
+    });
+    let mut targets = stated_rows(&passes)
+        .into_iter()
+        .filter_map(|row| row["to"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    targets.sort();
+    assert_eq!(
+        targets,
+        ["Runner.cs#Handler", "Runner.cs#item"],
+        "foreach must keep method arguments assessed and scope its loop var to the loop body: passes={passes} unresolved={unresolved}"
+    );
+    let unresolved_reasons = stated_rows(&unresolved)
+        .into_iter()
+        .map(|row| {
+            (
+                row["targetName"].as_str().unwrap_or_default().to_owned(),
+                row["reason"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        unresolved_reasons,
+        [("item".to_owned(), "binding-unrepresented".to_owned())],
+        "foreach loop variable must bind locally inside the loop (never scope-not-assessed): {unresolved}"
+    );
+}

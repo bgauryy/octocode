@@ -287,3 +287,17 @@ fn work_run_in_place_is_contained_and_honors_the_outer_cancel() {
     });
     assert!(skipped, "a cancelled job starts no nested work");
 }
+
+#[test]
+fn stopped_reflects_both_caller_stopped_and_job_cancelled() {
+    assert!(!stopped());
+    let flag = Arc::new(AtomicBool::new(false));
+    while_stoppable(&flag, || {
+        assert!(!stopped());
+        flag.store(true, Ordering::SeqCst);
+        assert!(stopped());
+    });
+    assert!(!stopped());
+    let inside_cancelled = run_as_cancelled_job(stopped);
+    assert!(inside_cancelled);
+}

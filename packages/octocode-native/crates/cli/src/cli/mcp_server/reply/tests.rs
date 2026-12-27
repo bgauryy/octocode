@@ -70,7 +70,7 @@ impl Session {
         let runtime = ToolRuntime::from_host(HostOptions {
             cwd: Some(root.to_path_buf()),
             env: Some(env),
-            ..crate::cli::mcp_server::mcp_host()
+            ..crate::cli::mcp_host()
         })
         .expect("runtime");
         Self {

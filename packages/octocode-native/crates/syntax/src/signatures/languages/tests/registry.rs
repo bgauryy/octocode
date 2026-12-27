@@ -88,6 +88,33 @@ fn extensions_outside_the_registry_are_unsupported_and_unrouted() {
 }
 
 #[test]
+fn optional_grammar_hints_only_name_disabled_parsers() {
+    use crate::signatures::languages::missing_optional_grammar;
+    for (name, enabled, selectors) in [
+        (
+            "cuda",
+            cfg!(feature = "tree-sitter-cuda"),
+            &["CUDA", ".cu", "cuh"],
+        ),
+        (
+            "scala",
+            cfg!(feature = "tree-sitter-scala"),
+            &["Scala", "sbt", ".sc"],
+        ),
+    ] {
+        for selector in selectors {
+            assert_eq!(
+                missing_optional_grammar(selector),
+                (!enabled).then_some(name)
+            );
+        }
+    }
+    for selector in ["cpp", "cs", "txt", ""] {
+        assert_eq!(missing_optional_grammar(selector), None);
+    }
+}
+
+#[test]
 fn optional_grammar_features_control_admission_and_absence_explicitly() {
     let capabilities = grammar_capabilities();
     for (enabled, extensions) in [

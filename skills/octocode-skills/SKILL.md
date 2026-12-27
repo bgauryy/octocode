@@ -1,19 +1,20 @@
 ---
 name: octocode-skills
-description: "Load this skill first when asked to audit Agent Skills, validate a saved skill review or render it as HTML, edit SKILL.md, test activation, resolve overlapping triggers, check links, install skills or sync hosts. Use even for short advice."
+description: "Create, audit or improve SKILL.md files, compare triggers, test activation and skill packaging, or install and sync skills."
+metadata:
+  labels: "SKILL.md, compare triggers, test activation, skill packaging, sync skills"
+  related-skills: "octocode-agentic octocode-documentation octocode-get-started"
 ---
 
 # Octocode Skills
 
-For audits inventory the scope and resolve only blocking ambiguity. For activation measure actual skill calls on implicit, neighboring and unrelated tasks. Under a cap state the test and deciding evidence once. For saved reviews choose one [renderer command](references/report-render.md#validate-before-delivery). Use `--check --json` for Markdown or `--strict --out report.html --json` for requested HTML. Inspect layout separately.
-
-Use `octocode-dev` when installed for verification commands in this monorepo. Locate the [existing owner](references/find-skills.md) and served description before using the [template](references/template.md). Install or change providers only with authority.
+Start with the requested folder or host. Find the [canonical source](references/find-skills.md) and separate active skills from aliases, generated copies and retired entries. Keep personal installs outside repository audits. Change only authorized sources.
 
 ## Work loop
 
-1. Inventory skills and resources. Test neighboring and unrelated intents.
-2. Trace a direct and a branching request. Use `--routes` to fix gaps and detours. Reuse unchanged guides.
-3. Run [skill-review](scripts/skill-review.mjs) via `node <this-skill>/scripts/skill-review.mjs <target> --json` or `--collections <root> --json`. Resolve findings and test changed commands standalone.
+1. **Audit.** Compare [overlapping tasks](references/check-skills.md#compare-neighbors) and trace a direct request and a branching one. Reuse unchanged guides. For many guides, [scout with `clasify`](references/scout.md) for conflicting procedures. Confirm each route in the installed files.
+2. **Edit.** Define the expected result before changing triggers. Use the [template](references/template.md) only for new entries. Separate distinct outcomes and permissions.
+3. **Verify.** Run [skill-review](scripts/skill-review.mjs) via `node <skill-folder>/scripts/skill-review.mjs <target> --json` or `--collections <root> --json`. Fix errors, explain warnings and exercise changed commands. In Octocode use `octocode-dev` for repository checks. Verify activation with fresh matched host runs.
 
 ## Decide placement
 
@@ -36,9 +37,9 @@ Preserve safeguards, recovery and evidence. Avoid arbitrary quotas. See [lobby a
 | Audit routes or context (`--routes --sizes --commands --tells`) | [Check skills](references/check-skills.md); [run checks](references/run-checks.md) |
 | Install or sync | [Install and fetch](references/install.md), [sync a local skill](references/sync-skill.md), [skill-sync](scripts/skill-sync.mjs). Preview sources and hosts before `--approve`. |
 | Settings or credentials are required | [Configuration](references/configuration.md) |
-| Save or render a review | [Saved report](output.md#saved-report) |
+| Save or render a review | [Saved report](output.md#saved-report). Validate Markdown with `--check --json` or requested HTML with `--strict --out report.html --json`. |
 
-Return **Ready** or **Needs work**, findings or changes, checks and gaps ([response](output.md#response)). Require zero errors and exercised commands. Support behavior claims with before/after host runs.
+Return **Ready** only after required checks pass. Otherwise report **Needs work**. Give [changes, checks and gaps](output.md#response). Separate measured behavior from editorial ratings.
 
 - Review — [evidence](references/evidence.md), [style](references/writing-tells.md), [scan](scripts/residue-scan.mjs).
 - Delivery — [handoffs](references/protocol-catalog.md), [format](references/presentation.md), [sections](references/report-output.md), [rendering](references/report-render.md), [renderer](scripts/render-report.mjs).

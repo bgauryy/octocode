@@ -14,7 +14,8 @@
 //! A flat list in a note is one such cell ([`list_cell`]). A list of fact
 //! lines (`<id> k=v…: text`, a search hit the response states as one line)
 //! is such a table too, its `id`, each `k`, then its `text` ([`fact_rows`]).
-use super::{one_line, words};
+use super::printable::one_line;
+use super::text::words;
 use serde_json::{Map, Value};
 
 /// The mark of a field a row does not have.

@@ -104,6 +104,55 @@ impl Parser<'_> {
         }
         Ok(left)
     }
+    /// Parse a relative complex selector inside `:has(...)` in forward
+    /// (top-down) order so `:has(a > b)` requires a descendant `a` that has a
+    /// direct child `b`, and `:has(> a > b)` requires a direct child `a` that
+    /// has a direct child `b` (rather than folding `a > b` via `inside`, which
+    /// can match the outer candidate itself or require `b` to be a direct child
+    /// of both).
+    fn complex_forward(&mut self) -> Result<Value, CompileError> {
+        self.space();
+        let first = self.compound()?;
+        let mut chain: Vec<(u8, Value)> = Vec::new();
+        loop {
+            let whitespace = self.space();
+            let op = match self.peek() {
+                None | Some(b')' | b',') => break,
+                Some(c @ (b'>' | b'+' | b'~')) => {
+                    self.at += 1;
+                    c
+                }
+                Some(_) if whitespace => b' ',
+                _ => return Err(self.invalid()),
+            };
+            if chain.len() >= 63 {
+                return Err(self.invalid());
+            }
+            self.space();
+            let next = self.compound()?;
+            chain.push((op, next));
+        }
+        let mut nodes = Vec::with_capacity(chain.len() + 1);
+        nodes.push(first);
+        let mut ops = Vec::with_capacity(chain.len());
+        for (op, node) in chain {
+            ops.push(op);
+            nodes.push(node);
+        }
+        let mut acc = nodes.pop().ok_or_else(|| self.invalid())?;
+        while let (Some(op), Some(parent)) = (ops.pop(), nodes.pop()) {
+            let direction = if matches!(op, b'+' | b'~') {
+                "precedes"
+            } else {
+                "has"
+            };
+            if matches!(op, b' ' | b'~') {
+                acc["stopBy"] = json!("end");
+            }
+            acc = all(vec![parent, json!({direction: acc})]);
+        }
+        Ok(acc)
+    }
     fn name(&mut self) -> Result<String, CompileError> {
         let start = self.at;
         if !self
@@ -143,7 +192,7 @@ impl Parser<'_> {
                     if direct {
                         self.at += 1;
                     }
-                    let mut child = self.complex()?;
+                    let mut child = self.complex_forward()?;
                     if !direct {
                         child["stopBy"] = json!("end");
                     }

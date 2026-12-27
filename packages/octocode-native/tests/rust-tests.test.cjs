@@ -16,7 +16,18 @@ const { test } = require('node:test');
 const SCRIPT = path.join(__dirname, '..', 'scripts', 'rust-tests.cjs');
 const { HELD_ENV } = require('../scripts/build-slot.cjs');
 const { SELECTIONS, devSelection } = require('../scripts/rust-tests.cjs');
-const { BASE, PREFIX } = require('../scripts/test-tmpdir.cjs');
+
+const REPO = path.resolve(__dirname, '..', '..', '..');
+/** A test temp root is a repo root or its short alias; never in the OS temp dir. */
+function assertRepoRoot(root) {
+  const home = process.env.HOME || require('node:os').homedir();
+  const ok = [path.join(REPO, '.octocode', 'tmp', 't', 'rust'), path.join(home, '.octocode', 'tmp', 't') + path.sep].some(p => root.startsWith(p));
+  assert.ok(ok, root);
+  assert.ok(!root.startsWith(require('node:os').tmpdir() + path.sep) && !root.startsWith('/tmp/octocode-rust-test-'), root);
+}
+const leftovers = () => [require('node:os').tmpdir(), '/tmp'].flatMap(dir => {
+  try { return require('node:fs').readdirSync(dir).filter(n => /^(octocode-rust-test-|octocode-engine-test-)/.test(n)).map(n => path.join(dir, n)); } catch { return []; }
+});
 
 // Leaves what a killed test leaves (a file, and a directory a test locked), logs what it saw,
 // then passes, fails the test runs, or hangs in them until a signal.
@@ -91,12 +102,13 @@ function testRuns(calls, env, label) {
   return runs;
 }
 
-/** Every call saw the same fresh root under BASE, inside a held slot; the root is gone now. */
+/** Every call saw the same fresh root under the repo's .octocode/tmp/t, inside a held slot; the root is gone now. */
 function assertOneRemovedRoot(calls, label) {
   const roots = new Set(calls.map(call => call.tmp));
   assert.equal(roots.size, 1, [...roots].join(', '));
   const [root] = roots;
-  assert.ok(root.startsWith(path.join(BASE, PREFIX)), root);
+  assertRepoRoot(root);
+  assert.deepEqual(leftovers(), [], 'nothing left in the OS temp dir');
   assert.equal(existsSync(root), false, `${root} removed`);
   for (const call of calls) assert.deepEqual(call.slots, [label]);
 }
@@ -119,7 +131,7 @@ test('test:rust passes one temp root to every test run, not the build, and remov
   const { PROCESS_TESTS } = require('../scripts/rust-tests.cjs');
   assert.deepEqual(ran.args.slice(0, PROCESS_TESTS.length * 2), PROCESS_TESTS.flatMap(name => ['--skip', name]));
   assert.ok(ran.args.includes('--test-threads'), ran.args.join(' '));
-  assert.ok(ran.tmp.startsWith(path.join(BASE, PREFIX)), ran.tmp);
+  assertRepoRoot(ran.tmp);
   assert.equal(existsSync(ran.tmp), false, `${ran.tmp} removed`);
   assert.match(output, /binaries: 1 in [\d.]+ s .*2 passed, 0 failed/);
   assert.deepEqual(slots(), [], 'the slot is released');

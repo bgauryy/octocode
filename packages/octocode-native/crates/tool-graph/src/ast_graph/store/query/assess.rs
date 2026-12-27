@@ -235,13 +235,7 @@ impl Query<'_> {
         let entries = (!entries.is_empty()).then_some(entries.as_slice());
         let stopped = || self.cancel.check().is_err();
         let report = super::super::detect::kept_run(
-            &g.id,
-            &g.t,
-            &detectors,
-            scan_root,
-            entries,
-            paths.global_ignore(),
-            &stopped,
+            &g.id, &g.t, &detectors, scan_root, entries, paths, &stopped,
         );
         self.cancel
             .check()
@@ -520,7 +514,7 @@ impl Query<'_> {
             detectors,
             base_root.is_dir().then_some(base_root.as_path()),
             entries,
-            paths.global_ignore(),
+            paths,
             &|| self.cancel.check().is_err(),
         );
         self.cancel

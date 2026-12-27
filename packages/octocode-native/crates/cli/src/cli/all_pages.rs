@@ -10,9 +10,10 @@
 mod join;
 
 use super::OutputMode;
+use super::interrupt::Answered;
 use super::output::Printed;
 use super::start_failed;
-use super::tool_call::{Answered, answer, in_process_runtime};
+use super::tool_call::{answer, in_process_runtime};
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::exit::ExitClass;
 use serde_json::{Map, Value};

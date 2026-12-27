@@ -42,7 +42,7 @@ fn resolve(file: &Path, server_root: &Path, policy_root: &Path, id: &str) -> Sco
         None,
         &workspace_policy(policy_root),
         Some(id),
-        &octocode_lsp::config::LspDiscoveryOptions::default(),
+        &Arc::default(),
     )
 }
 
@@ -328,7 +328,7 @@ fn an_explicit_workspace_root_holding_the_anchor_bounds_the_scope() {
             workspace_root.as_deref(),
             &policy,
             Some("typescript"),
-            &octocode_lsp::config::LspDiscoveryOptions::default(),
+            &Arc::default(),
         )
     };
     let inner = scoped(Some(&package));

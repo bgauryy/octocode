@@ -29,12 +29,8 @@ pub(in crate::structural::octo) fn parse_tree(
     parse_tree_with_deadline(language, content, whole_file_deadline())
 }
 
-pub(in crate::structural) fn parse_tree_with_deadline(
-    language: &Language,
-    content: &str,
-    deadline: Instant,
-) -> Result<Tree, ExecutionError> {
-    parse_with_deadline(content, language, deadline).map_err(|failure| match failure {
+pub(super) fn map_parse_failure(failure: ParseFailure) -> ExecutionError {
+    match failure {
         ParseFailure::Language(message) => {
             ExecutionError::limit("structural.parse.failed", "parse", message)
         }
@@ -48,7 +44,15 @@ pub(in crate::structural) fn parse_tree_with_deadline(
             "parse",
             "The grammar's error recovery stopped being linear in this file, so it was not parsed",
         ),
-    })
+    }
+}
+
+pub(in crate::structural) fn parse_tree_with_deadline(
+    language: &Language,
+    content: &str,
+    deadline: Instant,
+) -> Result<Tree, ExecutionError> {
+    parse_with_deadline(content, language, deadline).map_err(map_parse_failure)
 }
 
 pub(in crate::structural::octo) fn visit_named<'tree>(
@@ -103,15 +107,17 @@ pub(in crate::structural::octo) fn ancestors_from_root<'tree>(
 
 pub(in crate::structural::octo) fn collect_kind_matches(
     tree: &ExpandedTree<'_>,
+    language: &Language,
     kind: &str,
     content: &str,
     deadline: super::Deadline,
     found: &mut Found<'_>,
 ) -> Result<(), ExecutionError> {
+    let compiled = super::CandidatePlan::from_kind(kind).compile(language);
     // Built on the first match: most parsed files have none.
     let line_index = std::cell::OnceCell::new();
     tree.visit_nodes(deadline, &mut |candidate, _, seen| {
-        if crate::signatures::node_kinds::kind_of(candidate) != kind {
+        if !compiled.matches(candidate) {
             return Ok(());
         }
         if seen == Seen::Unreadable {

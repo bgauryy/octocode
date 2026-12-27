@@ -78,6 +78,9 @@ pub(super) struct CompiledRule {
     range: Option<ExactRange>,
     pattern: Option<CompiledPattern>,
     regex: Option<Regex>,
+    /// Longest required case-sensitive literal extracted conservatively from
+    /// `regex` (zero false negatives: `None` on top-level `|`, `(?i`, or `(?x`).
+    regex_required: Option<memchr::memmem::Finder<'static>>,
     relations: Vec<Relation>,
     all: Vec<Self>,
     any: Vec<Self>,
@@ -123,6 +126,11 @@ impl CompiledRule {
             .map(Regex::new)
             .transpose()
             .map_err(|err| CompileError::rule(format!("invalid rule regex: {err}")))?;
+        let regex_required = raw
+            .regex
+            .as_deref()
+            .filter(|_| regex.is_some())
+            .and_then(required_regex_literal);
         let relations = raw
             .relations()
             .map(|(direction, rule)| Relation::compile(lang, direction, rule))
@@ -157,6 +165,7 @@ impl CompiledRule {
             range: raw.range.clone(),
             pattern,
             regex,
+            regex_required,
             relations,
             all,
             any,
@@ -204,13 +213,45 @@ impl CompiledRule {
         only_pattern.then(|| self.pattern.take()).flatten()
     }
 
-    /// Literal required in the document by `pattern` or a top-level `all`
-    /// conjunct.
+    /// Longest concrete literal required inside any matching candidate by
+    /// `pattern`, `regex`, a top-level `all` conjunct, or a `has` descendant relation.
     pub(super) fn active_required(&self) -> Option<&memchr::memmem::Finder<'static>> {
         self.pattern
             .as_ref()
             .and_then(CompiledPattern::active_required)
-            .or_else(|| self.all.iter().find_map(Self::active_required))
+            .into_iter()
+            .chain(self.regex_required.as_ref())
+            .chain(self.all.iter().filter_map(Self::active_required))
+            .chain(
+                self.relations
+                    .iter()
+                    .filter_map(relation::Relation::descendant_required),
+            )
+            .max_by_key(|finder| finder.needle().len())
+    }
+
+    /// When a rule has no single required literal (`active_required` is `None`)
+    /// but has an `any` disjunction where EVERY branch requires a concrete
+    /// literal, returns the deduplicated needles so the matcher can run a
+    /// multi-needle Aho-Corasick bottom-up scan instead of a full-tree walk.
+    pub(super) fn active_required_any(&self) -> Option<Vec<&[u8]>> {
+        if self.any.is_empty() {
+            return None;
+        }
+        let mut needles = Vec::with_capacity(self.any.len());
+        for branch in &self.any {
+            if let Some(finder) = branch.active_required() {
+                needles.push(finder.needle());
+            } else {
+                needles.extend(branch.active_required_any()?);
+            }
+        }
+        if needles.is_empty() {
+            return None;
+        }
+        needles.sort_unstable();
+        needles.dedup();
+        Some(needles)
     }
 
     /// No matcher besides `kind` is set.
@@ -400,4 +441,200 @@ impl Document<'_, '_> {
         self.line_index
             .get_or_init(|| octocode_engine::text::LineIndex::tree_sitter(self.content))
     }
+}
+
+/// Conservatively extract the longest required literal substring (`>= 2` ASCII
+/// bytes) from a Rust `regex` pattern string for bottom-up `memmem` indexing.
+///
+/// Soundness (zero false negatives):
+/// - Returns `None` if any case-insensitive (`i`) or ignore-whitespace (`x`)
+///   inline flag appears anywhere in the pattern, or if any top-level `|`
+///   alternation exists.
+/// - Drops any literal atom followed by an optional quantifier (`?`, `*`, `{0`).
+/// - Skips character classes `[...]` and parenthesized groups `(...)` (while
+///   still scanning groups for `(?...i` / `(?...x` flags).
+pub(super) fn required_regex_literal(pattern: &str) -> Option<memchr::memmem::Finder<'static>> {
+    let bytes = pattern.as_bytes();
+    let mut best: Vec<u8> = Vec::new();
+    let mut run: Vec<u8> = Vec::new();
+    let mut depth: usize = 0;
+    let mut class_depth: usize = 0;
+    let mut class_first = false;
+    let mut i = 0usize;
+
+    let flush = |run: &mut Vec<u8>, best: &mut Vec<u8>| {
+        if run.len() >= 2 && run.len() > best.len() {
+            best.clear();
+            best.extend_from_slice(run);
+        }
+        run.clear();
+    };
+    // Parse a regex counted repetition `{m}`, `{m,}`, or `{m,n}` starting at
+    // `open`, returning `(close_index, allows_zero)`. Anything else (such as
+    // `{foo|bar}` or `{(?i)foo}`) is NOT a quantifier and returns `None` so
+    // inner `|` / `(?i)` tokens are never skipped.
+    let parse_brace_quantifier = |open: usize| -> Option<(usize, bool)> {
+        if bytes.get(open) != Some(&b'{') {
+            return None;
+        }
+        let mut j = open + 1;
+        let min_start = j;
+        let mut all_zero = true;
+        while let Some(&d) = bytes.get(j) {
+            if !d.is_ascii_digit() {
+                break;
+            }
+            if d != b'0' {
+                all_zero = false;
+            }
+            j += 1;
+        }
+        if j == min_start {
+            return None;
+        }
+        match bytes.get(j) {
+            Some(b'}') => Some((j, all_zero)),
+            Some(b',') => {
+                j += 1;
+                while bytes.get(j).is_some_and(u8::is_ascii_digit) {
+                    j += 1;
+                }
+                (bytes.get(j) == Some(&b'}')).then_some((j, all_zero))
+            }
+            _ => None,
+        }
+    };
+    let is_optional_quantifier = |pos: usize| -> bool {
+        match bytes.get(pos) {
+            Some(b'?' | b'*') => true,
+            Some(b'{') => parse_brace_quantifier(pos).is_some_and(|(_, allows_zero)| allows_zero),
+            _ => false,
+        }
+    };
+    let is_repeat_quantifier = |pos: usize| -> bool {
+        bytes.get(pos) == Some(&b'+') || parse_brace_quantifier(pos).is_some()
+    };
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if class_depth > 0 {
+            if b == b'\\' {
+                i = i.saturating_add(2);
+                class_first = false;
+                continue;
+            }
+            if b == b'[' {
+                class_depth += 1;
+                class_first = true;
+                i += 1;
+                if bytes.get(i) == Some(&b'^') {
+                    i += 1;
+                }
+                continue;
+            }
+            if b == b']' && !class_first {
+                class_depth -= 1;
+            }
+            class_first = false;
+            i += 1;
+            continue;
+        }
+        match b {
+            b'[' => {
+                if depth == 0 {
+                    flush(&mut run, &mut best);
+                }
+                class_depth = 1;
+                class_first = true;
+                i += 1;
+                if bytes.get(i) == Some(&b'^') {
+                    i += 1;
+                }
+            }
+            b'(' => {
+                if depth == 0 {
+                    flush(&mut run, &mut best);
+                }
+                depth += 1;
+                i += 1;
+                if bytes.get(i) == Some(&b'?') {
+                    i += 1;
+                    // Inspect inline flags up to `:` or `)` or `<`.
+                    let mut j = i;
+                    while j < bytes.len() && !matches!(bytes[j], b':' | b')' | b'<') {
+                        if matches!(bytes[j], b'i' | b'x') {
+                            return None;
+                        }
+                        j += 1;
+                    }
+                }
+            }
+            b')' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'|' => {
+                if depth == 0 {
+                    return None;
+                }
+                i += 1;
+            }
+            b'\\' => {
+                let Some(&next) = bytes.get(i + 1) else {
+                    break;
+                };
+                // Multi-character escape payloads (`\x41`, `\u{...}`, `\p{...}`,
+                // `\Q...\E`): bail out conservatively so payload characters are
+                // never misread as literal atoms.
+                if matches!(next, b'x' | b'u' | b'U' | b'p' | b'P' | b'Q') {
+                    return None;
+                }
+                if depth == 0 {
+                    let is_escaped_lit = next < 0x80 && !next.is_ascii_alphanumeric();
+                    if is_escaped_lit && !is_optional_quantifier(i + 2) {
+                        run.push(next);
+                        if is_repeat_quantifier(i + 2) {
+                            flush(&mut run, &mut best);
+                        }
+                    } else {
+                        flush(&mut run, &mut best);
+                    }
+                }
+                i += 2;
+            }
+            b'{' => {
+                if depth == 0 {
+                    flush(&mut run, &mut best);
+                }
+                if let Some((close, _)) = parse_brace_quantifier(i) {
+                    i = close + 1;
+                } else {
+                    // Non-quantifier `{` is a literal character; advance by 1
+                    // so subsequent `|` or `(?i)` are still scanned.
+                    i += 1;
+                }
+            }
+            b'^' | b'$' | b'.' | b'*' | b'+' | b'?' | b'}' => {
+                if depth == 0 {
+                    flush(&mut run, &mut best);
+                }
+                i += 1;
+            }
+            _ => {
+                if depth == 0 {
+                    if b < 0x80 && !is_optional_quantifier(i + 1) {
+                        run.push(b);
+                        if is_repeat_quantifier(i + 1) {
+                            flush(&mut run, &mut best);
+                        }
+                    } else {
+                        flush(&mut run, &mut best);
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+    flush(&mut run, &mut best);
+    (best.len() >= 2).then(|| memchr::memmem::Finder::new(&best).into_owned())
 }

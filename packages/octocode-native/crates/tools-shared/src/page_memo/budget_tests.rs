@@ -7,7 +7,11 @@ use std::path::{Path, PathBuf};
 
 /// Files in `runtime-base` and above (`tools-shared`, `tool-*`, `runtime`, `cli`)
 /// allowed to call `Memo::new(` directly.
-const UPPER_MEMO_OWNERS: [&str; 2] = ["runtime-base/src/cache.rs", "tools-shared/src/page_memo.rs"];
+const UPPER_MEMO_OWNERS: [&str; 3] = [
+    "engine/src/memory.rs",
+    "runtime-base/src/cache.rs",
+    "tools-shared/src/page_memo.rs",
+];
 
 /// Files in lower crates (`engine`, `syntax`, `lsp`) allowed to construct
 /// `Memo::new(&...MEMORY)` directly (because they sit below `tools-shared`).
@@ -15,7 +19,7 @@ const LOWER_MEMO_OWNERS: [&str; 14] = [
     "engine/src/process_env/global_ignore.rs",
     "engine/src/search/walk/rule_files.rs",
     "engine/src/search/trigram_index.rs",
-    "syntax/src/structural/octo/matching.rs",
+    "syntax/src/grammar/hot_trees.rs",
     "syntax/src/structural/files/kept.rs",
     "syntax/src/signatures/js_oxc/hot_facts.rs",
     "syntax/src/signatures/js_oxc/nesting.rs",

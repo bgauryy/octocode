@@ -187,6 +187,9 @@ specific evidence and progress addressed by issued continuations.
 
 `ToolRuntime::clear_caches` drains and closes its runtime, clears retained process
 work, and removes inventoried home state and workspace extraction checkpoints.
+An extraction job whose lock a running build holds stays whole and is reported in
+`inUse`; a build that exited, or crashed, holds no lock. The job lock ends before
+its snapshot is published, so settling accepts a job that is gone.
 The CLI first requests acknowledged shutdown of warm servers. Separate MCP
 processes must stop and restart. Published graphs, clone outputs, credentials,
 installations and rate-limit coordination remain intact. Maintenance due at persistent-runtime startup ages inspectable captures and

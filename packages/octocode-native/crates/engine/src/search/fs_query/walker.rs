@@ -175,7 +175,7 @@ fn read_children(
     };
     let listing = match taken {
         read_ahead::Taken::Read(listing) => listing,
-        read_ahead::Taken::Late => return Children::Late,
+        read_ahead::Taken::Late | read_ahead::Taken::Stopped => return Children::Late,
         read_ahead::Taken::NotQueued => {
             match read_ahead::read_listing_until(base, deadline, read_ahead::Detail::Stamped) {
                 Some(listing) => listing,

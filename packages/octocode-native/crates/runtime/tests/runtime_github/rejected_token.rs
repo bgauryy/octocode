@@ -192,6 +192,7 @@ async fn a_security_check_keeps_what_needs_no_github() {
                 "errorCode",
                 "errorClass",
                 "httpStatus",
+                "observedAt",
             ] {
                 data.remove(of_failure);
             }

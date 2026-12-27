@@ -40,7 +40,8 @@ use super::super::schema_facts::{
 };
 use super::{Note, notes};
 use crate::contracts::field_effects::{narrows, request_narrows};
-use crate::contracts::validate::{BatchIssues, ValidationIssue};
+use crate::contracts::issue::ValidationIssue;
+use crate::contracts::validate::BatchIssues;
 use crate::id::ToolId;
 
 /// How a call is tried.
@@ -589,7 +590,7 @@ impl<'a> Contract<'a> {
     /// when its operation names no form. A tool taken as one text declares
     /// that text and the fields written beside it.
     fn row_fields(&self, row: &Map<String, Value>) -> Option<Fields<'a>> {
-        if let Some(text) = crate::contracts::text_query::field(self.id) {
+        if let Some(text) = crate::contracts::text_field(self.id) {
             let beside = crate::contracts::text_query::beside(self.id);
             return Some(
                 std::iter::once(text)

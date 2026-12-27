@@ -1,0 +1,1 @@
+Three fresh agents with the amended entry, same tasks in rotating orders. Report separately. Check clean runs and all existing faults. For the known ledger weakness, require each suite to accept added metadata on marked items while detecting a lost dependency path (via: path replaced with via: [row.name]). Run this path control on the earlier ledger suites too. No further tuning.

@@ -494,3 +494,56 @@ fn screen_provider_state(policy: &ContentSecurity, state: &mut serde_json::Value
     policy.sanitize_request_data(&mut request);
     *state = request["state"].take();
 }
+
+/// `secretAccessKey` names a secret as `clientSecret` does: in each file kind
+/// both hide the same values and leave the same references visible.
+#[test]
+fn a_secret_access_key_is_judged_as_a_client_secret() {
+    let security = ContentSecurity::new();
+    let hides = |file: &str, name: &str, value: &str| {
+        let text = format!("{name} = {value}\n");
+        let shown = security.sanitize_text(&text, Some(std::path::Path::new(file)));
+        shown.content != text
+    };
+    for file in ["a.ts", "a.sh", "a.ini"] {
+        for value in [
+            "$SecretFromTheStore00",
+            "%SecretFromTheStore00%",
+            "${SecretFromTheStore00}",
+            "<SecretFromTheStore00>",
+            "process.env.SECRET_FROM_STORE",
+            "{{ SecretFromTheStore00 }}",
+            "\"abcde\"",
+            "\"abcdefghijklmnopqrstuvwx\"",
+        ] {
+            assert_eq!(
+                hides(file, "secretAccessKey", value),
+                hides(file, "clientSecret", value),
+                "{file}: {value}"
+            );
+        }
+    }
+}
+
+/// Every spelling of the name hides its value, whatever the value's length.
+#[test]
+fn every_spelling_of_a_secret_access_key_hides_its_value() {
+    let security = ContentSecurity::new();
+    for name in [
+        "secretAccessKey",
+        "SecretAccessKey",
+        "secret_access_key",
+        "secret-access-key",
+        "SECRET_ACCESS_KEY",
+        "awsSecretAccessKey",
+        "aws_secret_access_key",
+        "AWS_SECRET_ACCESS_KEY",
+    ] {
+        for length in [5, 24, 39, 40, 41, 60] {
+            let value: String = "Zk82Lmq9Rt5Xw3Bn".chars().cycle().take(length).collect();
+            let text = format!("{name}: \"{value}\"\n");
+            let shown = security.sanitize_text(&text, Some(std::path::Path::new("a.ts")));
+            assert!(!shown.content.contains(&value), "{name}, {length}");
+        }
+    }
+}

@@ -265,19 +265,18 @@ impl Projector<'_> {
                 });
             } else {
                 for dst in result.targets {
-                    self.push(
+                    self.push_with_witness(
                         result.src,
                         dst,
                         EdgeKind::Passes,
                         result.confidence,
                         result.detail,
                         result.line,
+                        occurrence,
+                        provenance,
+                        argument,
+                        NONE,
                     );
-                    if let Some(witness) = self.witnesses.last_mut() {
-                        witness.argument = argument;
-                        witness.occurrence = occurrence;
-                        witness.provenance = provenance;
-                    }
                 }
             }
         }

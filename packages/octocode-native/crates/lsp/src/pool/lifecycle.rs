@@ -40,15 +40,31 @@ impl<C: PoolClient> GenericPool<C> {
             Arc::clone(&self.state),
             Arc::clone(&inflight),
         );
-        let result = future.await;
+        let result = tokio::select! {
+            biased;
+            result = future => result,
+            () = inflight.wait_abandoned() => {
+                // All waiters cancelled (and not keeping warm): drop `future`
+                // and let `StartCancellationGuard` clear inflight.
+                return Err(super::state::shared_error("LSP client startup was cancelled"));
+            }
+        };
         match result {
             Ok(Some(client)) => {
                 cancellation.track_client(client.clone());
                 let mut evicted = Vec::new();
                 let mut retired = Vec::new();
                 let installed = {
-                    let mut state = self.state.lock().await;
-                    if !inflight_is_current(&state, &key, &inflight) {
+                    let mut state = tokio::select! {
+                        biased;
+                        () = inflight.wait_abandoned() => {
+                            // Abandoned while waiting for `state` lock:
+                            // `cancellation` tracks `client` and stops it.
+                            return Err(super::state::shared_error("LSP client startup was cancelled"));
+                        }
+                        state = self.state.lock() => state,
+                    };
+                    if !inflight_is_current(&state, &key, &inflight) || inflight.is_abandoned() {
                         false
                     } else {
                         let entry_id = state.next_id;
@@ -69,6 +85,10 @@ impl<C: PoolClient> GenericPool<C> {
                                 idle_timer: IdleTimerGuard(Some(timer)),
                             },
                         );
+                        // Lease-before-eviction: protect the newly installed
+                        // client while we stop retired/evicted servers and
+                        // until waiters take their own leases.
+                        inflight.hold_lease(client.lease_guard());
                         state.backoff.pop(&key);
                         remove_lru(&mut state.lru, &key);
                         state.lru.push_back(key.clone());
@@ -80,7 +100,6 @@ impl<C: PoolClient> GenericPool<C> {
                         self.drain_busy_overflow(&mut state);
                         self.count.store(state.entries.len(), Ordering::SeqCst);
                         state.inflight.remove(&key);
-                        inflight.complete(Ok(Some(client.clone())));
                         true
                     }
                 };
@@ -91,6 +110,7 @@ impl<C: PoolClient> GenericPool<C> {
                     stale.stop().await;
                 }
                 if installed {
+                    inflight.complete(Ok(Some(client.clone())));
                     Ok(Some(client))
                 } else {
                     client.stop().await;
@@ -144,7 +164,9 @@ impl<C: PoolClient> GenericPool<C> {
             return;
         }
         state.draining = true;
-        let state = Arc::clone(&self.state);
+        // Weak reference prevents an Arc cycle from keeping a dropped pool
+        // (and its child servers) alive until idle timeout.
+        let state = Arc::downgrade(&self.state);
         let count = Arc::clone(&self.count);
         let sharers = Arc::clone(&self.sharers);
         let options = self.options;
@@ -152,6 +174,9 @@ impl<C: PoolClient> GenericPool<C> {
         tokio::spawn(async move {
             loop {
                 clock.sleep(DRAIN_POLL).await;
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
                 let (evicted, pending) = {
                     let mut state = state.lock().await;
                     let options = budgeted_options(&options, &sharers);
@@ -177,7 +202,9 @@ impl<C: PoolClient> GenericPool<C> {
     /// `last_used` or while the client is busy, and exits once the entry is
     /// gone or replaced (entry id check). Dropping the entry aborts it.
     fn spawn_idle_timer(&self, key: String, entry_id: u64, installed_at: Instant) -> AbortHandle {
-        let state = Arc::clone(&self.state);
+        // Weak reference prevents an Arc cycle from keeping a dropped pool
+        // (and its child servers) alive until idle timeout.
+        let state = Arc::downgrade(&self.state);
         let count = Arc::clone(&self.count);
         let clock = self.clock.clone();
         let ttl = self.idle_timeout();
@@ -185,6 +212,9 @@ impl<C: PoolClient> GenericPool<C> {
             let mut deadline = installed_at + ttl;
             loop {
                 clock.sleep_until(deadline).await;
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
                 let stale = {
                     let mut state = state.lock().await;
                     let Some(entry) = state

@@ -1,0 +1,12 @@
+{
+  // The contract hubs, JS and declarations: their sources reach into octocode-graph/contract, outside ./src.
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": {
+    "emitDeclarationOnly": false,
+    "rewriteRelativeImportExtensions": true,
+    "rootDir": "..",
+    "outDir": "./dist/contracts"
+  },
+  "include": ["src/contracts/**/*"],
+  "exclude": ["node_modules", "dist"]
+}

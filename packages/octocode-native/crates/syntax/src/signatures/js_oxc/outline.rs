@@ -3,8 +3,6 @@
 
 use oxc_ast::ast::Program;
 
-use octocode_engine::deep_stack::job_cancelled;
-
 use crate::signatures::js_oxc_shared::SpanPositions;
 use octocode_engine::graph::{
     GraphFactDeclaration, GraphFactEdge, GraphFactExport, GraphFactImport,
@@ -20,6 +18,7 @@ pub(super) fn module_outline(
     program: &Program,
     line_index: &SpanPositions,
     file_path: &str,
+    ext: &str,
     content: &str,
     symbols: &[DocumentSymbol],
     common_js_exports: Vec<(String, String)>,
@@ -44,8 +43,10 @@ pub(super) fn module_outline(
     }
     let mut declarations = Vec::new();
     let mut edges = Vec::new();
+    let typescript = super::arity::is_typescript_ext(ext);
     flatten_symbols(
         file_path,
+        typescript,
         symbols,
         line_index,
         None,
@@ -60,7 +61,7 @@ pub(super) fn module_outline(
 fn attach_doc_lines(content: &str, declarations: &mut [GraphFactDeclaration]) {
     let lines = content.lines().collect::<Vec<_>>();
     for declaration in declarations {
-        if job_cancelled() {
+        if crate::signatures::extractor::is_stopped() {
             return;
         }
         declaration.doc_line = crate::signatures::declaration_doc_line(&lines, declaration, "ts");
@@ -141,6 +142,7 @@ pub(super) fn declared_types_of(
 
 fn flatten_symbols(
     file_path: &str,
+    typescript: bool,
     symbols: &[DocumentSymbol],
     line_index: &SpanPositions,
     parent: Option<&str>,
@@ -149,7 +151,7 @@ fn flatten_symbols(
     edges: &mut Vec<GraphFactEdge>,
 ) {
     for symbol in symbols {
-        if job_cancelled() {
+        if crate::signatures::extractor::is_stopped() {
             return;
         }
         let id = format!(
@@ -170,9 +172,7 @@ fn flatten_symbols(
             _ => Vec::new(),
         };
         declarations.push(GraphFactDeclaration {
-            arity: symbol
-                .arity
-                .filter(|_| super::arity::is_typescript(file_path)),
+            arity: symbol.arity.filter(|_| typescript),
             id: id.clone(),
             name: symbol.name.clone(),
             kind: symbol_kind_name(symbol.kind).to_owned(),
@@ -190,7 +190,7 @@ fn flatten_symbols(
             parent: parent.map(str::to_string),
             owner: None,
             doc_line: None,
-            prototype: symbol.bodiless && super::arity::is_typescript(file_path),
+            prototype: symbol.bodiless && typescript,
             return_type: None,
             try_type: None,
             return_elements: Vec::new(),
@@ -231,6 +231,7 @@ fn flatten_symbols(
         }
         flatten_symbols(
             file_path,
+            typescript,
             &symbol.children,
             line_index,
             Some(&id),

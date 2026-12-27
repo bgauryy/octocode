@@ -22,6 +22,19 @@ fn strings_run_across_escaped_line_breaks_and_end_at_a_bare_one() {
 }
 
 #[test]
+fn strings_survive_crlf_escaped_line_continuations() {
+    let source = "a { content: \"foo\\\r\nbar\"; color: red; }";
+    assert_eq!(
+        pieces(source, &CSS_LEXIS),
+        [("\"foo\\\r\nbar\"", Piece::String)]
+    );
+    assert_eq!(
+        pieces(source, &SCSS_LEXIS),
+        [("\"foo\\\r\nbar\"", Piece::String)]
+    );
+}
+
+#[test]
 fn a_double_slash_is_a_comment_only_where_the_language_says() {
     let source = "/////\n// c\n.a{b:url(//x/y)}/* d */\n";
     assert_eq!(pieces(source, &CSS_LEXIS), [("/* d */", Piece::Comment)]);

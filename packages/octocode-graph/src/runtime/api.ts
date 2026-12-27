@@ -1,7 +1,7 @@
 // The saved-graph API, the one implementation behind the CLI commands (build, refresh, query, diff), the MCP
 // channel and library callers: build a stitched graph with the native engine, refresh it after edits, open it and
 // ask it questions, and compare two of its states.
-import { appendFileSync, statSync } from 'node:fs';
+import { closeSync, openSync, statSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { diffGraphs, type GraphDiff } from './diff.ts';
 import { defaults, logLine, readEvents, runPipeline } from './pipeline.ts';
@@ -60,6 +60,9 @@ export interface BuildSummary {
   imports: number;
   calls: number;
   scopes?: string[];
+  bindingScope?: 'repository' | 'partitioned';
+  prod?: boolean;
+  maxDepth?: number;
   chunks?: number;
   built?: number;
   crossChunkImports?: number;
@@ -72,6 +75,85 @@ export interface BuildSummary {
   workspaceExternals?: WorkspaceExternals[];
   /** What the shared graph cache answered (each lookup is a `cache` event in events.jsonl, with why it missed). */
   cache?: CacheSummary;
+}
+
+const EVENT_LOG_FLUSH_BYTES = 64 * 1024;
+
+/**
+ * Buffered append-only writer for `events.jsonl` backed by a single persistent file descriptor.
+ * Keeps `open`/`write`/`close` syscalls to a minimum while guaranteeing `run`/`done`/`refreshed`
+ * milestones and clean or failing teardown flush every line to disk.
+ */
+export function eventLogWriter(filePath: string) {
+  let fd: number | undefined;
+  let chunks: string[] = [];
+  let bufferedBytes = 0;
+  let closed = false;
+
+  const flush = () => {
+    if (bufferedBytes === 0) return;
+    if (fd === undefined) fd = openSync(filePath, 'a');
+    const buf = Buffer.from(chunks.join(''), 'utf8');
+    let offset = 0;
+    try {
+      while (offset < buf.length) {
+        const written = writeSync(fd, buf, offset, buf.length - offset);
+        if (written <= 0)
+          throw new Error(`Short write to event log: ${filePath}`);
+        offset += written;
+      }
+      chunks = [];
+      bufferedBytes = 0;
+    } catch (error) {
+      if (offset > 0) {
+        chunks = [buf.subarray(offset).toString('utf8')];
+        bufferedBytes = buf.length - offset;
+      }
+      throw error;
+    }
+  };
+
+  return {
+    append(line: string, immediate = false) {
+      if (closed) return;
+      chunks.push(line);
+      bufferedBytes += Buffer.byteLength(line);
+      if (immediate || bufferedBytes >= EVENT_LOG_FLUSH_BYTES) flush();
+    },
+    flush,
+    close() {
+      if (closed) return;
+      closed = true;
+      try {
+        flush();
+      } finally {
+        if (fd !== undefined) {
+          const toClose = fd;
+          fd = undefined;
+          closeSync(toClose);
+        }
+      }
+    },
+  };
+}
+
+export async function withEventLog<T>(
+  log: ReturnType<typeof eventLogWriter>,
+  task: () => Promise<T>
+): Promise<T> {
+  let result: T;
+  try {
+    result = await task();
+  } catch (error) {
+    try {
+      log.close();
+    } catch {
+      /* preserve the primary failure from task */
+    }
+    throw error;
+  }
+  log.close();
+  return result;
 }
 
 /** Build the stitched graph of a file or directory into a new result directory. */
@@ -101,7 +183,9 @@ export async function buildGraph(
       ...options,
       scopes: [...prior.scopes, ...options.scopes],
       exclude: options.exclude?.length ? options.exclude : prior.exclude,
+      prod: options.prod ?? prior.prod,
       maxFiles: options.maxFiles ?? prior.maxFiles,
+      maxDepth: options.maxDepth ?? prior.maxDepth,
     };
   }
   const out = options.out ? resolve(options.out) : freshOut(input);
@@ -111,37 +195,50 @@ export async function buildGraph(
     ingestJobs: options.ingestJobs ?? base.ingestJobs,
     lsp: lspMode(options.lsp ?? base.lsp),
     whole: options.whole ?? false,
+    ...(options.partitioned !== undefined && {
+      partitioned: options.partitioned,
+    }),
+    ...(options.prod && { prod: true }),
     exclude: options.exclude ?? [],
     ...(file && { file }),
     ...(options.scopes !== undefined && { scopes: options.scopes }),
     ...(options.maxFiles !== undefined && { maxFiles: options.maxFiles }),
+    ...(options.maxDepth !== undefined && { maxDepth: options.maxDepth }),
   };
   options.signal?.throwIfAborted();
   beginRun(out);
   const t0 = Date.now();
   let seq = 0;
   let cache: CacheSummary | undefined;
+  const log = eventLogWriter(join(out, 'events.jsonl'));
   const emit = (event: RunEvent) => {
-    appendFileSync(
-      join(out, 'events.jsonl'),
-      `${logLine({ seq: seq++, t: Date.now() - t0, ...event })}\n`
+    log.append(
+      `${logLine({ seq: seq++, t: Date.now() - t0, ...event })}\n`,
+      event.type === 'run' || event.type === 'done'
     );
     // The `done` event carries the cache summary (pipeline.ts).
     if (event.type === 'done') cache = event.cache as CacheSummary | undefined;
     options.onEvent?.(event);
   };
-  const D = await runPipeline({
-    root,
-    out,
-    opts,
-    emit,
-    ...(options.signal && { signal: options.signal }),
-    cache: { enabled: options.cache !== false },
-  });
+  const D = await withOutLock(out, () =>
+    withEventLog(log, () =>
+      runPipeline({
+        root,
+        out,
+        opts,
+        emit,
+        ...(options.signal && { signal: options.signal }),
+        cache: { enabled: options.cache !== false },
+      })
+    )
+  );
   return {
     out,
     ms: Date.now() - t0,
     ...(D.coverage.scopes && { scopes: D.coverage.scopes }),
+    ...(D.coverage.bindingScope && { bindingScope: D.coverage.bindingScope }),
+    ...(D.coverage.prod && { prod: true }),
+    ...(D.coverage.maxDepth !== undefined && { maxDepth: D.coverage.maxDepth }),
     files: D.coverage.files,
     imports: D.coverage.imports,
     calls: D.coverage.calls,
@@ -214,23 +311,26 @@ export async function refreshGraph(
     // Continue the saved timeline: `t` counts from the original run's start.
     const start = Date.now() - (last?.t ?? 0);
     let refreshed: RunEvent | undefined;
+    const log = eventLogWriter(join(out, 'events.jsonl'));
     const emit = (event: RunEvent) => {
-      appendFileSync(
-        join(out, 'events.jsonl'),
-        `${logLine({ seq: seq++, t: Date.now() - start, ...event })}\n`
+      log.append(
+        `${logLine({ seq: seq++, t: Date.now() - start, ...event })}\n`,
+        event.type === 'run' || event.type === 'refreshed'
       );
       if (event.type === 'refreshed') refreshed = event;
       options.onEvent?.(event);
     };
     const opts = options.lsp === undefined ? {} : { lsp: lspMode(options.lsp) };
-    await refreshRun({
-      root,
-      out,
-      opts,
-      emit,
-      ...(options.signal && { signal: options.signal }),
-      cache: { enabled: options.cache !== false },
-    });
+    await withEventLog(log, () =>
+      refreshRun({
+        root,
+        out,
+        opts,
+        emit,
+        ...(options.signal && { signal: options.signal }),
+        cache: { enabled: options.cache !== false },
+      })
+    );
     // refreshRun always ends with its `refreshed` event.
     const { type: _type, ...summary } = refreshed as RunEvent & RefreshSummary;
     return { ...summary, out, ms: Date.now() - t0 };

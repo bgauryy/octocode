@@ -82,8 +82,8 @@ fn an_exact_row_states_neither_flag_nor_view() {
 
 #[test]
 fn a_text_minifying_cannot_shrink_is_served_exact_and_unflagged() {
-    let path = "/fixture/data.json";
-    let source = "{\n  \"a\": 1,\n  \"b\": [1, 2]\n}\n";
+    let path = "/fixture/data.toml";
+    let source = "[t]\n  a = 1\n  b = [1, 2]\n";
     let query: LocalFetchQuery =
         serde_json::from_value(json!({"path": path, "view": "compact"})).expect("query");
     let row = serde_json::to_value(process_fetched_content(
@@ -97,7 +97,7 @@ fn a_text_minifying_cannot_shrink_is_served_exact_and_unflagged() {
     .expect("serialize");
     assert!(row.get("minified").is_none(), "{row}");
     assert!(row.get("viewFallback").is_none(), "{row}");
-    assert!(content(&row).contains("\"b\": [1, 2]"), "{row}");
+    assert!(content(&row).contains("b = [1, 2]"), "{row}");
 }
 
 #[test]
@@ -206,8 +206,8 @@ fn a_minified_match_read_names_the_lines_it_matched() {
 /// is no block keeps saying it by stating no `minified`.
 #[test]
 fn a_compact_block_served_exact_says_so() {
-    let path = "/fixture/data.json";
-    let source = "{\n  \"a\": 1,\n  \"b\": [1, 2]\n}\n";
+    let path = "/fixture/data.toml";
+    let source = "[t]\n  a = 1\n  b = [1, 2]\n";
     let row = |fields: Value| {
         let mut query = json!({"path": path, "view": "compact"});
         query
@@ -229,7 +229,7 @@ fn a_compact_block_served_exact_says_so() {
     assert!(block.get("minified").is_none(), "{block}");
     assert_eq!(block["viewFallback"]["requested"], "compact", "{block}");
     assert_eq!(block["viewFallback"]["applied"], "content", "{block}");
-    let matched = row(json!({"matchString": ["\"a\""], "block": true}));
+    let matched = row(json!({"matchString": ["a = 1"], "block": true}));
     assert_eq!(matched["viewFallback"], block["viewFallback"], "{matched}");
     let plain = row(json!({"ranges": [{"startLine": 2, "endLine": 2}]}));
     assert!(plain.get("viewFallback").is_none(), "{plain}");

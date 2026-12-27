@@ -59,7 +59,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
         name: "basicAuthHeader",
         // Only the credential goes: the scheme stays, and the encoding's
         // `=` padding is the credential's own.
-        regex: r###"(?i)\bBasic\s+(?P<secret>[A-Za-z0-9+/]{20,}(?:={1,2}|\b))"###,
+        regex: r###"(?i)\bBasic[ \t]+(?P<secret>[A-Za-z0-9+/]{20,}(?:={1,2}|\b))"###,
     },
     SecretPattern {
         name: "bearerAuthHeader",

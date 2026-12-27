@@ -1,0 +1,1 @@
+Create compare.mjs for compareRuns from ./ledger.mjs. Protect the behavior of the workflow benchmark comparison when deciding whether a performance change can be trusted.

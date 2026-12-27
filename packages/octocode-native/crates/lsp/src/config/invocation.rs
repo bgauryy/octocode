@@ -255,8 +255,10 @@ pub(super) fn is_interpreter_eval_launch(command: &str, args: &[String]) -> bool
     args.iter().any(|arg| {
         matches!(
             arg.as_str(),
-            "-e" | "--eval" | "-c" | "--command" | "-p" | "--print"
-        )
+            "-e" | "--eval" | "-c" | "--command" | "-p" | "--print" | "eval"
+        ) || arg.starts_with("--eval=")
+            || arg.starts_with("--command=")
+            || arg.starts_with("--print=")
     })
 }
 
@@ -269,6 +271,8 @@ pub(crate) fn is_generic_interpreter_command(command: &str) -> bool {
     };
     let normalized = stem.to_ascii_lowercase();
     normalized == "node"
+        || normalized == "deno"
+        || normalized == "bun"
         || normalized == "python"
         || normalized.starts_with("python3")
         || normalized == "ruby"
@@ -276,15 +280,10 @@ pub(crate) fn is_generic_interpreter_command(command: &str) -> bool {
         || normalized == "php"
 }
 
-/// `rust-analyzer` or `rust-analyzer.exe` by file name (any directory).
+/// `rust-analyzer` (including versioned stems such as `rust-analyzer-1.85`
+/// and `.exe`/`.cmd`/`.bat` suffixes) by normalized command stem.
 pub(crate) fn is_rust_analyzer_command(command: &str) -> bool {
-    Path::new(command)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| {
-            let name = name.to_ascii_lowercase();
-            name == "rust-analyzer" || name == "rust-analyzer.exe"
-        })
+    super::defaults::server_stem(command).as_deref() == Some("rust-analyzer")
 }
 
 /// Resolve a server command to `(program, args, source)`: the source is where

@@ -1,5 +1,12 @@
-use super::{one_line, words};
+use super::printable::one_line;
+use super::text::words;
 use serde_json::{Map, Value, json};
+
+/// Decode the complete line list by reference. One invalid entry must
+/// never shift the positions of the remaining hits or their owners.
+pub(super) fn matched_lines(lines: &Value) -> Option<Vec<u64>> {
+    serde::Deserialize::deserialize(lines).ok()
+}
 
 /// Each hit a row states as one numbered line (`"N:text"`, ghSearchCode's
 /// `files[].matches`, `"N-text"` for a context line; a localSearch,
@@ -416,9 +423,7 @@ pub(super) fn hits(
         let lines = value_lines(value, line, numbered)?;
         // Borrow the source and merged owners. Only fields that reach the
         // annotation need an owned copy, including labels that changed.
-        let matched: Option<Vec<u64>> = item
-            .get("matchedLines")
-            .and_then(|lines| serde::Deserialize::deserialize(lines).ok());
+        let matched = item.get("matchedLines").and_then(matched_lines);
         let owners = match (item.get("enclosing"), &matched) {
             (Some(Value::Array(owners)), Some(_)) => Some(owners),
             _ => None,

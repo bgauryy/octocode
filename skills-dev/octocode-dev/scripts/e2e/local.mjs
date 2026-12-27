@@ -86,6 +86,21 @@ const sitesName = (file, row, name) =>
     );
   });
 
+function checkRustHover(run, reply, stage) {
+  const result = data(reply);
+  run.check(
+    `${stage} hover gives the Rust signature`,
+    result?.hover?.contents?.value?.includes(EXPECT.rustHelper.hover),
+    reply
+  );
+  // Even if both surfaces agree, missing diagnostics must fail the check.
+  run.check(
+    `${stage} hover has no diagnostic gaps or warnings`,
+    result?.hover && !result.lsp && !warningsOf(reply).length,
+    reply
+  );
+}
+
 // Memory storage keeps the two processes out of the shared server pool.
 // Each must answer hover on its first open, before a diagnostic request.
 async function coldRustHover(run, input) {
@@ -105,19 +120,7 @@ async function coldRustHover(run, input) {
     const reply = await cold.call('lspSearch', input, {
       label: 'cold Rust hover',
     });
-    const result = data(reply);
-    run.check(
-      'cold hover gives the Rust signature',
-      result?.hover?.contents?.value?.includes(EXPECT.rustHelper.hover),
-      reply
-    );
-    // A successful server response omits its healthy receipt. An unavailable
-    // diagnostic report remains visible and must fail even on both surfaces.
-    run.check(
-      'cold hover has no diagnostic gaps or warnings',
-      result?.hover && !result.lsp && !warningsOf(reply).length,
-      reply
-    );
+    checkRustHover(run, reply, 'cold');
   } finally {
     run.check('cold Rust MCP session closes', await mcp.close());
   }
@@ -613,9 +616,10 @@ export const localCases = [
         queries: [{ path: 'local/src/config.ts', view: 'auto' }],
       });
       run.check(
-        'auto uses compact for a larger code selection',
+        'auto drops the layout of a larger code selection and keeps its comments',
         data(adaptive).minified === true &&
-          data(adaptive).content === data(compact).content,
+          data(adaptive).content?.includes('how often') &&
+          !/^\d+:[ \t]/m.test(data(adaptive).content),
         data(adaptive)
       );
       const short = await run.call('localFetch', {
@@ -1853,6 +1857,17 @@ export const localCases = [
           lspAt(shadow).length > 0,
         lspAt(shadow)
       );
+      // Strict checkJs flags the untyped parameters in shadow and its
+      // sibling's nested function even when syntax diagnostics arrive first.
+      const context = data(shadow)?.lsp?.analysisContext;
+      run.check(
+        'the shadowed definition retains document and anchor errors',
+        context?.diagnostics === 'errors' &&
+          context.errorCount >= 2 &&
+          context.anchorErrorCount > 0 &&
+          data(shadow).partialReasons?.includes('documentAnalysisErrors'),
+        shadow
+      );
       const rename = await run.call('lspSearch', {
         queries: [
           { operation: 'rename', path: 'sem/core.js', symbolName: 'core' },
@@ -1981,11 +1996,7 @@ export const localCases = [
         report
       );
       const hover = await run.call('lspSearch', hoverInput);
-      run.check(
-        'hover',
-        data(hover)?.hover?.contents?.value?.includes(EXPECT.rustHelper.hover),
-        data(hover)
-      );
+      checkRustHover(run, hover, 'warm');
       const def = await run.call('lspSearch', {
         queries: [{ ...helper, operation: 'definition', line: 6 }],
       });

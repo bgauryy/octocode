@@ -13,7 +13,6 @@ mod pattern;
 mod predicates;
 mod relationships;
 pub(crate) use pattern::pattern_matches;
-pub(crate) use relationships::tool_query_pair;
 mod scalar;
 use super::{ContractValidationError, issue, schema_issue, union};
 use kinds::declared_kind;

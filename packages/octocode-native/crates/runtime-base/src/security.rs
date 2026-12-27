@@ -19,8 +19,8 @@ pub use content::{
 };
 pub use input::{Admitted, CheckedQuery, InputPolicy, holds_credential};
 pub use judged::{
-    JudgedFiles, JudgedLeaf, JudgedLeaves, JudgedSource, JudgedText, WholePass, meets_written,
-    searched_text,
+    JudgedFiles, JudgedLeaf, JudgedLeaves, JudgedSource, JudgedText, WholePass, hide_repeats,
+    is_call, meets_written, searched_text, withhold_text,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use judged::{add_scanned_on_this_thread, scanned_on_this_thread};

@@ -68,6 +68,21 @@ const _: () = assert!(std::mem::size_of::<Declaration>() <= 88);
 #[derive(Clone)]
 pub(super) struct Outline {
     declarations: Box<[Declaration]>,
+    /// Indices into `declarations` sorted by `(from, Reverse(to))`, supporting
+    /// `O(log D)` interval queries in [`Self::owner`].
+    by_from: Box<[u32]>,
+    /// Running prefix maximum of `declarations[by_from[i]].to` so backward
+    /// scans stop as soon as no earlier declaration can still reach `hit`.
+    prefix_max_to: Box<[At]>,
+    /// Immediate enclosing declaration index for each declaration (precomputed
+    /// once in `O(D log D)` so [`Self::chain_indexes`] is `O(depth)`).
+    parent: Box<[Option<u32>]>,
+    /// Indices into `declarations` sorted by `(line, name_from)` for `O(log D)`
+    /// line-based lookups in [`Self::named`], [`Self::declared`], and section
+    /// heading checks.
+    by_line: Box<[u32]>,
+    /// True when any declaration's `name_end.0 > name_from.0` (multiline name).
+    has_multiline_name: bool,
     /// The declarations are a Markdown file's sections ([`Self::sections`]):
     /// a hit names one of them, never the sections around it.
     sections: bool,
@@ -120,8 +135,73 @@ impl Outline {
                 .is_some_and(|text| octocode_engine::search::tells_name(text, &declaration.name))
             })
             .collect();
+        let count = declarations.len();
+        let mut by_from: Vec<u32> = (0..count)
+            .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
+            .collect();
+        by_from.sort_unstable_by(|&a, &b| {
+            let da = &declarations[a as usize];
+            let db = &declarations[b as usize];
+            da.from
+                .cmp(&db.from)
+                .then_with(|| db.to.cmp(&da.to))
+                .then_with(|| a.cmp(&b))
+        });
+        let mut prefix_max_to: Vec<At> = Vec::with_capacity(count);
+        let mut running_max: At = (0, 0);
+        for &idx in &by_from {
+            let to = declarations[idx as usize].to;
+            if to > running_max {
+                running_max = to;
+            }
+            prefix_max_to.push(running_max);
+        }
+        // Compute immediate enclosing holder for each declaration using a
+        // monotonic stack over `by_from` (outermost-first order).
+        let mut parent: Vec<Option<u32>> = vec![None; count];
+        if !sections {
+            let mut stack: Vec<u32> = Vec::new();
+            for &idx in &by_from {
+                let cur = &declarations[idx as usize];
+                while let Some(&top) = stack.last() {
+                    let holder = &declarations[top as usize];
+                    if holder.to < cur.to {
+                        stack.pop();
+                    } else {
+                        break;
+                    }
+                }
+                // Walk up any identical-span peers on the stack to find the
+                // nearest strictly larger holder.
+                let holder = stack.iter().rev().copied().find(|&top| {
+                    let h = &declarations[top as usize];
+                    h.from <= cur.from && cur.to <= h.to && (h.from, h.to) != (cur.from, cur.to)
+                });
+                parent[idx as usize] = holder;
+                stack.push(idx);
+            }
+        }
+        let mut by_line: Vec<u32> = (0..count)
+            .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
+            .collect();
+        by_line.sort_unstable_by(|&a, &b| {
+            let da = &declarations[a as usize];
+            let db = &declarations[b as usize];
+            da.line
+                .cmp(&db.line)
+                .then_with(|| da.name_from.cmp(&db.name_from))
+                .then_with(|| a.cmp(&b))
+        });
+        let has_multiline_name = declarations
+            .iter()
+            .any(|d| d.name_end.0 > d.name_from.0 || d.line != d.name_from.0);
         Self {
             declarations,
+            by_from: by_from.into_boxed_slice(),
+            prefix_max_to: prefix_max_to.into_boxed_slice(),
+            parent: parent.into_boxed_slice(),
+            by_line: by_line.into_boxed_slice(),
+            has_multiline_name,
             sections,
             whole,
             crowded: crowded.into_boxed_slice(),
@@ -153,6 +233,10 @@ impl Outline {
         };
         std::mem::size_of::<Self>()
             + self.declarations.len() * std::mem::size_of::<Declaration>()
+            + std::mem::size_of_val(&*self.by_from)
+            + std::mem::size_of_val(&*self.prefix_max_to)
+            + std::mem::size_of_val(&*self.parent)
+            + std::mem::size_of_val(&*self.by_line)
             + self.spelled.len()
             + std::mem::size_of_val(&*self.crowded)
             + self
@@ -257,18 +341,35 @@ impl Outline {
     /// heading has none: the section it declares is its one entry.
     pub(super) fn owner(&self, line: u32, byte: u32) -> Option<usize> {
         let hit = (line, byte);
-        if self.sections && self.declarations.iter().any(|d| d.line == line) {
+        if self.sections
+            && self
+                .by_line
+                .binary_search_by_key(&line, |&idx| self.declarations[idx as usize].line)
+                .is_ok()
+        {
             return None;
         }
-        self.declarations
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| {
-                let holds = d.from <= hit && (hit < d.to || (d.from == d.to && line == d.to.0));
-                holds && !(line == d.line && hit < d.name_end)
-            })
-            .min_by_key(|(_, d)| (std::cmp::Reverse(d.from), d.to))
-            .map(|(index, _)| index)
+        let upper = self
+            .by_from
+            .partition_point(|&idx| self.declarations[idx as usize].from <= hit);
+        let mut best: Option<(std::cmp::Reverse<At>, At, usize)> = None;
+        let mut i = upper;
+        while i > 0 {
+            i -= 1;
+            if self.prefix_max_to[i] < (line, 0) {
+                break;
+            }
+            let idx = self.by_from[i] as usize;
+            let d = &self.declarations[idx];
+            let holds = d.from <= hit && (hit < d.to || (d.from == d.to && line == d.to.0));
+            if holds && !(line == d.line && hit < d.name_end) {
+                let key = (std::cmp::Reverse(d.from), d.to, idx);
+                if best.is_none_or(|best_key| key < best_key) {
+                    best = Some(key);
+                }
+            }
+        }
+        best.map(|(_, _, idx)| idx)
     }
 
     /// Declaration `owner` after the declarations holding it, outermost
@@ -286,29 +387,24 @@ impl Outline {
     /// [`Self::chain`] by outline index: what a page cut charges a row's
     /// names by ([`super::layout::FilePrice`]).
     pub(super) fn chain_indexes(&self, owner: usize) -> Vec<usize> {
-        let Some(inner) = self.declarations.get(owner) else {
+        if owner >= self.declarations.len() {
             return Vec::new();
-        };
+        }
         if self.sections {
             return vec![owner];
         }
-        let mut holders = self
-            .declarations
-            .iter()
-            .enumerate()
-            .filter(|(index, d)| {
-                *index != owner
-                    && d.from <= inner.from
-                    && inner.to <= d.to
-                    && (d.from, d.to) != (inner.from, inner.to)
-            })
-            .collect::<Vec<_>>();
-        holders.sort_by_key(|(_, d)| (d.from, std::cmp::Reverse(d.to)));
-        holders
-            .into_iter()
-            .map(|(index, _)| index)
-            .chain([owner])
-            .collect()
+        let mut chain = vec![owner];
+        let mut cur = owner;
+        while let Some(holder) = self.parent.get(cur).copied().flatten() {
+            let holder_idx = holder as usize;
+            if chain.len() > self.declarations.len() {
+                break;
+            }
+            chain.push(holder_idx);
+            cur = holder_idx;
+        }
+        chain.reverse();
+        chain
     }
 
     /// Declaration `owner`: its name, kind, name line and last line, so a
@@ -338,9 +434,23 @@ impl Outline {
     /// The declaration named `name` on name line `line` (its index in the
     /// outline).
     fn named(&self, name: &str, line: u32) -> Option<usize> {
-        self.declarations
-            .iter()
-            .position(|d| d.line == line && d.name == name)
+        let start = self
+            .by_line
+            .partition_point(|&idx| self.declarations[idx as usize].line < line);
+        let mut best: Option<usize> = None;
+        for &idx in &self.by_line[start..] {
+            let d = &self.declarations[idx as usize];
+            if d.line != line {
+                break;
+            }
+            if d.name == name {
+                let idx = idx as usize;
+                if best.is_none_or(|b| idx < b) {
+                    best = Some(idx);
+                }
+            }
+        }
+        best
     }
 
     /// The declaration the hit declares (its index in the outline): the
@@ -351,6 +461,32 @@ impl Outline {
     /// length is the byte it starts at.
     pub(super) fn declared(&self, line: u32, byte: u32, len: u32) -> Option<usize> {
         let (from, to) = ((line, byte), (line, byte.saturating_add(len.max(1))));
+        if !self.has_multiline_name {
+            let start = self
+                .by_line
+                .partition_point(|&idx| self.declarations[idx as usize].line < line);
+            let mut name_hit: Option<(usize, At)> = None;
+            let mut head_hit: Option<(usize, At)> = None;
+            for &idx in &self.by_line[start..] {
+                let d = &self.declarations[idx as usize];
+                if d.line != line {
+                    break;
+                }
+                if d.name_from < to && from < d.name_end {
+                    if name_hit.is_none_or(|(_, best)| d.name_from < best) {
+                        name_hit = Some((idx as usize, d.name_from));
+                    }
+                } else if name_hit.is_none()
+                    && d.name_from.0 == line
+                    && d.from <= from
+                    && to <= d.name_from
+                    && head_hit.is_none_or(|(_, best)| d.from >= best)
+                {
+                    head_hit = Some((idx as usize, d.from));
+                }
+            }
+            return name_hit.or(head_hit).map(|(idx, _)| idx);
+        }
         self.declarations
             .iter()
             .enumerate()
@@ -426,6 +562,29 @@ pub(super) const TAG_GROUP_CHARS: usize = " ()".len() - ", ".len();
 /// fewer than its entries hold.
 pub(super) const DECLARATIONS_FIELD_CHARS: usize = ",\"declarations\":[]".len() - 1;
 
+/// Count the UTF-16 code units a JSON-encoded string fragment occupies
+/// (without surrounding quotes), zero-allocation.
+fn json_escaped_utf16_units(s: &str) -> usize {
+    let mut units = 0usize;
+    for ch in s.chars() {
+        units += match ch {
+            '"' | '\\' | '\x08' | '\x0c' | '\n' | '\r' | '\t' => 2,
+            c if (c as u32) < 0x20 => 6, // `\u00XX`
+            c => c.len_utf16(),
+        };
+    }
+    units
+}
+
+fn decimal_digits(mut n: u32) -> usize {
+    let mut d = 1usize;
+    while n >= 10 {
+        n /= 10;
+        d += 1;
+    }
+    d
+}
+
 /// Serialized chars one declaration takes in its file's `declarations`,
 /// with its comma: the line-first outline string the response stage lists
 /// it by (`response::hoist`, formed by
@@ -434,6 +593,21 @@ pub(super) const DECLARATIONS_FIELD_CHARS: usize = ",\"declarations\":[]".len() 
 /// A declaration that would not form a string is priced as the object it
 /// would stay.
 pub(super) fn listed_chars(declaration: &super::types::Enclosing) -> usize {
+    // Fast zero-allocation path for standard declarations (`end_line >= line`
+    // and symbol names that cannot look like a trailing `(tag)` group).
+    if declaration.end_line >= declaration.line && !declaration.symbol_name.ends_with(')') {
+        let mut units = 2usize; // opening + closing JSON quotes
+        units += decimal_digits(declaration.line);
+        if declaration.end_line > declaration.line {
+            units += 1 + decimal_digits(declaration.end_line);
+        }
+        units += 1; // ':'
+        units += json_escaped_utf16_units(&declaration.kind);
+        if !declaration.symbol_name.is_empty() {
+            units += 1 + json_escaped_utf16_units(&declaration.symbol_name);
+        }
+        return units.saturating_add(1);
+    }
     use octocode_engine::json_size::utf16_units_or;
     let object = || utf16_units_or(declaration, usize::MAX);
     let Ok(row) = serde_json::to_value(declaration) else {
@@ -455,18 +629,16 @@ pub(super) fn listed_chars(declaration: &super::types::Enclosing) -> usize {
 /// [`listed_chars`] otherwise, as for a declaration that would not form a
 /// string.
 pub(super) fn listed_chars_spelled(declaration: &super::types::Enclosing) -> usize {
-    use octocode_engine::json_size::utf16_units_or;
-    let mut row = String::new();
-    octocode_runtime_base::response::numbered::push_span(
-        &mut row,
-        declaration.line,
-        declaration.end_line.max(declaration.line),
-        &declaration.kind,
-    );
+    let end = declaration.end_line.max(declaration.line);
+    let mut units = 2usize; // JSON quotes
+    units += decimal_digits(declaration.line);
+    if end > declaration.line {
+        units += 1 + decimal_digits(end);
+    }
+    units += 1; // ':'
+    units += json_escaped_utf16_units(&declaration.kind);
     let named = listed_chars(declaration);
-    utf16_units_or(&row, usize::MAX)
-        .saturating_add(1)
-        .min(named)
+    units.saturating_add(1).min(named)
 }
 
 /// What a page cut reserves per hit row of a file it has not outlined (a
@@ -503,8 +675,30 @@ pub(super) fn shown_outline(
     security: &ContentSecurity,
     saved: Option<&SavedOutlines>,
 ) -> Option<super::enclosing::Outline> {
-    let bytes = shown_bytes(source, expected)?;
-    outline_of(&bytes, source, security, saved)
+    let (bytes, digest) = shown_bytes_with_digest(source, expected)?;
+    outline_of(&bytes, digest, source, security, saved)
+}
+
+/// The current bytes of a shown file within the parse cap (and their SHA-256
+/// when already computed for a stored-scan verification), or `None` when it is
+/// larger, unreadable, no longer a regular file, or no longer the bytes a
+/// stored scan matched.
+fn shown_bytes_with_digest(
+    source: &std::path::Path,
+    expected: super::sources::Expected,
+) -> Option<(Vec<u8>, Option<[u8; 32]>)> {
+    let limit = octocode_runtime_base::security::SourceLimits::REAL.whole_source;
+    let bytes = super::sources::read_entry(source, limit)?;
+    let digest = if let super::sources::Expected::Stored(stored) = expected {
+        let computed = octocode_engine::digest::sha256_digest(&bytes);
+        if stored != Some(computed) {
+            return None;
+        }
+        Some(computed)
+    } else {
+        None
+    };
+    Some((bytes, digest))
 }
 
 /// The current bytes of a shown file within the parse cap, or `None` when
@@ -514,14 +708,7 @@ pub(super) fn shown_bytes(
     source: &std::path::Path,
     expected: super::sources::Expected,
 ) -> Option<Vec<u8>> {
-    let limit = octocode_runtime_base::security::SourceLimits::REAL.whole_source;
-    let bytes = super::sources::read_entry(source, limit)?;
-    if let super::sources::Expected::Stored(stored) = expected
-        && stored != Some(octocode_engine::digest::sha256_digest(&bytes))
-    {
-        return None;
-    }
-    Some(bytes)
+    shown_bytes_with_digest(source, expected).map(|(bytes, _)| bytes)
 }
 
 /// Largest file outlined for `enclosing` names. Parsing is linear (a 4.5 MB
@@ -530,11 +717,13 @@ pub(super) fn shown_bytes(
 pub(super) const ENCLOSING_MAX_BYTES: usize = 1024 * 1024;
 
 /// The outline of a shown file's `bytes`, read within the parse cap; none
-/// for a file over [`ENCLOSING_MAX_BYTES`]. A text this process has not
+/// for a file over [`ENCLOSING_MAX_BYTES`]. When `known_digest` is provided,
+/// reuses it instead of hashing `bytes` again. A text this process has not
 /// outlined is read from `saved` before it is parsed, and saved there once
 /// parsed.
 pub(super) fn outline_of(
     bytes: &[u8],
+    known_digest: Option<[u8; 32]>,
     source: &std::path::Path,
     security: &ContentSecurity,
     saved: Option<&SavedOutlines>,
@@ -542,7 +731,10 @@ pub(super) fn outline_of(
     if bytes.len() > ENCLOSING_MAX_BYTES {
         return None;
     }
-    let digest = octocode_engine::digest::sha256(bytes);
+    let digest = match known_digest {
+        Some(raw) => hex::encode(raw),
+        None => octocode_engine::digest::sha256(bytes),
+    };
     let path = source.to_string_lossy();
     if let Some(kept) = OUTLINES.get(&digest, &path, |kept| Outline::clone(kept)) {
         return Some(kept);

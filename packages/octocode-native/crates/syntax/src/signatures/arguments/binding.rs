@@ -64,7 +64,7 @@ impl Bindings {
         let mut cursor = root.walk();
         let mut children = Vec::new();
         while let Some((node, scopes)) = pending.pop() {
-            if Instant::now() >= deadline || octocode_engine::deep_stack::job_cancelled() {
+            if Instant::now() >= deadline || crate::signatures::extractor::is_stopped() {
                 return result;
             }
             if let Some(scope) = local_definition_barrier(node, source, scopes) {
@@ -102,7 +102,7 @@ impl Bindings {
                         let mut patterns = vec![(pattern, false)];
                         while let Some((part, declares_function)) = patterns.pop() {
                             if Instant::now() >= deadline
-                                || octocode_engine::deep_stack::job_cancelled()
+                                || crate::signatures::extractor::is_stopped()
                             {
                                 return result;
                             }
@@ -330,7 +330,10 @@ fn binding_scope<'t>(
     {
         return body;
     }
-    if matches!(node.kind(), "for_expression" | "enhanced_for_statement") {
+    if matches!(
+        node.kind(),
+        "for_expression" | "enhanced_for_statement" | "foreach_statement"
+    ) {
         return node.child_by_field_name("body").unwrap_or(node);
     }
     if (parameter && matches!(node.kind(), "function_definition" | "lambda"))

@@ -6,10 +6,13 @@ use super::invocation::{is_interpreter_eval_launch, resolve_server_invocation};
 use super::types::LspDiscoveryOptions;
 use crate::commands::is_rejected_shell;
 use crate::types::{LspLanguageServerConfig, ServerSource};
+use octocode_engine::stamp::{SourceStamp, settle_clock};
+use octocode_io::memo::Memo;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Deserialize)]
 struct UserServerSpec {
@@ -76,6 +79,105 @@ const ENTRY_FIELDS: [&str; 8] = [
 struct ParsedConfig {
     servers: HashMap<String, UserServerSpec>,
     problems: Vec<(Option<String>, String)>,
+}
+
+/// Stamp state of an `lsp-servers.json` path for memoized lookups (including
+/// ENOENT negative caching).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConfigFileStamp {
+    Missing,
+    File(SourceStamp),
+    Symlink(SourceStamp, Option<SourceStamp>),
+}
+
+#[derive(Clone)]
+struct CachedUserConfig {
+    stamp: ConfigFileStamp,
+    parsed: Option<Arc<ParsedConfig>>,
+}
+
+static USER_CONFIG_CACHE: Memo<PathBuf, CachedUserConfig> = super::route::reusable_config_memo();
+
+fn parsed_config_weight(path: &Path, parsed: Option<&ParsedConfig>) -> usize {
+    let parsed_bytes = parsed.map_or(0, |cfg| {
+        std::mem::size_of::<ParsedConfig>()
+            + cfg.servers.len() * (std::mem::size_of::<UserServerSpec>() + 64)
+            + cfg
+                .problems
+                .iter()
+                .map(|(ext, msg)| ext.as_ref().map_or(0, String::len) + msg.len() + 32)
+                .sum::<usize>()
+    });
+    path.as_os_str().len() + std::mem::size_of::<CachedUserConfig>() + parsed_bytes
+}
+
+/// Load and parse `lsp-servers.json` at `path`, memoizing both parsed entries
+/// and ENOENT misses validated by `symlink_metadata`. Unsettled recent writes
+/// bypass caching so rapid edits are always observed.
+fn load_user_config(path: &Path) -> Option<Arc<ParsedConfig>> {
+    let key = path.to_path_buf();
+    let now = settle_clock();
+    let stamp = match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Some(ConfigFileStamp::Missing)
+        }
+        Err(_) => None,
+        Ok(meta) if meta.file_type().is_symlink() => {
+            SourceStamp::settled(&meta, now).and_then(|link| match std::fs::metadata(path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    Some(ConfigFileStamp::Symlink(link, None))
+                }
+                Ok(target_meta) if target_meta.is_file() => SourceStamp::settled(&target_meta, now)
+                    .map(|target| ConfigFileStamp::Symlink(link, Some(target))),
+                _ => None,
+            })
+        }
+        Ok(meta) if meta.file_type().is_file() => {
+            SourceStamp::settled(&meta, now).map(ConfigFileStamp::File)
+        }
+        Ok(_) => None,
+    };
+
+    if let Some(stamp) = stamp
+        && let Some(hit) = USER_CONFIG_CACHE.get(&key)
+        && hit.value.stamp == stamp
+    {
+        if hit.age >= octocode_engine::memory::IDLE / 2 {
+            USER_CONFIG_CACHE.touch(&key, octocode_engine::memory::IDLE);
+        }
+        return hit.value.parsed.clone();
+    }
+
+    if stamp == Some(ConfigFileStamp::Missing) {
+        let weight = parsed_config_weight(path, None);
+        USER_CONFIG_CACHE.insert(
+            key,
+            CachedUserConfig {
+                stamp: ConfigFileStamp::Missing,
+                parsed: None,
+            },
+            weight,
+            Some(octocode_engine::memory::IDLE),
+        );
+        return None;
+    }
+
+    let parsed = read_user_config(path).map(|content| Arc::new(parse_user_config(&content)));
+    if let Some(stamp) = stamp {
+        let weight = parsed_config_weight(path, parsed.as_deref());
+        USER_CONFIG_CACHE.insert(
+            key,
+            CachedUserConfig {
+                stamp,
+                parsed: parsed.clone(),
+            },
+            weight,
+            Some(octocode_engine::memory::IDLE),
+        );
+    } else {
+        USER_CONFIG_CACHE.remove(&key);
+    }
+    parsed
 }
 
 fn parse_user_config(content: &str) -> ParsedConfig {
@@ -177,13 +279,38 @@ pub fn user_config_reports(
     workspace_root: &str,
     options: &LspDiscoveryOptions,
 ) -> Vec<UserConfigReport> {
+    let direct_project = Path::new(workspace_root).join(PROJECT_CONFIG);
     let trusted = user_config_paths(workspace_root, options);
-    let project = Path::new(workspace_root).join(PROJECT_CONFIG);
-    let ignored = (!options.trusts_project()).then_some((project, ServerSource::Project));
-    trusted
+    let mut entries: Vec<((PathBuf, ServerSource), bool)> = Vec::new();
+    if options.trusts_project() {
+        for (path, source) in trusted {
+            // Always report the direct workspace project config and user home
+            // config; include ancestor project configs only when they exist so
+            // reports stay focused and never spam missing parent directories.
+            if matches!(source, ServerSource::User) || path == direct_project || path.exists() {
+                entries.push(((path, source), true));
+            }
+        }
+    } else {
+        entries.extend(trusted.into_iter().map(|entry| (entry, true)));
+        // Report the direct workspace project config (even when missing) plus
+        // any existing ancestor project config within the repository.
+        let mut reported_direct = false;
+        for dir in project_config_dirs(Path::new(workspace_root), options) {
+            let candidate = dir.join(PROJECT_CONFIG);
+            if candidate == direct_project {
+                reported_direct = true;
+                entries.push(((candidate, ServerSource::Project), false));
+            } else if candidate.exists() {
+                entries.push(((candidate, ServerSource::Project), false));
+            }
+        }
+        if !reported_direct {
+            entries.push(((direct_project, ServerSource::Project), false));
+        }
+    }
+    entries
         .into_iter()
-        .map(|entry| (entry, true))
-        .chain(ignored.map(|entry| (entry, false)))
         .map(|((path, source), consulted)| {
             let mut report = UserConfigReport {
                 path: path.to_string_lossy().into_owned(),
@@ -207,23 +334,22 @@ pub fn user_config_reports(
                 );
                 return report;
             }
-            let Some(content) = read_user_config(&path) else {
+            let Some(parsed) = load_user_config(&path) else {
                 report.state = "unreadable";
                 report
                     .problems
                     .push("cannot be read, so none of its servers apply".to_owned());
                 return report;
             };
-            let parsed = parse_user_config(&content);
             report.state = "read";
             report.extensions = parsed.servers.keys().cloned().collect();
             report.extensions.sort();
             report.problems = parsed
                 .problems
-                .into_iter()
+                .iter()
                 .map(|(extension, message)| match extension {
                     Some(extension) => format!("`{extension}` {message}"),
-                    None => message,
+                    None => message.clone(),
                 })
                 .collect();
             report
@@ -240,11 +366,11 @@ pub fn user_config_problems_for(
 ) -> Vec<String> {
     let mut problems = Vec::new();
     for (path, _) in user_config_paths(workspace_root, options) {
-        let Some(content) = read_user_config(&path) else {
+        let Some(parsed) = load_user_config(&path) else {
             continue;
         };
         let name = path.to_string_lossy();
-        for (entry, message) in parse_user_config(&content).problems {
+        for (entry, message) in &parsed.problems {
             let applies = entry.as_deref().is_none_or(|entry| {
                 entry == extension || family_siblings(extension).contains(&entry)
             });
@@ -348,6 +474,42 @@ pub(super) fn user_server_for_extension(
     })
 }
 
+/// The `languageId` configured in `lsp-servers.json` for `extension` (or a
+/// family sibling) from `workspace_root`; `None` when no entry routes it.
+pub(super) fn user_language_id_for_extension(
+    extension: &str,
+    workspace_root: &str,
+    options: &LspDiscoveryOptions,
+) -> Option<String> {
+    user_entry_for_extension(extension, workspace_root, options).map(|entry| entry.language_id)
+}
+
+/// Every extension configured in consulted `lsp-servers.json` files (with its
+/// `rootMarkers`), deduplicated in priority order so directory discovery can
+/// detect and route custom-configured languages (e.g. `.php`, `.rb`, `.kt`).
+pub(super) fn user_configured_extensions(
+    workspace_root: &str,
+    options: &LspDiscoveryOptions,
+) -> Vec<(String, Vec<String>)> {
+    let mut found: Vec<(String, Vec<String>)> = Vec::new();
+    for (path, _) in user_config_paths(workspace_root, options) {
+        let Some(parsed) = load_user_config(&path) else {
+            continue;
+        };
+        let mut servers = parsed.servers.iter().collect::<Vec<_>>();
+        servers.sort_by_key(|(a, _)| *a);
+        for (extension, server) in servers {
+            if server.is_rejected_launch() {
+                continue;
+            }
+            if !found.iter().any(|(known, _)| known == extension) {
+                found.push((extension.clone(), server.root_markers.clone()));
+            }
+        }
+    }
+    found
+}
+
 /// Each `rootMarkers` name of the entries in the `lsp-servers.json` files a
 /// lookup in `workspace_root` consults, with the source extensions (without
 /// the dot) its entry routes: its own and its language family's.
@@ -357,26 +519,23 @@ pub(super) fn user_root_marker_sources(
 ) -> Vec<(String, Vec<String>)> {
     let mut found = Vec::new();
     for (path, _) in user_config_paths(workspace_root, options) {
-        let Some(content) = read_user_config(&path) else {
+        let Some(parsed) = load_user_config(&path) else {
             continue;
         };
-        let mut servers = parse_user_config(&content)
-            .servers
-            .into_iter()
-            .collect::<Vec<_>>();
-        servers.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let mut servers = parsed.servers.iter().collect::<Vec<_>>();
+        servers.sort_by_key(|(a, _)| *a);
         for (extension, server) in servers {
             let mut sources = Vec::<String>::new();
             for routed in std::iter::once(extension.as_str())
-                .chain(family_siblings(&extension).iter().copied())
+                .chain(family_siblings(extension).iter().copied())
                 .filter_map(|routed| routed.strip_prefix('.'))
             {
                 if !sources.iter().any(|known| known == routed) {
                     sources.push(routed.to_owned());
                 }
             }
-            for marker in server.root_markers {
-                found.push((marker, sources.clone()));
+            for marker in &server.root_markers {
+                found.push((marker.clone(), sources.clone()));
             }
         }
     }
@@ -390,11 +549,10 @@ pub(super) fn user_root_markers(
     workspace_root: &str,
     options: &LspDiscoveryOptions,
 ) -> Option<Vec<String>> {
-    let UserEntry {
-        mut parsed, key, ..
-    } = user_entry_for_extension(extension, workspace_root, options)?;
-    let markers = parsed.servers.remove(&key)?.root_markers;
-    (!markers.is_empty()).then_some(markers)
+    let UserEntry { parsed, key, .. } =
+        user_entry_for_extension(extension, workspace_root, options)?;
+    let markers = &parsed.servers.get(&key)?.root_markers;
+    (!markers.is_empty()).then(|| markers.clone())
 }
 
 /// The language server root of `file_path`: where its user entry's
@@ -418,7 +576,7 @@ pub fn workspace_root_for_file(
 
 /// The consulted `lsp-servers.json` entry that routes one extension.
 struct UserEntry {
-    parsed: ParsedConfig,
+    parsed: Arc<ParsedConfig>,
     /// The entry's own key: the extension, or the family sibling that routes it.
     key: String,
     language_id: String,
@@ -433,10 +591,9 @@ fn user_entry_for_extension(
     options: &LspDiscoveryOptions,
 ) -> Option<UserEntry> {
     for (config_path, source) in user_config_paths(workspace_root, options) {
-        let Some(content) = read_user_config(&config_path) else {
+        let Some(parsed) = load_user_config(&config_path) else {
             continue;
         };
-        let parsed = parse_user_config(&content);
         // An entry for one extension of a language family routes the whole
         // family (`.ts` also `.mts`, `.cts`, `.tsx`): one project, one
         // server, not two project models split by spelling. The entry's own
@@ -482,8 +639,10 @@ fn family_siblings(extension: &str) -> &'static [&'static str] {
     match extension {
         ".ts" | ".mts" | ".cts" | ".tsx" => &[".ts", ".tsx", ".mts", ".cts"],
         ".js" | ".mjs" | ".cjs" | ".jsx" => &[".js", ".jsx", ".mjs", ".cjs"],
-        ".c" | ".h" | ".cpp" | ".cc" | ".cxx" | ".hpp" | ".hh" | ".hxx" | ".cu" | ".cuh" => &[
-            ".c", ".cpp", ".cc", ".cxx", ".h", ".hpp", ".hh", ".hxx", ".cu", ".cuh",
+        ".c" | ".h" | ".cpp" | ".cc" | ".cxx" | ".c++" | ".hpp" | ".hh" | ".hxx" | ".inl"
+        | ".ipp" | ".tpp" | ".cppm" | ".ixx" | ".cu" | ".cuh" => &[
+            ".c", ".cpp", ".cc", ".cxx", ".c++", ".h", ".hpp", ".hh", ".hxx", ".inl", ".ipp",
+            ".tpp", ".cppm", ".ixx", ".cu", ".cuh",
         ],
         ".py" | ".pyi" => &[".py", ".pyi"],
         ".scala" | ".sc" | ".sbt" => &[".scala", ".sc", ".sbt"],
@@ -503,18 +662,44 @@ fn read_user_config(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Directories consulted for project `.octocode/lsp-servers.json`: `workspace_root`
+/// and its ancestors up to the enclosing `.git` repository root when inside a
+/// repository, or `workspace_root` alone for a plain directory outside git (so
+/// `~/.octocode/lsp-servers.json` above `~/scratch` is never mistaken for a
+/// project config). Also skips any ancestor whose `.octocode` is `octocode_home`.
+fn project_config_dirs<'a>(
+    workspace_root: &'a Path,
+    options: &LspDiscoveryOptions,
+) -> Vec<&'a Path> {
+    let candidates = if crate::workspace::repository_root(workspace_root).is_some() {
+        crate::workspace::within_repository(workspace_root)
+    } else {
+        vec![workspace_root]
+    };
+    candidates
+        .into_iter()
+        .filter(|dir| {
+            options
+                .octocode_home
+                .as_deref()
+                .is_none_or(|home| dir.join(".octocode") != home)
+        })
+        .collect()
+}
+
 /// The `lsp-servers.json` files consulted, in order, each with the source
-/// its entries report.
+/// its entries report. Walks ancestors of `workspace_root` up to the
+/// repository root (stopping at `.git`) so a `rootMarkers`-narrowed subproject
+/// never loses its repo-root `.octocode/lsp-servers.json`.
 pub(super) fn user_config_paths(
     workspace_root: &str,
     options: &LspDiscoveryOptions,
 ) -> Vec<(PathBuf, ServerSource)> {
     let mut paths = Vec::new();
     if options.trusts_project() {
-        paths.push((
-            Path::new(workspace_root).join(PROJECT_CONFIG),
-            ServerSource::Project,
-        ));
+        for dir in project_config_dirs(Path::new(workspace_root), options) {
+            paths.push((dir.join(PROJECT_CONFIG), ServerSource::Project));
+        }
     }
     if let Some(home) = &options.octocode_home {
         paths.push((home.join("lsp-servers.json"), ServerSource::User));

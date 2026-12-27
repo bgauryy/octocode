@@ -10,6 +10,7 @@ use octocode_runtime_base::security::scan::ContentScan;
 use std::path::Path;
 
 mod streamed;
+mod utf16;
 
 const TOKEN: &str = "ghp_aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1gI3kM5";
 const PLACEHOLDER: &str = "[REDACTED-GITHUBTOKENS]";
@@ -187,4 +188,45 @@ fn a_refused_window_merges_with_its_neighbours_redactions() {
         2,
         "the hits around it are there"
     );
+}
+
+#[test]
+fn utf16_swar_decoder_handles_ascii_bmp_surrogates_unpaired_and_odd_tail() {
+    use std::io::Read as _;
+
+    let sample =
+        "ascii_fast_path_0123456789\ncafe\u{00E9}\u{4E2D}\u{1F680}end\r\nmore_ascii_bytes!";
+    for little_endian in [true, false] {
+        let mut raw = Vec::new();
+        for unit in sample.encode_utf16() {
+            raw.extend_from_slice(&if little_endian {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            });
+        }
+        // Append an unpaired high surrogate followed by an ASCII char, then a trailing odd byte.
+        let hi: u16 = 0xD83D;
+        let ok_a: u16 = u16::from(b'Z');
+        raw.extend_from_slice(&if little_endian {
+            hi.to_le_bytes()
+        } else {
+            hi.to_be_bytes()
+        });
+        raw.extend_from_slice(&if little_endian {
+            ok_a.to_le_bytes()
+        } else {
+            ok_a.to_be_bytes()
+        });
+        raw.push(0x41);
+
+        let mut reader = super::utf16::Utf16ToUtf8::new(std::io::Cursor::new(&raw), little_endian);
+        let mut decoded = String::new();
+        reader.read_to_string(&mut decoded).expect("utf8 output");
+        assert_eq!(
+            decoded,
+            format!("{sample}\u{FFFD}Z\u{FFFD}"),
+            "little_endian={little_endian}"
+        );
+    }
 }

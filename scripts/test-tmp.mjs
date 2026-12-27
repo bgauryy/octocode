@@ -24,15 +24,19 @@ export const socketPathMax = (platform = process.platform) =>
 export const SOCKET_PATH_MAX = socketPathMax();
 
 const NAME_LENGTH = 8;
+export const SHORT_PREFIX = 'octo-t-';
 const GRACE_MS = 2000;
 // A process the run started may still be on its way out when the command ends: Chrome's crash
 // handler often leaves ~6 s after its browser. One still inside the root after this was left over.
 const SETTLE_MS = 10_000;
 const FORWARDED = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
-/** Bytes needed under TMPDIR for nested per-user/browser sockets plus trailing NUL. */
+/**
+ * Bytes needed under TMPDIR for nested per-user/browser sockets plus trailing NUL: the serve tests bind
+ * `/.tmpXXXXXX/octocode-<uid>/serve-<16 hex>.sock` (49 + len(uid) bytes, 50 + len(uid) with the NUL).
+ */
 export const socketReserve = (uid = 0) =>
-  Math.max(42, 39 + Buffer.byteLength(String(uid)));
+  Math.max(53, 50 + Buffer.byteLength(String(uid)));
 
 /** Null when `root` leaves enough sockaddr_un room, else a diagnostic naming the limit. */
 export function socketProblem(root, uid = 0, max = SOCKET_PATH_MAX) {
@@ -45,15 +49,41 @@ export function socketProblem(root, uid = 0, max = SOCKET_PATH_MAX) {
   );
 }
 
-/** Physical directory: <repo>/.octocode/tmp/t/<short-package>-<pid>. */
-export function rootFor(repo, cwd, pid) {
-  const name =
+function shortNameFor(cwd, name) {
+  return (
+    name ||
     path
       .basename(cwd)
       .replace(/^octocode-/, '')
       .slice(0, NAME_LENGTH)
-      .replace(/-+$/, '') || 'run';
-  return path.join(repo, '.octocode', 'tmp', 't', `${name}-${pid}`);
+      .replace(/-+$/, '') ||
+    'run'
+  );
+}
+
+function hasVcsAncestor(dir) {
+  let current = path.resolve(dir);
+  for (;;) {
+    if (
+      fs.existsSync(path.join(current, '.git')) ||
+      fs.existsSync(path.join(current, '.jj'))
+    )
+      return true;
+    const parent = path.dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+}
+
+/** Physical directory: <repo>/.octocode/tmp/t/<name>-<pid>; `name` defaults to the short package name of `cwd`. */
+export function rootFor(repo, cwd, pid, name) {
+  return path.join(
+    repo,
+    '.octocode',
+    'tmp',
+    't',
+    `${shortNameFor(cwd, name)}-${pid}`
+  );
 }
 
 /** Resolves physical `root`, `exposed` TMPDIR path, and any `problem` once. */
@@ -65,19 +95,47 @@ export function resolveTemp(
     platform = process.platform,
     uid = platform === 'win32' ? 0 : process.getuid(),
     home = process.env.HOME || os.homedir(),
+    name,
+    shortDir = '/tmp',
+    outsideRepo = false,
   } = {}
 ) {
-  const root = rootFor(repo, cwd, pid);
+  const shortName = shortNameFor(cwd, name);
+  const tag = createHash('sha256')
+    .update(name ? `${repo}\0${name}` : repo)
+    .digest('hex')
+    .slice(0, 6);
+  if (outsideRepo) {
+    // Rust walk/ignore/workspace tests canonicalize TMPDIR and walk filesystem
+    // ancestors directly, so their physical root must sit outside any .git/.jj tree.
+    const cleanHome =
+      home && path.isAbsolute(home) && !hasVcsAncestor(home) ? home : null;
+    const root = cleanHome
+      ? path.join(cleanHome, '.octocode', 'tmp', 't', `${shortName}-${pid}`)
+      : path.join(shortDir, `${SHORT_PREFIX}${tag}-${pid}`);
+    if (platform === 'win32') return { root, exposed: root, problem: null };
+    const max = socketPathMax(platform);
+    const directProblem = socketProblem(root, uid, max);
+    if (!directProblem) return { root, exposed: root, problem: null };
+    const last = path.join(shortDir, `${SHORT_PREFIX}${tag}-${pid}`);
+    if (!socketProblem(last, uid, max))
+      return { root, exposed: last, problem: null };
+    return { root, exposed: root, problem: directProblem };
+  }
+  const root = rootFor(repo, cwd, pid, name);
   if (platform === 'win32') return { root, exposed: root, problem: null };
   const max = socketPathMax(platform);
   const directProblem = socketProblem(root, uid, max);
   if (!directProblem) return { root, exposed: root, problem: null };
   if (home) {
-    const tag = createHash('sha256').update(repo).digest('hex').slice(0, 6);
     const alias = path.join(home, '.octocode', 'tmp', 't', `${tag}-${pid}`);
     if (!socketProblem(alias, uid, max))
       return { root, exposed: alias, problem: null };
   }
+  // A very long $HOME: only a symlink beside the system root is short enough.
+  const last = path.join(shortDir, `${SHORT_PREFIX}${tag}-${pid}`);
+  if (!socketProblem(last, uid, max))
+    return { root, exposed: last, problem: null };
   return { root, exposed: root, problem: directProblem };
 }
 
@@ -92,7 +150,7 @@ export const alive = pid => {
 };
 
 /** Removes `<name>-<pid>` roots under `parent` whose pid is not alive (a SIGKILLed wrapper's leftovers). */
-export function sweepDead(parent, isAlive = alive) {
+export function sweepDead(parent, isAlive = alive, prefix = '') {
   let entries;
   try {
     entries = fs.readdirSync(parent);
@@ -101,6 +159,7 @@ export function sweepDead(parent, isAlive = alive) {
   }
   const swept = [];
   for (const entry of entries) {
+    if (!entry.startsWith(prefix)) continue;
     const match = /^.+-(\d+)$/.exec(entry);
     const pid = match ? Number(match[1]) : 0;
     if (!Number.isSafeInteger(pid) || pid <= 0 || isAlive(pid)) continue;
@@ -218,7 +277,7 @@ function unlock(dir) {
     if (entry.isDirectory()) unlock(path.join(dir, entry.name));
 }
 
-function removeRoot(root, exposed) {
+export function removeRoot(root, exposed) {
   const dirs = root === exposed ? [root] : [root, exposed];
   const stopped = stopProcessesInside(dirs);
   if (stopped.length > 0)
@@ -243,6 +302,35 @@ function removeRoot(root, exposed) {
   }
 }
 
+/**
+ * Resolves and creates the temp root (and its short symlink when needed) after sweeping the dead
+ * ones; returns `{ root, exposed, problem }` as `resolveTemp`, creating nothing on a problem.
+ */
+export function prepareTemp(repo, cwd, pid, options = {}) {
+  const resolved = resolveTemp(repo, cwd, pid, options);
+  const { root, exposed, problem } = resolved;
+  if (problem) return resolved;
+  const rootParent = path.dirname(root);
+  fs.mkdirSync(rootParent, { recursive: true, mode: 0o700 });
+  sweepDead(
+    rootParent,
+    alive,
+    rootParent === options.shortDir || rootParent === '/tmp' ? SHORT_PREFIX : ''
+  );
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.mkdirSync(root, { mode: 0o700 });
+  if (!options.outsideRepo)
+    fs.writeFileSync(path.join(root, 'package.json'), '{}\n');
+  if (exposed !== root) {
+    const parent = path.dirname(exposed);
+    fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+    sweepDead(parent, alive, parent === options.shortDir || parent === '/tmp' ? SHORT_PREFIX : '');
+    fs.rmSync(exposed, { recursive: true, force: true });
+    fs.symlinkSync(root, exposed, 'dir');
+  }
+  return resolved;
+}
+
 function spawnCommand(command, args, options) {
   if (process.platform !== 'win32') return spawn(command, args, options);
   const quote = arg =>
@@ -259,7 +347,7 @@ function main(argv) {
     console.error('Usage: node scripts/test-tmp.mjs <command> [args...]');
     process.exit(2);
   }
-  const { root, exposed, problem } = resolveTemp(
+  const { root, exposed, problem } = prepareTemp(
     REPO,
     process.cwd(),
     process.pid
@@ -267,16 +355,6 @@ function main(argv) {
   if (problem) {
     console.error(`test-tmp: ${problem}`);
     process.exit(2);
-  }
-  fs.mkdirSync(path.dirname(root), { recursive: true, mode: 0o700 });
-  sweepDead(path.dirname(root));
-  fs.rmSync(root, { recursive: true, force: true });
-  fs.mkdirSync(root, { mode: 0o700 });
-  fs.writeFileSync(path.join(root, 'package.json'), '{}\n');
-  if (exposed !== root) {
-    fs.mkdirSync(path.dirname(exposed), { recursive: true, mode: 0o700 });
-    fs.rmSync(exposed, { recursive: true, force: true });
-    fs.symlinkSync(root, exposed, 'dir');
   }
 
   const env = { ...process.env };

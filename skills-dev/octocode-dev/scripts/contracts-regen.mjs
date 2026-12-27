@@ -3,7 +3,8 @@
 //
 // Two sessions that regenerate at once race on core's `dist/` (one deletes it while the
 // other reads it), and a regeneration over a core that does not typecheck publishes a
-// half-made contract to every agent in the tree. So the whole task holds the machine-wide
+// half-made contract to every agent in the tree; the graph tools' contract is checked too.
+// So the whole task holds the machine-wide
 // regeneration lock (packages/octocode-native/scripts/build-slot.cjs, kind `regen`), and
 // with a sibling core checked out it refuses unless core typechecks.
 import { spawnSync } from 'node:child_process';
@@ -30,6 +31,12 @@ export const STEPS = [
   ['core typecheck', 'yarn', ['typecheck'], CORE],
   ['core build', 'node', [path.join(HERE, 'core-build.mjs')], ROOT],
   ['install pinned dependencies', 'yarn', ['install'], ROOT],
+  [
+    'graph contract typecheck',
+    'yarn',
+    ['run', '-T', 'tsgo', '-p', 'contract/tsconfig.json'],
+    path.join(ROOT, 'packages', 'octocode-graph'),
+  ],
   [
     'generate the tool contract',
     'yarn',

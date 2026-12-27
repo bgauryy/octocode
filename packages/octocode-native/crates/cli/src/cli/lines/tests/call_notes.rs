@@ -3,6 +3,28 @@ use super::*;
 use octocode_test_support::json_fixture;
 
 #[test]
+fn next_precedes_other_continuations_without_reordering_each_group() {
+    let call = |label: &str, command: &str, lead, row| follow::Call {
+        row,
+        label: label.to_owned(),
+        command: command.to_owned(),
+        lead,
+    };
+    let calls = [
+        call("next.read", "a", false, None),
+        call("related", "b", true, None),
+        call("next", "c", false, None),
+        call("next", "d", false, Some(0)),
+        call("next.read", "e", false, None),
+        call("next", "f", false, None),
+        call("related", "g", true, None),
+    ];
+    let (next, related) = follow::notes_of(&calls, None);
+    assert_eq!(next, ["next: c", "next: f", "next.read: a", "next.read: e"]);
+    assert_eq!(related, ["related: b", "related: g"]);
+}
+
+#[test]
 fn nested_file_fields_are_words() {
     let paged = json_fixture(
         r#"{

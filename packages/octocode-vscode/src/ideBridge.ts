@@ -279,6 +279,17 @@ export class IdeBridge implements vscode.Disposable {
     ) {
       return { unsupported: true };
     }
+    if (document?.isDirty) {
+      const contentSha256 =
+        typeof document.getText === 'function'
+          ? crypto.createHash('sha256').update(document.getText()).digest('hex')
+          : undefined;
+      return {
+        result,
+        dirty: true,
+        ...(contentSha256 ? { contentSha256 } : {}),
+      };
+    }
     return { result };
   }
 

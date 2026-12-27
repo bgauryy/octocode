@@ -290,3 +290,94 @@ fn build_scripts_on_cover_build_script_output() {
     settle_written_so_far();
     assert_ne!(cargo_fingerprint(&root, false).0, first.0);
 }
+
+/// R3: Once a recently-edited (`< FRESH_MTIME`) file settles past
+/// `FRESH_MTIME`, `refresh_fresh_paths` promotes it into the stored proof and
+/// writes the settled entry back into `FINGERPRINTS` (`fresh_paths: []`), so
+/// every subsequent call hits the O(1) settled fast-path without cloning or
+/// re-hashing the entries map.
+#[test]
+fn fresh_file_promotes_to_settled_fingerprint_without_rehashing_next_call() {
+    use octocode_engine::stamp::{settle_clock, settle_written_so_far};
+    let dir = tempfile::tempdir().expect("dir");
+    let root = std::fs::canonicalize(dir.path()).expect("canonical root");
+    let stable = root.join("stable.rs");
+    let edited = root.join("edited.rs");
+    std::fs::write(&stable, "pub fn stable() {}\n").expect("stable");
+    std::fs::write(&edited, "pub fn v1() {}\n").expect("v1");
+    settle_written_so_far();
+
+    // Edit `edited.rs` in place so the parent directory stays settled while
+    // `edited.rs` has a fresh mtime relative to `t_fresh`.
+    let t_fresh = SystemTime::now();
+    std::fs::write(&edited, "pub fn v2_fresh() {}\n").expect("v2");
+
+    let include = ["*.rs".to_owned()];
+    let scope = FingerprintScope {
+        root: &root,
+        server_root: None,
+        include: &include,
+        cargo_caches_unloaded: false,
+        global_ignore: Default::default(),
+    };
+
+    // Call 1: cold walk records `edited.rs` in `fresh_paths`.
+    let first = fingerprint(&scope, t_fresh, &|| false).expect("first");
+    let walks_after_cold = WALKS.of(&root);
+    let rehashes_after_cold = FRESH_REHASHES.of(&root);
+    assert!(
+        !split_stamp(&first.1["edited.rs"]).1.is_empty(),
+        "fresh file carries content hash"
+    );
+
+    // Call 2 (still fresh, unchanged): hits `refresh_fresh_paths` with 0 re-hashes and 0 walks.
+    let second = fingerprint(&scope, t_fresh, &|| false).expect("second");
+    assert_eq!(second, first);
+    assert_eq!(WALKS.of(&root), walks_after_cold, "no full walk");
+    assert_eq!(
+        FRESH_REHASHES.of(&root),
+        rehashes_after_cold,
+        "unchanged fresh file does not re-hash entries"
+    );
+
+    // Settle `edited.rs` past FRESH_MTIME; Call 3 promotes it into `FINGERPRINTS`.
+    settle_written_so_far();
+    let t_settled = settle_clock();
+    let promoted = fingerprint(&scope, t_settled, &|| false).expect("promoted");
+    assert_eq!(
+        WALKS.of(&root),
+        walks_after_cold,
+        "promotion avoids full walk"
+    );
+    assert_eq!(
+        FRESH_REHASHES.of(&root),
+        rehashes_after_cold + 1,
+        "promotion hashes once when stripping the fresh content digest"
+    );
+    assert!(
+        split_stamp(&promoted.1["edited.rs"]).1.is_empty(),
+        "settled entry drops content hash"
+    );
+
+    // Call 4: hits O(1) settled fast-path — 0 walks, 0 re-hashes, 0 fresh-path stats.
+    let stats_before = FILE_STATS.of(&edited);
+    let settled_hit = fingerprint(&scope, t_settled, &|| false).expect("settled hit");
+    assert_eq!(settled_hit, promoted);
+    assert_eq!(WALKS.of(&root), walks_after_cold, "no walk on settled hit");
+    assert_eq!(
+        FRESH_REHASHES.of(&root),
+        rehashes_after_cold + 1,
+        "next call after promotion must NOT clone or re-hash"
+    );
+    assert_eq!(
+        FILE_STATS.of(&edited),
+        stats_before,
+        "promoted entry skips refresh_fresh_paths completely"
+    );
+
+    // Editing the promoted file invalidates the proof on the next call.
+    std::fs::write(&edited, "pub fn v3_after_promote() {}\n").expect("v3");
+    settle_written_so_far();
+    let after_edit = fingerprint(&scope, settle_clock(), &|| false).expect("after edit");
+    assert_ne!(after_edit.0, promoted.0);
+}

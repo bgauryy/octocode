@@ -24,7 +24,7 @@ fn line_deltas_are_signed_and_saturate() {
 /// A hint past `i32::MAX` once wrapped negative; it now reads as out of range.
 #[test]
 fn a_huge_line_hint_is_out_of_range() {
-    let error = super::super::line_scan::scan_near_line(&["fn a() {}"], "a", u32::MAX, 0)
+    let error = super::super::line_scan::scan_near_line(&["fn a() {}"], "a", u32::MAX, 0, true)
         .expect_err("out of range");
     assert!(error.to_string().contains("out of range"), "{error}");
 }

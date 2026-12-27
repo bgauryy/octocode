@@ -194,6 +194,7 @@ fn deep_tree() -> Fixture {
             root.write(&format!("d{dir}/f{file}.rs"), "fn f() {}\n");
         }
     }
+    octocode_engine::stamp::settle_written_so_far();
     root
 }
 

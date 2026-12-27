@@ -1,7 +1,7 @@
 //! What a language server says: hover, symbol names and details, its error
 //! messages, its logs and its stderr. A row carries the server's text and the
-//! source lines it quotes as written (the runtime serves an lspSearch row
-//! unjudged); an error passes the output gate; logs and stderr reach no row
+//! source lines it quotes as written (the runtime masks an lspSearch row
+//! before it is served); an error passes the output gate; logs and stderr reach no row
 //! at all. All secrets are fake.
 
 use super::*;
@@ -148,12 +148,20 @@ fn every_operation_shows_the_server_text_as_written() {
             ),
         ] {
             let shown = row.to_string();
-            assert!(
+            assert_eq!(
                 shown.contains(secret),
-                "{name} shows case {case}'s text as written: {shown}"
+                name != "hover" || !quotes(&text, secret),
+                "{name} case {case}: {shown}"
             );
         }
     }
+}
+
+/// Whether `text` holds `secret` as a quoted value: a hover hides it when no
+/// judged file shows it (`super::quoted_values`). The other server texts of
+/// these cases have no credential's name beside the value and stay as written.
+fn quotes(text: &str, secret: &str) -> bool {
+    text.contains(&format!("\"{secret}\""))
 }
 
 /// A server that logs a secret and fails: its message passes the gate, and
@@ -270,7 +278,7 @@ fn a_location_row_quotes_the_source_lines_as_written() {
 
 /// The rows as served (the whole request with its served forms), not the
 /// operation's own row: every listed form carries the server's text as
-/// written.
+/// written, but for a hover's quoted values ([`quotes`]).
 #[test]
 fn served_rows_show_the_server_text_as_written() {
     if !require_node() {
@@ -322,9 +330,10 @@ fn served_rows_show_the_server_text_as_written() {
                 ))
                 .expect("row");
             let shown = row.to_string();
-            assert!(
+            assert_eq!(
                 shown.contains(secret),
-                "{name} shows case {case}'s text as written: {shown}"
+                name != "hover" || !quotes(&text, secret),
+                "{name} case {case}: {shown}"
             );
         }
     }

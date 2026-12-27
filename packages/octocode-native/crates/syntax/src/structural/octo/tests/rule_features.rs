@@ -158,18 +158,31 @@ fn malformed_positions_selectors_and_nested_filter_metadata_are_rejected() {
 }
 
 #[test]
-fn adjacent_siblings_respect_punctuation_and_filtered_ordinals_bind_only_the_target() {
+fn adjacent_siblings_skip_punctuation_and_filtered_ordinals_bind_only_the_target() {
     let source = "class A { first=1; second=2; }";
-    assert!(
+    // Named-sibling `+` (`follows` with default `stopBy: "neighbor"`) skips
+    // unnamed punctuation (`;`) and comments, so `second=2` follows `first=1`.
+    assert_eq!(
         matches(
             source,
+            serde_json::json!({"kind":"public_field_definition + public_field_definition"})
+        )
+        .len(),
+        1
+    );
+    // An intervening named sibling (`method_definition`) still stops `+`, while
+    // `~` (`stopBy: "end"`) reaches across it.
+    let separated = "class A { first=1; m() {} second=2; }";
+    assert!(
+        matches(
+            separated,
             serde_json::json!({"kind":"public_field_definition + public_field_definition"})
         )
         .is_empty()
     );
     assert_eq!(
         matches(
-            source,
+            separated,
             serde_json::json!({"kind":"public_field_definition ~ public_field_definition"})
         )
         .len(),

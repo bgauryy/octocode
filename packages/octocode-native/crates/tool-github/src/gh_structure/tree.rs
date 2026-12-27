@@ -1,5 +1,6 @@
 //! One tree listing: the walk, its page and the broadened lead of an empty filtered listing.
 use super::*;
+use crate::gh_shared::include_base::{Rebased, quoted, rebase_include};
 
 pub(super) async fn execute_tree(
     provider: &GitHubProvider,
@@ -563,17 +564,7 @@ fn broaden_listing(
     )?;
     let repair = under_path(pinned)
         .map(|(root, rebased)| {
-            let hint = if rebased.restated.len() == 1 {
-                format!(
-                    "include globs are relative to path `{root}`: {} restates it, so it matches nothing below it.",
-                    quoted(&rebased.restated)
-                )
-            } else {
-                format!(
-                    "include globs are relative to path `{root}`: {} restate it, so they match nothing below it.",
-                    quoted(&rebased.restated)
-                )
-            };
+            let hint = rebased.hint(&root);
             (rebased.globs, hint)
         })
         .or_else(|| {
@@ -620,15 +611,6 @@ fn broaden_listing(
     Some(Broadened::Repaired { lead, hint })
 }
 
-/// `"a"`, `"b"`: the globs a hint names, as written.
-fn quoted(globs: &[String]) -> String {
-    globs
-        .iter()
-        .map(|glob| format!("{glob:?}"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// The `include` entries that are bare words (no glob character, no `/`,
 /// no negation), and the globs with each such word as a substring
 /// (`index` → `*index*`): a bare word matches only an entry of exactly that
@@ -663,50 +645,9 @@ fn as_substrings(pinned: &GhStructureQueryTree) -> Option<(Vec<String>, Vec<Stri
     Some((bare, globs))
 }
 
-/// `include` globs asked relative to the listed path ([`under_path`]).
-struct Rebased {
-    /// Every glob, those that restated `path` without that prefix.
-    globs: Vec<String>,
-    /// The globs as written that restated `path`.
-    restated: Vec<String>,
-}
-
 /// The listed `path` and the `include` globs asked relative to it, when a
-/// glob restates `path`: globs read paths below the listed directory, as on
-/// the local tools, so a glob that starts with `path` itself matches nothing
-/// there. Such a glob loses that prefix (and one leading `/`); the others
-/// stay as written.
+/// glob restates `path` ([`rebase_include`]).
 fn under_path(pinned: &GhStructureQueryTree) -> Option<(String, Rebased)> {
-    let root = pinned
-        .path
-        .as_deref()
-        .and_then(|path| crate::gh_shared::listing_path(path).ok())
-        .filter(|root| !root.is_empty())?;
-    let prefix = format!("{root}/");
-    // `None` when the glob stands as written.
-    let rebased = |glob: &str| {
-        let bare = glob.strip_prefix('/').unwrap_or(glob);
-        bare.strip_prefix(&prefix)
-            .filter(|rest| !rest.is_empty())
-            .map(str::to_owned)
-    };
-    if !pinned
-        .include
-        .iter()
-        .any(|glob| rebased(glob.as_str()).is_some())
-    {
-        return None;
-    }
-    let globs = pinned
-        .include
-        .iter()
-        .map(|glob| rebased(glob.as_str()).unwrap_or_else(|| glob.as_str().to_owned()))
-        .collect();
-    let restated = pinned
-        .include
-        .iter()
-        .map(|glob| glob.as_str().to_owned())
-        .filter(|glob| rebased(glob.as_str()).is_some())
-        .collect();
-    Some((root, Rebased { globs, restated }))
+    let include: Vec<&str> = pinned.include.iter().map(|glob| glob.as_str()).collect();
+    rebase_include(pinned.path.as_deref().map(String::as_str), &include)
 }

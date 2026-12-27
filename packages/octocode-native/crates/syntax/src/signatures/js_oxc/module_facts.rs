@@ -104,34 +104,32 @@ pub(super) fn collect_module_facts(
                     source: None,
                 });
             }
-            // `import x = require('mod');` / `import x = ns.member;`. Previously
-            // dropped, so the dependency edge was missing.
+            // `import x = require('mod');` is an external module import.
+            // Namespace aliases (`import x = A.B.C`) reference an in-scope
+            // namespace rather than a package specifier and must NOT emit a
+            // bare `GraphFactImport` (which would fabricate a fake `pkg:A`).
             Statement::TSImportEqualsDeclaration(decl) => {
-                let range = li.range(decl.span);
-                let local_name = decl.id.name.as_str().to_string();
-                let specifier = match &decl.module_reference {
-                    TSModuleReference::ExternalModuleReference(reference) => {
-                        reference.expression.value.as_str().to_string()
-                    }
-                    TSModuleReference::IdentifierReference(reference) => {
-                        reference.name.as_str().to_string()
-                    }
-                    TSModuleReference::QualifiedName(_) => local_name.clone(),
-                };
-                imports.push(GraphFactImport {
-                    id: format!("import:{}:{}", local_name, range.start.line + 1),
-                    specifier,
-                    line: range.start.line + 1,
-                    import_kind: import_export_kind(decl.import_kind).to_owned(),
-                    local_name: Some(local_name),
-                    imported_name: None,
-                    imported_range: None,
-                    local_range: Some(li.range(decl.id.span)),
-                    resolution_hint: None,
-                    module_scope: None,
-                    scope_id: None,
-                    type_use_only: false,
-                });
+                if let TSModuleReference::ExternalModuleReference(reference) =
+                    &decl.module_reference
+                {
+                    let range = li.range(decl.span);
+                    let local_name = decl.id.name.as_str().to_string();
+                    let specifier = reference.expression.value.as_str().to_string();
+                    imports.push(GraphFactImport {
+                        id: format!("import:{}:{}", local_name, range.start.line + 1),
+                        specifier,
+                        line: range.start.line + 1,
+                        import_kind: import_export_kind(decl.import_kind).to_owned(),
+                        local_name: Some(local_name),
+                        imported_name: None,
+                        imported_range: None,
+                        local_range: Some(li.range(decl.id.span)),
+                        resolution_hint: None,
+                        module_scope: None,
+                        scope_id: None,
+                        type_use_only: false,
+                    });
+                }
             }
             _ => {}
         }

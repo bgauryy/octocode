@@ -7,10 +7,17 @@
 // `coverage.workspaceExternals`, brief.txt and its stderr summary, with the command that builds the workspace root,
 // where those packages are chunks and their imports stitch. The member holding the build root is the build's own
 // package: its imports into the rest of it name the build of that package's root instead.
-import { globSync, readFileSync } from 'node:fs';
+import { globSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { graphCommand, shellArg } from './invocation.ts';
 import { SKIPPED_DIRS } from './lib.ts';
+import {
+  parseCargoManifest,
+  readJsonSafe,
+  readTextSafe,
+  tomlArray,
+  tomlTable,
+} from './manifests.ts';
 import type { ExternalPackage, LspMode, WorkspaceExternals } from './types.ts';
 
 export type { WorkspaceExternal, WorkspaceExternals } from './types.ts';
@@ -28,25 +35,6 @@ const KIND: Record<string, string> = {
   'go.work': 'Go',
 };
 
-const read = (file: string) => {
-  try {
-    return readFileSync(file, 'utf8');
-  } catch {
-    return null;
-  }
-};
-function readJson(file: string): Record<string, unknown> | null {
-  const text = read(file);
-  if (text === null) return null;
-  try {
-    const value: unknown = JSON.parse(text);
-    return value && typeof value === 'object'
-      ? (value as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
 const isString = (v: unknown): v is string => typeof v === 'string';
 const posix = (p: string) => p.split(sep).join('/') || '.';
 const unquote = (v: string) => v.trim().replace(/^(['"])(.*)\1$/, '$2');
@@ -74,14 +62,14 @@ function expand(ws: string, patterns: string[], file: string) {
 }
 
 function npmMembers(ws: string): Member[] | null {
-  const w = readJson(join(ws, 'package.json'))?.workspaces;
+  const w = readJsonSafe(join(ws, 'package.json'))?.workspaces;
   const listed =
     w && typeof w === 'object' && !Array.isArray(w)
       ? (w as { packages?: unknown }).packages
       : w;
   if (!Array.isArray(listed)) return null;
   return expand(ws, listed.filter(isString), 'package.json').flatMap(dir => {
-    const name = readJson(join(ws, dir, 'package.json'))?.name;
+    const name = readJsonSafe(join(ws, dir, 'package.json'))?.name;
     return isString(name) ? [{ name, dir }] : [];
   });
 }
@@ -103,36 +91,17 @@ function pnpmPatterns(text: string) {
 }
 
 function pnpmMembers(ws: string): Member[] | null {
-  const text = read(join(ws, 'pnpm-workspace.yaml'));
+  const text = readTextSafe(join(ws, 'pnpm-workspace.yaml'));
   const patterns = text === null ? null : pnpmPatterns(text);
   if (!patterns) return null;
   return expand(ws, patterns, 'package.json').flatMap(dir => {
-    const name = readJson(join(ws, dir, 'package.json'))?.name;
+    const name = readJsonSafe(join(ws, dir, 'package.json'))?.name;
     return isString(name) ? [{ name, dir }] : [];
   });
 }
 
-// One TOML table's lines, comments removed: from its `[name]` header to the next table header.
-function tomlTable(text: string, name: string) {
-  const lines = text.split(/\r?\n/).map(l => l.replace(/\s#.*$|^#.*$/, ''));
-  const at = lines.findIndex(l => l.trim() === `[${name}]`);
-  if (at < 0) return null;
-  const end = lines.findIndex((l, i) => i > at && /^\s*\[/.test(l));
-  return lines.slice(at + 1, end < 0 ? undefined : end).join('\n');
-}
-const tomlArray = (table: string, key: string) =>
-  [
-    ...(
-      table.match(
-        new RegExp(`^\\s*${key}\\s*=\\s*\\[([^\\]]*)\\]`, 'm')
-      )?.[1] ?? ''
-    ).matchAll(/"([^"]*)"|'([^']*)'/g),
-  ].map(m => m[1] ?? m[2]);
-const tomlString = (table: string | null, key: string) =>
-  table?.match(new RegExp(`^\\s*${key}\\s*=\\s*["']([^"']+)["']`, 'm'))?.[1];
-
 function cargoMembers(ws: string): Member[] | null {
-  const text = read(join(ws, 'Cargo.toml'));
+  const text = readTextSafe(join(ws, 'Cargo.toml'));
   const table = text === null ? null : tomlTable(text, 'workspace');
   if (table === null) return null;
   const patterns = [
@@ -140,18 +109,16 @@ function cargoMembers(ws: string): Member[] | null {
     ...tomlArray(table, 'exclude').map(p => `!${p}`),
   ];
   return expand(ws, patterns, 'Cargo.toml').flatMap(dir => {
-    const manifest = read(join(ws, dir, 'Cargo.toml')) ?? '';
+    const manifest = readTextSafe(join(ws, dir, 'Cargo.toml')) ?? '';
     // A crate is imported by its [lib] name, else its package name.
-    const names = [
-      tomlString(tomlTable(manifest, 'package'), 'name'),
-      tomlString(tomlTable(manifest, 'lib'), 'name'),
-    ].filter(isString);
+    const { packageName, libName } = parseCargoManifest(manifest);
+    const names = [packageName, libName].filter(isString);
     return [...new Set(names)].map(name => ({ name, dir }));
   });
 }
 
 function goMembers(ws: string): Member[] | null {
-  const text = read(join(ws, 'go.work'))?.replace(/\/\/.*$/gm, '');
+  const text = readTextSafe(join(ws, 'go.work'))?.replace(/\/\/.*$/gm, '');
   if (text === undefined) return null;
   const dirs = [
     ...[...text.matchAll(/^\s*use\s*\(([^)]*)\)/gm)].flatMap(m =>
@@ -162,7 +129,7 @@ function goMembers(ws: string): Member[] | null {
     .map(unquote)
     .filter(Boolean);
   return dirs.flatMap(d => {
-    const module = read(join(ws, d, 'go.mod'))?.match(
+    const module = readTextSafe(join(ws, d, 'go.mod'))?.match(
       /^\s*module\s+(\S+)/m
     )?.[1];
     return module
@@ -239,6 +206,7 @@ export interface ScopeOptions {
   /** The build's language-server mode, when not the default. */
   lsp?: LspMode;
   exclude?: string[];
+  prod?: boolean;
 }
 
 // The build's imports that name these members, one row per package name: a package node's counts, joined by the
@@ -306,7 +274,7 @@ function importRows(
 export function workspaceExternals(
   root: string,
   imports: ScopeImports,
-  { env, lsp, exclude = [] }: ScopeOptions = {}
+  { env, lsp, exclude = [], prod = false }: ScopeOptions = {}
 ): WorkspaceExternals[] {
   const base = resolve(root);
   const inside = (dir: string) => dir === base || dir.startsWith(base + sep);
@@ -319,6 +287,7 @@ export function workspaceExternals(
       'build',
       shellArg(dir),
       ...(lsp ? ['--lsp', lsp] : []),
+      ...(prod ? ['--prod'] : []),
       ...(exclude.length ? ['--exclude', shellArg(exclude.join(','))] : []),
     ].join(' ');
   const own: WorkspaceExternals[] = [];

@@ -4,6 +4,7 @@ mod family;
 mod keys;
 mod reuse;
 mod starts;
+mod supervisor;
 
 use super::pool_client::{ClientFuture, PoolClient};
 use super::start_guards::StartCancellationGuard;
@@ -24,8 +25,17 @@ struct FakeClient {
     health_checks: Arc<AtomicUsize>,
     stops: Arc<AtomicUsize>,
     busy: Arc<AtomicBool>,
+    active_leases: Arc<AtomicUsize>,
     resident: Arc<AtomicU64>,
     config_changed: Arc<AtomicBool>,
+}
+
+struct FakeLease(Arc<AtomicUsize>);
+
+impl Drop for FakeLease {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl FakeClient {
@@ -37,6 +47,7 @@ impl FakeClient {
             health_checks: Arc::new(AtomicUsize::new(0)),
             stops: Arc::new(AtomicUsize::new(0)),
             busy: Arc::new(AtomicBool::new(false)),
+            active_leases: Arc::new(AtomicUsize::new(0)),
             resident: Arc::new(AtomicU64::new(0)),
             config_changed: Arc::new(AtomicBool::new(false)),
         }
@@ -58,6 +69,8 @@ impl std::fmt::Debug for FakeClient {
 }
 
 impl PoolClient for FakeClient {
+    type Lease = FakeLease;
+
     fn alive(&self) -> ClientFuture<bool> {
         let alive = Arc::clone(&self.alive);
         let gate = Arc::clone(&self.health_gate);
@@ -72,7 +85,12 @@ impl PoolClient for FakeClient {
     }
 
     fn busy(&self) -> bool {
-        self.busy.load(Ordering::SeqCst)
+        self.busy.load(Ordering::SeqCst) || self.active_leases.load(Ordering::SeqCst) > 0
+    }
+
+    fn lease_guard(&self) -> Self::Lease {
+        self.active_leases.fetch_add(1, Ordering::SeqCst);
+        FakeLease(Arc::clone(&self.active_leases))
     }
 
     fn resident_bytes(&self) -> u64 {

@@ -130,7 +130,10 @@ fn other_languages() -> Vec<LanguageEntry> {
             argument_adapter: Some(crate::signatures::arguments::ArgumentAdapter::Python),
             test_frameworks: &[],
             fact_capabilities: HERITAGE_FACTS,
-            pattern_syntax: PatternSyntax::DEFAULT,
+            pattern_syntax: PatternSyntax {
+                single_quote_strings: true,
+                ..PatternSyntax::DEFAULT
+            },
             selector_aliases: &[],
             // `.pyi` stubs parse with the Python grammar (LSP already maps them).
             extensions: &["py", "pyi"],

@@ -425,6 +425,32 @@ fn a_field_of_an_array_s_elements_names_the_array_and_its_element() {
     prepare_rows("localFetch", example).expect("the example runs");
 }
 
+/// A value another form takes is answered with the values the sent form
+/// takes: every value offered runs beside the row's own `operation`.
+#[test]
+fn a_view_of_another_operation_offers_only_the_views_this_one_takes() {
+    for (operation, view, allowed) in [
+        ("files", "content", "paths, details"),
+        ("files", "countMatches", "paths, details"),
+        ("tree", "content", "paths, details"),
+        ("match", "details", "content, paths, countMatches"),
+    ] {
+        let mut row = serde_json::json!({"operation": operation, "path": ".", "view": view});
+        if operation == "match" {
+            row["rule"] = serde_json::json!({"kind": "x"});
+        }
+        let error = prepare_rows("structureSearch", serde_json::json!({"queries": [row]}))
+            .expect_err("the view is another operation's");
+        let issue = &error.issues[0];
+        assert_eq!(issue.path, ["queries", "0", "view"], "{error:?}");
+        assert!(
+            issue.message.contains(&format!("allowed: {allowed} (")),
+            "{operation}/{view}: {}",
+            issue.message
+        );
+    }
+}
+
 /// A wrong value leads over a missing form selector: the value is wrong under
 /// any form. Nothing is dropped: the selector follows in `details`.
 #[test]

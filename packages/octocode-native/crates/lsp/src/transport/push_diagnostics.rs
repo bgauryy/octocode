@@ -16,6 +16,7 @@ use tokio::time::Instant;
 
 struct PushDiagnosticsRecord {
     params: Value,
+    empty_since: Option<Instant>,
     /// The document changed on the server after this report. A server that
     /// publishes only when its diagnostics change (typescript-language-server)
     /// never replaces it, so after a wait for a fresh report it still
@@ -49,10 +50,20 @@ impl PushDiagnosticsStore {
         }
     }
 
-    pub(super) fn record(&self, params: Value) {
+    #[cfg(test)]
+    fn record(&self, params: Value) {
+        self.record_at(params, Instant::now());
+    }
+
+    pub(super) fn record_at(&self, params: Value, received: Instant) {
         let Some(uri) = params.get("uri").and_then(Value::as_str).map(str::to_owned) else {
             return;
         };
+        // Repeated unversioned empty passes share the first timestamp.
+        // A document sync supersedes the record and starts a new sequence.
+        let empty_since = (!params["version"].is_number()
+            && params["diagnostics"].as_array().is_some_and(Vec::is_empty))
+        .then(|| self.empty_since(&uri).unwrap_or(received));
         let weight = std::mem::size_of::<PushDiagnosticsRecord>()
             .saturating_add(std::mem::size_of::<String>())
             .saturating_add(uri.len())
@@ -63,6 +74,7 @@ impl PushDiagnosticsStore {
             uri,
             PushDiagnosticsRecord {
                 params,
+                empty_since,
                 superseded: AtomicBool::new(false),
             },
             weight,
@@ -145,18 +157,49 @@ impl PushDiagnosticsStore {
                 .iter()
                 .all(|(uri, min_version)| self.report(uri, *min_version, false).is_some())
         };
+        self.wait_until(all_fresh, until, clock).await
+    }
+
+    fn empty_since(&self, uri: &str) -> Option<Instant> {
+        let entry = self.records.get(uri)?.value;
+        if entry.superseded.load(Ordering::Relaxed) {
+            return None;
+        }
+        entry.empty_since
+    }
+
+    /// Only an unversioned empty pass may be provisional. A version or
+    /// diagnostics ends the wait immediately. Neither a cached notification
+    /// nor another empty pass can move the original deadline.
+    pub(super) async fn settle_empty(
+        &self,
+        uri: &str,
+        settle: std::time::Duration,
+        until: Instant,
+        clock: &LspClock,
+    ) {
+        if let Some(first) = self.empty_since(uri) {
+            let deadline = (first + settle).min(until);
+            if deadline > clock.now() {
+                self.wait_until(|| self.empty_since(uri).is_none(), deadline, clock)
+                    .await;
+            }
+        }
+    }
+
+    async fn wait_until(&self, ready: impl Fn() -> bool, until: Instant, clock: &LspClock) -> bool {
         loop {
-            if all_fresh() {
+            if ready() {
                 return true;
             }
             let notified = self.changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if all_fresh() {
+            if ready() {
                 return true;
             }
             if clock.timeout_at(until, notified).await.is_err() {
-                return all_fresh();
+                return ready();
             }
         }
     }

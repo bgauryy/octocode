@@ -112,11 +112,18 @@ function identityChecks(dir, fingerprint = expectedFingerprint()) {
   if (!stat?.isFile()) return [{ name: 'binary', ok: false, detail: `${binary} is missing` }];
   const bytes = readFileSync(binary);
   const header = readHeader(bytes);
+  // Each compact JSON document (contract and presentation) owns one field.
+  // Count the serialized field, since version reporting also needs the bare digest.
+  const field = Buffer.from(`"fingerprint":${JSON.stringify(fingerprint)}`);
+  let documents = 0;
+  for (let i = bytes.indexOf(field); i !== -1; i = bytes.indexOf(field, i + field.length)) {
+    documents++;
+  }
   const checks = [
     { name: 'format', ok: header.format === FORMAT_BY_OS[target.os], detail: `${header.format}, want ${FORMAT_BY_OS[target.os]}` },
     { name: 'arch', ok: header.arch === target.arch, detail: `${header.arch}, want ${target.arch}` },
     { name: 'embeddedVersion', ok: bytes.includes(version), detail: version },
-    { name: 'embeddedFingerprint', ok: bytes.includes(fingerprint), detail: fingerprint },
+    { name: 'embeddedFingerprint', ok: documents === 2, detail: `found ${documents} JSON fingerprints for ${fingerprint}, expected one contract and one presentation` },
     { name: 'releaseProfile', ok: !isDebugBuild(bytes), detail: 'a debug build (build:dev stages one) is not a release; rebuild with build:publish' },
   ];
   if (header.format === 'elf') checks.push({ name: 'libc', ...libcCheck(target.libc, header) });

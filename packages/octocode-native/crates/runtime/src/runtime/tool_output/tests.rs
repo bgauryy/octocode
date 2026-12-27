@@ -16,7 +16,6 @@ fn shared_failures_have_recovery_across_every_tool() {
             ErrorCode::ExecutionFailed,
             ErrorCode::OutputContractViolation,
             ErrorCode::ToolUnavailable,
-            ErrorCode::SourceMismatch,
         ] {
             let mut data = json!({"errorCode":code,"error":"original cause"});
             attach_error_hint(tool.output(), &mut data, &Value::Null);
@@ -211,15 +210,11 @@ fn a_not_found_hint_fits_the_resource_and_repeats_no_caution() {
 #[test]
 fn an_expired_or_stale_cursor_gets_no_hint_that_repeats_its_message() {
     for tool in ToolId::ALL {
-        for code in ["responseSnapshotExpired", "staleSnapshot", "sourceMismatch"] {
+        for code in ["responseSnapshotExpired", "staleSnapshot"] {
             let mut data =
                 json!({"errorCode":code,"error":"Rerun the original request without cursor."});
             attach_error_hint(tool.output(), &mut data, &Value::Null);
-            let hints = data["hints"].to_string().to_lowercase();
-            assert!(!hints.contains("restart call"), "{tool} {code}: {data}");
-            if code != "sourceMismatch" {
-                assert!(data.get("hints").is_none(), "{tool} {code}: {data}");
-            }
+            assert!(data.get("hints").is_none(), "{tool} {code}: {data}");
         }
     }
 }

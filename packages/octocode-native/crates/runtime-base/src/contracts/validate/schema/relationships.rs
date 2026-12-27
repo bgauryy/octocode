@@ -146,20 +146,6 @@ fn nearest_known_field(inner: &ValidationIssue) -> Option<String> {
     })
 }
 
-/// The `(tool, query)` field names of the embedded contract's `x-toolQuery`
-/// rule.
-fn tool_query_rule() -> Option<(&'static str, &'static str)> {
-    crate::contracts::tool_query_rules()
-        .first()
-        .map(|&(_, tool, query)| (tool, query))
-}
-
-/// The `(tool, query)` field names of the `x-toolQuery` rule an object
-/// declaring the fields `known` follows: both are among them.
-pub(crate) fn tool_query_pair(known: &[&str]) -> Option<(&'static str, &'static str)> {
-    tool_query_rule().filter(|(tool, query)| known.contains(tool) && known.contains(query))
-}
-
 fn validate_order(
     order: &Value,
     value: &Value,

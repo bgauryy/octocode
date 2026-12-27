@@ -390,7 +390,9 @@ async fn dispatch(
             }
             (None, "textDocument/publishDiagnostics") => {
                 if let Some(params) = params {
-                    shared.push_diagnostics.record(params);
+                    shared
+                        .push_diagnostics
+                        .record_at(params, shared.clock.now());
                 }
             }
             (None, _) => {}

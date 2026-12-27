@@ -37,13 +37,14 @@ pub(super) fn row(
         preview["requestsCeiling"] = json!(1 + evaluator.retry_room());
         return RowOutcome::Preview(json!({"preview":preview}));
     }
-    if let Err(error) = uncited_asset(row, reader, context) {
-        return evaluate::rejected(error, None);
-    }
+    let asset_notes = match check_assets(row, reader, context) {
+        Ok(notes) => notes,
+        Err(error) => return evaluate::rejected(error, None),
+    };
     let mut selection = declared_selection(row, evaluator);
     let mut price = None;
     // What the price leaves out, said as the row's warnings.
-    let mut notes: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = asset_notes;
     if let Input::Judge(target) = &row.input
         && row.assets.is_none()
         && !row.per_item
@@ -237,7 +238,12 @@ pub(super) fn row(
         preview["requestsCeiling"] = json!(ceiling);
     }
     let mut row_data = json!({"preview":preview});
-    if unpriced {
+    if price.is_none() && row.assets.is_some() {
+        notes.insert(
+            0,
+            image_unpriced_notice(row.max_requests, row.questions.len()),
+        );
+    } else if unpriced {
         let held = if sections { "each page" } else { "the row" };
         notes.insert(0, unpriced_notice(row.max_requests, held));
     }
@@ -334,18 +340,34 @@ fn unpriced_notice(max_requests: Option<u64>, held: &str) -> String {
     )
 }
 
+fn image_unpriced_notice(max_requests: Option<u64>, questions: usize) -> String {
+    let bound = match max_requests {
+        Some(max) => format!("maxRequests holds the row to at most {max} requests"),
+        None => "set maxRequests to hold the row to a fixed number of requests".to_owned(),
+    };
+    if questions > 1 {
+        let split_max = questions.saturating_add(1);
+        format!(
+            "No price: image tokens are sized only when the call runs, and a window refusal splits {questions} questions into up to {split_max} requests (long context does not take images); {bound}."
+        )
+    } else {
+        format!("No price: image tokens are sized only when the call runs; {bound}.")
+    }
+}
+
 /// The live row's refusal of an image asset its state and questions never
 /// name ([`crate::source_capture::assets::cited`]), wherever preview knows that
 /// state without calling out: written `content`, or a local file's text (an
 /// image file names no asset). A remote source's text stays unread, so its
-/// assets remain unresolved selectors.
-fn uncited_asset(
+/// assets remain unresolved selectors. Also warns when an asset key appears in
+/// both `content` and a question, since TypeSafe embeds a copy per mention.
+fn check_assets(
     row: &Row,
     reader: &dyn SourceReader,
     context: &ExecutionContext,
-) -> Result<(), ClassificationError> {
+) -> Result<Vec<String>, ClassificationError> {
     let (Some(assets), Input::Judge(target)) = (&row.assets, &row.input) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let (state, field) = match target {
         Target::Content(content) if !row.per_item => (content.clone(), Some("content")),
@@ -353,9 +375,28 @@ fn uncited_asset(
             evaluate::preview_local_state(target, reader, context)?.unwrap_or(Value::Null),
             None,
         ),
-        _ => return Ok(()),
+        _ => return Ok(Vec::new()),
     };
-    crate::source_capture::assets::cited(assets, &state, field, &row.questions).map(drop)
+    let map = crate::source_capture::assets::cited(assets, &state, field, &row.questions)?;
+    let duplicated: Vec<&str> = map
+        .keys()
+        .filter(|key| {
+            crate::judgment::referenced(&state, key)
+                && row
+                    .questions
+                    .iter()
+                    .any(|question| crate::judgment::referenced(question, key))
+        })
+        .map(String::as_str)
+        .collect();
+    let mut notes = Vec::new();
+    if !duplicated.is_empty() {
+        notes.push(format!(
+            "Asset {} appears in both content and questions: TypeSafe embeds a copy per mention; put shared keys once in content (e.g. {{\"img\":\"<key>\"}}) and refer to the field name in questions, or pass one image directly as source.",
+            duplicated.join(", ")
+        ));
+    }
+    Ok(notes)
 }
 
 fn preview_local_resources(

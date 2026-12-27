@@ -93,8 +93,10 @@ pub(crate) fn build_graph_with_registry(
         reused_files,
         markup,
         tally,
+        build_charge,
         denied_dirs,
         hidden_spans,
+        walk_snapshot,
     } = {
         let turn = turn::ExtractionTurn::new(cancel, scan.checkpoint.is_some());
         match scan::extract(
@@ -143,6 +145,8 @@ pub(crate) fn build_graph_with_registry(
         namespace_targets: FileSet::with_table(files),
         limits: scan.limits,
         tally,
+        build_charge,
+        walk_snapshot,
         ..Default::default()
     };
     if let Some(notice) = withheld.notice() {

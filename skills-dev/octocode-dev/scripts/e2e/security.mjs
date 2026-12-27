@@ -569,9 +569,9 @@ export const securityCases = [
               raw.includes('[REDACTED')
           );
         }
-        // Code shape and language-server rows return the source as written
-        // (docs/SECURITY.md "Source as written"): the fake token comes back
-        // in a file the path policy does not withhold.
+        // Code shape and language-server rows match the source as written
+        // and hide its secrets (docs/SECURITY.md "Positions count the
+        // source").
         await call(
           'structureSearch',
           {
@@ -584,11 +584,11 @@ export const securityCases = [
               },
             ],
           },
-          'structureSearch match: source as written',
+          'structureSearch match: secrets hidden and cursor preserved',
           raw =>
-            raw.includes(TOKEN) &&
+            !raw.includes(TOKEN) &&
             raw.includes('paginationCursor123') &&
-            !raw.includes('[REDACTED')
+            raw.includes('[REDACTED')
         );
         const lsp = {
           queries: [
@@ -607,15 +607,15 @@ export const securityCases = [
           /no language server/i.test(probe)
         ) {
           run.unverified(
-            'lspSearch: source as written',
+            'lspSearch definition: secrets hidden',
             'typescript-language-server not found'
           );
         } else {
           await call(
             'lspSearch',
             lsp,
-            'lspSearch definition: source as written',
-            raw => raw.includes(TOKEN) && !raw.includes('[REDACTED')
+            'lspSearch definition: secrets hidden',
+            raw => !raw.includes(TOKEN) && raw.includes('[REDACTED')
           );
         }
       } finally {

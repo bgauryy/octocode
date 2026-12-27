@@ -1,6 +1,6 @@
 # Batch, query and pagination review
 
-The [30-question Carbon comparison and 16-tool check](isolation-tools.md#paired-30-question-carbon-check) reduced uncached input by 16.0% (`−119,443` tokens) and returned bytes by 14.1% against `gh` CLI at matching quality and depth; see [gh CLI versus Octocode 20](../../../../docs/GH_CLI_VS_OCTOCODE_V20.md) for the user and developer guide. Earlier, the [paired selection run](selection.md) had narrowed the uncached input gap to 3.57%. See [cache measurements](selection-tools.md#local-reuse-of-provider-answers) and [filter and reader checks](selection-tools.md#shared-path-filters-on-the-filter-build) for separate measurements of provider requests, commit search, local reads and schema handling.
+[Current ratings for all 16 tools](../../../../docs/GH_CLI_VS_OCTOCODE_V20.md#latest-tool-ratings) · [30-question paired results](../../../../docs/GH_CLI_VS_OCTOCODE_V20.md#latest-paid-comparison) · [16-tool checks](isolation-tools.md#all-16-tools) · [11 workflows](../../../../docs/GH_CLI_VS_OCTOCODE_V20.md#6-eleven-workflows-on-real-repositories)
 
 For several spans of one file at one revision, send one query with several ranges. Three separate GitHub reads cost 492 estimated tokens. The same nine lines and commit SHA took 345 with grouped ranges, a 29.9% reduction. Both builds supported the cheaper request. This change teaches the choice in the tool description.
 

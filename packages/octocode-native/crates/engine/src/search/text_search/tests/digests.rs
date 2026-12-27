@@ -101,6 +101,7 @@ fn rewriting_judge(rewrite: &'static str) -> crate::types::SourceJudge {
         ),
         writes: Arc::new(|_: &str, _: bool| false),
         held: None,
+        streamed: None,
     }
 }
 

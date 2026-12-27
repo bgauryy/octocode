@@ -292,3 +292,37 @@ fn a_lookalike_guard_stays_a_runtime_import() {
         assert_eq!(guarded_cycle_runtime(&guard), true, "{guard}");
     }
 }
+
+/// `from m import *` honors `__all__` (including listed `_name`s, while
+/// excluding unlisted public definitions), whereas explicit `from m import helper`
+/// continues to resolve any module attribute.
+#[test]
+fn python_star_import_honors_dunder_all_including_underscore_names() {
+    let temp = fixture(&[
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/mod_all.py",
+            "__all__ = ['public_fn', '_exported_priv']\n\ndef public_fn():\n    return 1\n\ndef _exported_priv():\n    return 2\n\ndef unlisted_helper():\n    return 3\n",
+        ),
+        (
+            "pkg/star_user.py",
+            "from pkg.mod_all import *\n\ndef run():\n    public_fn()\n    _exported_priv()\n    unlisted_helper()\n",
+        ),
+        (
+            "pkg/explicit_user.py",
+            "from pkg.mod_all import unlisted_helper\n\ndef run():\n    unlisted_helper()\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    assert_eq!(
+        call_edges(root, "pkg/star_user.py#run"),
+        [
+            edge("pkg/mod_all.py#_exported_priv", "import-glob", "high"),
+            edge("pkg/mod_all.py#public_fn", "import-glob", "high"),
+        ]
+    );
+    assert_eq!(
+        call_edges(root, "pkg/explicit_user.py#run"),
+        [edge("pkg/mod_all.py#unlisted_helper", "import", "high")]
+    );
+}

@@ -182,12 +182,7 @@ pub(super) fn execute_local(
                         context.response_window,
                         store_arc.as_ref(),
                     ) {
-                        Ok(data) => {
-                            let mut row = value_result(data);
-                            row.judged =
-                                octocode_runtime_base::security::JudgedLeaves::as_written();
-                            row
-                        }
+                        Ok(data) => value_result(data),
                         Err(error) => error.into(),
                     },
                 )

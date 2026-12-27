@@ -98,6 +98,7 @@ fn cache_bypass_neither_serves_nor_seeds_a_repeated_first_page() {
 
     let root = Fixture::new();
     root.write("one.rs", "x\n");
+    octocode_engine::stamp::settle_written_so_far();
     let read = || run(&root.0, json!({"operation": "files", "path": root.0})).expect("files");
     let first = with_cache_bypass(true, read);
     let before = listing_walks();
@@ -118,6 +119,7 @@ fn repeated_first_page_survives_an_interleaved_policy() {
     use super::super::listing::listing_walks;
     let root = Fixture::new();
     root.write("one.rs", "x\n");
+    octocode_engine::stamp::settle_written_so_far();
     let (a, security) = simple_policy(&root.0);
     let b = simple_policy(&root.0).0.closing(&root.0.join("other-home"));
     let read = |policy: &PathPolicy| {

@@ -25,8 +25,11 @@ with open(options['state']) as f:
     state = json.load(f)
 state['calls'].append([command, session, payload])
 def save():
-    with open(options['state'], 'w') as f:
+    # Replace atomically: a reader (the test polling for the proxy pid, or another fake call) never sees a truncated file.
+    temporary = '%s.%d' % (options['state'], os.getpid())
+    with open(temporary, 'w') as f:
         json.dump(state, f)
+    os.replace(temporary, options['state'])
 def out(value):
     save()
     print(json.dumps(value))

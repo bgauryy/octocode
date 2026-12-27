@@ -187,6 +187,12 @@ impl JsonRpcConnection {
         self.shared.is_alive()
     }
 
+    /// Bind a client-owned atomic liveness flag to this connection so
+    /// lock-free liveness checks observe start, failure, and stop transitions.
+    pub(crate) fn bind_alive(&self, flag: Arc<std::sync::atomic::AtomicBool>) {
+        self.shared.bind_alive(flag);
+    }
+
     /// `Err` once the connection has failed, saying that the failure came
     /// earlier: its reason may name another request.
     pub(crate) fn ensure_alive(&self) -> Result<()> {
@@ -243,15 +249,24 @@ impl JsonRpcConnection {
     pub(crate) async fn wait_for_optional<F: Future>(
         &self,
         base_ms: u32,
+        request_ms: u32,
         work: F,
     ) -> Option<F::Output> {
-        let started = self.shared.clock.now();
-        let budget = WaitBudget::optional(base_ms, started);
-        self.shared
-            .activity
-            .wait(std::pin::pin!(work), started, budget)
-            .await
-            .ok()
+        let clock = &self.shared.clock;
+        let budget = WaitBudget::optional(base_ms, request_ms, clock.now());
+        let mut work = std::pin::pin!(work);
+        // Like a pushed report, a pull may be silent between indexing
+        // updates. Require a full quiet window before dropping the request.
+        loop {
+            let mark = self.shared.activity.mark();
+            let window = budget.capped(clock.deadline_after(budget.base));
+            if let Ok(output) = clock.timeout_at(window, &mut work).await {
+                return Some(output);
+            }
+            if budget.is_spent(clock.now()) || !self.shared.activity.worked_since(&mark) {
+                return None;
+            }
+        }
     }
 
     /// The reports of `documents` (`uri`, minimum version), waiting while any
@@ -262,7 +277,8 @@ impl JsonRpcConnection {
     /// ends it at once. Each entry is the document's fresh report, else the
     /// one a later change superseded, else `None`, read when the wait ends:
     /// a report the last window brought counts. `quiet_ms` 0 reads without
-    /// waiting.
+    /// waiting. For one document, `settle_ms` can hold an unversioned
+    /// empty report for a later diagnostic pass within the initial window.
     #[cfg_attr(
         octocode_clippy_ratchet,
         expect(
@@ -274,12 +290,14 @@ impl JsonRpcConnection {
         &self,
         documents: &[(String, Option<i64>)],
         quiet_ms: u32,
+        settle_ms: u64,
     ) -> Vec<Option<Value>> {
         let store = &self.shared.push_diagnostics;
         if quiet_ms > 0 {
             let clock = &self.shared.clock;
             let quiet = Duration::from_millis(u64::from(quiet_ms));
-            let budget = WaitBudget::new(quiet_ms, clock.now());
+            let started = clock.now();
+            let budget = WaitBudget::new(quiet_ms, started);
             loop {
                 let mark = self.shared.activity.mark();
                 let window = budget.capped(clock.deadline_after(quiet));
@@ -289,6 +307,20 @@ impl JsonRpcConnection {
                 {
                     break;
                 }
+            }
+            if settle_ms > 0
+                && let [(uri, _)] = documents
+            {
+                // Staged diagnostics share the original window. Never
+                // postpone the caller's deadline or a nonblocking peek.
+                store
+                    .settle_empty(
+                        uri,
+                        Duration::from_millis(settle_ms),
+                        budget.capped(started + quiet),
+                        clock,
+                    )
+                    .await;
             }
         }
         documents
@@ -427,14 +459,20 @@ impl JsonRpcConnection {
         };
         let (tx, rx) = oneshot::channel();
         let stall = Duration::from_millis(CANCEL_WRITE_WAIT_MS);
-        let queued = self.shared.outbound.try_send(Outbound {
-            frame,
-            stall,
-            written: Some(tx),
-        });
+        let queued = self
+            .shared
+            .while_reading(
+                stall,
+                self.shared.outbound.send(Outbound {
+                    frame,
+                    stall,
+                    written: Some(tx),
+                }),
+            )
+            .await;
         match queued {
-            Ok(()) => !matches!(self.shared.while_reading(stall, rx).await, Some(Ok(Ok(())))),
-            Err(_) => true,
+            Some(Ok(())) => !matches!(self.shared.while_reading(stall, rx).await, Some(Ok(Ok(())))),
+            _ => true,
         }
     }
 
@@ -466,13 +504,55 @@ impl JsonRpcConnection {
     /// Sends a notification and waits until it is flushed. Refused once the
     /// connection has failed.
     pub(crate) async fn notify(&self, method: &str, params: Value) -> Result<()> {
+        self.notify_with_enqueue_hook(method, params, || {}).await
+    }
+
+    /// Sends a notification, invoking `on_enqueued` synchronously right after
+    /// the encoded frame enters the ordered writer queue (before waiting for
+    /// flush). Refused once the connection has failed.
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Payload-proportional stdin stall window for JSON-RPC notification frames"
+        )
+    )]
+    pub(crate) async fn notify_with_enqueue_hook(
+        &self,
+        method: &str,
+        params: Value,
+        on_enqueued: impl FnOnce(),
+    ) -> Result<()> {
         if !self.is_alive() {
             return Err(failed_earlier(
                 Some(format_args!("LSP notification {method}")),
                 self.shared.closed(),
             ));
         }
-        self.notify_best_effort(method, params).await
+        let frame = encode_frame(&json!({"jsonrpc":"2.0","method":method,"params":params}))?;
+        let stall = Duration::from_millis(notify_stall_ms(frame.len()));
+        self.shared
+            .write_frame_with_hook(frame, stall, on_enqueued)
+            .await
+    }
+
+    /// Queues a notification without awaiting flush (best effort, for RAII
+    /// cleanup after an evicted document was already committed at enqueue).
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Base stdin stall window for best-effort cleanup notification frames"
+        )
+    )]
+    pub(crate) fn try_notify(&self, method: &str, params: Value) {
+        if self.is_alive()
+            && let Ok(frame) =
+                encode_frame(&json!({"jsonrpc":"2.0","method":method,"params":params}))
+        {
+            self.shared
+                .try_enqueue(frame, Duration::from_millis(NOTIFY_BASE_DEADLINE_MS));
+        }
     }
 
     /// Sends a notification even when the connection is already failed (for

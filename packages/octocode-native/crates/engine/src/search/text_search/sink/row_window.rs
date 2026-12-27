@@ -67,13 +67,14 @@ impl<M: Matcher> CollectSink<'_, M> {
             return Ok(false);
         }
         self.not_utf8 |= decoded.warning.is_some();
+        let mut line_rank = declaration::LineRank::new(bytes);
         for window in windows {
             let hit =
                 text.floor_char_boundary(columns.lossy(window.first_hit.start).min(text.len()));
             let hit_end = columns.lossy(window.first_hit.end).min(text.len());
             let match_len = crate::num::saturating_u32(hit_end.saturating_sub(hit));
             let (_, column, byte_offset) = columns.position(hit);
-            let rank = declaration::line_rank(bytes, window.first_hit.start);
+            let rank = line_rank.rank(window.first_hit.start);
             let window_start = Some(crate::num::saturating_u32(window.text.start));
             // Both ends sit on char boundaries (floor/ceil above).
             let value = text.get(window.text).unwrap_or_default().to_owned();

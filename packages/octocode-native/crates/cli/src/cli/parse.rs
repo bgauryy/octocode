@@ -1,5 +1,7 @@
-use super::{Args, OutputMode, ToolPackage, stdout_is_terminal, write_json};
-use clap::{CommandFactory, FromArgMatches};
+use super::commands::Command;
+use super::output::{error_envelope, write_json};
+use super::{OutputMode, ToolPackage, build_version, stdout_is_terminal};
+use clap::{CommandFactory, FromArgMatches, Parser};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::config::RuntimeSurface;
 use octocode_runtime_base::execution::availability::ToolAvailability;
@@ -7,31 +9,123 @@ use octocode_runtime_base::id::ToolId;
 use serde_json::{Value, json};
 use std::io::{self, Write};
 
-/// A command's own failure (not a tool call's): the `{error, errorCode,
-/// errorClass}` envelope tool errors use, on stdout in JSON mode, else the message on
-/// stderr. Every code is a declared `errorCodes` entry.
-pub(super) fn emit_error(code: ErrorCode, message: &str, mode: impl Into<OutputMode>) {
-    let mode = mode.into();
-    let envelope = error_envelope(code, message, &[]);
-    if mode.json {
-        write_json(&envelope);
-    }
-    if !mode.json {
-        eprintln!("{}", envelope["error"].as_str().unwrap_or_default());
-    }
+/// The build profile: a dev-profile build (`build:dev`) runs with debug
+/// assertions and unoptimized code, so its timings are not a release build's.
+const BUILD_PROFILE: &str = if cfg!(debug_assertions) {
+    "debug"
+} else {
+    "release"
+};
+
+/// What `--version --json` prints: the command, its version
+/// ([`build_version`]) and its build profile ([`BUILD_PROFILE`]).
+fn version_json(package: ToolPackage) -> Value {
+    json!({
+        "name": package.cli(),
+        "version": build_version(),
+        "profile": BUILD_PROFILE,
+    })
 }
 
-/// The `{error, errorCode[, details]}` envelope of a command's own failure,
-/// with secrets scrubbed from every line.
-pub(super) fn error_envelope(code: ErrorCode, message: &str, details: &[&str]) -> Value {
-    use octocode_runtime_base::security::scrub_error_text;
-    let details = details.iter().map(|line| scrub_error_text(line)).collect();
-    let mut envelope =
-        octocode_runtime_base::contracts::tool_error(&scrub_error_text(message), details);
-    envelope["errorCode"] = json!(code);
-    envelope["errorClass"] = json!(octocode_runtime_base::id::error_codes::class(code));
-    envelope
+#[derive(Parser)]
+#[command(
+    name = "octocode-mcp",
+    version = build_version(),
+    about = "Native Octocode research tools",
+    after_help = ROOT_HELP_AFTER
+)]
+pub(crate) struct Args {
+    #[arg(skip)]
+    pub(super) package: ToolPackage,
+    #[command(subcommand)]
+    pub(super) command: Command,
+    /// Print JSON instead of text: indented on a terminal, one line on a pipe.
+    #[arg(long, global = true)]
+    pub(super) json: bool,
 }
+
+/// The first lines of both root helps: the command's uses. Run bare in a
+/// terminal it prints this help, so the help first says that an MCP client
+/// runs it bare.
+fn root_uses() -> String {
+    let cli = ToolPackage::Research.cli();
+    let uses = [
+        (
+            cli.to_owned(),
+            "run by an MCP client (stdin not a terminal): the MCP server",
+        ),
+        (format!("{cli} mcp"), "the MCP server, started by hand"),
+        (
+            format!("{cli} <command>"),
+            "the CLI: a tool, schema, auth, config, install, ...",
+        ),
+    ];
+    let width = uses.iter().map(|(form, _)| form.len()).max().unwrap_or(0);
+    let lines = uses
+        .iter()
+        .map(|(form, what)| format!("  {form:width$}  {what}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("Octocode research tools: the MCP server and the CLI in one command.\n{lines}")
+}
+
+/// The long root help, composed by `help_command`: the uses
+/// ([`root_uses`]), this opening (routing and the call envelope), each
+/// listed tool's required fields, then the tail, so the fields are read
+/// before the output rules.
+pub(super) const ROOT_HELP_HEAD: &str = r#"Route by where the evidence is: this checkout (local tools, lspSearch), a package
+(artifactSearch), another repo (gh tools); read the deciding span before a claim.
+Which tool, how little to ask for: schema --view flow.
+
+Tools: one JSON envelope: {"queries":[…]}, optionally with "responseChars" (page
+size target; the rest pages, nothing dropped), or {"cursor":"…"} alone. One subject
+per call, stated once beside queries or the cursor: "mainGoal" (the user's
+question; clasify's judge reads it) and "reasoning" (why this call). --input
+FILE|- reads the same JSON from a file or stdin; clasify --content - reads one
+row's text from stdin."#;
+
+/// The long root help after the required fields: discovery and output rules.
+const ROOT_HELP_TAIL: &str = r#"Discovery, smallest first: schema <tool> --view variants (operations, required
+fields, an example); schema <tool> (every field); schema --view full (all tools).
+All tools run here, MCP opt-ins included, for example:
+  ghCloneRepo '{"queries":[{"owner":"o","repo":"r"}]}', then local tools at location.path.
+
+Output: text, on a terminal or a pipe; --json prints JSON.
+For a single tool page, --lean prints compact JSON with one success under data.
+Text shows control characters as pictures (␛, ␇, ␊); --json keeps them exact.
+Text on stdout: search hits (line:text, context line-text), sites and outlines
+under their file's path once, a lone one as path:line:…; path:N is always a line,
+and [ … ] after a line or path lists its other fields; a text field every hit of
+a file holds (role call) prints where its value changes and holds for the hits
+after it. Files sharing a directory, hits and listings alike, print relative to
+the # root: line before them. Counts by file are a table,
+count first. A listing puts entries under their dir/ (one entry: dir/entry).
+Any other result is indented key: value lines (a read's numbered lines
+unindented); a field every item of a list shares follows the list's key in
+[ … ]. Fractions print to 4 significant digits (--json keeps them exact). A
+batch heads each row with ## results[N] (N: its query's place) and names it
+on each of its # lines; objects every row shares print once before the rows.
+After each row's content, as # lines on stdout: its status unless ok (empty,
+error, outOfRange), each page state (length of total unit, after
+offset), its warnings and hints, then the commands to run next. So stdout
+alone tells no hits, a failure and a first page apart, and says how to read
+the answer.
+Every stderr line is a # note: the row's counters on one line, related leads
+and notices, and progress when stderr is a terminal.
+Errors: a failed row as above. A call rejected before it runs (invalid input,
+timeout) prints the same way: errorCode and error, then # status: error; with
+--json, the JSON envelope. Both are on stdout.
+Exits: 0 success, 1 empty, 2 correctInput (invalid input or a missing target),
+4 refused (auth, permission, policy), 5 unservable, 6 restart (stale page or
+edit conflict), 7 transient (a retry can help), 130 interrupted. Every error row
+states its errorClass. A batch exits 2 if any row is correctInput, else 4 if any
+is refused, else 6 if any is restart, else 5 if any is unservable, else 7 when
+every failure is transient, else 1 only when every row is empty or out of range,
+else 0; stdout still carries every row's result.
+More pages still exit 0: the reply ends with a # next: command while more remains; run it until none does."#;
+
+/// The last lines of both root helps.
+const ROOT_HELP_AFTER: &str = "Run: octocode-mcp <tool> '<json>' or --input FILE|-\nUse --help for output rules and exit codes; <tool> --help for JSON examples.";
 
 /// How a parse error is reported: as JSON for `--json` anywhere; as text on
 /// stderr otherwise.
@@ -177,7 +271,7 @@ where
         Err(error) => {
             let mode = parse_error_mode(&argv);
             if mode.json && error.kind() == clap::error::ErrorKind::DisplayVersion {
-                return Err(write_json(&super::version_json(package)));
+                return Err(write_json(&version_json(package)));
             }
             let show_raw_help = is_raw_help(&error, mode.json);
             let error = if show_raw_help {
@@ -216,7 +310,7 @@ where
 fn package_command(package: ToolPackage) -> clap::Command {
     let all = Args::command();
     let mut command = clap::Command::new(package.cli())
-        .version(super::build_version())
+        .version(build_version())
         .subcommand_required(true)
         .args(all.get_arguments().cloned())
         .subcommands(
@@ -235,9 +329,7 @@ fn package_command(package: ToolPackage) -> clap::Command {
     if package == ToolPackage::Graph {
         command = command.about("Create and query Octocode graph snapshots");
     } else {
-        command = command
-            .about(super::root_uses())
-            .after_help(super::ROOT_HELP_AFTER);
+        command = command.about(root_uses()).after_help(ROOT_HELP_AFTER);
     }
     command
 }
@@ -326,8 +418,8 @@ pub(super) fn help_command(package: ToolPackage) -> clap::Command {
         })
         .filter_map(|name| Some((name, super::schema::required_by_operation(name)?)))
         .collect();
-    let head = format!("{}\n\n{}", super::root_uses(), super::ROOT_HELP_HEAD);
-    let (tail, after) = (super::ROOT_HELP_TAIL, super::ROOT_HELP_AFTER);
+    let head = format!("{}\n\n{}", root_uses(), ROOT_HELP_HEAD);
+    let (tail, after) = (ROOT_HELP_TAIL, ROOT_HELP_AFTER);
     if listed.is_empty() {
         return command.long_about(format!("{head}\n\n{tail}"));
     }

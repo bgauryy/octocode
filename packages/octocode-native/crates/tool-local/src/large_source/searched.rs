@@ -12,7 +12,9 @@ use std::io::{BufRead, Read, Seek, SeekFrom};
 pub(crate) type ChangedLines = BTreeMap<usize, Shown>;
 
 pub(crate) mod long_line;
+pub(crate) mod utf16;
 use long_line::{Splice, judged_long};
+pub(crate) use utf16::Utf16ToUtf8;
 
 /// What a read serves of one line it changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +41,24 @@ impl Shown {
                 .shown()
                 .map(|shown| shown.matches(needle).count())
                 .sum(),
+        }
+    }
+
+    /// Masked secret spans on this changed line.
+    pub(crate) fn masked_spans(&self) -> u32 {
+        match self {
+            Self::Line { written, .. } => {
+                let mut spans = 0u32;
+                let mut end = None;
+                for range in written {
+                    if end != Some(range.start) {
+                        spans = spans.saturating_add(1);
+                    }
+                    end = Some(range.end);
+                }
+                spans
+            }
+            Self::Long(line) => line.masked_spans(),
         }
     }
 
@@ -75,6 +95,77 @@ struct Planned {
     bytes: usize,
 }
 
+/// Outcome of judging a `> whole_source_bytes` file for `localSearch`,
+/// distinguishing clean files, streamed redacted UTF-8/UTF-16 files,
+/// fail-closed UTF-16 refusals, and post-text-NUL binary files so callers
+/// never fall back to raw unredacted bytes on secret-bearing files.
+pub(crate) enum LargeSearchJudge {
+    /// Clean file (UTF-8/8-bit or UTF-16) with zero redactions.
+    Clean,
+    /// NUL-free, non-UTF-16 file with redacted lines to stream via [`OwnedPatched`].
+    Changed {
+        changed: ChangedLines,
+        masked_spans: u32,
+    },
+    /// UTF-16LE/BE file with redacted lines to stream as decoded UTF-8 via
+    /// [`OwnedPatched`] over [`Utf16ToUtf8`].
+    ChangedUtf16 {
+        changed: ChangedLines,
+        masked_spans: u32,
+        little_endian: bool,
+    },
+    /// Large UTF-16 file that could not be safely redacted in bounded memory:
+    /// fail closed with the stated reason.
+    Utf16Refused(String),
+    /// Non-UTF-16 file containing a NUL byte at `nul_offset`.
+    BinaryAt(u64),
+}
+
+enum PlanOutcome {
+    Text(Vec<Planned>, [u8; 32]),
+    BinaryAt(u64),
+}
+
+/// Judge a large file for `localSearch`, returning a typed [`LargeSearchJudge`]
+/// so UTF-16 and post-text-NUL files never silently look clean.
+pub(crate) fn judge_for_search(
+    path: &Path,
+    file: &std::fs::File,
+    meta: &std::fs::Metadata,
+    security: &impl ContentScan,
+    cancel: &impl CancellationCheck,
+) -> Result<LargeSearchJudge, String> {
+    let failed = |error: std::io::Error| error.to_string();
+    let mut head = Vec::new();
+    let mut handle = file;
+    handle.seek(SeekFrom::Start(0)).map_err(failed)?;
+    handle.take(2).read_to_end(&mut head).map_err(failed)?;
+    if let Some(little_endian) = utf16::bom_endianness(&head) {
+        return utf16::judge_utf16(path, file, little_endian, security, cancel);
+    }
+    let limits = security.limits();
+    let room = (limits.window / 2).max(1);
+    let (planned, digest) = match plan_or_binary(file, room, cancel).map_err(failed)? {
+        PlanOutcome::BinaryAt(offset) => return Ok(LargeSearchJudge::BinaryAt(offset)),
+        PlanOutcome::Text(planned, digest) => (planned, digest),
+    };
+    let Some((changed, _)) =
+        changed_lines_from_plan(path, file, meta, security, cancel, planned, digest)?
+    else {
+        return Ok(LargeSearchJudge::BinaryAt(0));
+    };
+    if changed.is_empty() {
+        return Ok(LargeSearchJudge::Clean);
+    }
+    let masked_spans = changed
+        .values()
+        .fold(0u32, |acc, shown| acc.saturating_add(shown.masked_spans()));
+    Ok(LargeSearchJudge::Changed {
+        changed,
+        masked_spans,
+    })
+}
+
 /// The lines of `file`, the source at `path` past the whole-file ceiling, a
 /// read serves differently from the source, as it serves them: cut from the
 /// one streamed judgment of the whole source ([`served_lines`]) window by
@@ -102,9 +193,25 @@ pub(crate) fn changed_lines(
     let room = (limits.window / 2).max(1);
     // A source with a NUL is binary: it serves no lines, and the plan stops
     // at the first NUL, however large the source is.
-    let Some((planned, digest)) = plan(file, room, cancel).map_err(failed)? else {
+    let PlanOutcome::Text(planned, digest) = plan_or_binary(file, room, cancel).map_err(failed)?
+    else {
         return Ok(None);
     };
+    changed_lines_from_plan(path, file, meta, security, cancel, planned, digest)
+}
+
+fn changed_lines_from_plan(
+    path: &Path,
+    file: &std::fs::File,
+    meta: &std::fs::Metadata,
+    security: &impl ContentScan,
+    cancel: &impl CancellationCheck,
+    planned: Vec<Planned>,
+    digest: [u8; 32],
+) -> Result<Option<(ChangedLines, Option<String>)>, String> {
+    let failed = |error: std::io::Error| error.to_string();
+    let limits = security.limits();
+    let room = (limits.window / 2).max(1);
     let key = format!("{}\n{}", hex::encode(digest), path.to_string_lossy());
     let policy = format!("{limits:?} {}", std::any::type_name_of_val(security));
     if let Some(kept) = JUDGED.get(&key, &policy, std::sync::Arc::clone) {
@@ -271,18 +378,20 @@ fn served_line(text: &str, shown: &str) -> Shown {
 /// The line windows covering every line of `file`, in order: consecutive
 /// lines while they fit `room` bytes, and a longer line alone; with the
 /// digest of every byte read. A cancel ends it after the read it came during;
-/// `None` for a source with a NUL, found at the read that holds it.
-fn plan(
+/// `PlanOutcome::BinaryAt(offset)` for a source with a NUL, naming its first
+/// NUL byte offset.
+fn plan_or_binary(
     file: &std::fs::File,
     room: usize,
     cancel: &impl CancellationCheck,
-) -> std::io::Result<Option<(Vec<Planned>, [u8; 32])>> {
+) -> std::io::Result<PlanOutcome> {
     let mut hasher = octocode_engine::digest::HashWriter::default();
     let mut handle = file;
     handle.seek(SeekFrom::Start(0))?;
     let mut reader = std::io::BufReader::with_capacity(PLAN_READ, handle);
     let mut planned: Vec<Planned> = Vec::new();
     let (mut line, mut length, mut open) = (1usize, 0usize, false);
+    let mut seen_bytes = 0u64;
     let push = |planned: &mut Vec<Planned>, number: usize, bytes: usize| match planned.last_mut() {
         Some(window)
             if window.last + 1 == number && bytes <= room && window.bytes + bytes <= room =>
@@ -305,9 +414,12 @@ fn plan(
             break;
         }
         let read = piece.len();
-        if memchr::memchr(0, piece).is_some() {
-            return Ok(None);
+        if let Some(nul_at) = memchr::memchr(0, piece) {
+            return Ok(PlanOutcome::BinaryAt(
+                seen_bytes.saturating_add(octocode_engine::num::saturating_u64(nul_at)),
+            ));
         }
+        seen_bytes = seen_bytes.saturating_add(octocode_engine::num::saturating_u64(read));
         hasher.update(piece);
         let mut rest = piece;
         while let Some(at) = memchr::memchr(b'\n', rest) {
@@ -321,7 +433,7 @@ fn plan(
         reader.consume(read);
         cancel.check().map_err(std::io::Error::other)?;
     }
-    Ok(Some((planned, hasher.finalize())))
+    Ok(PlanOutcome::Text(planned, hasher.finalize()))
 }
 
 /// `text`, one line no window of the read holds whole, as a read judges it
@@ -534,6 +646,111 @@ impl<R: BufRead> Read for Patched<'_, R> {
                     let at = self.served;
                     self.written
                         .extend(written.iter().map(|range| at + range.start..at + range.end));
+                    self.pending.extend_from_slice(text.as_bytes());
+                    if skipped.ends_with(b"\r\n") {
+                        self.pending.extend_from_slice(b"\r\n");
+                    } else if skipped.ends_with(b"\n") {
+                        self.pending.push(b'\n');
+                    }
+                    self.line += 1;
+                }
+                None => {
+                    let piece = self.raw.fill_buf()?;
+                    if piece.is_empty() {
+                        return Ok(0);
+                    }
+                    let take = memchr::memchr(b'\n', piece).map_or(piece.len(), |at| at + 1);
+                    self.pending.extend_from_slice(&piece[..take]);
+                    self.raw.consume(take);
+                    self.at_start = self.pending.last() == Some(&b'\n');
+                    if self.at_start {
+                        self.line += 1;
+                    }
+                }
+            }
+        }
+        let n = buf.len().min(self.pending.len() - self.taken);
+        buf[..n].copy_from_slice(&self.pending[self.taken..self.taken + n]);
+        self.taken += n;
+        Ok(n)
+    }
+}
+
+/// Owned streaming counterpart to [`Patched`]: streams redacted bytes directly
+/// into `grep_searcher::Searcher::search_reader` while recording monotonic
+/// written byte ranges into a shared [`octocode_engine::types::StreamedWritten`]
+/// handle without materializing the full file into a heap `Vec<u8>`.
+pub(crate) struct OwnedPatched<R> {
+    raw: R,
+    changed: ChangedLines,
+    line: usize,
+    at_start: bool,
+    pending: Vec<u8>,
+    taken: usize,
+    splice: Option<Splice<'static>>,
+    served: usize,
+    written: octocode_engine::types::StreamedWritten,
+    splice_written: Vec<std::ops::Range<usize>>,
+}
+
+impl<R: BufRead> OwnedPatched<R> {
+    pub(crate) fn new(
+        raw: R,
+        changed: ChangedLines,
+        written: octocode_engine::types::StreamedWritten,
+    ) -> Self {
+        Self {
+            raw,
+            changed,
+            line: 1,
+            at_start: true,
+            pending: Vec::new(),
+            taken: 0,
+            splice: None,
+            served: 0,
+            written,
+            splice_written: Vec::new(),
+        }
+    }
+}
+
+impl<R: BufRead> Read for OwnedPatched<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while self.taken == self.pending.len() {
+            self.served += self.pending.len();
+            self.pending.clear();
+            self.taken = 0;
+            if let Some(splice) = &mut self.splice {
+                self.splice_written.clear();
+                let more = splice.step(
+                    &mut self.raw,
+                    (&mut self.pending, self.served),
+                    &mut self.splice_written,
+                )?;
+                if !self.splice_written.is_empty() {
+                    self.written.extend(self.splice_written.drain(..));
+                }
+                if !more {
+                    self.splice = None;
+                    self.line += 1;
+                }
+                continue;
+            }
+            match self.changed.get(&self.line).filter(|_| self.at_start) {
+                Some(Shown::Long(long)) => {
+                    self.splice = Some(Splice::owned(long.clone()));
+                }
+                Some(Shown::Line { text, written }) => {
+                    let mut skipped = Vec::new();
+                    self.raw.read_until(b'\n', &mut skipped)?;
+                    if skipped.is_empty() {
+                        return Ok(0);
+                    }
+                    let at = self.served;
+                    if !written.is_empty() {
+                        self.written
+                            .extend(written.iter().map(|range| at + range.start..at + range.end));
+                    }
                     self.pending.extend_from_slice(text.as_bytes());
                     if skipped.ends_with(b"\r\n") {
                         self.pending.extend_from_slice(b"\r\n");

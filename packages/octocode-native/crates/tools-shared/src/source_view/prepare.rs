@@ -285,12 +285,15 @@ impl<'a> Prepared<'a> {
     }
 
     /// What a line-preserving pass that made `text` of the keyed text
-    /// changed (`changed`: anything at all).
+    /// changed (`changed`: anything at all), the repeats of what it replaced
+    /// hidden with it.
     fn redacted(&self, (text, changed): (std::borrow::Cow<'_, str>, bool)) -> Redaction {
         if changed {
+            let text = octocode_runtime_base::security::hide_repeats(&self.keyed, &text)
+                .unwrap_or_else(|| text.into_owned());
             Redaction {
                 lines: redacted_lines(&self.keyed, &text),
-                text: Some(text.into_owned()),
+                text: Some(text),
             }
         } else {
             Redaction {

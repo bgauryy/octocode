@@ -15,7 +15,7 @@ pub(super) fn discover_server(
     let fail =
         |code: ErrorCode, message: &str| Exit::Row(failure(query, &uri, code, message, false));
     let root_only = Path::new(&path).is_dir();
-    let discovery = execution_config.discovery().for_one_request();
+    let discovery = execution_config.discovery_for_request();
     let (workspace, root_note) = resolve_workspace(query, &path, paths, &discovery)
         .map_err(|message| fail(ErrorCode::WorkspaceRootInvalid, &message))?;
     if discovery.opens_fetched_code(&path, &workspace) {
@@ -66,6 +66,7 @@ pub(super) fn discover_server(
         uri,
         root_only,
         config,
+        pool_key: None,
         fallback,
         root_note,
         config_notes,
@@ -134,6 +135,9 @@ pub(super) async fn read_anchor_document(
     if target.root_only {
         return Ok(None);
     }
+    if let Some(cached) = sources.cached(&target.path) {
+        return Ok(Some(cached));
+    }
     match read_bounded_source_async(std::path::PathBuf::from(&target.path)).await {
         Ok(read) => Ok(Some(sources.insert(&target.path, read))),
         Err(SourceReadError::Binary) => Err(target.fail(
@@ -164,6 +168,10 @@ pub(super) async fn read_anchor_document(
 pub(super) struct Session {
     pub(super) client: octocode_lsp::client::NativeLspClient,
     pub(super) _lease: octocode_lsp::client::LspLease,
+    /// Shared document-set guard held for the whole session on non-exclusive
+    /// operations so a concurrent `workspaceSymbol` member scan cannot close
+    /// open documents out from under sibling rows.
+    pub(super) _document_set: Option<octocode_lsp::client::DocumentSetReadGuard>,
     /// The server that answers: the target's, or its fallback.
     pub(super) config: octocode_lsp::types::LspLanguageServerConfig,
     /// Why the target's own server did not start, when `config` replaced it.
@@ -191,7 +199,7 @@ pub(super) async fn open_session(
 ) -> Result<Session, Exit> {
     let began = tokio::time::Instant::now();
     let leased = acquire_leased_client(query, target, pool, cancel).await?;
-    let pool_over_budget = pool.over_budget().await;
+    let pool_over_budget = leased.lease.pool_over_budget();
     open_leased(
         query,
         target,
@@ -280,6 +288,19 @@ async fn open_leased(
             named,
         ));
     }
+    let exclusive = crate::lsp_search::ops::uses_exclusive_document_set(
+        query,
+        &target.path,
+        &config.workspace_root,
+        target.root_only,
+        config.language_id.as_deref(),
+        &target.fallback.discovery,
+    );
+    let document_set = if exclusive {
+        None
+    } else {
+        Some(cancellable(cancel, client.shared_document_set()).await?)
+    };
     let open_readiness = sync_document(query, target, document, sources, &client, cancel).await?;
     // A load the open started, still under way at the deadline, is not
     // queried either.
@@ -296,6 +317,7 @@ async fn open_leased(
     Ok(Session {
         client,
         _lease: lease,
+        _document_set: document_set,
         config,
         fell_back_from,
         open_readiness,
@@ -377,15 +399,19 @@ pub(super) async fn acquire_leased_client(
 ) -> Result<Leased, Exit> {
     let began = tokio::time::Instant::now();
     let deadline = octocode_lsp::caller_wait_deadline();
-    let acquired = reporting(
-        STARTING,
-        &target.config,
-        cancellable(
-            cancel,
-            pool.acquire_initialized(target.config.clone(), deadline),
-        ),
-    )
-    .await?;
+    let acquire = async {
+        match &target.pool_key {
+            Some(resolved) => {
+                pool.acquire_initialized_with_key(resolved, target.config.clone(), deadline)
+                    .await
+            }
+            None => {
+                pool.acquire_initialized(target.config.clone(), deadline)
+                    .await
+            }
+        }
+    };
+    let acquired = reporting(STARTING, &target.config, cancellable(cancel, acquire)).await?;
     let (code, message) = match start_failure(acquired) {
         Ok(Started::Leased(client, lease)) => {
             return Ok(Leased {

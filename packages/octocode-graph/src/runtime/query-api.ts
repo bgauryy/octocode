@@ -209,6 +209,9 @@ function candidateRows(tokens: string[], error: QueryError): Candidate[] {
 /** What the answer covers: the export root, its snapshot and the coverage it recorded. */
 export interface QueryScope {
   scopes?: string[];
+  maxDepth?: number;
+  prod?: boolean;
+  bindingScope?: 'repository' | 'partitioned';
   root: string | null;
   snapshot: string | null;
   isPartial: boolean | null;
@@ -248,6 +251,13 @@ export function runQuery(D: QueryData, text: unknown): QueryResult {
   const coverage = D.coverage ?? D.snapshot;
   const scope: QueryScope = {
     ...(D.coverage?.scopes && { scopes: D.coverage.scopes }),
+    ...(D.coverage?.maxDepth !== undefined && {
+      maxDepth: D.coverage.maxDepth,
+    }),
+    ...(D.coverage?.prod && { prod: true }),
+    ...(D.coverage?.bindingScope && {
+      bindingScope: D.coverage.bindingScope,
+    }),
     root: D.section ?? null,
     snapshot: D.snapshot?.id ?? null,
     isPartial: coverage?.isPartial ?? null,
@@ -579,10 +589,17 @@ export function formatResult(r: QueryResult) {
     lines.push(`count: ${r.count}`);
   if (r.readAs)
     lines.unshift(`read as: ${r.readAs.query}  (${r.readAs.notes.join('; ')})`);
-  if (r.scope?.isPartial)
+  if (r.scope?.isPartial) {
+    const qualifiers = [
+      ...(r.scope.maxDepth !== undefined
+        ? [`maxDepth ${r.scope.maxDepth}`]
+        : []),
+      ...(r.scope.prod ? ['--prod'] : []),
+    ];
     lines.push(
-      `Partial graph coverage. ${r.scope.partialReasons.join(', ')}${r.scope.scopes ? ` in ${r.scope.scopes.join(', ')}` : ''}`.trim()
+      `Partial graph coverage. ${r.scope.partialReasons.join(', ')}${r.scope.scopes ? ` in ${r.scope.scopes.join(', ')}` : ''}${qualifiers.length ? ` (${qualifiers.join(', ')})` : ''}`.trim()
     );
+  }
   if (r.lspStatus === 'pending') lines.push('LSP confirmation pending.');
   // An unverified status with nothing changed on disk stays in `freshness` (JSON): a constant line says nothing.
   // What disk shows changed (staleFiles, changedDirs) is a warning with the refresh route.

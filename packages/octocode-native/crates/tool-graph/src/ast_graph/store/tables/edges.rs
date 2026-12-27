@@ -132,7 +132,9 @@ impl<'a> Projector<'a> {
                     continue;
                 };
                 let name = import.imported_name.as_str();
-                if name.is_empty() {
+                // `mod a;` declares the module file (a `contains` edge); it
+                // names no item, whatever `a.rs` declares as `a`.
+                if name.is_empty() || import.kind == crate::ast_graph::edges::RUST_MODULE {
                     continue;
                 }
                 if name == "*" {
@@ -522,26 +524,11 @@ impl<'a> Projector<'a> {
         }
         let reference = accepts(REFERENCE_TARGET);
         let lexical_scope = accepts(LEXICAL_SCOPE);
-        let empty_index = FileIndex {
-            decl_nodes: HashMap::default(),
-            by_name: HashMap::default(),
-            exports: HashMap::default(),
-        };
         let mut arguments = Vec::new();
-        for (file, facts) in &self.built.facts {
-            let Some(&file_id) = self.file_nodes.get(file.as_str()) else {
-                continue;
-            };
-            let language = self.lang(file);
-            let unit = FileLinks {
-                bindings: FileBindings::new(facts, language),
-                index: symbols.indexes.get(file.as_str()).unwrap_or(&empty_index),
-                file_id,
-                language,
-            };
+        for (unit, facts) in &units {
             arguments::link_arguments(
                 &linker,
-                &unit,
+                unit,
                 facts,
                 &reference,
                 &lexical_scope,
@@ -572,13 +559,11 @@ impl<'a> Projector<'a> {
             {
                 continue;
             }
-            self.push(src, dst, kind, confidence, &detail, line);
             let occurrence = self.strings.id(&call.occurrence);
             let provenance = self.provenance(src, call.source_range.as_ref());
-            if let Some(witness) = self.witnesses.last_mut() {
-                witness.occurrence = occurrence;
-                witness.provenance = provenance;
-            }
+            self.push_with_witness(
+                src, dst, kind, confidence, &detail, line, occurrence, provenance, NONE, NONE,
+            );
         }
         for call in call_output.unresolved {
             let provenance = self.provenance(call.src, call.source_range.as_ref());

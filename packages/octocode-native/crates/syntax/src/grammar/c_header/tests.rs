@@ -48,4 +48,11 @@ fn cuda_execution_spaces_make_a_cpp_header_cuda() {
         header_grammar("#define HD __host__ __device__\nint f(void);\n"),
         None
     );
+    // Comments and string literals mentioning CUDA/C++ tokens must stay C.
+    assert_eq!(
+        header_grammar(
+            "// safe on __device__ and __global__\nconst char *s = \"__global__ class Foo\";\nint new = 1;\n"
+        ),
+        None
+    );
 }

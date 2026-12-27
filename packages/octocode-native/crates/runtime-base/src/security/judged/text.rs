@@ -28,6 +28,35 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// wherever their letters recur).
 const SCRUBBED_ANYWHERE: usize = 8;
 
+/// `clean`, what a line-keeping pass made of `raw`, with every other place
+/// that shows a value the pass replaced hidden too; `None` when there is none.
+/// For text about to be shown: a kept judgment does not hold it.
+pub fn hide_repeats(raw: &str, clean: &str) -> Option<String> {
+    repeats_hidden(raw, clean).map(|(shown, _)| shown)
+}
+
+/// [`hide_repeats`], with its edits of `clean`.
+fn repeats_hidden(raw: &str, clean: &str) -> Option<(String, Edits)> {
+    let mut values = Vec::new();
+    crate::security::walk::redacted_values(raw, clean, &mut values);
+    values.sort_by(|a, b| a.0.cmp(&b.0));
+    values.dedup_by(|a, b| a.0 == b.0);
+    let places = octocode_security::repeats(clean, &values);
+    if places.is_empty() {
+        return None;
+    }
+    let mut shown = String::with_capacity(clean.len());
+    let mut from = 0;
+    for (at, placeholder) in &places {
+        shown.push_str(clean.get(from..at.start)?);
+        shown.push_str(placeholder);
+        from = at.end;
+    }
+    shown.push_str(clean.get(from..)?);
+    let edits = Edits::of_pass(places.into_iter().map(|(at, text)| (at, text.len())));
+    Some((shown, edits))
+}
+
 /// Byte offsets each line of a text starts at, and the text's length.
 struct LineStarts(Vec<usize>, usize);
 
@@ -160,6 +189,19 @@ impl JudgedText {
             redacted: redaction
                 .map(|(clean, edits)| (clean.to_owned(), edits.clone(), aligned_lines(raw, clean))),
         }
+    }
+
+    /// This judgment with the repeats of what it replaced hidden too
+    /// ([`hide_repeats`]), for the rows about to be shown; `None` when the
+    /// source repeats none.
+    pub fn with_repeats(&self) -> Option<Self> {
+        let (clean, edits, _) = self.redacted.as_ref()?;
+        let (shown, repeats) = repeats_hidden(&self.raw, clean)?;
+        Some(Self::judged_as(
+            &self.raw,
+            &self.path,
+            Some((&shown, &edits.then(&repeats))),
+        ))
     }
 
     /// Bytes this judgment holds, for a store that keeps it.
@@ -377,46 +419,361 @@ impl JudgedText {
         Some(values)
     }
 
-    /// [`Self::scrubbed`] of every string and object key in `value`, in
-    /// place: a value a tool served as written ([`super::JudgedLeaves::as_written`])
-    /// shows what this source's judgment hides as its placeholder before it
-    /// leaves this machine. A key that comes to equal another takes a ` #n`
-    /// suffix, as the output gate's keys do, so no entry is dropped.
-    pub fn scrub(&self, value: &mut serde_json::Value) {
-        fn walk(values: &[(&str, &str)], value: &mut serde_json::Value) {
-            use serde_json::Value;
-            match value {
-                Value::String(text) => {
-                    if let Some(shown) = scrubbed_by(values, text) {
-                        *text = shown;
-                    }
+    /// [`Self::scrubbed`] of the text a row shows of this source, in place:
+    /// the row was matched on the source as written, and shows what this
+    /// judgment hides as its placeholder. Whether any text changed. A value
+    /// is hidden wherever the row shows it, except where the row names a
+    /// place or a call ([`PLACES`]): replacing a word there would break the
+    /// path, and the output gate judges it as any row's.
+    pub fn mask_row(&self, row: &mut serde_json::Value) -> bool {
+        let Some(values) = self.scrubbed_values() else {
+            return false;
+        };
+        each_text(row, Shown::default(), &mut |text, _| {
+            scrubbed_by(&values, text)
+                .map(|shown| *text = shown)
+                .is_some()
+        })
+    }
+
+    /// Mask a single string `text` originating from 1-based lines
+    /// `first_line..=last_line` of this judged source using span-overlap
+    /// detection in addition to whole-value scrubbing.
+    ///
+    /// Closes secret substring leaks caused by clipped long lines
+    /// (`head_of_long`, trailing `...`/`…`) or AST sub-node captures that hold
+    /// only a prefix/fragment of a redacted value. Returns `Some(masked)` when
+    /// `text` was changed.
+    pub fn mask_text_for_lines(
+        &self,
+        text: &str,
+        first_line: usize,
+        last_line: usize,
+    ) -> Option<String> {
+        let values = self.scrubbed_values()?;
+        let count = last_line.saturating_sub(first_line).saturating_add(1);
+        let span = self.line_span(first_line, count)?;
+        if !self.exposes(&span) {
+            return scrubbed_by(&values, text);
+        }
+        let prefix_len = line_label(text);
+        let (prefix, rest) = text.split_at(prefix_len);
+        let (body, clip_suffix) = if let Some(stripped) = rest.strip_suffix("...") {
+            (stripped, "...")
+        } else if let Some(stripped) = rest.strip_suffix('…') {
+            (stripped, "…")
+        } else {
+            (rest, "")
+        };
+        if body.is_empty() {
+            return None;
+        }
+        // If the exact body already appears inside the redacted served lines,
+        // it contains zero secret bytes (e.g. an innocent identifier captured
+        // on the same line as a secret).
+        if let Some(served_lines) = self.lines(first_line, count)
+            && served_lines.contains(body)
+        {
+            return scrubbed_by(&values, text);
+        }
+        // Locate `body` in the raw source lines: if its byte range overlaps
+        // any redacted edit run, render that exact range through `self.cut`
+        // so clipped prefixes and sub-node captures get exact placeholders.
+        if let Some(raw_slice) = self.raw.get(span.clone())
+            && let Some(rel) = raw_slice.find(body)
+        {
+            let abs = (span.start + rel)..(span.start + rel + body.len());
+            if self.exposes(&abs) {
+                let masked = self.cut(abs);
+                let mut out =
+                    String::with_capacity(prefix.len() + masked.len() + clip_suffix.len());
+                out.push_str(prefix);
+                out.push_str(&masked);
+                out.push_str(clip_suffix);
+                if out != text {
+                    return Some(out);
                 }
-                Value::Array(items) => items.iter_mut().for_each(|item| walk(values, item)),
-                Value::Object(fields) => {
-                    for field in fields.values_mut() {
-                        walk(values, field);
-                    }
-                    if !fields.keys().any(|key| scrubbed_by(values, key).is_some()) {
-                        return;
-                    }
-                    for (key, field) in std::mem::take(fields) {
-                        let key = scrubbed_by(values, &key).unwrap_or(key);
-                        let mut unique = key.clone();
-                        let mut n = 2;
-                        while fields.contains_key(&unique) {
-                            unique = format!("{key} #{n}");
-                            n += 1;
-                        }
-                        fields.insert(unique, field);
-                    }
-                }
-                Value::Null | Value::Bool(_) | Value::Number(_) => {}
             }
         }
-        if let Some(values) = self.scrubbed_values() {
-            walk(&values, value);
+        // Whole-value scrubbing as second pass.
+        if let Some(scrubbed) = scrubbed_by(&values, text) {
+            return Some(scrubbed);
+        }
+        // Fail-closed check for fragments of secrets on exposed lines (e.g.
+        // whitespace-normalized or multi-line clipped fragments that no longer
+        // match `raw_slice` verbatim).
+        if let Some((clean, edits, _)) = &self.redacted {
+            for (run, _) in edits.runs(clean) {
+                if run.end <= span.start || span.end <= run.start {
+                    continue;
+                }
+                let Some(secret) = self.raw.get(run) else {
+                    continue;
+                };
+                if has_secret_fragment_overlap(body, secret) {
+                    let placeholder = self.one_placeholder(&span).unwrap_or(REDACTED);
+                    let mut out =
+                        String::with_capacity(prefix.len() + placeholder.len() + clip_suffix.len());
+                    out.push_str(prefix);
+                    out.push_str(placeholder);
+                    out.push_str(clip_suffix);
+                    return Some(out);
+                }
+            }
+        }
+        None
+    }
+
+    /// Span-aware version of [`Self::mask_row`]: tracks enclosing `(line,
+    /// endLine)` or listed `line:` labels as it walks `row` so clipped long
+    /// lines and sub-node captures overlapping a redacted span are masked
+    /// even when the full secret string is not present verbatim.
+    pub fn mask_row_spans(&self, row: &mut serde_json::Value) -> bool {
+        let Some(values) = self.scrubbed_values() else {
+            return false;
+        };
+        mask_value_with_spans(self, &values, row, Shown::default(), None)
+    }
+}
+
+/// Whether `body` contains a non-trivial prefix/suffix/substring (`>= 4` chars)
+/// of `secret` (used as a fail-closed fallback on lines known to contain a
+/// redacted span when `body` did not match `served_lines` or `raw_slice`).
+fn has_secret_fragment_overlap(body: &str, secret: &str) -> bool {
+    let secret_trimmed = secret.trim();
+    if secret_trimmed.len() < 4 || body.len() < 4 {
+        return false;
+    }
+    if body.contains(secret_trimmed) || secret_trimmed.contains(body.trim()) {
+        return true;
+    }
+    // Check if `body` ends with a prefix of `secret` (clipped tail) or starts
+    // with a suffix of `secret` (clipped head).
+    let min_overlap = 4usize;
+    let max_overlap = body.len().min(secret_trimmed.len());
+    for len in (min_overlap..=max_overlap).rev() {
+        if let Some(prefix) = secret_trimmed.get(..len)
+            && body.ends_with(prefix)
+        {
+            return true;
+        }
+        if let Some(suffix) = secret_trimmed.get(secret_trimmed.len().saturating_sub(len)..)
+            && body.starts_with(suffix)
+        {
+            return true;
         }
     }
+    false
+}
+
+/// Parse the 1-based `(first_line, last_line)` from a listed hit's leading
+/// `12:` or `12-14:` label, if present.
+fn line_range_of_label(hit: &str) -> Option<(usize, usize)> {
+    let prefix = line_label(hit);
+    if prefix == 0 {
+        return None;
+    }
+    let label = hit.get(..prefix - 1)?;
+    match label.split_once('-') {
+        Some((first, last)) => Some((first.parse().ok()?, last.parse().ok()?)),
+        None => {
+            let line = label.parse().ok()?;
+            Some((line, line))
+        }
+    }
+}
+
+fn object_line_range(
+    fields: &serde_json::Map<String, serde_json::Value>,
+) -> Option<(usize, usize)> {
+    let line = fields
+        .get("line")
+        .or_else(|| fields.get("startLine"))
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .filter(|&v| v > 0)?;
+    let end = fields
+        .get("endLine")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .map_or(line, |end| end.max(line));
+    Some((line, end))
+}
+
+fn mask_value_with_spans(
+    judged: &JudgedText,
+    values: &[(&str, &str)],
+    value: &mut serde_json::Value,
+    at: Shown<'_>,
+    inherited_lines: Option<(usize, usize)>,
+) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => {
+            if CLOSED.contains(&at.key) {
+                return false;
+            }
+            let lines = if at.listed {
+                line_range_of_label(text).or(inherited_lines)
+            } else {
+                inherited_lines
+            };
+            let masked = match lines {
+                Some((first, last)) => judged.mask_text_for_lines(text, first, last),
+                None => scrubbed_by(values, text),
+            };
+            if let Some(shown) = masked {
+                *text = shown;
+                true
+            } else {
+                false
+            }
+        }
+        Value::Array(items) => {
+            let at = Shown { listed: true, ..at };
+            items
+                .iter_mut()
+                .filter(|item| at.key != "files" || !item.is_string())
+                .fold(false, |changed, item| {
+                    mask_value_with_spans(judged, values, item, at, inherited_lines) | changed
+                })
+        }
+        Value::Object(fields) => {
+            if is_call(fields) {
+                return false;
+            }
+            let lines = object_line_range(fields).or(inherited_lines);
+            fields
+                .iter_mut()
+                .filter(|(key, _)| !PLACES.contains(&key.as_str()) && !key.ends_with('/'))
+                .fold(false, |changed, (key, field)| {
+                    let at = Shown { key, listed: false };
+                    mask_value_with_spans(judged, values, field, at, lines) | changed
+                })
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+/// Where a row shows a text: the key it is under, and whether it is an entry
+/// of a list there.
+#[derive(Clone, Copy, Default)]
+struct Shown<'a> {
+    key: &'a str,
+    listed: bool,
+}
+
+/// Whether an object of a row is a call an agent can run, not evidence.
+pub fn is_call(fields: &serde_json::Map<String, serde_json::Value>) -> bool {
+    fields.get("tool").is_some_and(serde_json::Value::is_string)
+        && fields
+            .get("input")
+            .is_some_and(serde_json::Value::is_object)
+}
+
+/// Hands `change` every text `value` shows, except where it names a place or
+/// a call ([`PLACES`]). Whether `change` changed any.
+fn each_text(
+    value: &mut serde_json::Value,
+    at: Shown<'_>,
+    change: &mut dyn FnMut(&mut String, Shown<'_>) -> bool,
+) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => change(text, at),
+        Value::Array(items) => {
+            let at = Shown { listed: true, ..at };
+            items
+                .iter_mut()
+                // A bare string among `files` is a path.
+                .filter(|item| at.key != "files" || !item.is_string())
+                .fold(false, |changed, item| each_text(item, at, change) | changed)
+        }
+        Value::Object(fields) => {
+            if is_call(fields) {
+                return false;
+            }
+            fields
+                .iter_mut()
+                // A folder group's entries are file names.
+                .filter(|(key, _)| !PLACES.contains(&key.as_str()) && !key.ends_with('/'))
+                .fold(false, |changed, (key, field)| {
+                    let at = Shown { key, listed: false };
+                    each_text(field, at, change) | changed
+                })
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+/// Keys of a row that name a place or a call, never a source's text.
+const PLACES: [&str; 8] = [
+    "path",
+    "root",
+    "dir",
+    "workspaceRoot",
+    "repoPath",
+    "next",
+    "related",
+    "resume",
+];
+
+/// Keys of a row whose value comes from a closed set or is a digest, never a
+/// source's text: they stay when the row's text is withheld.
+const CLOSED: [&str; 24] = [
+    "kind",
+    "role",
+    "importRole",
+    "level",
+    "severity",
+    "status",
+    "source",
+    "configuration",
+    "importerScan",
+    "importerScanRoot",
+    "diagnostics",
+    "command",
+    "parser",
+    "language",
+    "inferredLanguage",
+    "operation",
+    "partialReasons",
+    "reason",
+    "sourceDigest",
+    "digest",
+    "sourceId",
+    "sourceIds",
+    "occurrenceId",
+    "representationId",
+];
+
+/// Hides every text `row` shows, for a row about a source that could not be
+/// judged: what a read of it hides is unknown, so all of it is. Its places
+/// and calls ([`PLACES`]), its closed values ([`CLOSED`]), its numbers and
+/// the line a listed hit starts with stay. Whether any text was hidden.
+pub fn withhold_text(row: &mut serde_json::Value) -> bool {
+    each_text(row, Shown::default(), &mut |text, at| {
+        let kept = if at.listed { line_label(text) } else { 0 };
+        if CLOSED.contains(&at.key) || text.len() == kept {
+            return false;
+        }
+        *text = text.get(..kept).unwrap_or_default().to_owned() + REDACTED;
+        true
+    })
+}
+
+/// The length of the line (`12:`) or line range (`12-14:`) a listed hit
+/// starts with; 0 when it starts with none.
+fn line_label(hit: &str) -> usize {
+    let number = |text: &str| {
+        (1..=9).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    hit.split_once(':')
+        .filter(|(label, _)| match label.split_once('-') {
+            Some((first, last)) => number(first) && number(last),
+            None => number(label),
+        })
+        .map_or(0, |(label, _)| label.len() + 1)
 }
 
 /// `text` with each of `values` (longest first) shown as its placeholder:

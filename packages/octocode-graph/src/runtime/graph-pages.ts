@@ -63,7 +63,7 @@ export type BuiltGraph = GraphBuildDataGraph & {
 export type GraphRun = (
   tool: string,
   input: unknown,
-  options?: { onStderr?: (line: string) => void }
+  options?: { onStderr?: (line: string) => void; signal?: AbortSignal }
 ) => Promise<unknown>;
 
 // The row data of a graphBuild or graphQuery response; a tool error rejects with its code and message, so a caller
@@ -86,10 +86,11 @@ export function dataOf(
 
 // One graph tool call through the CLI's generated tool command (`octocode-mcp graphQuery --json '<envelope>'`).
 // A fresh query carries the response budget; a continuation is the tool's own input, sent unchanged.
-export const graphCall: GraphRun = (tool, input, { onStderr } = {}) =>
+export const graphCall: GraphRun = (tool, input, { onStderr, signal } = {}) =>
   octocode([tool, '--json', JSON.stringify(input)], {
     partial: true,
     onStderr,
+    signal,
   });
 export const envelope = <Row>(row: Row) => ({
   queries: [row],
@@ -112,15 +113,22 @@ export async function graphBuild(
   row: GraphBuildQuery,
   {
     run = graphCall,
-    onProgress = () => {},
-  }: { run?: GraphRun; onProgress?: (line: string) => void } = {}
+    onProgress,
+    signal,
+  }: {
+    run?: GraphRun;
+    onProgress?: (line: string) => void;
+    signal?: AbortSignal;
+  } = {}
 ) {
-  const onStderr = (line: string) =>
-    onProgress(line.replace(/^# graphBuild: /, ''));
+  const onStderr = onProgress
+    ? (line: string) => onProgress(line.replace(/^# graphBuild: /, ''))
+    : undefined;
   let input: unknown = envelope(row);
   for (;;) {
+    signal?.throwIfAborted();
     const response = await readResponse('graphBuild', input, {
-      run: (tool, args) => run(tool, args, { onStderr }),
+      run: (tool, args) => run(tool, args, { onStderr, signal }),
     });
     // graphBuild row data (the contract's GraphBuildData): dataOf has refused an error row; `graph` is checked below.
     const data = dataOf('graphBuild', {
@@ -272,6 +280,7 @@ function listOf(
 
 export interface ReadGraphOptions {
   run?: GraphRun;
+  signal?: AbortSignal;
   /** Each raw page before it is joined, with its first row's data restated as snapshot keys. */
   save?: (input: unknown, raw: ToolReply, data: GraphPage | undefined) => void;
   onPage?: (data: GraphPage, index: number) => void;
@@ -279,6 +288,8 @@ export interface ReadGraphOptions {
   workspaceRoot?: string;
   collectionPaths?: string[];
   collectionRefs?: CollectionSchema['collectionRefs'];
+  /** Caller guarantees `run` returns fresh objects not retained elsewhere; ignored when `save` is set. */
+  ownedRows?: boolean;
   /** The page size of the fresh call (default RESPONSE_CHARS); its continuations keep it. */
   responseChars?: number;
   /**
@@ -328,6 +339,8 @@ export async function readGraphs(
   queries: readonly GraphQueryQuery[],
   {
     run = graphCall,
+    ownedRows,
+    signal,
     save,
     onPage = () => {},
     snapshotRoot,
@@ -356,6 +369,7 @@ export async function readGraphs(
           workspaceRoot
         );
   async function read(input: unknown, branch?: number) {
+    signal?.throwIfAborted();
     const key = JSON.stringify(input);
     if (seen.has(key))
       throw new Error('Repeated graph continuation; evidence is incomplete');
@@ -368,7 +382,8 @@ export async function readGraphs(
       return index;
     };
     const response = await readResponse('graphQuery', input, {
-      run,
+      run: signal ? (tool, args) => run(tool, args, { signal }) : run,
+      ownedRows: ownedRows ?? run === graphCall,
       collectionPaths,
       collectionRefs,
       onPage:

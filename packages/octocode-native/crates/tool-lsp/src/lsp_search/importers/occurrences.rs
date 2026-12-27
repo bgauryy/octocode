@@ -91,11 +91,12 @@ pub(super) async fn open_candidates(
 ) -> Result<Opened, LspFailure> {
     if let Some(source) = sources.get(anchor).await {
         client
-            .open_document(anchor.to_owned(), &source.content)
+            .open_document_stamped(anchor.to_owned(), &source.content, source.stamp)
             .await
             .map_err(|error| LspFailure::from_engine(&error))?;
     }
     let mut opened = Opened::default();
+    sources.read_all(files.iter().map(String::as_str)).await;
     let mut loaded = Vec::with_capacity(files.len());
     for file in files {
         cancel.check().map_err(LspFailure::cancelled)?;
@@ -122,7 +123,11 @@ pub(super) async fn open_candidates(
             .map(|candidate| async move {
                 cancel.check().map_err(LspFailure::cancelled)?;
                 let synced = client
-                    .open_document(candidate.file.clone(), &candidate.source.content)
+                    .open_document_stamped(
+                        candidate.file.clone(),
+                        &candidate.source.content,
+                        candidate.source.stamp,
+                    )
                     .await
                     .is_ok();
                 Ok::<_, LspFailure>((candidate.file, candidate.spots, synced))
@@ -140,9 +145,10 @@ pub(super) async fn open_candidates(
     }
     cancel.check().map_err(LspFailure::cancelled)?;
     let last_synced = client
-        .open_document_and_wait(
+        .open_document_and_wait_stamped(
             last.file.clone(),
             &last.source.content,
+            last.source.stamp,
             Some(LAST_OPEN_SETTLE_MS),
             Some(LAST_OPEN_READY_TIMEOUT_MS),
         )
@@ -309,6 +315,7 @@ pub(super) async fn verify_occurrences(
     let verdicts = if client.serves_requests_concurrently() {
         ordered_concurrently(opened, CONCURRENT_FILE_VERIFICATIONS, |file| async {
             let mut own = SourceCache::new(policy);
+            own.share_reads_with(snippet_policy);
             verify_file(
                 client,
                 &mut own,

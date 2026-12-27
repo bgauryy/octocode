@@ -19,7 +19,6 @@ fn listed_walk<'t>(
     let mut stack = if let Some(field) = field {
         candidate
             .children_by_field_id(field, &mut candidate.walk())
-            .filter(Node::is_named)
             .collect::<Vec<_>>()
     } else {
         named_children(candidate)

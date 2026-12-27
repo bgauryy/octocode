@@ -2,8 +2,9 @@
 //! holds what the caller sent, it adds only what the call cannot run
 //! without, and it never shows a stand-in where the caller sent a value. A
 //! field or value a refusal names is one the tool takes.
-use super::messages::{FOREIGN_WORDS, core_examples};
+use super::messages::core_examples;
 use super::sample::placeholder;
+use crate::contracts::foreign_words::FOREIGN_WORDS;
 use crate::contracts::{ContractValidationError, format_input_error, prepare_rows};
 use crate::id::ToolId;
 use serde_json::{Map, Value, json};

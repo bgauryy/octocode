@@ -33,8 +33,8 @@ pub(super) fn config_management_response(
     if !request.is_object() {
         return Err("Management request must be an object.".into());
     }
-    let catalog = runtime.catalog();
-    if request.get("expectedFingerprint") != catalog.get("fingerprint") {
+    let fingerprint = octocode_contract_types::TOOL_TYPES_CONTRACT_FINGERPRINT;
+    if request.get("expectedFingerprint").and_then(Value::as_str) != Some(fingerprint) {
         return Err(super::config::ManageError::Unavailable(
             "Configuration management contracts do not match. Rebuild or update Octocode.".into(),
         ));
@@ -53,7 +53,5 @@ pub(super) fn config_management_response(
         }
         _ => return Err("Unsupported management operation.".into()),
     };
-    Ok(
-        json!({"success": true, "apiVersion": 1, "fingerprint": catalog["fingerprint"], "data": data}),
-    )
+    Ok(json!({"success": true, "apiVersion": 1, "fingerprint": fingerprint, "data": data}))
 }

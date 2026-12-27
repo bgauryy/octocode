@@ -217,6 +217,7 @@ pub(super) struct ManifestInput<'a> {
     pub(super) inputs: &'a BTreeMap<String, String>,
     pub(super) input_proof: Option<&'a str>,
     pub(super) scope_proof: Option<&'a Value>,
+    pub(super) skipped_disclosure: Option<&'a Value>,
     pub(super) build_ms: u64,
     pub(super) registry: octocode_syntax::signatures::languages::RegistryView<'a>,
     pub(super) registry_identity: &'a str,
@@ -346,6 +347,9 @@ pub(super) fn manifest(input: &ManifestInput) -> Value {
     }
     if let Some(proof) = input.scope_proof {
         manifest["scopeProof"] = proof.clone();
+    }
+    if let Some(disclosure) = input.skipped_disclosure {
+        manifest["skippedDisclosure"] = disclosure.clone();
     }
     if !tables.redacted.unresolved.is_empty() || !tables.redacted.witnesses.is_empty() {
         manifest["redactedRows"] = json!({

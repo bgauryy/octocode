@@ -301,6 +301,53 @@ fn a_two_term_count_view_states_term_counts_on_its_first_page() {
                 .unwrap_or_else(|| panic!("{view}: each file states its term counts: {out}"));
             assert_eq!(counts.len(), 2, "{view}: {out}");
         }
+        assert_eq!(
+            data(&out)["terms"],
+            terms,
+            "{view}: the counts' terms, in order: {out}"
+        );
+    }
+    // One count needs no legend, and hits show their own terms.
+    for (view, terms) in [
+        ("countMatches", json!(["alpha"])),
+        ("files", json!(["alpha", "beta"])),
+    ] {
+        let out = served(
+            &root,
+            json!({"path": root, "matchString": terms, "view": view}),
+        );
+        assert!(data(&out).get("terms").is_none(), "{view}: {out}");
+    }
+}
+
+/// A later page's counts are read as page 1's are: it names their terms too,
+/// though it leaves the scope's totals to page 1.
+#[test]
+fn every_page_of_a_term_count_names_the_terms() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let root = dir.path().canonicalize().expect("real root");
+    let (policy, security) = policy_for(&root);
+    for file in 0..60 {
+        let name = format!("a_file_with_a_long_name_{file:02}.txt");
+        fs::write(root.join(name), "alpha beta\n").expect("fixture");
+    }
+    let asked = json!({"path": root, "matchString": ["alpha", "beta"], "view": "countMatches"});
+    let page = |query: Value| {
+        search_in(&ls_query(query, None), &policy, &security, Some(1_000))
+            .expect("page")
+            .to_row()
+            .expect("row")
+    };
+    let first = page(asked.clone());
+    // The next page as the runtime asks it: the caller's query at that place.
+    let mut second = first["next"]["nextPage"]["input"]["queries"][0].clone();
+    for field in ["matchString", "regexEngine", "caseMode"] {
+        second[field] = asked[field].clone();
+    }
+    let second = page(second);
+    assert_ne!(first["files"], second["files"]);
+    for row in [first, second] {
+        assert_eq!(row["terms"], asked["matchString"], "{row}");
     }
 }
 

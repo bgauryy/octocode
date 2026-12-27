@@ -42,6 +42,33 @@ export const LATE_WORKER_SESSION = 'LATE-WORKER-SESSION';
 export const PAUSED_WORKER_SESSION = 'PAUSED-WORKER-SESSION';
 
 /**
+ * Run one trial on its own clock. Advance one millisecond at a time and let
+ * callbacks and I/O run between ticks. Keep setImmediate and the test runner's
+ * watchdog real, so a stalled trial still fails on a busy machine.
+ */
+export async function onMockedClock(t, work) {
+  t.mock.timers.enable({
+    apis: ['setTimeout', 'setInterval', 'Date'],
+    now: Date.now(),
+  });
+  try {
+    let done = false;
+    const settled = () => {
+      done = true;
+    };
+    const running = work();
+    running.then(settled, settled);
+    while (!done) {
+      t.mock.timers.tick(1);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    return running;
+  } finally {
+    t.mock.timers.reset();
+  }
+}
+
+/**
  * The page session; `sent` lists every method in the order it was sent, `calls` each call with its
  * params and session.
  */

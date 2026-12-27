@@ -14,6 +14,7 @@ from uuid import uuid4
 PRESENCE_MS = 600_000
 WAIT_SLICE_MS = 15_000
 STOP_GRACE_SECONDS = 5
+CLEANUP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 
 
 def fail(message):
@@ -146,8 +147,25 @@ def proxy_failure(events, log_path):
             return f"Proxy {'failed: ' + value if kind == 'error' else f'exited {value}'}; log: {log_path}"
 
 
+def exit_on_signal(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 def ask(args, comm, operator, plan_proxy, proxy_command):
-    """Relay one message to a worker through a fresh proxy; return the process exit code."""
+    """Relay one message to a worker through a fresh proxy; return the process exit code.
+
+    SIGTERM and SIGHUP end the run through SystemExit, so the cleanup in `finally` (stop the proxy, leave the joined
+    operator) also runs when a harness or terminal kills the relay; the default action would skip it.
+    """
+    previous = {sig: signal.signal(sig, exit_on_signal) for sig in CLEANUP_SIGNALS}
+    try:
+        return _ask(args, comm, operator, plan_proxy, proxy_command)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def _ask(args, comm, operator, plan_proxy, proxy_command):
     preflight(comm)
     suffix = uuid4().hex[:8]
     joined = not args.session
@@ -185,9 +203,14 @@ def ask(args, comm, operator, plan_proxy, proxy_command):
         os.makedirs(log_dir, exist_ok=True)
         log = tempfile.NamedTemporaryFile("w", prefix="proxy-", suffix=".log", dir=log_dir, delete=False)
         print(f"Starting {vendor} proxy with {model}; log: {log.name}", file=sys.stderr, flush=True)
-        process = subprocess.Popen(proxy_command(vendor, model, f"octocode-messages-proxy-{suffix}", task),
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                   cwd=comm.workspace, start_new_session=True)
+        # A signal between the child's start and this assignment would leave a proxy nothing stops: hold it until bound.
+        signal.pthread_sigmask(signal.SIG_BLOCK, CLEANUP_SIGNALS)
+        try:
+            process = subprocess.Popen(proxy_command(vendor, model, f"octocode-messages-proxy-{suffix}", task),
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                       cwd=comm.workspace, start_new_session=True)
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, CLEANUP_SIGNALS)
         events = watch(process, log)
         ready_deadline = time.monotonic() + args.ready_timeout
         while True:

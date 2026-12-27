@@ -26,7 +26,7 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
     ("cfgNegatedFeatures", &[LspSearch]),
     ("closingReferenceLimit", &[GhGetHistoryItem]),
     ("contextClipped", &[GhGetHistoryItem]),
-    ("deadline", &[StructureSearch]),
+    ("deadline", &[StructureSearch, LspSearch]),
     ("declarationClipped", &[LspSearch]),
     ("definitionHopFailed", &[LspSearch]),
     ("diagnosticsNotPublished", &[LspSearch]),

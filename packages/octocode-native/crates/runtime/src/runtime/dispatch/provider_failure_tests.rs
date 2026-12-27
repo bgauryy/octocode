@@ -7,7 +7,7 @@ use serde_json::json;
 fn payload_and_tool_errors_share_failure_classification() {
     for code in [
         ErrorCode::ClassificationRateLimited,
-        ErrorCode::ClassificationProviderError,
+        ErrorCode::ClassificationProviderUnavailable,
         ErrorCode::NotFound,
     ] {
         let payload = DomainResult::payload(json!({"errorCode":code}), Some("error"));

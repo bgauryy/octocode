@@ -10,7 +10,7 @@ fn leaves(value: &Value, out: &mut Vec<String>) {
         Value::Object(fields) => fields
             .iter()
             .filter(|(key, value)| {
-                !(*key == "offset" && **value == 0 && super::super::follow::is_page(fields))
+                !(*key == "offset" && **value == 0 && super::super::text::is_page(fields))
             })
             .for_each(|(_, value)| leaves(value, out)),
         Value::Array(items) => items.iter().for_each(|item| leaves(item, out)),
@@ -29,6 +29,7 @@ fn count_lines_name_each_terms_count() {
                     "index": 0,
                     "data": {
                         "matchCount": 11,
+                        "terms": ["planChunks", "a, b"],
                         "files": [
                             {"path": "a.mjs", "matchCount": 10, "termCounts": [0, 10]},
                             {"path": "b.mjs", "matchCount": 1, "termCounts": [1, 0]}
@@ -43,19 +44,21 @@ fn count_lines_name_each_terms_count() {
             "queries": [
                 {
                     "path": ".",
-                    "matchString": ["planChunks", "readGraph"],
+                    "matchString": ["planChunks", "a, b"],
                     "view": "countMatches"
                 }
             ]
         }"#,
     );
     let lines = render(ToolId::LocalSearch, &counts, &asked, None).expect("lines");
-    // Every count is a named field, the terms' in `matchString` order as
-    // the result carries them: `path:N` is only ever a line.
+    // Every count is a named field: `path:N` is only ever a line. The terms
+    // stand above the counts they order, quoted, since a pattern may hold a
+    // comma or a space.
     assert_eq!(
         lines.out,
-        "a.mjs  [matchCount 10 termCounts 0,10]\nb.mjs  [matchCount 1 termCounts 1,0]"
+        "# terms: [\"planChunks\",\"a, b\"]\na.mjs  [matchCount 10 termCounts 0,10]\nb.mjs  [matchCount 1 termCounts 1,0]"
     );
+    assert!(!lines.notes.contains("terms"), "{}", lines.notes);
 }
 
 #[test]

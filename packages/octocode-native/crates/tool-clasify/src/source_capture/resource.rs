@@ -228,7 +228,7 @@ pub fn validate_local(
                 "The retained local source identity is invalid.",
                 "Start a fresh sections request.",
             ),
-            ErrorCode::StaleSnapshot | ErrorCode::SourceMismatch => stale(),
+            ErrorCode::StaleSnapshot => stale(),
             _ => error,
         })
         .and_then(|(_, canonical, _)| {

@@ -38,9 +38,22 @@ test('isolated core must match the pin and regenerate the served catalog', t => 
   const install = join(root, 'isolated');
   const pkg = join(install, 'node_modules', name);
   mkdirSync(pkg, { recursive: true });
-  for (const dir of ['scripts', 'src/contracts', 'contract']) {
+  for (const dir of [
+    'scripts',
+    'src/contracts',
+    'contract',
+    '../octocode-graph/contract',
+  ]) {
     mkdirSync(join(source, dir), { recursive: true });
   }
+  writeFileSync(
+    join(source, '../octocode-graph/contract/index.ts'),
+    'export const joined = true;'
+  );
+  writeFileSync(
+    join(source, 'src/contracts/schema.ts'),
+    "export { joined } from '../../../octocode-graph/contract/index.ts';"
+  );
   const manifest = (id, version) =>
     writeFileSync(
       join(pkg, 'package.json'),
@@ -57,6 +70,7 @@ test('isolated core must match the pin and regenerate the served catalog', t => 
     `
     import { readFileSync } from 'node:fs';
     import actual from '@octocodeai/octocode-core';
+    import '../src/contracts/schema.ts';
     if (!process.argv.includes('--check=fast') || actual !== readFileSync('contract/cli-presentation.json','utf8')) throw Error('presentation drift');
   `
   );

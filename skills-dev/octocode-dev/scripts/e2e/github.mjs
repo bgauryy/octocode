@@ -584,15 +584,25 @@ export const githubCases = [
           repo({
             path: 'crates/core/main.rs',
             ref: TAG,
-            ranges: [{ startLine: 1, endLine: 40 }],
+            ranges: [{ startLine: 43, endLine: 110 }],
             view: 'auto',
           }),
         ],
       });
+      const omitted = await run.call('ghGetFileContent', {
+        queries: [
+          repo({
+            path: 'crates/core/main.rs',
+            ref: TAG,
+            ranges: [{ startLine: 43, endLine: 110 }],
+          }),
+        ],
+      });
       run.check(
-        'auto uses compact for a larger code selection',
+        'auto drops the layout of a larger code selection and is the default for ranges',
         data(adaptive).minified === true &&
-          data(adaptive).content === data(compact).content,
+          !/^\d+:[ \t]/m.test(data(adaptive).content) &&
+          data(omitted).content === data(adaptive).content,
         data(adaptive)
       );
       const symbols = await run.call('ghGetFileContent', {
@@ -627,7 +637,7 @@ export const githubCases = [
       const file = 'crates/core/main.rs';
       const truth = fileAt(file, TAG).replace(/\n$/, '');
       const input = {
-        queries: [repo({ path: file, ref: TAG })],
+        queries: [repo({ path: file, ref: TAG, view: 'content' })],
         responseChars: 3000,
       };
       const pages = await run.pages('ghGetFileContent', input);
@@ -642,7 +652,7 @@ export const githubCases = [
         ...repo({ ref: TAG }),
         queries: [
           { path: file, ranges: [{ startLine: 12, endLine: 1 }] },
-          { path: file },
+          { path: file, view: 'content' },
         ],
         responseChars: input.responseChars,
       };

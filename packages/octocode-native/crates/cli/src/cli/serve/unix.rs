@@ -1,20 +1,20 @@
 //! The warm server on Unix sockets; see the parent module for its promises.
 
-mod client;
-mod daemon;
+pub(super) mod client;
+pub(super) mod daemon;
 mod frames;
 mod identity;
 mod sandbox;
-mod sockets;
+pub(super) mod sockets;
 mod startup;
 mod surface;
 #[cfg(test)]
 mod tests;
 
 pub(super) use super::pool::same_dir_form;
-pub(in crate::cli) use client::{Remote, Warm, call};
-pub(in crate::cli) use daemon::run;
-pub(in crate::cli) use sockets::stop_all_and_wait;
+
+/// Largest request line a client may send; longer lines are refused unbuffered.
+pub(super) const MAX_REQUEST_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Read one request line of at most `limit` bytes from `reader`, leaving the
 /// rest buffered; `None` at end of stream, on error, or when the line is longer

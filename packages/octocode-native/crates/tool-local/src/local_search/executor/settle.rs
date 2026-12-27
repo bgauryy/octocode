@@ -105,6 +105,29 @@ pub(super) fn settle_row(
         );
     }
     warnings.extend(rows.notes);
+    // The hit text this page shows, under the path its row states: a value of
+    // several lines starts at its first line.
+    let named: Vec<String> = rows
+        .files
+        .iter()
+        .map(|file| paths.workspace_relative_text(&output_root.join(&file.path).to_string_lossy()))
+        .collect();
+    warnings.extend(octocode_tools_shared::source_view::invisible::warning(
+        rows.files.iter().zip(&named).flat_map(|(file, path)| {
+            let path = path.as_str();
+            file.matches.iter().flatten().flat_map(move |hit| {
+                let first = if hit.value.contains('\n') {
+                    hit.first_line.max(1)
+                } else {
+                    hit.line
+                };
+                hit.value
+                    .lines()
+                    .enumerate()
+                    .map(move |(offset, text)| (Some(path), first as usize + offset, text))
+            })
+        }),
+    ));
     // A search for what a pattern does not match counts a masked secret value
     // as not matching: the pattern is never searched inside one.
     let negated = local_search_query::invert_match(query) == Some(true)
@@ -263,6 +286,7 @@ pub(super) fn settle_row(
     Ok(LocalSearchResult {
         status,
         stats,
+        terms: Vec::new(),
         files: rows.files,
         pagination: file_paging(layout, total_files),
         hints,

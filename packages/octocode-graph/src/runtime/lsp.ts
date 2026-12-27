@@ -12,6 +12,7 @@ import {
   errorMessage,
   isInteger,
   isRecord,
+  octocode,
   pool,
   nativeWorkspaceRoot,
 } from './lib.ts';
@@ -51,6 +52,10 @@ const isNamedAt = (m: LspMatch): m is NamedMatch =>
 export type LspData = ToolData & {
   category?: string;
   reason?: string;
+  lsp?: {
+    level?: string;
+    fellBackFrom?: { level?: string; reason?: string };
+  };
   resolvedSymbol?: {
     lineDeviation?: unknown;
     foundAtLine?: unknown;
@@ -143,6 +148,8 @@ type RawAnswer =
       callees: RawCallee[];
       withheld: boolean;
       unreadable: boolean;
+      /** Which provider answered: `ide` answers confirm edges in-run but are never cached under CLI server route keys. */
+      level: 'server' | 'ide';
       /** Reasons the answer may miss callees: what it found confirms, what it lacks refutes nothing. */
       incomplete?: string[];
     };
@@ -221,6 +228,8 @@ function systemicReason(answers: readonly CalleeAnswer[]) {
   if (!answers.length) return null;
   const count = new Map<string, number>();
   for (const a of answers) {
+    // Active indexing or syntax-fallback indexing is transient, never a permanent systemic halt.
+    if (a.unanswered?.includes('languageServerIndexing')) return null;
     const reason = a.unanswered?.find(r => r in SYSTEMIC);
     // An answer that found callees shows the server works for this language.
     if (!reason || a.callees?.size) return null;
@@ -243,6 +252,14 @@ function rawCallees(
   // Every row has data (checked above): lspSearch row data.
   const rows = rowPages.map(p => p.data as LspData);
   const reasons = [...new Set(rows.flatMap(lspReasons))];
+  // Explicit T5 guard: Tree-sitter syntax or text fallback rows are never confirmed semantic LSP evidence.
+  if (rows.some(d => d.lsp?.level === 'syntax' || d.lsp?.level === 'text')) {
+    const fellBackReasons = rows
+      .map(d => d.lsp?.fellBackFrom?.reason)
+      .filter((r): r is string => typeof r === 'string' && r.length > 0);
+    const combined = [...new Set([...reasons, ...fellBackReasons])];
+    return { unanswered: combined.length ? combined : ['syntaxFallback'] };
+  }
   if (rows.some(d => movedOutside(d.resolvedSymbol, span)))
     return { unanswered: [...reasons, 'movedSource'] };
   const partial = rows.some(d => d.isPartial) || reasons.length > 0;
@@ -278,6 +295,7 @@ function rawCallees(
     callees,
     withheld: reasons.includes('locationsWithheld'),
     unreadable,
+    level: rows.some(d => d.lsp?.level === 'ide') ? 'ide' : 'server',
     ...(incomplete.length && { incomplete }),
   };
 }
@@ -332,8 +350,10 @@ function calleesOf(
     ...(raw.unreadable ? ['unreadableCallee'] : []),
   ];
   if (gaps.length) return { ...placed, unanswered: gaps };
-  // Only complete answers can be reused under the same binding context.
-  return raw.withheld ? placed : { ...placed, raw: raw.callees };
+  // Only complete CLI server answers can be reused under CLI server route cache keys (never IDE bridge answers).
+  return raw.withheld || raw.level === 'ide'
+    ? placed
+    : { ...placed, raw: raw.callees };
 }
 
 // The language a package manifest's own server reads (the languages lspSearch serves).
@@ -352,8 +372,10 @@ const MANIFEST_SOURCES: [string, RegExp][] = [
 export async function warmLanguageServers(
   root: string,
   chunkPaths: readonly string[],
-  files: readonly string[]
+  files: readonly string[],
+  signal?: AbortSignal
 ) {
+  if (signal?.aborted) return;
   const queries = MANIFEST_SOURCES.flatMap(([manifest, source]) => {
     const chunk = chunkPaths.find(p => existsSync(join(root, p, manifest)));
     if (chunk === undefined) return [];
@@ -364,7 +386,19 @@ export async function warmLanguageServers(
       : [];
   });
   if (queries.length)
-    await readResponse('lspSearch', { queries }).catch(() => undefined);
+    await readResponse(
+      'lspSearch',
+      { queries },
+      signal
+        ? {
+            run: (tool, input) =>
+              octocode([tool, '--json', JSON.stringify(input)], {
+                partial: true,
+                signal,
+              }),
+          }
+        : undefined
+    ).catch(() => undefined);
 }
 
 // Merge call sites for one definition across pages.
@@ -389,24 +423,39 @@ function addCallee(
 async function probeBatch(
   batch: Probe[],
   root: string,
-  definitions: Definitions
+  definitions: Definitions,
+  signal?: AbortSignal
 ) {
+  signal?.throwIfAborted();
   const base = await nativeWorkspaceRoot();
-  const first = await readResponse('lspSearch', {
-    queries: batch.map(x => ({
-      operation: 'callees',
-      path: join(root, x.file),
-      symbolName: x.name,
-      line: x.line,
-    })),
-  });
+  const run = signal
+    ? (tool: string, input: unknown) =>
+        octocode([tool, '--json', JSON.stringify(input)], {
+          partial: true,
+          signal,
+        })
+    : undefined;
+  const first = await readResponse(
+    'lspSearch',
+    {
+      queries: batch.map(x => ({
+        operation: 'callees',
+        path: join(root, x.file),
+        symbolName: x.name,
+        line: x.line,
+      })),
+    },
+    run ? { run } : undefined
+  );
   return Promise.all(
     batch.map(async (x, i): Promise<[Probe, CalleeAnswer]> => {
       const rows = (first.results ?? []).filter(r => r.index === i);
       const tail: ToolResult[] = [];
       for (const c of continuations({ results: rows }))
         tail.push(
-          ...(await pagedTool(c.tool, c.input)).flatMap(p => p.results ?? [])
+          ...(
+            await pagedTool(c.tool, c.input, run ? { run } : undefined)
+          ).flatMap(p => p.results ?? [])
         );
       return [x, calleesOf([...rows, ...tail], root, definitions, base, x)];
     })
@@ -876,12 +925,22 @@ export async function lspPhase(
       publish([], []);
       return;
     }
-    const answers = await probeBatch(batch, root, index.definitions).catch(
-      (error: unknown) =>
-        batch.map((x): [Probe, CalleeAnswer] => [
-          x,
-          { unanswered: [`callFailed: ${errorMessage(error).split('\n')[0]}`] },
-        ])
+    const answers = await probeBatch(
+      batch,
+      root,
+      index.definitions,
+      signal
+    ).catch((error: unknown) =>
+      batch.map((x): [Probe, CalleeAnswer] => [
+        x,
+        {
+          unanswered: [
+            signal?.aborted
+              ? 'cancelled'
+              : `callFailed: ${errorMessage(error).split('\n')[0]}`,
+          ],
+        },
+      ])
     );
     applyAnswers(answers, false);
     if (!first.some(f => f.batch === batch)) return;

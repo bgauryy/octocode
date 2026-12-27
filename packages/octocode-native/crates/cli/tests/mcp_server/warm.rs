@@ -586,3 +586,68 @@ fn editing_octocoderc_mid_session_refreshes_warm_identity_and_all_pages_uses_war
     assert!(server.finish().success());
     assert!(persistent.stop(), "the test's server is stopped");
 }
+
+/// A warm server started with a PATH that has no `git` still runs the `git` on
+/// the PATH of the CLI that calls it: `PATH` is a per-call setting, so both
+/// reach one server, and the call's PATH, not the daemon's, finds git.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_warm_server_runs_the_git_on_the_callers_path() {
+    let github = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json_fixture(
+            r#"{"default_branch": "main", "full_name": "a/b", "private": false}"#,
+        )))
+        .mount(&github)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/commits/HEAD"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string("0123456789abcdef0123456789abcdef01234567"),
+        )
+        .mount(&github)
+        .await;
+    let api = format!("{}/api/v3", github.uri());
+    let workspace = Workspace::new();
+    std::fs::write(workspace.workspace.join("a.txt"), "needle\n").unwrap();
+    let persistent = workspace.persistent_cli();
+    let no_git = workspace.workspace.join("no-git-bin");
+    std::fs::create_dir_all(&no_git).unwrap();
+    let started = persistent
+        .cli()
+        .env("PATH", &no_git)
+        .env("GITHUB_API_URL", &api)
+        .env("GITHUB_TOKEN", "t")
+        .args([
+            "localSearch",
+            r#"{"queries":[{"rgCommand":"rg needle"}]}"#,
+            "--json",
+        ])
+        .output()
+        .expect("localSearch on the git-less server");
+    assert_eq!(started.status.code(), Some(0), "{started:?}");
+    assert_eq!(persistent.server_pids().len(), 1, "the daemon is up");
+
+    let cloned = persistent
+        .cli()
+        .env("GITHUB_API_URL", &api)
+        .env("GITHUB_TOKEN", "t")
+        .args([
+            "ghCloneRepo",
+            r#"{"queries":[{"owner":"a","repo":"b"}]}"#,
+            "--json",
+        ])
+        .output()
+        .expect("ghCloneRepo");
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&cloned.stdout),
+        String::from_utf8_lossy(&cloned.stderr)
+    );
+    assert_eq!(persistent.server_pids().len(), 1, "one server for both");
+    assert!(
+        !output.contains("requires git installed"),
+        "git on the caller's PATH was not found: {output}"
+    );
+    assert!(persistent.stop(), "the test's server is stopped");
+}

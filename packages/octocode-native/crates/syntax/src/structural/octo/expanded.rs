@@ -306,6 +306,18 @@ impl<'f> ExpandedTree<'f> {
             .map(Vec::as_slice)
     }
 
+    /// Whether any expanded macro body's source bytes satisfy `pred`.
+    /// When `false`, a bottom-up `memmem` scan over the main tree cannot miss
+    /// matches hidden inside macro bodies, even on macro-bearing files.
+    pub(super) fn any_body_matches(&self, content: &str, pred: impl Fn(&[u8]) -> bool) -> bool {
+        let bytes = content.as_bytes();
+        self.bodies.iter().any(|body| {
+            bytes
+                .get(body.range.start_byte..body.range.end_byte)
+                .is_some_and(&pred)
+        })
+    }
+
     /// The body whose tree holds `node`; `None` for the file's own tree.
     fn frame_of(&self, node: Node<'_>) -> Frame<'_> {
         if self.bodies.is_empty() {
@@ -330,11 +342,6 @@ impl<'f> ExpandedTree<'f> {
     /// holds it; `None` for the file's own tree.
     pub(super) fn disclosed_body(&self, node: Node<'_>) -> Option<&RecoveredBody> {
         self.frame_of(node).map(|body| &body.disclosed)
-    }
-
-    /// Whether any macro bodies were expanded into this tree.
-    pub(super) fn has_bodies(&self) -> bool {
-        !self.bodies.is_empty()
     }
 
     /// Name each macro body with text no re-parse read where a match of the
@@ -431,8 +438,9 @@ impl<'f> ExpandedTree<'f> {
     ) -> Result<bool, ExecutionError> {
         let mut stack = Vec::new();
         let mut cursor = start.walk();
+        let start_depth = ancestors.len();
         self.push_parsed_children(
-            (start, ancestors.len(), self.frame_of(start)),
+            (start, start_depth, self.frame_of(start)),
             field,
             &mut cursor,
             &mut stack,
@@ -440,7 +448,11 @@ impl<'f> ExpandedTree<'f> {
         while let Some(pending) = stack.pop() {
             ExecutionError::check(deadline)?;
             let (node, depth, frame) = pending;
-            if !(node.is_named() && Self::is_member(node, frame)) {
+            // Direct children of an explicit `field` (e.g. `has: { field: "operator" }`)
+            // may be anonymous punctuation/operator tokens; deeper levels still visit
+            // named nodes only.
+            let anonymous_field_child = field.is_some() && depth == start_depth;
+            if !((node.is_named() || anonymous_field_child) && Self::is_member(node, frame)) {
                 self.push_parsed_children(pending, None, &mut cursor, &mut stack);
                 continue;
             }
@@ -679,6 +691,8 @@ impl Expansion<'_> {
             unread: Vec::new(),
             parts: Vec::new(),
             hides: false,
+            depth: 0,
+            parses: 0,
         };
         if recovered {
             cover.unread = recovered_ranges(tree.root_node());
@@ -765,6 +779,10 @@ impl Expansion<'_> {
 /// reads cleanly; else its macro calls and bracket groups are read the same
 /// way ([`MacroBodies::inner`]), and its own-level text stays unread. A part
 /// the body's re-parse read keeps that reading (and its ancestors).
+/// Hard recursion depth and re-parse caps for recovered macro-body splitting.
+const MAX_COVER_DEPTH: usize = 32;
+const MAX_COVER_PARSES: usize = 64;
+
 struct Cover<'c, 'a> {
     expansion: &'c Expansion<'a>,
     /// What the body's re-parse could not read: its ERROR and MISSING
@@ -774,14 +792,27 @@ struct Cover<'c, 'a> {
     parts: Vec<(tree_sitter::Range, Tree)>,
     /// Own-level text no re-parse read holds an anchor.
     hides: bool,
+    depth: usize,
+    parses: usize,
 }
 
 impl Cover<'_, '_> {
     fn group(&mut self, group: Node<'_>) -> Result<(), ExecutionError> {
-        for part in MacroBodies::parts(group) {
-            self.part(&part)?;
+        if self.depth >= MAX_COVER_DEPTH || self.parses >= MAX_COVER_PARSES {
+            self.hides |= self
+                .expansion
+                .holds_anchor(group.start_byte()..group.end_byte());
+            return Ok(());
         }
-        Ok(())
+        self.depth += 1;
+        let result = (|| {
+            for part in MacroBodies::parts(group) {
+                self.part(&part)?;
+            }
+            Ok(())
+        })();
+        self.depth -= 1;
+        result
     }
 
     /// Read `tokens`: a part, or a macro call in one.
@@ -800,6 +831,11 @@ impl Cover<'_, '_> {
         if !self.unread.iter().any(|unread| touches(unread, &span)) {
             return Ok(());
         }
+        if self.depth >= MAX_COVER_DEPTH || self.parses >= MAX_COVER_PARSES {
+            self.unread_text(tokens);
+            return Ok(());
+        }
+        self.parses += 1;
         let expansion = self.expansion;
         if let Some(tree) = MacroBodies::parse(
             expansion.content,
@@ -812,25 +848,30 @@ impl Cover<'_, '_> {
             self.parts.push((range, tree));
             return Ok(());
         }
-        let mut own = 0;
-        for inner in expansion.macros.inner(tokens) {
-            let (from, to) = match &inner {
-                Inner::Call(call) => (call.start, call.end),
-                Inner::Group(at) => (*at, at + 1),
-            };
-            self.unread_text(&tokens[own..from]);
-            match inner {
-                // The whole part is the call: read its group's parts.
-                Inner::Call(call) if call.len() == tokens.len() => {
-                    self.group(tokens[call.end - 1])?;
+        self.depth += 1;
+        let result = (|| {
+            let mut own = 0;
+            for inner in expansion.macros.inner(tokens) {
+                let (from, to) = match &inner {
+                    Inner::Call(call) => (call.start, call.end),
+                    Inner::Group(at) => (*at, at + 1),
+                };
+                self.unread_text(&tokens[own..from]);
+                match inner {
+                    // The whole part is the call: read its group's parts.
+                    Inner::Call(call) if call.len() == tokens.len() => {
+                        self.group(tokens[call.end - 1])?;
+                    }
+                    Inner::Call(call) => self.part(&tokens[call])?,
+                    Inner::Group(at) => self.group(tokens[at])?,
                 }
-                Inner::Call(call) => self.part(&tokens[call])?,
-                Inner::Group(at) => self.group(tokens[at])?,
+                own = to;
             }
-            own = to;
-        }
-        self.unread_text(&tokens[own..]);
-        Ok(())
+            self.unread_text(&tokens[own..]);
+            Ok(())
+        })();
+        self.depth -= 1;
+        result
     }
 
     /// A part's own-level `tokens` no re-parse read: a match could start in

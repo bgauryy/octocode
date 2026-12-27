@@ -1,4 +1,5 @@
 mod auto_view;
+mod hidden;
 use super::*;
 use crate::source_view::types::HITS_RANGES_PER_READ;
 use octocode_contract_types::{ErrorCode, LocalFetchQuery};

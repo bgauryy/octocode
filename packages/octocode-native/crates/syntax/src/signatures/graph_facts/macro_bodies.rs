@@ -24,7 +24,17 @@ pub(super) struct MacroBody {
     pub(super) kind: MacroBodyKind,
     /// The locals visible where the macro is invoked, for its calls' receivers.
     pub(super) outer_locals: Vec<super::receiver::Binding>,
+    /// Nesting depth of this macro body (0 for top-level file macros).
+    pub(super) depth: usize,
 }
+
+/// Hard bound on nested item-level macro body re-parses per file.
+const MAX_MACRO_BODY_DEPTH: usize = 16;
+/// Linear re-parse work multiplier over `content.len()` so flat top-level macro
+/// files of arbitrary size extract completely while O(N²) nested re-parses stay
+/// bounded.
+const MAX_MACRO_REPARSE_FACTOR: usize = 16;
+const MIN_MACRO_REPARSE_BYTES: usize = 64 * 1024;
 
 #[derive(Clone)]
 pub(super) enum MacroBodyKind {
@@ -67,6 +77,11 @@ pub(super) fn visit_macro_bodies(
     // `(caller id, line, callee)` of each call read from an expression body:
     // the outer walk recorded its callee path as flat tokens.
     let mut macro_calls = HashSet::<(Option<String>, u32, String)>::new();
+    let max_reparsed_bytes = content
+        .len()
+        .saturating_mul(MAX_MACRO_REPARSE_FACTOR)
+        .max(MIN_MACRO_REPARSE_BYTES);
+    let mut reparsed_bytes = 0_usize;
     for items in [true, false] {
         let mut visited = 0;
         while visited < acc.macro_bodies.len() {
@@ -74,10 +89,21 @@ pub(super) fn visit_macro_bodies(
             if matches!(acc.macro_bodies[visited - 1].kind, MacroBodyKind::Items) != items {
                 continue;
             }
-            if std::time::Instant::now() >= deadline {
+            if crate::signatures::extractor::is_stopped() || std::time::Instant::now() >= deadline {
                 return false;
             }
             let body = acc.macro_bodies[visited - 1].clone();
+            let body_bytes = body.range.end_byte.saturating_sub(body.range.start_byte);
+            if body.depth >= MAX_MACRO_BODY_DEPTH
+                || (body.depth > 0
+                    && reparsed_bytes.saturating_add(body_bytes) > max_reparsed_bytes)
+            {
+                if matches!(body.kind, MacroBodyKind::Items) {
+                    push_macro_gap(acc, line_of(&body));
+                }
+                continue;
+            }
+            reparsed_bytes = reparsed_bytes.saturating_add(body_bytes);
             let Some(calls) = visit_body(content, language, line_index, acc, deadline, &body)
             else {
                 return false;
@@ -176,7 +202,7 @@ fn visit_body(
         )
     };
     let Some(tree) = parsed.filter(|tree| !tree.root_node().has_error()) else {
-        if std::time::Instant::now() >= deadline {
+        if crate::signatures::extractor::is_stopped() || std::time::Instant::now() >= deadline {
             return None;
         }
         if chain.is_none() {
@@ -228,6 +254,7 @@ fn visit_body(
     }
     let outer_chain = std::mem::replace(&mut acc.macro_chain, chain);
     let outer_recovered = std::mem::replace(&mut acc.macro_recovered, recovered.clone());
+    let outer_depth = std::mem::replace(&mut acc.macro_depth, body.depth + 1);
     let completed = root.is_none_or(|root| {
         visit_node(
             root,
@@ -240,6 +267,7 @@ fn visit_body(
             &body.outer_locals,
         )
     });
+    acc.macro_depth = outer_depth;
     let chain = std::mem::replace(&mut acc.macro_chain, outer_chain);
     acc.macro_recovered = outer_recovered;
     if chain.is_none() {
@@ -349,5 +377,6 @@ pub(super) fn record_macro_body(
         container,
         kind,
         outer_locals: Vec::new(),
+        depth: acc.macro_depth,
     });
 }

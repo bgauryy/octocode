@@ -10,6 +10,7 @@ pub(super) fn is_callable_scope(kind: &str) -> bool {
             | "function_declaration"
             | "method_declaration"
             | "constructor_declaration"
+            | "compact_constructor_declaration"
             | "local_function_statement"
             | "lambda_expression"
             | "closure_expression"
@@ -30,7 +31,9 @@ pub(super) fn is_block_scope(kind: &str) -> bool {
             | "for_statement"
             | "for_expression"
             | "enhanced_for_statement"
-            | "for_each_statement"
+            | "foreach_statement"
+            | "indented_block"
+            | "template_body"
             | "catch_clause"
             | "match_arm"
     )
@@ -74,6 +77,8 @@ pub(super) fn binding_fields(
         (A::CSharp, "parameter") => (&["name"], true),
         #[cfg(feature = "tree-sitter-c-sharp")]
         (A::CSharp, "variable_declarator" | "catch_declaration") => (&["name"], false),
+        #[cfg(feature = "tree-sitter-c-sharp")]
+        (A::CSharp, "foreach_statement") => (&["left"], false),
         (A::Scala, "parameter" | "class_parameter") => (&["name"], true),
         (A::Scala, "val_definition" | "var_definition") => (&["pattern"], false),
         (A::JavaScript, "variable_declarator") => (&["name"], false),
@@ -117,7 +122,6 @@ pub(super) fn unknown_scope(adapter: ArgumentAdapter, kind: &str) -> bool {
                 | "declaration_expression"
                 | "declaration_pattern"
                 | "recursive_pattern"
-                | "for_each_statement"
         ),
         A::Scala => matches!(kind, "lambda_expression" | "case_clause" | "for_expression"),
         A::Go => kind == "type_switch_statement",

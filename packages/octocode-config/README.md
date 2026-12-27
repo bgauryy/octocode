@@ -9,7 +9,7 @@ settings from the same contract; `npx @octocodeai/octocode-mcp config list` show
 this repository, `npx @octocodeai/octocode-mcp` runs the workspace build).
 
 The root entry uses Node builtins only. The `./schema` (research tools)
-subpath re-exports `@octocodeai/octocode-core` for interfaces.
+subpath exposes the joined tool contract for interfaces.
 
 ## The one place configuration is known
 
@@ -94,8 +94,13 @@ reference; the native build emits the resolver the runtime uses.
 Tool wire types are generated, never hand-written:
 `@octocodeai/octocode-native` embeds `contract/` (enforcement contract,
 fixtures, and Rust types) directly at build time, and TypeScript consumers use
-the core Zod schemas from `@octocodeai/config/schema`. Change the Zod schema in
-`@octocodeai/octocode-core`, pin its published release in this package, then run `node skills-dev/octocode-dev/scripts/dev.mjs contracts:regen` — that one step
+the Zod schemas from `@octocodeai/config/schema` and the instructions from
+`@octocodeai/config/mcp`. Edit only the `clasify` scouting description, preview
+example and field guidance in [clasify.ts](src/contracts/clasify.ts). The
+validators and shared instructions still come from Core. Both interfaces join
+`@octocodeai/octocode-core` and
+`packages/octocode-graph/contract` for `graphBuild` and `graphQuery`. Change the Zod
+schema in its source (for core, pin its published release in this package), then run `node skills-dev/octocode-dev/scripts/dev.mjs contracts:regen` — that one step
 updates every consumer. See [ARCHITECTURE.md](./ARCHITECTURE.md#tool-types).
 
 See the repository [configuration reference](../../docs/CONFIGURATION.md),

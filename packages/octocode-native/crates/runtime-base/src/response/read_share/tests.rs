@@ -83,28 +83,17 @@ fn only_unjudged_source_rows_read_again_for_free_fill_together() {
     assert!(!reads_on(&json!({"content": "1\n"})));
 }
 
+/// A source read is sized as the stage settles it, whatever its reader
+/// hands over: numbered windows, a line continued from the page before, text
+/// that carries its own gutter, no ranges, matched lines, an outline to lead
+/// with.
 #[test]
-fn published_chars_matches_full_materialization_across_numbering_shapes() {
-    fn reference_published_chars(row: &Value) -> Published {
-        let mut staged = json!({"results":[{"index":0,"data":row}]});
-        crate::response::notices::place(&mut staged, "results");
-        let data = &mut staged["results"][0]["data"];
-        crate::response::numbered::number_read_row(data);
-        crate::response::pages::publish_rows(&mut staged);
-        let data = &mut staged["results"][0]["data"];
-        as_cursors(data);
-        let walk = extract_linear_walk_chars(data);
-        Published {
-            row: utf16_units(data).unwrap_or(0) + walk,
-            text: data["content"].as_str().map_or(0, string_body_units),
-        }
-    }
-
+fn a_source_read_is_sized_as_the_stage_settles_it() {
     let cases = [
         json!({
             "path": "a.rs",
             "content": "alpha\nbeta 😀\tgamma\n",
-            "sourceLineRanges": [{"startLine": 10, "endLine": 11}],
+            "sourceLineRanges": [{"line": 10, "endLine": 11}],
             "startLine": 10,
             "endLine": 11,
             "returnedLines": 2
@@ -113,8 +102,8 @@ fn published_chars_matches_full_materialization_across_numbering_shapes() {
             "path": "b.rs",
             "content": "first\nsecond\n... [5 lines omitted] ...\nten\n",
             "sourceLineRanges": [
-                {"startLine": 1, "endLine": 2},
-                {"startLine": 8, "endLine": 8}
+                {"line": 1, "endLine": 2},
+                {"line": 8, "endLine": 8}
             ],
             "startLine": 1,
             "endLine": 8,
@@ -123,9 +112,8 @@ fn published_chars_matches_full_materialization_across_numbering_shapes() {
         json!({
             "path": "c.rs",
             "content": "tail of line 5\nline six\n",
-            "sourceLineRanges": [{"startLine": 5, "endLine": 6}],
-            "partial": {"continuedLine": 5},
-            "next": {"nextPage": {"tool": "localFetch", "args": {"queries": [{"path": "c.rs"}]}}}
+            "sourceLineRanges": [{"line": 5, "endLine": 6}],
+            "continuesLine": 5
         }),
         json!({
             "path": "d.rs",
@@ -139,13 +127,31 @@ fn published_chars_matches_full_materialization_across_numbering_shapes() {
             "content": "plain without ranges\n",
             "totalLines": 1
         }),
+        // Hits among context lines, then hits that are every line shown.
+        json!({
+            "path": "g.rs",
+            "content": "before\nhit\nafter\n",
+            "sourceLineRanges": [{"line": 7, "endLine": 9}],
+            "matchedLines": [8],
+            "totalLines": 20
+        }),
+        json!({
+            "path": "h.rs",
+            "content": "hit one\n... [3 lines omitted] ...\nhit two\n",
+            "sourceLineRanges": [
+                {"line": 2, "endLine": 2},
+                {"line": 6, "endLine": 6}
+            ],
+            "matchedLines": [2, 6],
+            "totalLines": 20
+        }),
         // The outline a whole read over its page leads with: publication
         // places it in `content`, ahead of the lines behind one gap line.
         {
             let mut row = json!({
                 "path": "f.rs",
                 "content": "fn a() {\n}\n",
-                "sourceLineRanges": [{"startLine": 3, "endLine": 4}],
+                "sourceLineRanges": [{"line": 3, "endLine": 4}],
                 "totalLines": 4,
                 "pagination": {"unit": "lines", "offset": 0, "length": 2}
             });
@@ -155,9 +161,74 @@ fn published_chars_matches_full_materialization_across_numbering_shapes() {
     ];
 
     for case in cases {
-        let fast = published_chars(&case);
-        let slow = reference_published_chars(&case);
-        assert_eq!(fast.row, slow.row, "row chars mismatch for {case}");
-        assert_eq!(fast.text, slow.text, "text chars mismatch for {case}");
+        let served = crate::test_support::staged_response(ToolId::LocalFetch, vec![case.clone()]);
+        let data = &served["results"][0]["data"];
+        assert!(data.get("errorCode").is_none(), "{data}");
+        assert_eq!(
+            published_chars(&case),
+            Published {
+                row: utf16_units(data).expect("size"),
+                text: data["content"].as_str().map_or(0, string_body_units),
+            },
+            "{data}"
+        );
+    }
+}
+
+/// A row is sized as the stage settles it: every step of the shared shape
+/// (guidance kept or dropped, notices placed, lines numbered, page blocks
+/// published, repeats stated once) counts the same on both sides.
+#[test]
+fn a_row_is_sized_as_the_stage_settles_it() {
+    let cases = [
+        (
+            ToolId::LocalFetch,
+            json!({
+                "path": "a.rs",
+                "content": "alpha\nbeta 😀\tgamma\n",
+                "sourceLineRanges": [{"line": 10, "endLine": 11}],
+                "startLine": 10,
+                "endLine": 11,
+                "returnedLines": 2,
+                "totalLines": 40,
+                "notices": ["The file changed while it was read."]
+            }),
+        ),
+        (
+            ToolId::GhSearchRepo,
+            json!({
+                "repositories": [{"owner": "o", "repo": "r", "stars": 3}],
+                "hints": ["An answer keeps no hint."],
+                "pagination": {
+                    "offset": 0, "length": 1, "total": 9,
+                    "countScope": "loaded", "hasMore": true
+                }
+            }),
+        ),
+        (
+            ToolId::GhSearchCode,
+            json!({
+                "files": [
+                    {"owner": "o", "repo": "r", "path": "a.rs", "matches": ["1:x"]},
+                    {"owner": "o", "repo": "r", "path": "b.rs", "matches": ["2:x"]}
+                ],
+                "isPartial": false
+            }),
+        ),
+        (
+            ToolId::GhStructure,
+            json!({"status": "empty", "hints": ["Widen the path."], "files": []}),
+        ),
+    ];
+    for (tool, row) in cases {
+        let served = crate::test_support::staged_response(tool, vec![row.clone()]);
+        let data = &served["results"][0]["data"];
+        assert!(data.get("errorCode").is_none(), "{tool:?}: {data}");
+        assert_ne!(data, &row, "{tool:?}: the stage shapes this row");
+        assert_eq!(
+            published_row_chars(tool, &row),
+            utf16_units(data).expect("size"),
+            "{tool:?}: {data}"
+        );
     }
 }

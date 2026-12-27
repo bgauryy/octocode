@@ -173,7 +173,7 @@ impl Source {
     /// This source as the request's snippet reads share it.
     fn shared_text(&self) -> octocode_lsp::client::SharedText {
         octocode_lsp::client::SharedText {
-            content: self.content.clone(),
+            content: Arc::from(self.content.as_str()),
             warning: self.warning,
             stamp: self.stamp,
         }
@@ -251,6 +251,15 @@ impl<'a> SourceCache<'a> {
         self.paths
     }
 
+    /// Drop cached file contents before crossing into a fallback rung after an
+    /// async wait so edits made during the previous rung are always observed.
+    pub(super) fn clear(&mut self) {
+        self.sources.clear();
+        self.authorized.clear();
+        self.too_large.clear();
+        self.shared = None;
+    }
+
     /// Share this request's reads with its snippet reads (`snippets`, built
     /// with [`SnippetReadPolicy::shared_reads`] over the same read policy):
     /// each file is read once for both.
@@ -261,6 +270,41 @@ impl<'a> SourceCache<'a> {
             }
         }
         self.shared = Some(snippets.clone());
+    }
+
+    /// Return an already-cached source for `path` without touching disk.
+    pub(super) fn cached(&self, path: &str) -> Option<Arc<Source>> {
+        self.sources.get(path).and_then(Clone::clone)
+    }
+
+    /// Snapshot already-cached sources for any of `paths` without reading disk.
+    pub(super) fn snapshot_cached(&self, paths: &[String]) -> HashMap<String, Arc<Source>> {
+        let mut out = HashMap::new();
+        for path in paths {
+            if let Some(Some(source)) = self.sources.get(path) {
+                out.insert(path.clone(), Arc::clone(source));
+            }
+        }
+        out
+    }
+
+    /// Seed the cache with a source read elsewhere only when `path` is not
+    /// already present, preserving its settled [`SourceStamp`] when known.
+    pub(super) fn insert_stamped_if_missing(
+        &mut self,
+        path: &str,
+        read: impl Into<SourceText>,
+        stamp: Option<SourceStamp>,
+    ) {
+        if !self.sources.contains_key(path) {
+            let source = Arc::new(Source::stamped(read.into(), stamp));
+            if let Some(shared) = &self.shared {
+                shared.share_text(path, source.shared_text());
+            }
+            self.sources
+                .insert(path.to_owned(), Some(Arc::clone(&source)));
+            self.authorized.insert(path.to_owned(), true);
+        }
     }
 
     /// Seed the cache with a source this request already read (the anchor
@@ -301,7 +345,7 @@ impl<'a> SourceCache<'a> {
         let text = self.shared.as_ref()?.shared_text(path)?;
         let source = Arc::new(Source::stamped(
             SourceText {
-                text: text.content,
+                text: text.content.to_string(),
                 warning: text.warning,
             },
             text.stamp,
@@ -309,6 +353,24 @@ impl<'a> SourceCache<'a> {
         self.sources
             .insert(path.to_owned(), Some(Arc::clone(&source)));
         Some(source)
+    }
+
+    /// Snapshot the already-cached entries into a lock-free concurrent view
+    /// backed by per-path [`tokio::sync::OnceCell`]s so parallel tasks (such
+    /// as [`super::fallback_hierarchy::Fallback`]) never hold an async mutex
+    /// across `spawn_blocking` disk I/O.
+    pub(super) fn concurrent_view(&self) -> ConcurrentSources<'a> {
+        let mut cells = HashMap::new();
+        for (path, source) in &self.sources {
+            let cell = Arc::new(tokio::sync::OnceCell::new());
+            let _ = cell.set(source.clone());
+            cells.insert(path.clone(), cell);
+        }
+        ConcurrentSources {
+            paths: self.paths,
+            shared: self.shared.clone(),
+            cells: std::sync::Mutex::new(cells),
+        }
     }
 
     /// [`Self::get`] of each of `paths`: the ones not yet read are read side
@@ -407,6 +469,54 @@ impl<'a> SourceCache<'a> {
         let allowed = self.paths.validate_read(&path).is_ok();
         self.authorized.insert(path, allowed);
         allowed
+    }
+}
+
+type SourceCell = Arc<tokio::sync::OnceCell<Option<Arc<Source>>>>;
+
+/// Lock-free (per-path `OnceCell`) concurrent source cache so parallel tasks
+/// read distinct files concurrently without holding an async mutex across
+/// `spawn_blocking` disk I/O, while deduplicating concurrent reads of the same
+/// file.
+pub(super) struct ConcurrentSources<'a> {
+    paths: &'a PathPolicy,
+    shared: Option<SnippetReadPolicy>,
+    cells: std::sync::Mutex<HashMap<String, SourceCell>>,
+}
+
+impl<'a> ConcurrentSources<'a> {
+    pub(super) fn policy(&self) -> &'a PathPolicy {
+        self.paths
+    }
+
+    pub(super) async fn get(&self, path: &str) -> Option<Arc<Source>> {
+        let cell = {
+            let mut map = self
+                .cells
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(map.entry(path.to_owned()).or_default())
+        };
+        cell.get_or_init(|| async {
+            let canonical = self.paths.validate_read(path).ok()?.canonical;
+            if let Some(text) = self.shared.as_ref().and_then(|s| s.shared_text(path)) {
+                return Some(Arc::new(Source::stamped(
+                    SourceText {
+                        text: text.content.to_string(),
+                        warning: text.warning,
+                    },
+                    text.stamp,
+                )));
+            }
+            let read = read_stamped_source(canonical).await.ok()?;
+            let source = Arc::new(read);
+            if let Some(shared) = &self.shared {
+                shared.share_text(path, source.shared_text());
+            }
+            Some(source)
+        })
+        .await
+        .clone()
     }
 }
 

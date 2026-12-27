@@ -1,0 +1,8 @@
+{
+  "Command Line": "A command line interface, terminal UI, text console or command parsing utility.",
+  "Data Structures and Algorithms": "Data structures or algorithms such as trees, maps, queues, graphs, sorting, sets and collections.",
+  "Database": "Software for database storage, caching, SQL queries or data persistence.",
+  "Networking": "Network communication, sockets, routing, DNS, packet transport or protocols.",
+  "Text Processing": "Software for parsing, formatting, extracting, transforming or matching strings, markup and text.",
+  "Web Frameworks": "A web application framework, HTTP router, API server framework or HTTP request middleware."
+}

@@ -1,8 +1,9 @@
 // Chunk membership and stitching: one root-relative graph from separately built chunk snapshots.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname, join, posix, relative, sep } from 'node:path';
 import { degrees, isInteger, topGroup } from './lib.ts';
 import { chunkCoverage } from './coverage.ts';
+import { parseCargoManifest, readTextSafe } from './manifests.ts';
 import type {
   CallEdge,
   Chunk,
@@ -193,36 +194,13 @@ export function workspaceCrates(root: string, files: string[]) {
   for (const manifest of files.filter(
     p => posix.basename(p) === 'Cargo.toml'
   )) {
-    let toml = '';
-    try {
-      toml = readFileSync(join(root, manifest), 'utf8');
-    } catch {
-      /* unreadable: the defaults below */
-    }
-    const lib = tomlTable(toml, 'lib');
-    const name = (lib.name ?? tomlTable(toml, 'package').name)?.replaceAll(
-      '-',
-      '_'
-    );
-    const file = posix.join(posix.dirname(manifest), lib.path ?? 'src/lib.rs');
+    const toml = readTextSafe(join(root, manifest)) ?? '';
+    const { packageName, libName, libPath } = parseCargoManifest(toml);
+    const name = (libName ?? packageName)?.replaceAll('-', '_');
+    const file = posix.join(posix.dirname(manifest), libPath ?? 'src/lib.rs');
     if (name && has.has(file)) crates.set(name, crates.has(name) ? null : file);
   }
   return crates;
-}
-
-// The string keys of one TOML table (`[lib]`), enough for Cargo's `name` and `path`.
-function tomlTable(text: string, table: string) {
-  const out: Record<string, string | undefined> = {};
-  let current = null;
-  for (const line of text.split('\n')) {
-    const head = line.match(/^\s*\[([^\]]+)\]/);
-    if (head) current = head[1].trim();
-    else if (current === table) {
-      const kv = line.match(/^\s*([\w-]+)\s*=\s*"([^"]*)"/);
-      if (kv) out[kv[1]] = kv[2];
-    }
-  }
-  return out;
 }
 
 // Where a Rust path starts: another workspace crate's root, the crate's `src` for `crate::`, else this module walked

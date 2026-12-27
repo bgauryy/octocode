@@ -1,13 +1,81 @@
 //! The published MCP input (core's `publishedInputSchema`, embedded through
-//! the presentation) and native admission agree on every key: no field native
-//! admits on a fresh call is hidden from agents, and no published field is one
-//! native rejects. Private progress (`x-cursor`) is neither published nor
+//! the presentation) and native admission agree on every key: a field native
+//! admits on a fresh call is listed or named in [`unlisted`], and no published
+//! field is one native rejects. Private progress (`x-cursor`) is neither published nor
 //! admitted outside an issued cursor.
 use crate::contracts::{cli_presentation, state_fields, tool_contract};
 use crate::id::ToolId;
 use octocode_test_support::json_fixture;
 use serde_json::Value;
 use std::collections::BTreeSet;
+
+/// What native admits and the listing leaves out on purpose, each path with
+/// all below it: core's `publishedUnlisted.ts` (fields sessions almost never
+/// send), and `mainGoal` wherever no judge reads it. The check is exact both
+/// ways, so an accidental omission and a stale entry both fail.
+fn unlisted(tool: ToolId) -> Vec<String> {
+    let row: &[&str] = match tool {
+        ToolId::GraphBuild => &["parserGlobs", "keep"],
+        ToolId::GraphQuery => &[
+            "includeProvenance",
+            "reasons",
+            "entries",
+            "minScore",
+            "minTier",
+        ],
+        ToolId::Clasify => &[
+            "longContext",
+            "questions.*.criteria",
+            "questions.*.instructions",
+        ],
+        ToolId::ArtifactSearch => &["registryUrl", "preview"],
+        ToolId::LocalSearch => &["minify"],
+        ToolId::LocalFetch => &["regexEngine", "caseMode"],
+        ToolId::LspSearch => &["workspaceRoot", "locals"],
+        ToolId::GhSearchCode | ToolId::GhStructure => &["pathRegex", "testCode"],
+        ToolId::GhSearchHistory => &[
+            "regexEngine",
+            "filters.mentions",
+            "filters.commentsCount",
+            "filters.reactionCount",
+        ],
+        ToolId::GhGetHistoryItem => &["regexEngine", "caseMode", "pathRegex"],
+        ToolId::GhSearchRepo => &[
+            "filters.goodFirstIssueCount",
+            "filters.helpWantedIssueCount",
+            "filters.isSponsorable",
+        ],
+        ToolId::StructureSearch => &[
+            "scope",
+            "parserGlobs",
+            "includeProvenance",
+            "includeCaptures",
+            "empty",
+            "permissions",
+            "access",
+            "accessedAt",
+            "minDepth",
+            "namedOnly",
+            "symbolFilter.mode",
+            "symbolFilter.caseMode",
+        ],
+        _ => &[],
+    };
+    let mut paths: Vec<_> = row
+        .iter()
+        .map(|field| format!("queries[].{field}"))
+        .collect();
+    if tool != ToolId::Clasify {
+        paths.push("mainGoal".to_owned());
+    }
+    paths
+}
+
+/// Whether `path` is `parent` or lies below it.
+fn within(path: &str, parent: &str) -> bool {
+    path.strip_prefix(parent)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
 
 /// Nested levels compared below the envelope: deep enough for every field a
 /// caller writes, and a bound on recursive schemas (AST rules) on both sides.
@@ -66,17 +134,27 @@ fn paths_of(schema: &Value) -> BTreeSet<String> {
     out
 }
 
-/// The paths whose published value may be an object that lists no keys and
-/// refuses none, which in JSON Schema takes any key: a recursive grammar its
-/// field note states, or a caller's own JSON. Found wherever a value can sit:
-/// a field, a union branch, an array row or a map's value.
-fn open_objects(schema: &Value) -> Vec<String> {
+/// Path prefixes a published schema takes without listing them, by JSON
+/// Schema's own rules: everything below a value with no constraint, every key
+/// of an object that lists none and refuses none (a recursive grammar its
+/// field note states, or a caller's own JSON), and the unnamed keys (`.*`) of
+/// an object that lists some and refuses none. A named key missing from the
+/// last is not covered. Found wherever a value can sit: a field, a union
+/// branch, an array row or a map's value.
+fn open_prefixes(schema: &Value) -> Vec<String> {
     fn walk(root: &Value, schema: &Value, at: &str, depth: usize, out: &mut Vec<String>) {
         if depth > DEPTH {
             return;
         }
         let schema = crate::contracts::resolve_ref(schema, &root["$defs"]);
         let unions = ["anyOf", "oneOf", "allOf"];
+        if schema
+            .as_object()
+            .is_some_and(|map| map.keys().all(|key| key == "description"))
+        {
+            out.extend([format!("{at}."), format!("{at}[")]);
+            return;
+        }
         let object = match &schema["type"] {
             Value::Array(types) => types.iter().any(|kind| kind == "object"),
             kind => kind == "object",
@@ -86,8 +164,11 @@ fn open_objects(schema: &Value) -> Vec<String> {
             .chain(&unions)
             .all(|keyword| schema.get(keyword).is_none());
         if object && keyless {
-            out.push(at.to_owned());
+            out.push(format!("{at}."));
             return;
+        }
+        if object && schema.get("additionalProperties").is_none() {
+            out.push(format!("{at}.*"));
         }
         for keyword in unions {
             for branch in schema[keyword].as_array().into_iter().flatten() {
@@ -166,7 +247,7 @@ fn every_tool_publishes_exactly_the_keys_native_admits() {
         // A tool that takes its query as one text admits each row as that
         // text and the fields beside it: the checked query it decodes to is
         // native's, never sent.
-        if let Some(field) = crate::contracts::text_query::field(tool) {
+        if let Some(field) = crate::contracts::text_field(tool) {
             admitted.retain(|path| !path.starts_with("queries[]."));
             admitted.insert(format!("queries[].{field}"));
             for beside in crate::contracts::text_query::beside(tool) {
@@ -177,15 +258,18 @@ fn every_tool_publishes_exactly_the_keys_native_admits() {
         let full = &presented.get("selection").unwrap_or(presented)["mcp"]["inputSchema"];
         let plain = &presented["mcp"]["inputSchema"];
         let published = paths_of(full);
-        // An open object (a recursive grammar, listed as its note) publishes
-        // every key below it.
-        let open = open_objects(full);
+        let open = open_prefixes(full);
+        let unlisted = unlisted(tool);
+        for path in &unlisted {
+            if published.contains(path) || !admitted.contains(path) {
+                failures.push(format!("{name}: stale unlisted entry {path}"));
+            }
+        }
         let hidden: Vec<_> = admitted
             .difference(&published)
             .filter(|path| {
-                !open
-                    .iter()
-                    .any(|object| path.starts_with(&format!("{object}.")))
+                !open.iter().any(|prefix| path.starts_with(prefix))
+                    && !unlisted.iter().any(|parent| within(path, parent))
             })
             .collect();
         let rejected: Vec<_> = published.difference(&admitted).collect();
@@ -374,9 +458,13 @@ fn every_operation_publishes_exactly_the_keys_its_forms_admit() {
                 }
                 let schema = &view["querySchema"];
                 let published = paths_of(schema);
-                if admitted != published {
-                    let hidden: Vec<_> = admitted.difference(&published).collect();
-                    let rejected: Vec<_> = published.difference(&admitted).collect();
+                let open = open_prefixes(schema);
+                let hidden: Vec<_> = admitted
+                    .difference(&published)
+                    .filter(|path| !open.iter().any(|prefix| path.starts_with(prefix)))
+                    .collect();
+                let rejected: Vec<_> = published.difference(&admitted).collect();
+                if !hidden.is_empty() || !rejected.is_empty() {
                     failures.push(format!(
                         "{name} {mode} {selection}: admitted only {hidden:?}; published only {rejected:?}"
                     ));

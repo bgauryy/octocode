@@ -1,7 +1,10 @@
 //! Observed diagnostic health, separate from server readiness and binding.
 use super::failure::mark_anchor_line_errors;
+use super::quoted::DeclaringFiles;
+use super::source::SourceCache;
 use super::{Op, lsp_search_query};
 use octocode_contract_types::{LspDocumentOperation, LspSearchQuery};
+use octocode_runtime_base::security::ContentSecurity;
 use serde_json::{Value, json};
 
 pub(super) fn annotate_diagnostics(
@@ -69,6 +72,30 @@ pub(super) fn annotate_diagnostics(
         );
     }
     attach_diagnostics(row, query);
+}
+
+/// [`annotate_diagnostics`] of the file and one-based line `at`, for a row
+/// that may quote the report: an empty one's warning names the first error,
+/// so the messages are judged first ([`DeclaringFiles`]).
+pub(super) async fn annotate_judged(
+    row: &mut Value,
+    query: &LspSearchQuery,
+    mut report: Option<Value>,
+    at: (&str, u32),
+    (sources, security): (&mut SourceCache<'_>, &ContentSecurity),
+) {
+    let quotes = row.get("status").and_then(Value::as_str) == Some("empty");
+    if let Some(report) = report
+        .as_mut()
+        .filter(|report| quotes && !super::render::items(report).is_empty())
+    {
+        let mut files = DeclaringFiles::of(at.0, sources, security).await;
+        let unknown = files.mask_diagnostics(report, sources).await;
+        annotate_diagnostics(row, query, Some(report), at.1);
+        files.settle(row, unknown);
+    } else {
+        annotate_diagnostics(row, query, report.as_ref(), at.1);
+    }
 }
 
 pub(super) fn context(row: &mut Value) -> &mut Value {

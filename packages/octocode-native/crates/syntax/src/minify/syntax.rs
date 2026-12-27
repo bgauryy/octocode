@@ -2,14 +2,15 @@
 //! grammar: a grammar names its own comment and literal nodes, so raw strings,
 //! lifetimes, regexes and template literals are right by construction.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::cell::RefCell;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use tree_sitter::{Language, Node, Tree};
 
 use super::apply::CompactFallback;
 use super::grammars::{self, Spacing};
 use super::layout::{Indent, Region, RegionKind};
-use crate::signatures::extractor::{ParseFailure, parse_until_stopped};
+use crate::signatures::extractor::ParseFailure;
 
 /// Node kinds that hold comment text: every grammar's name for one has this
 /// in it (`line_comment`, `block_comment`, `html_comment`).
@@ -53,10 +54,23 @@ pub(super) fn lex(
     if candidates.is_empty() {
         return Err(CompactFallback::NoGrammar);
     }
+    // Compute the digest at most once across candidate grammars for the same
+    // source (e.g. `.h` trying C++ then C) when within the hot-tree cap.
+    let known_digest = (candidates.len() > 1
+        && source.len() <= crate::grammar::hot_trees::HOT_TREE_SOURCE_BYTE_CAP)
+        .then(|| octocode_engine::digest::sha256_digest(source.as_bytes()));
     // The readable candidate with the fewest unread bytes so far.
     let mut readable: Option<(usize, Lexed)> = None;
     for grammar in candidates {
-        let tree = match parse_until_stopped(source, grammar.language, stop) {
+        let tree = match crate::grammar::hot_trees::parse_tree_cached_with(
+            source,
+            known_digest,
+            None,
+            grammar.language,
+            None,
+            stop,
+            crate::grammar::hot_trees::TreeCacheMode::Populate,
+        ) {
             Ok(tree) => tree,
             Err(ParseFailure::Interrupted) => return Err(CompactFallback::Interrupted),
             // Past the linear work bound, or a grammar the parser refuses:
@@ -102,27 +116,58 @@ struct GrammarKinds {
     indent: Indent,
 }
 
-static GRAMMAR_KINDS: Mutex<Vec<(Language, Arc<GrammarKinds>)>> = Mutex::new(Vec::new());
+static GRAMMAR_KINDS: RwLock<Vec<(Language, Arc<GrammarKinds>)>> = RwLock::new(Vec::new());
+
+thread_local! {
+    static LOCAL_GRAMMAR_KINDS: RefCell<Vec<(Language, Arc<GrammarKinds>)>> =
+        const { RefCell::new(Vec::new()) };
+}
 
 fn grammar_kinds(language: &Language) -> Arc<GrammarKinds> {
-    let mut known = GRAMMAR_KINDS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, kinds)) = known.iter().find(|(held, _)| held == language) {
-        return Arc::clone(kinds);
-    }
-    // Node kind ids are `u16`: a count past it has no further ids to ask.
-    let count = u16::try_from(language.node_kind_count()).unwrap_or(u16::MAX);
-    let names = || (0..count).map(|id| language.node_kind_for_id(id));
-    // A grammar whose scanner emits indent tokens has significant layout.
-    let indent = if names().any(|name| name == Some("_indent")) {
-        Indent::Keep
-    } else {
-        Indent::Strip
-    };
-    let kinds = Arc::new(GrammarKinds {
-        regions: names().map(|name| name.and_then(kind_of)).collect(),
-        indent,
+    let local = LOCAL_GRAMMAR_KINDS.with(|cell| {
+        cell.borrow()
+            .iter()
+            .find(|(held, _)| held == language)
+            .map(|(_, kinds)| Arc::clone(kinds))
     });
-    known.push((language.clone(), Arc::clone(&kinds)));
+    if let Some(kinds) = local {
+        return kinds;
+    }
+    let shared = {
+        let read = GRAMMAR_KINDS.read().unwrap_or_else(PoisonError::into_inner);
+        read.iter()
+            .find(|(held, _)| held == language)
+            .map(|(_, kinds)| Arc::clone(kinds))
+    };
+    let kinds = shared.unwrap_or_else(|| {
+        let mut known = GRAMMAR_KINDS
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, kinds)) = known.iter().find(|(held, _)| held == language) {
+            return Arc::clone(kinds);
+        }
+        // Node kind ids are `u16`: a count past it has no further ids to ask.
+        let count = u16::try_from(language.node_kind_count()).unwrap_or(u16::MAX);
+        let names = || (0..count).map(|id| language.node_kind_for_id(id));
+        // A grammar whose scanner emits indent tokens has significant layout.
+        let indent = if names().any(|name| name == Some("_indent")) {
+            Indent::Keep
+        } else {
+            Indent::Strip
+        };
+        let kinds = Arc::new(GrammarKinds {
+            regions: names().map(|name| name.and_then(kind_of)).collect(),
+            indent,
+        });
+        known.push((language.clone(), Arc::clone(&kinds)));
+        kinds
+    });
+    LOCAL_GRAMMAR_KINDS.with(|cell| {
+        let mut local = cell.borrow_mut();
+        if !local.iter().any(|(held, _)| held == language) {
+            local.push((language.clone(), Arc::clone(&kinds)));
+        }
+    });
     kinds
 }
 

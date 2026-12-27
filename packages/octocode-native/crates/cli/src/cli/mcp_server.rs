@@ -6,7 +6,7 @@ mod handler;
 mod listing;
 mod progress;
 mod protocol;
-mod reply;
+pub(super) mod reply;
 pub(super) mod resources;
 mod signatures;
 #[cfg(test)]
@@ -14,14 +14,9 @@ mod tests;
 mod warm;
 
 use handler::Handler;
-use octocode_native::runtime::{HostOptions, ToolRuntime};
-use octocode_runtime_base::config::RuntimeSurface;
+use octocode_native::runtime::ToolRuntime;
 use progress::McpPeer;
 use protocol::{RequestIdKey, RpcError};
-/// The Unix daemon (`serve::unix`) renders its replies off the reactor too.
-#[cfg(unix)]
-pub(super) use reply::off_reactor;
-pub(super) use reply::reply;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::Write;
@@ -89,17 +84,9 @@ where
     Ok(McpLine::TooLong)
 }
 
-/// The MCP server's runtime host: this process's environment and directory.
-pub(super) fn mcp_host() -> HostOptions {
-    HostOptions {
-        surface: RuntimeSurface::Mcp,
-        ..HostOptions::default()
-    }
-}
-
 /// Use exactly the same package and availability filter as tools/list.
 pub(super) fn routing(runtime: &ToolRuntime, package: super::ToolPackage) -> String {
-    let catalog = package.select(runtime.catalog());
+    let catalog = package.select(runtime.discovery_catalog());
     octocode_runtime_base::contracts::research_routing(&listing::available(&catalog))
 }
 
@@ -177,13 +164,12 @@ fn encode_error(id: Value, error: &RpcError) -> Option<String> {
     .ok()
 }
 
-fn encode_result(id: Value, result: &Value) -> Option<String> {
-    serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": result,
-    }))
-    .ok()
+fn result_envelope(id: Value, result: Value) -> Value {
+    // Interpolating an existing result into json! reserializes its whole tree.
+    let mut reply = json!({ "jsonrpc": "2.0" });
+    reply["id"] = id;
+    reply["result"] = result;
+    reply
 }
 
 type InFlightEntry = (CancellationToken, Arc<AtomicBool>);
@@ -197,7 +183,7 @@ pub(super) async fn run(signatures: bool) -> ! {
     // has no `mcp` command, so its graph tools are never listed.
     let package = super::ToolPackage::Research;
     octocode_engine::memory::MEMORY.sweep_expired_while_running();
-    let runtime = match ToolRuntime::from_host(mcp_host()) {
+    let runtime = match ToolRuntime::from_host(super::mcp_host()) {
         Ok(runtime) => Arc::new(runtime),
         Err(error) => {
             fail_startup(&format!("Server initialization failed: {}", error.message)).await
@@ -207,11 +193,11 @@ pub(super) async fn run(signatures: bool) -> ! {
     super::keep_facts_for(&runtime);
     let warm = Arc::new(Warm::resolve(runtime.config()));
     let handler = {
-        let catalog = package.select(runtime.catalog());
+        let catalog = package.select(runtime.discovery_catalog());
         let listed = listing::available(&catalog);
         octocode_runtime_base::contracts::mcp_presentation_for(|name| listed.contains(&name))
             .map_err(|error| error.to_string())
-            .and_then(|presentation| listing::build(&presentation, &catalog))
+            .and_then(|presentation| listing::build(presentation, &catalog))
             .and_then(|listing| {
                 Handler::new(Arc::clone(&runtime), Arc::clone(&warm), listing, signatures)
             })
@@ -275,13 +261,14 @@ pub(super) async fn run(signatures: bool) -> ! {
         if trimmed.is_empty() {
             continue;
         }
-        let Ok(message) = serde_json::from_str::<Value>(trimmed) else {
+        let Ok(mut message) = serde_json::from_str::<Value>(trimmed) else {
             if let Some(encoded) = encode_error(Value::Null, &RpcError::parse_error("Parse error"))
             {
                 let _ = tx.send(encoded).await;
             }
             continue;
         };
+        drop(line);
         if !message.is_object() {
             if let Some(encoded) =
                 encode_error(Value::Null, &RpcError::invalid_request("Invalid Request"))
@@ -290,7 +277,7 @@ pub(super) async fn run(signatures: bool) -> ! {
             }
             continue;
         }
-        let Some(id) = message.get("id").cloned() else {
+        let Some(id) = message.get_mut("id").map(Value::take) else {
             // Notification: no `"id"` field, never receives a reply.
             if message.get("method").and_then(Value::as_str) == Some("notifications/cancelled")
                 && let Some(key) = message
@@ -308,17 +295,16 @@ pub(super) async fn run(signatures: bool) -> ! {
             }
             continue;
         };
-        let Some(method) = message
-            .get("method")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        else {
+        let Some(Value::String(method)) = message.get_mut("method").map(Value::take) else {
             if let Some(encoded) = encode_error(id, &RpcError::invalid_request("Missing method")) {
                 let _ = tx.send(encoded).await;
             }
             continue;
         };
-        let params = message.get("params").cloned().unwrap_or(Value::Null);
+        let params = message
+            .get_mut("params")
+            .map(Value::take)
+            .unwrap_or_default();
         let ct = CancellationToken::new();
         let suppressed = Arc::new(AtomicBool::new(false));
         let key = RequestIdKey::from_value(&id);
@@ -347,9 +333,9 @@ pub(super) async fn run(signatures: bool) -> ! {
             }
             let ok = outcome.is_ok();
             if !suppressed.load(Ordering::Acquire) {
-                let encoded = match &outcome {
-                    Ok(result) => encode_result(id, result),
-                    Err(error) => encode_error(id, error),
+                let encoded = match outcome {
+                    Ok(result) => serde_json::to_string(&result_envelope(id, result)).ok(),
+                    Err(error) => encode_error(id, &error),
                 };
                 if let Some(encoded) = encoded {
                     let _ = tx_task.send(encoded).await;

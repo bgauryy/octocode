@@ -6,6 +6,9 @@
 //! The instructions name none of them: a client finds them through
 //! `resources/list`, so a session that never reads these pays nothing for them.
 use super::protocol::{Resource, ResourceContents, ResourceTemplate, Tool};
+use crate::cli::schema;
+use octocode_runtime_base::id::ToolId;
+use serde_json::Value;
 use std::sync::LazyLock;
 
 const INSTRUCTIONS: &str = "octocode://research/instructions";
@@ -67,23 +70,118 @@ pub(in crate::cli) fn tool_flow() -> &'static str {
     &GUIDE
 }
 
-/// MCP's optional scout spans a section and table rows. Both the route
-/// generator and the carry table mark tool names with backticks. Keep the
-/// standalone CLI guide intact and cache the keyless variant independently.
-fn without_scout() -> &'static str {
-    static GUIDE: LazyLock<String> = LazyLock::new(|| {
-        let mut scout = false;
-        tool_flow()
-            .split_inclusive('\n')
-            .filter(|line| {
-                if line.starts_with("## ") {
-                    scout = line.starts_with("## Scout:");
-                }
-                !(scout || line.starts_with('|') && line.contains("`clasify`"))
-            })
-            .collect()
-    });
-    &GUIDE
+/// Project only guidance for this connection. The standalone CLI keeps
+/// the original guide, including routes served by the graph package.
+fn restricted_reference(body: &str, tools: &[Tool]) -> String {
+    let enabled = |name: &str| tools.iter().any(|tool| tool.name == name);
+    let hidden: Vec<_> = ToolId::ALL
+        .into_iter()
+        .filter(|id| !enabled(id.as_str()))
+        .collect();
+    let has_field = |tool: &str, field: &str| {
+        tools.iter().find(|t| t.name == tool).is_some_and(|t| {
+            t.input_schema
+                .get("properties")
+                .and_then(|properties| properties.pointer("/queries/items/properties"))
+                .and_then(|fields| fields.get(field))
+                .is_some()
+        })
+    };
+    let materialize = has_field("ghStructure", "materialize");
+    let files = has_field("clasify", "resources");
+    let source = has_field("clasify", "source");
+    let supported = |line: &str| {
+        !hidden.iter().any(|id| line.contains(id.as_str()))
+            && (materialize
+                || !line.contains("materialize:true") && !line.contains("next.continueMaterialize"))
+    };
+    if body.lines().all(supported) {
+        return body.to_owned();
+    }
+    let mut sections = body.split("\n## ");
+    let mut result = sections
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .split("\n\n")
+        .filter_map(|block| scoped_block(block, supported))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    for section in sections {
+        let Some((heading, contents)) = section.split_once('\n') else {
+            continue;
+        };
+        let scout = heading.starts_with("Scout:");
+        if !supported(heading)
+            || (scout && !enabled("clasify"))
+            || (heading == "Graph" && !enabled("graphQuery"))
+            || (heading == "Batch pinned reads" && !enabled("ghGetFileContent"))
+            || (heading == "History" && !enabled("ghGetHistoryItem") && !enabled("ghSearchHistory"))
+        {
+            continue;
+        }
+        let allow = |line: &str| {
+            if !supported(line) {
+                return false;
+            }
+            if !scout {
+                return true;
+            }
+            if !source && (line.contains("`source.tool`") || line.contains("`source`")) {
+                return false;
+            }
+            if !files && (line.contains("`resources`") || line.contains("`assets`")) {
+                return false;
+            }
+            true
+        };
+        let blocks: Vec<_> = contents
+            .trim()
+            .split("\n\n")
+            .filter_map(|block| scoped_block(block, allow))
+            .collect();
+        if blocks.is_empty()
+            || (heading.starts_with("Route:") && !blocks.iter().any(|block| block.starts_with('|')))
+        {
+            continue;
+        }
+        if !result.is_empty() {
+            result.push_str("\n\n");
+        }
+        result.push_str("## ");
+        result.push_str(heading);
+        result.push_str("\n\n");
+        result.push_str(&blocks.join("\n\n"));
+    }
+    result
+}
+
+/// Keep a code example intact. Keep a table only if at least one data
+/// row survives after its header and alignment rule.
+fn scoped_block(block: &str, allow: impl Fn(&str) -> bool) -> Option<String> {
+    if block.starts_with("```") {
+        return block.lines().all(allow).then(|| block.to_owned());
+    }
+    let lines: Vec<_> = block.lines().filter(|line| allow(line)).collect();
+    if lines.is_empty() || (block.starts_with('|') && lines.len() <= 2) {
+        return None;
+    }
+    Some(lines.join("\n"))
+}
+
+/// Keep every output field explanation. Where one names an unavailable
+/// reader, use its public title to explain the reference without advertising
+/// an executable tool name.
+fn scoped_output(mut text: String, tools: &[Tool]) -> Option<String> {
+    let presentation = octocode_runtime_base::contracts::cli_presentation().ok()?;
+    for id in ToolId::ALL {
+        let name = id.as_str();
+        if text.contains(name) && !tools.iter().any(|tool| tool.name == name) {
+            let title = schema::tool_entry(presentation, name)?["title"].as_str()?;
+            text = text.replace(name, &format!("{title} (unavailable)"));
+        }
+    }
+    Some(text)
 }
 
 const REFERENCES: [Reference; 4] = [
@@ -219,22 +317,30 @@ pub(super) fn read(uri: &str, tools: &[Tool], instructions: &str) -> Option<Reso
         if !has_operation_view(tool) || !enabled(tool) || operation.contains(',') {
             return None;
         }
-        let text = super::super::schema::text::operation(tool, operation)?;
+        let view = schema::text::operation(tool, operation)?;
+        let entry = schema::tool_entry(
+            octocode_runtime_base::contracts::cli_presentation().ok()?,
+            tool,
+        )?;
+        let Value::String(text) = schema::without_unlisted_clauses(
+            &Value::String(view),
+            &entry["mcp"]["gatedClauses"],
+            true,
+            enabled,
+        ) else {
+            return None;
+        };
         return Some(ResourceContents::text(text, uri).with_mime_type(TEXT));
     }
     if let Some(tool) = uri.strip_prefix(OUTPUT_VIEW) {
         if !enabled(tool) {
             return None;
         }
-        let view = super::super::schema::output_of(tool)?;
-        let text = super::super::schema::text::output(&view);
+        let view = schema::output_of(tool)?;
+        let text = scoped_output(schema::text::output(&view), tools)?;
         return Some(ResourceContents::text(text, uri).with_mime_type(TEXT));
     }
     let reference = REFERENCES.iter().find(|reference| reference.uri == uri)?;
-    let body = if uri == TOOL_FLOW_URI && !enabled("clasify") {
-        without_scout()
-    } else {
-        (reference.text)()
-    };
+    let body = restricted_reference((reference.text)(), tools);
     Some(ResourceContents::text(body, reference.uri).with_mime_type(MARKDOWN))
 }

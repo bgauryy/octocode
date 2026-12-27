@@ -113,10 +113,23 @@ impl Expansion {
 /// is testable over a fake graph. A failure keeps its typed kind, so the
 /// row retries only what asking again can change.
 pub(super) trait HierarchySource {
+    /// Concurrent expansion requests permitted per BFS level.
+    fn concurrency(&self) -> usize {
+        bfs::LEVEL_CONCURRENCY
+    }
+
     async fn expand(&self, expansion: Expansion, item: Value) -> Result<Value, LspFailure>;
 }
 
 impl HierarchySource for NativeLspClient {
+    fn concurrency(&self) -> usize {
+        if octocode_lsp::config::serves_requests_concurrently(self.config()) {
+            bfs::LEVEL_CONCURRENCY
+        } else {
+            1
+        }
+    }
+
     async fn expand(&self, expansion: Expansion, item: Value) -> Result<Value, LspFailure> {
         // The walk keeps each item it is given as a node: the answer is
         // copied only when the response's recorded answers share it.

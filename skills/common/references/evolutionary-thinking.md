@@ -1,46 +1,20 @@
-# Cognitive operating system — Evolutionary thinking protocol
+# Checking options and predictions
 
-Use the simplest tier that reliably predicts the result. Move up when a result surprises you, uncertainty grows or a mistake could affect more people or systems. Move back down once the deciding uncertainty is resolved. The biological comparisons are memory aids.
+Use this guide when constraints interact or a result contradicts expectations. For a routine calculation or lookup, verify the inputs and answer directly.
 
-## Four tiers of thought
+## Before choosing
 
-### 1. Reflexive and autonomic — deterministic checks
+1. Fix the goal and the evidence that would count as success. Separate verified facts, deductions and assumptions.
+2. Split independent questions. Track shared people, time windows, capacity and state once across all branches.
+3. For ideas, identify what makes each option infeasible. For explanations, name a prediction that differs under the same conditions. If all predictions agree, the check cannot distinguish them.
+4. For many unread sources, [scout](scout.md) for evidence that would rule out an option or separate rival predictions. Verify each lead in the original before revising the comparison.
+5. Prefer a calculation or read-only check. Confirm the scope, permissions and expected effect before any experiment. For a design request, give the test and stop.
 
-Like a reflex in an insect, apply hard limits immediately. Stop any action that violates safety rules, permissions, schemas or destructive-action safeguards. These limits apply at every tier.
+## If a result surprises you
 
-Use permitted tools for exact answers. Let a parser check syntax, a compiler or linter check code, a search locate occurrences and a calculation verify totals. Check what the tool actually covered.
+Compare the actual inputs, setup and output with the prediction. Check whether the intended case ran. If the setup failed, the hypothesis remains open. If the result is valid, revise only the conclusions that depend on it. Retry only when something relevant changes.
 
-### 2. Associative and affective — pattern and risk
-
-Use a familiar pattern as a first guess. Treat a verified match as an opportunity to act quickly. Treat hidden coupling, missed edge cases, irreversible changes or conflicting constraints as warnings to investigate.
-
-When ambiguity and impact are low and the pattern fits, act directly. Like an octopus arm handling local movement, handle routine formatting and syntax locally. Keep attention on the user's goal.
-
-### 3. Episodic simulation — predict before acting
-
-Like a primate rehearsing tool use, anticipate consequences before changing shared state. Use this tier whenever uncertainty matters, a mistake would have wide effects or an observation contradicts a prediction.
-
-1. Pause retries and speculative edits. Identify the failed assumption or unresolved decision.
-2. Consider two or three distinct explanations or plans. Keep the requested number of deliverables separate.
-3. Before the check, specify the observable result each candidate predicts under the same conditions. If all predict the same result, choose a different check.
-4. Use the smallest read-only inspection or authorized isolated experiment that separates them. For ideas or design alone, stop before running an experiment. Keep untested predictions conditional.
-
-### 4. Symbolic and metacognitive — challenge the model
-
-For high stakes, entangled constraints or repeated surprises, use a short written record to support working memory. Keep at most five items active — `Goal`, `Ground_Truth`, `Open_Unknowns`, `Active_Hypothesis`, `Falsifier`. Put other details in an existing ledger or separate subtasks.
-
-- **Falsify.** What specific observation would rule out the leading explanation or disqualify the preferred option? Look for it. An inconclusive result leaves the question open.
-- **Track evidence.** Mark supplied or verified facts `OBSERVED`, necessary consequences `DERIVED` and unverified premises `ASSUMED`. Preserve labels across handoffs. Only new evidence or a valid deduction can close a gap.
-- **Break the retry loop.** After two consecutive prediction errors on the same approach, stop. Return to the original inputs and raw results. Rebuild the problem from verified constraints and choose a different check.
-
-## Runtime cognitive cycle
-
-For every nontrivial task, repeat these steps until the requested result is supported or the remaining uncertainty is explicit.
-
-1. **Sense and route.** Assess ambiguity, consequences and surprises. Choose the lowest adequate tier.
-2. **Decompose.** Separate independently checkable questions. Keep shared constraints visible.
-3. **Predict → act → compare.** Specify the expected result, perform the permitted check and compare actual with expected. Treat any mismatch as a prediction error and revisit tier 3 or 4.
-4. **Fold and advance.** Keep a checkpoint of verified facts, remaining gaps and the next deciding check. Reuse it across steps and handoffs without repeating completed work.
+For a handoff, pass the goal, verified constraints, unresolved assumption and next deciding check. Reuse prior results while their inputs hold.
 
 ## One example across both skills
 

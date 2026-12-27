@@ -28,13 +28,24 @@ pub(super) enum Indent {
     Strip,
 }
 
-/// `source` without its comments and spare whitespace. `regions` are sorted
-/// and do not overlap.
+/// What a layout does with the comments a grammar found. Directives, doc
+/// comments and `SAFETY:` notes are literals either way (see `directive`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Comments {
+    /// Every comment stays as it is: only spare layout goes.
+    Keep,
+    /// Comments go, each one reading as whitespace.
+    Drop,
+}
+
+/// `source` without its spare whitespace, and without its comments when
+/// `comments` drops them. `regions` are sorted and do not overlap.
 pub(super) fn lay_out(
     source: &str,
     regions: &[Region],
     indent: Indent,
     spacing: Spacing,
+    comments: Comments,
     emit: impl FnMut(usize, &str),
 ) {
     let mut writer = Writer::new(indent, spacing, emit);
@@ -42,9 +53,14 @@ pub(super) fn lay_out(
     for region in regions {
         writer.code(source.get(pos..region.start).unwrap_or(""));
         let text = source.get(region.start..region.end).unwrap_or("");
-        match region.kind {
-            RegionKind::Comment => writer.comment(text),
-            RegionKind::Literal => writer.literal(text),
+        match (region.kind, comments) {
+            (RegionKind::Comment, Comments::Drop) => writer.comment(text),
+            // A kept comment stands apart from the code before it.
+            (RegionKind::Comment, Comments::Keep) => {
+                writer.last_code = None;
+                writer.literal(text);
+            }
+            _ => writer.literal(text),
         }
         pos = region.end;
     }

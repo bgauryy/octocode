@@ -1,7 +1,7 @@
 //! What `compact` must do to the measured fixtures in `minify/fixtures`, each
 //! of which an earlier hand-rolled scan got wrong.
 
-use super::apply::{CompactFallback, apply_content_view_minification};
+use super::apply::{Comments, CompactFallback, apply_content_view_minification, lex};
 use super::layout::Indent;
 
 fn compact(source: &str, path: &str) -> String {
@@ -142,7 +142,7 @@ fn without_a_grammar_every_byte_stays_and_the_view_says_so() {
 
 #[test]
 fn markdown_and_data_stay_as_they_are() {
-    for name in ["s.md", "t.md", "n.json", "o.jsonc", "p.yaml", "q.toml"] {
+    for name in ["s.md", "t.md", "p.yaml", "q.toml"] {
         let source = fixture(name);
         let view = apply_content_view_minification(&source, name);
         assert_eq!(view.fallback, None, "{name}");
@@ -440,4 +440,79 @@ fn ambiguous_literal_boundaries_cannot_turn_text_into_comments() {
     let source = "const keep = 42; // unrelated remark\nconst text = \x60start\n    // literal  \n  tail  \n";
     let view = apply_content_view_minification(source, "incomplete.js");
     assert_eq!(joined(view), source);
+}
+
+fn laid_out(source: &str, path: &str, comments: Comments) -> String {
+    let lexing = lex(source, path, &|| false);
+    let mut out = String::new();
+    lexing.visit_lines(source, comments, |_, text| out.push_str(text));
+    out
+}
+
+#[test]
+fn keeping_comments_keeps_every_comment_and_still_drops_layout() {
+    let source = "fn  main() {\n    // plain note\n    let x  =  1; // trailing\n    /* block\n       two */\n}\n";
+    let kept = laid_out(source, "m.rs", Comments::Keep);
+    for comment in ["// plain note", "// trailing", "/* block\n       two */"] {
+        assert!(kept.contains(comment), "lost {comment}: {kept}");
+    }
+    assert!(kept.contains("fn main() {"), "{kept}");
+    assert!(kept.contains("let x = 1;"), "{kept}");
+    let dropped = laid_out(source, "m.rs", Comments::Drop);
+    assert!(!dropped.contains("plain note") && !dropped.contains("trailing"));
+    assert!(kept.len() < source.len());
+}
+
+#[test]
+fn python_comments_keep_their_indentation_when_kept() {
+    let source = "def f():\n    # why\n    return  1\n";
+    let kept = laid_out(source, "m.py", Comments::Keep);
+    assert_eq!(kept, "def f():\n    # why\n    return 1\n");
+}
+
+#[test]
+fn one_lexing_serves_both_comment_choices() {
+    let source = "a  = 1; // note\n";
+    let lexing = lex(source, "m.js", &|| false);
+    let rows = |comments| {
+        let mut out = String::new();
+        lexing.visit_lines(source, comments, |_, text| out.push_str(text));
+        out
+    };
+    assert_eq!(rows(Comments::Keep), "a = 1; // note\n");
+    assert_eq!(rows(Comments::Drop), "a = 1;\n");
+    assert_eq!(rows(Comments::Keep), "a = 1; // note\n");
+}
+
+#[test]
+fn json_loses_indentation_and_trailing_spaces_only() {
+    let source =
+        "{\n  \"a\": 1,   \n\n    \"s\": \"  keep  // x  \",\r\n  \"b\": [\n    1\n  ]\n}\n";
+    let out = laid_out(source, "n.json", Comments::Keep);
+    assert_eq!(
+        out,
+        "{\n\"a\": 1,\n\"s\": \"  keep  // x  \",\n\"b\": [\n1\n]\n}\n"
+    );
+    assert_eq!(out, laid_out(source, "n.json", Comments::Drop));
+    let view = apply_content_view_minification(source, "n.json");
+    assert!(!view.as_is && view.fallback.is_none());
+    let numbers: Vec<_> = view.lines.iter().map(|kept| kept.line).collect();
+    assert_eq!(numbers, [1, 2, 4, 5, 6, 7, 8]);
+}
+
+#[test]
+fn jsonc_block_comments_stay_as_they_are() {
+    let source = "{\n  /* note\n      indented   \n  */  \n  \"a\": 1 // c  \n}";
+    let out = laid_out(source, "o.jsonc", Comments::Drop);
+    assert_eq!(out, "{\n/* note\n      indented   \n  */\n\"a\": 1 // c\n}");
+}
+
+#[test]
+fn json5_and_data_formats_stay_exact() {
+    for name in ["x.json5", "s.md", "p.yaml", "q.toml"] {
+        let source = "{\n    a: 1,   \n}\n";
+        let view = apply_content_view_minification(source, name);
+        assert!(view.as_is, "{name}");
+        assert_eq!(joined(view), source, "{name}");
+    }
 }

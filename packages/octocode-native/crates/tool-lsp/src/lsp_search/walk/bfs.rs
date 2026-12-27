@@ -12,8 +12,9 @@ use octocode_runtime_base::policy::path::PathPolicy;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-/// Concurrent expansion requests per level.
-const LEVEL_CONCURRENCY: usize = 4;
+/// Concurrent expansion requests per level for servers that support parallel
+/// read requests.
+pub(super) const LEVEL_CONCURRENCY: usize = 4;
 
 /// Breadth-first walk from `roots` up to `depth` levels (at least one; the
 /// walk ends sooner where the hierarchy does). Cancellation is checked before every level and
@@ -92,10 +93,11 @@ impl<'a> Walk<'a> {
         let requests = nodes
             .iter()
             .map(|node| source.expand(expansion, node.clone()));
+        let concurrency = source.concurrency().max(1);
         let responses = cancellable(
             cancel,
             futures_util::stream::iter(requests)
-                .buffered(LEVEL_CONCURRENCY)
+                .buffered(concurrency)
                 .collect::<Vec<_>>(),
         )
         .await?;

@@ -358,7 +358,7 @@ __metadata:
   resolution: "@octocodeai/config@workspace:packages/octocode-config"
   dependencies:
     "@octocodeai/mcp-to-cli": "workspace:*"
-    "@octocodeai/octocode-core": "npm:21.11.0"
+    "@octocodeai/octocode-core": "npm:22.0.0"
     "@types/node": "npm:^24.19.2"
     "@vitest/coverage-v8": "npm:^5.1.2"
     ajv: "npm:^8.20.0"
@@ -421,12 +421,12 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@octocodeai/octocode-core@npm:21.11.0":
-  version: 21.11.0
-  resolution: "@octocodeai/octocode-core@npm:21.11.0"
+"@octocodeai/octocode-core@npm:22.0.0":
+  version: 22.0.0
+  resolution: "@octocodeai/octocode-core@npm:22.0.0"
   dependencies:
     zod: "npm:^4.6.2"
-  checksum: 10c0/9a55526eea8e54a4bb9e37d72c6e5a08b9333862cfd44323211289d0c21c6bb85de8c81ca4014542e4e220fdd8ce3ab9e83f27dd4a11b2b01e3115e83723ef66
+  checksum: 10c0/5bcf8f7ec27428150e0b1c460a1ae47f50a657267136d104f2ab593b2053d7098a1c42b46e4e85862c5e8960fa9d044e83c3cb5c762efcd8ba49c8db194d7131
   languageName: node
   linkType: hard
 
@@ -437,6 +437,7 @@ __metadata:
     3d-force-graph: "npm:1.80.1"
     "@octocodeai/config": "workspace:*"
     "@octocodeai/mcp-to-cli": "workspace:*"
+    "@octocodeai/octocode-core": "npm:22.0.0"
     "@octocodeai/octocode-mcp": "npm:^20.4.0"
     "@types/d3": "npm:^7.4.3"
     "@types/node": "npm:^24.19.2"
@@ -445,6 +446,8 @@ __metadata:
     esbuild: "npm:^0.28.2"
     json-schema-to-typescript: "npm:16.0.0"
     prettier: "npm:^3.9.10"
+    vitest: "npm:^5.1.2"
+    zod: "npm:^4.6.7"
   bin:
     octocode-graph: bin/octocode-graph.mjs
   languageName: unknown

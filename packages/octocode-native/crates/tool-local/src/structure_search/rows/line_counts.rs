@@ -88,6 +88,7 @@ pub(crate) fn count_lines_with_index(
     deadline: Option<std::time::Instant>,
     index_store: Option<&dyn octocode_engine::search::trigram_index::IndexPersistence>,
 ) -> Result<(Vec<Option<Lines>>, Option<usize>), ToolError> {
+    let _coord_scope = octocode_engine::search::trigram_index::enter_coord_scope();
     let first_file = files.iter().position(Option::is_some);
     let settle_now = octocode_engine::stamp::settle_clock();
     let mut indexes = (0..files.len()).collect::<Vec<_>>();

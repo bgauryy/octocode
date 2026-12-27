@@ -3,6 +3,23 @@ use super::*;
 use octocode_test_support::json_fixture;
 
 #[test]
+fn matched_lines_decode_the_entire_array_or_leave_it_intact() {
+    for input in [
+        json!([]),
+        json!([1, 1, u64::MAX]),
+        json!([1, "2", 3]),
+        json!([1, -1]),
+        json!([1.5]),
+        json!(null),
+    ] {
+        assert_eq!(
+            matched_lines(&input),
+            serde_json::from_value::<Vec<u64>>(input).ok()
+        );
+    }
+}
+
+#[test]
 fn matching_key_paths_print_beside_their_hit_line() {
     let result = json!({"results":[{"index":0,"data":{"files":[{
         "path":"package.json","matchKeys":[{"line":9,"keyPath":"dependencies.core"}],

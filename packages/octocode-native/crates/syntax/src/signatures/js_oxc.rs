@@ -273,6 +273,7 @@ fn graph_facts_of(
             &parser_ret.program,
             &line_index,
             file_path,
+            &ext,
             content,
             &symbols,
             common_js_names,
@@ -366,6 +367,9 @@ fn graph_facts_of(
             Default::default()
         };
 
+        let (error_lines, mut diagnostics) =
+            oxc_error_lines_and_diagnostics(&parser_ret, &line_index);
+        diagnostics.extend(common_js_note);
         let facts = GraphFactsDocument {
             declarations,
             imports,
@@ -376,15 +380,11 @@ fn graph_facts_of(
             edges,
             declared_types,
             conditional_exports: common_js_exports.conditional,
-            diagnostics: parser_ret
-                .diagnostics
-                .into_iter()
-                .map(|error| parse_error(error.message.to_string()))
-                .chain(common_js_note)
-                .collect(),
+            diagnostics,
+            error_lines,
             ..base
         };
-        if job_cancelled() {
+        if crate::signatures::extractor::is_stopped() {
             return None;
         }
         let targets: Vec<_> = facts
@@ -500,24 +500,23 @@ fn declarations_of(
             &parser_ret.program,
             &line_index,
             file_path,
+            &ext,
             content,
             &symbols,
             Vec::new(),
         );
         assess_recovery(&parser_ret, &line_index, &mut declarations, &mut []);
-        if job_cancelled() {
+        if crate::signatures::extractor::is_stopped() {
             return None;
         }
+        let (error_lines, diagnostics) = oxc_error_lines_and_diagnostics(&parser_ret, &line_index);
         Some(GraphFactsDocument {
             declarations,
             imports,
             exports,
             edges,
-            diagnostics: parser_ret
-                .diagnostics
-                .into_iter()
-                .map(|error| parse_error(error.message.to_string()))
-                .collect(),
+            diagnostics,
+            error_lines,
             ..super::native_graph_facts(
                 ext,
                 file_path,
@@ -557,13 +556,54 @@ pub(super) fn parse_failure(
     )
 }
 
-/// A parser error as a fact diagnostic.
-fn parse_error(message: String) -> octocode_engine::graph::GraphFactDiagnostic {
-    octocode_engine::graph::GraphFactDiagnostic {
-        code: octocode_engine::graph::GraphFactCode::ParseError,
-        message,
-        line: None,
+/// Convert OXC parser diagnostics into merged 1-based `error_lines` spans and
+/// line-annotated [`octocode_engine::graph::GraphFactDiagnostic`] entries.
+fn oxc_error_lines_and_diagnostics(
+    parser_ret: &oxc_parser::ParserReturn<'_>,
+    line_index: &SpanPositions,
+) -> (
+    Vec<[u32; 2]>,
+    Vec<octocode_engine::graph::GraphFactDiagnostic>,
+) {
+    const MAX_ERROR_SPANS: usize = 64;
+    let mut raw_spans: Vec<[u32; 2]> = Vec::new();
+    let mut diagnostics = Vec::with_capacity(parser_ret.diagnostics.len());
+    for error in &parser_ret.diagnostics {
+        let mut first_line = None;
+        for label in error.labels.iter() {
+            let start_off = label.offset();
+            let end_off = start_off.saturating_add(label.len());
+            let start_line = line_index.position(start_off).line.saturating_add(1);
+            let end_line = line_index
+                .position(end_off)
+                .line
+                .saturating_add(1)
+                .max(start_line);
+            first_line.get_or_insert(start_line);
+            raw_spans.push([start_line, end_line]);
+        }
+        diagnostics.push(octocode_engine::graph::GraphFactDiagnostic {
+            code: octocode_engine::graph::GraphFactCode::ParseError,
+            message: error.message.to_string(),
+            line: first_line,
+        });
     }
+    raw_spans.sort_unstable();
+    let mut merged: Vec<[u32; 2]> = Vec::new();
+    for [start, end] in raw_spans {
+        match merged.last_mut() {
+            Some(last) if start <= last[1].saturating_add(1) => {
+                last[1] = last[1].max(end);
+            }
+            _ => merged.push([start, end]),
+        }
+    }
+    if merged.len() > MAX_ERROR_SPANS
+        && let (Some(first), Some(last)) = (merged.first().copied(), merged.last().copied())
+    {
+        merged = vec![[first[0], last[1]]];
+    }
+    (merged, diagnostics)
 }
 
 #[cfg(test)]

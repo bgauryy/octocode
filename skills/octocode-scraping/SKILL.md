@@ -1,13 +1,16 @@
 ---
 name: octocode-scraping
-description: "Load before collecting prices, scraping public pages or directories, extracting tables or links, crawling paginated listings or searching saved sites. Include advice without a URL and requests missing a source."
+description: "Extract prices, tables or links from public pages, crawl paginated listings or search saved sites. Advise on missing inputs."
+metadata:
+  labels: "extract prices, public pages, crawl, paginated listings, saved sites"
+  related-skills: "octocode-research octocode-critical-inquiry"
 ---
 
 # Octocode Scraping
 
-For advice skip fetching. Track item IDs and visited page URLs separately. Follow each unseen next URL even when the current page adds zero items. Preserve identity parameters. A repeated URL or safety cap means incomplete coverage. Under a word limit aim for half. Count the entire reply and remove repetition.
+For advice explain the method without fetching. For collection reuse a covering session or supplied source. If neither is available, ask only for the URL or saved file. Try direct HTTP before rendering or hosted providers.
 
-For collection reuse a covering session or supplied source. Missing both? Ask only for the URL or saved file, then stop. Omit promises, format choices and optional fields. Try direct HTTP before rendering or hosted providers.
+Track item IDs separately from visited page URLs. Preserve identity parameters. Follow each unseen next URL even after a page yields no new items. A cycle or safety cap leaves coverage incomplete.
 
 ## Fetch or resume
 
@@ -38,9 +41,9 @@ Inspect rows, links and warnings via [corpus-inspect.mjs](scripts/corpus-inspect
 | Locate an element, asset or route | [DOM search](scripts/dom-find.mjs), [resource inventory](scripts/resource-list.mjs) or [site graph](scripts/graph-navigate.mjs): commands in [site graph](references/site-graph.md#site-graph) |
 | Verified rows or session files | [Extraction](references/site-graph.md#extraction) and [corpus layout and search](references/corpus.md) |
 | Fields, errors or truncation | [Script output and capture limits](references/script-output.md) |
-| Triage unread text by meaning | [Classifier choices](references/classify-captures.md#find-evidence-in-unread-text-classifiers-clasify) and the `clasify` tool (`octocode-mcp schema clasify` for its fields) |
+| Triage unread text by meaning | Use the [`clasify` scout](references/scout.md) on [narrowed captures](references/classify-captures.md#find-evidence-in-unread-text-classifiers-clasify) |
 
-Verify a span per fact or name the gap. Counts alone cannot prove coverage. Cite paths and URLs. For reports use [output.md](output.md), [redact-secrets.mjs](scripts/redact-secrets.mjs) before sharing ([policy](references/recovery.md#policy)) and [render-report.mjs](scripts/render-report.mjs) to render or list. Use `octocode-research` for code claims. [network guard](scripts/lib/net-guard.mjs) checks requests. [JSON error helper](scripts/lib/fail.mjs) reports failures.
+Cite each fact by URL and captured span or name the gap. Counts alone cannot prove coverage. For reports use [output.md](output.md), [redact-secrets.mjs](scripts/redact-secrets.mjs) before sharing ([policy](references/recovery.md#policy)) and [render-report.mjs](scripts/render-report.mjs) to render or list. For code claims use `octocode-research` if installed. The [network guard](scripts/lib/net-guard.mjs) checks requests. [JSON error helper](scripts/lib/fail.mjs) reports failures.
 
 - Review — [evidence](references/evidence.md), [style](references/writing-tells.md), [scan](scripts/residue-scan.mjs).
 - Delivery — [handoffs](references/protocol-catalog.md), [format](references/presentation.md), [sections](references/report-output.md), [rendering](references/report-render.md).

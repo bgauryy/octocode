@@ -118,7 +118,7 @@ pub(super) fn source_type_for(ext: &str, file_path: &str, content: &str) -> Sour
     // are ambient declarations. Paths without a JS/TS extension fall back to the
     // caller's defaulted extension (`extension_of(.., "ts")`).
     // A parser override (`ext` other than the path's own) decides the dialect.
-    let own_dialect = octocode_engine::text::extension_of(file_path, true, "ts") == ext;
+    let own_dialect = octocode_engine::text::extension_of(file_path, true, "") == ext;
     let source_type = own_dialect
         .then(|| SourceType::from_path(file_path).ok())
         .flatten()
@@ -138,7 +138,7 @@ pub(super) fn source_type_for(ext: &str, file_path: &str, content: &str) -> Sour
 /// grammar's owner, so `typescript` on a `.ts` file reads as a plain `.ts`.
 pub(super) fn dialect_extension(file_path: &str, parser: Option<&str>) -> String {
     parser.map_or_else(
-        || octocode_engine::text::extension_of(file_path, true, "ts"),
+        || octocode_engine::text::extension_of(file_path, true, ""),
         str::to_ascii_lowercase,
     )
 }

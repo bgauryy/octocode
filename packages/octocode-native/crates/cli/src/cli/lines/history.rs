@@ -1,7 +1,9 @@
 //! History text v1. Project explicit title and inventory selections on the sealed
 //! reply. Unexpected shapes keep their ordinary outline. In particular a
 //! split text is never decoded as a complete history line.
-use super::{Row, one_line, outline, split_stated, tail};
+use super::follow::split_stated;
+use super::printable::one_line;
+use super::{Row, outline, tail};
 use octocode_runtime_base::id::ToolId;
 use serde_json::{Map, Value};
 

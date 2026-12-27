@@ -40,14 +40,16 @@ function assistantText(content) {
     .join('');
 }
 
-function requestCounters(usage) {
-  const uncached = (usage?.input ?? 0) + (usage?.cacheWrite ?? 0);
-  const cached = usage?.cacheRead ?? 0;
-  return {
-    input: uncached + cached,
-    cached,
-    output: usage?.output ?? 0,
-  };
+export function requestCounters(usage) {
+  const { input, output, cacheRead, cacheWrite } = usage ?? {};
+  const total = input + cacheRead + cacheWrite;
+  if (
+    ![input, output, cacheRead, cacheWrite, total].every(
+      n => Number.isSafeInteger(n) && n >= 0
+    )
+  )
+    throw Error('Missing or invalid RPC request counters');
+  return { input: total, cached: cacheRead, output };
 }
 
 function summarizeTurn(requests) {
@@ -78,6 +80,7 @@ export async function runOctocodeRpc({
   const overlap = role === 'v20' ? sessionOverlap() : null;
   const evidence = role === 'judge' ? null : sessionEvidence(overlap);
   const want = expectedModel(model);
+  let agentVersion;
 
   function send(payload) {
     child.stdin.write(`${JSON.stringify(payload)}\n`);
@@ -93,6 +96,7 @@ export async function runOctocodeRpc({
     const ready = await next();
     log({ id: 'init', event: ready });
     if (ready.type === 'rpc_ready') {
+      agentVersion = ready.version;
       if (ready.protocolVersion !== 1)
         throw Error(
           `Unsupported Octocode RPC protocol ${ready.protocolVersion}`
@@ -236,6 +240,16 @@ export async function runOctocodeRpc({
           } else {
             throw Error(`Unexpected research action ${event.toolName}`);
           }
+          // Keep the visible host text distinct from restored pre-trim evidence.
+          const parts = event.result?.content;
+          if (Array.isArray(parts)) {
+            const text = parts.map(part => part.text ?? '').join('');
+            const action = actions.at(-1);
+            action.deliveredBytes = Buffer.byteLength(text);
+            action.trimmed =
+              /\[Output trimmed(?:\]|:)/.test(text) ||
+              event.result.structuredContent?.truncated === true;
+          }
         } else if (event.type === 'response' && event.id === reqId) {
           log({
             id: turnId,
@@ -288,8 +302,9 @@ export async function runOctocodeRpc({
 
   child.stdin.end();
   return {
+    agentVersion,
     startupMs,
-    turns: turns.map(t => t.turns ?? t.row),
+    turns: turns.map(t => t.row),
     single: turns[0],
   };
 }

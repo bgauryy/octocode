@@ -1,5 +1,6 @@
+use super::outline;
 use super::table::list_cell;
-use super::{outline, words};
+use super::text::{is_page, words};
 use serde_json::{Map, Value};
 
 /// Render each remaining field after declared calls have been separated, as
@@ -65,18 +66,6 @@ const INCOMPLETE: [&str; 4] = ["rowPart", "isPartial", "partialReasons", "unknow
 /// reply's `next` call, present while more remains, prints with the calls.
 pub(super) fn decides_done(key: &str, value: &Value) -> bool {
     INCOMPLETE.contains(&key) || value.as_object().is_some_and(is_page)
-}
-
-/// Whether `fields` is a page state: it places a page (`offset`) and states
-/// nothing but a page's own facts.
-pub(super) fn is_page(fields: &Map<String, Value>) -> bool {
-    fields.contains_key("offset")
-        && fields.keys().all(|key| {
-            matches!(
-                key.as_str(),
-                "unit" | "offset" | "length" | "total" | "oversized"
-            )
-        })
 }
 
 /// Whether a field prints in the trailer wherever it is stated: a done fact
@@ -160,12 +149,21 @@ impl Call {
 /// `related[]` leads.
 pub(super) fn notes_of(calls: &[Call], row: Option<usize>) -> (Vec<String>, Vec<String>) {
     let own = || calls.iter().filter(move |call| call.row == row);
-    let mut continuations: Vec<&Call> = own().filter(|call| !call.lead).collect();
-    continuations.sort_by_key(|call| call.label != "next");
-    (
-        continuations.into_iter().map(Call::note).collect(),
-        own().filter(|call| call.lead).map(Call::note).collect(),
-    )
+    let mut continuations = Vec::new();
+    let mut leads = Vec::new();
+    for call in own() {
+        if call.lead {
+            leads.push(call.note());
+        } else if call.label == "next" {
+            continuations.push(call.note());
+        }
+    }
+    for call in own() {
+        if !call.lead && call.label != "next" {
+            continuations.push(call.note());
+        }
+    }
+    (continuations, leads)
 }
 
 /// Extract commands only from positions declared as calls by the output schema.

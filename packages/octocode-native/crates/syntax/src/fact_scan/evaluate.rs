@@ -14,7 +14,7 @@ use super::{
 use octocode_engine::search::walk::Stop;
 use octocode_engine::stamp::SourceStamp;
 use octocode_engine::types::{GraphFactsScanDiagnostic, GraphFactsScanOptions};
-use ordered::watch_stop;
+use ordered::watch_stop_with;
 pub use outcome::{DECODED, PANICKED, SOURCE_BUDGET_EXCEEDED, over_budget_message, panicked};
 use outcome::{GraphFactsScanOutcome, Mapped, contained, failed, mapped_outcome, skipped};
 
@@ -83,69 +83,82 @@ pub(super) fn evaluate_walk_with_registry<T: Send>(
     let mut held = 0_usize;
     let mut scan_resume = None;
     let mut rest = entries.as_slice();
-    while !rest.is_empty() {
-        if pacer.spent() || held > limit {
-            scan_resume = Some(saturating_u32(skip + evaluated));
-            break;
+    let on_stop = || {
+        if let Some(memory) = memory {
+            memory.cancel();
         }
-        let chunk = &rest[..pacer.next_chunk().min(rest.len())];
-        // A scan that holds nothing runs the whole chunk: its largest files
-        // start first (sizes from the walk), so none starts last and runs on alone.
-        let order = if hold.is_none() {
-            ordered::largest_first(
-                chunk
-                    .iter()
-                    .map(|entry| entry.size.and_then(|size| u64::try_from(size).ok())),
-            )
-        } else {
-            Vec::new()
-        };
-        let outcomes = watch_stop(stop, &stopped, &|| {
-            ordered::weighed_chunk(
-                chunk,
-                (held, limit),
-                (hold, &order),
-                |entry| {
-                    octocode_engine::deep_stack::while_stoppable(&stopped, || {
-                        evaluator.evaluate(entry)
-                    })
-                },
-                |entry, panic| {
-                    GraphFactsScanOutcome::Skipped(outcome::panicked(
-                        octocode_engine::text::slash_path(Path::new(&entry.relative_path)),
-                        panic,
-                    ))
-                },
-            )
-        })?;
-        // Where the running total in walk order passes the limit is a fact of the
-        // files, so a page that scans again stops at the same one; what the workers
-        // finished past it is the next window's.
-        let mut taken = 0;
-        for (weight, outcome) in outcomes {
-            taken += 1;
-            held = held.saturating_add(weight);
-            match outcome {
-                None => passed_over += 1,
-                Some(GraphFactsScanOutcome::Entry(path, value, warning)) => {
-                    parsed += 1;
-                    decoded.extend(warning.map(|message| GraphFactsScanDiagnostic {
-                        relative_path: path.clone(),
-                        code: DECODED.to_owned(),
-                        message: message.to_owned(),
-                    }));
-                    kept.extend(value.map(|value| (path, value)));
+    };
+    watch_stop_with(
+        stop,
+        &stopped,
+        &on_stop,
+        || -> Result<(), GraphScanError> {
+            while !rest.is_empty() {
+                if pacer.spent() || held > limit {
+                    scan_resume = Some(saturating_u32(skip + evaluated));
+                    break;
                 }
-                Some(GraphFactsScanOutcome::Skipped(diagnostic)) => skipped.push(diagnostic),
+                let chunk = &rest[..pacer.next_chunk().min(rest.len())];
+                // A scan that holds nothing runs the whole chunk: its largest files
+                // start first (sizes from the walk), so none starts last and runs on alone.
+                let order = if hold.is_none() {
+                    ordered::largest_first(
+                        chunk
+                            .iter()
+                            .map(|entry| entry.size.and_then(|size| u64::try_from(size).ok())),
+                    )
+                } else {
+                    Vec::new()
+                };
+                let outcomes = ordered::weighed_chunk(
+                    chunk,
+                    (held, limit),
+                    (hold, &order),
+                    |entry| {
+                        octocode_engine::deep_stack::while_stoppable(&stopped, || {
+                            evaluator.evaluate(entry)
+                        })
+                    },
+                    |entry, panic| {
+                        GraphFactsScanOutcome::Skipped(outcome::panicked(
+                            octocode_engine::text::slash_path(Path::new(&entry.relative_path)),
+                            panic,
+                        ))
+                    },
+                )?;
+                // Where the running total in walk order passes the limit is a fact of the
+                // files, so a page that scans again stops at the same one; what the workers
+                // finished past it is the next window's.
+                let mut taken = 0;
+                for (weight, outcome) in outcomes {
+                    taken += 1;
+                    held = held.saturating_add(weight);
+                    match outcome {
+                        None => passed_over += 1,
+                        Some(GraphFactsScanOutcome::Entry(path, value, warning)) => {
+                            parsed += 1;
+                            decoded.extend(warning.map(|message| GraphFactsScanDiagnostic {
+                                relative_path: path.clone(),
+                                code: DECODED.to_owned(),
+                                message: message.to_owned(),
+                            }));
+                            kept.extend(value.map(|value| (path, value)));
+                        }
+                        Some(GraphFactsScanOutcome::Skipped(diagnostic)) => {
+                            skipped.push(diagnostic);
+                        }
+                    }
+                    if held > limit {
+                        break;
+                    }
+                }
+                rest = &rest[taken..];
+                evaluated += taken;
+                pacer.record(taken);
             }
-            if held > limit {
-                break;
-            }
-        }
-        rest = &rest[taken..];
-        evaluated += taken;
-        pacer.record(taken);
-    }
+            Ok(())
+        },
+    )?;
     // Every cut resumes where it stopped: the walk cap of an unset
     // `max_files`, and a caller's file window.
     if scan_resume.is_none() && truncated {
@@ -377,7 +390,7 @@ impl<T> EntryEvaluator<'_, T> {
             );
         }
         if let RegistryEntry::Facts(provider) = selected_entry {
-            let Some((entry, reused)) = extracted!(
+            let extracted_res = extracted!(
                 relative_path,
                 self.provider_facts(
                     provider,
@@ -387,7 +400,11 @@ impl<T> EntryEvaluator<'_, T> {
                     &content_digest,
                     operation,
                 )
-            ) else {
+            );
+            if (self.stop)() || crate::signatures::extractor::is_stopped() {
+                return Err(GraphScanError::Failed("cancelled".to_owned()));
+            }
+            let Some((entry, reused)) = extracted_res else {
                 return outcome(
                     "graph.scan.extractFailed",
                     "facts provider returned no result",
@@ -408,13 +425,20 @@ impl<T> EntryEvaluator<'_, T> {
                     &mut *map_budget,
                 )
             );
+            if (self.stop)() || crate::signatures::extractor::is_stopped() {
+                return Err(GraphScanError::Failed("cancelled".to_owned()));
+            }
             return mapped_outcome(relative_path, kept, admitted.warning());
         }
         if let FactsSource::Declarations(extract) = self.source {
-            let Some(facts) = extracted!(
+            let extracted_res = extracted!(
                 relative_path,
                 Ok::<_, GraphScanError>(extract(admitted, path, parser))
-            ) else {
+            );
+            if (self.stop)() || crate::signatures::extractor::is_stopped() {
+                return Err(GraphScanError::Failed("cancelled".to_owned()));
+            }
+            let Some(facts) = extracted_res else {
                 return outcome(
                     "graph.scan.extractFailed",
                     "native graph-fact extraction returned no result",
@@ -435,9 +459,12 @@ impl<T> EntryEvaluator<'_, T> {
                     &mut *map_budget,
                 )
             );
+            if (self.stop)() || crate::signatures::extractor::is_stopped() {
+                return Err(GraphScanError::Failed("cancelled".to_owned()));
+            }
             return mapped_outcome(relative_path, kept, admitted.warning());
         }
-        let Some((parsed, reused)) = extracted!(
+        let extracted_res = extracted!(
             relative_path,
             Ok::<_, GraphScanError>(self.extract_facts(
                 admitted,
@@ -445,7 +472,11 @@ impl<T> EntryEvaluator<'_, T> {
                 parser,
                 &content_digest
             ))
-        ) else {
+        );
+        if (self.stop)() || crate::signatures::extractor::is_stopped() {
+            return Err(GraphScanError::Failed("cancelled".to_owned()));
+        }
+        let Some((parsed, reused)) = extracted_res else {
             return outcome(
                 "graph.scan.extractFailed",
                 "native graph-fact extraction returned no result",
@@ -466,6 +497,9 @@ impl<T> EntryEvaluator<'_, T> {
                 &mut *map_budget,
             )
         );
+        if (self.stop)() || crate::signatures::extractor::is_stopped() {
+            return Err(GraphScanError::Failed("cancelled".to_owned()));
+        }
         mapped_outcome(relative_path, kept, admitted.warning())
     }
 
@@ -519,23 +553,31 @@ impl<T> EntryEvaluator<'_, T> {
         }
         let hold = FileHold::priced(memory, base);
         let attempt = || {
-            use octocode_engine::text::analysis::Draw;
-            if hold.draw(base).is_err() {
-                return Ok(Mapped::OverBudget(
-                    "bytes",
-                    format!(
-                        "needs more than the {} bytes the scan may hold ({} for its facts)",
-                        memory.budget(),
-                        base
-                    ),
-                ));
+            use octocode_engine::text::analysis::{Draw, SourceError};
+            match hold.draw(base) {
+                Ok(()) => {}
+                Err(SourceError::Cancelled) => {
+                    return Err(GraphScanError::Source(SourceError::Cancelled));
+                }
+                Err(_) => {
+                    return Ok(Mapped::OverBudget(
+                        "bytes",
+                        format!(
+                            "needs more than the {} bytes the scan may hold ({} for its facts)",
+                            memory.budget(),
+                            base
+                        ),
+                    ));
+                }
             }
             let mut budget = map_budget.fresh().drawing(Some(&hold));
             self.bind_and_map(mapped, file, &mut budget, Some(&hold))
         };
         let mut outcome = attempt()?;
         if hold.take_contended() {
-            outcome = memory.alone(&hold, attempt)?;
+            outcome = memory
+                .alone(&hold, attempt)
+                .map_err(GraphScanError::Source)??;
         }
         // Only the shared bytes depend on what else the scan kept; a file
         // past a limit of its own shape is its skip wherever it is built.

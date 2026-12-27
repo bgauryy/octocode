@@ -237,13 +237,14 @@ test('V15: one file, the engine, one option and an outside config each miss exac
   );
   assert.equal(
     file.probes.length,
-    6,
-    'a source edit invalidates the repository binding context, including empty answers'
+    4,
+    'a 1-line body edit invalidates the edited file and its caller/importer, preserving unrelated files in graph-cache/lsp/'
   );
-  assert.deepEqual(file.summary.cache.lsp, { hit: 0, miss: 6 });
+  assert.deepEqual(file.summary.cache.lsp, { hit: 2, miss: 4 });
   assert.equal(file.lsp('pkg/a/b.ts').reason.part, 'file');
-  assert.equal(file.lsp('pkg/a/a.ts').reason.part, 'context');
-  assert.equal(file.lsp('pkg/c/c.ts').reason.part, 'context');
+  assert.equal(file.lsp('pkg/a/a.ts').reason.part, 'callee');
+  assert.equal(file.lsp('pkg/c/c.ts').state, 'hit');
+  assert.equal(file.lsp('pkg/c/c.ts').hits, 2);
 
   // The engine: a new executable misses every chunk and every answer.
   writeFileSync(cli, `${readFileSync(cli, 'utf8')}\n// engine v2\n`, {

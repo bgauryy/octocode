@@ -17,6 +17,7 @@ fn fixture() -> Fixture {
             root.write(&format!("d{dir}/f{file}.rs"), "x\n".repeat(file + 1));
         }
     }
+    octocode_engine::stamp::settle_written_so_far();
     root
 }
 

@@ -22,9 +22,17 @@ pub(super) trait Held: Send + Sync {
     fn clear(&self);
     /// The use stamp of its next eviction candidate.
     fn oldest(&self) -> Option<u64>;
-    /// Step eviction on shards whose candidate stamp is at most `used`;
-    /// whether at least one entry was freed.
-    fn evict_oldest(&self, used: u64) -> bool;
+    /// Step eviction on shards whose candidate stamp is at most `used`,
+    /// optionally batching further entries up to `ceiling` while the budget
+    /// remains over `limit`; whether at least one entry was freed.
+    fn evict_oldest(
+        &self,
+        used: u64,
+        ceiling: u64,
+        limit: usize,
+        max_entries: usize,
+        max_bytes: usize,
+    ) -> bool;
     /// Drop every entry whose deadline has passed at `now`; the next deadline.
     fn sweep(&self, now: Instant) -> Option<Instant>;
 }
@@ -43,12 +51,30 @@ pub struct MemoryBudget {
     limit: fn() -> usize,
     resolved: OnceLock<usize>,
     used: AtomicUsize,
+    /// Part of both counters lent to an outer coordinator. The coordinator
+    /// reports those bytes as active work, so memo totals exclude them.
+    lent: AtomicUsize,
     /// The part of `used` that live [`Reservation`]s and active
     /// [`PinnedShared`] readers hold: what no eviction can free, so a grow fits
     /// only while this stays within the limit.
     reserved: AtomicUsize,
     memos: Mutex<Vec<Weak<dyn Held>>>,
     sweeper: OnceLock<Sweeper>,
+    /// Monotonic anchor for [`Self::earliest_expiry_ns`], initialized on the
+    /// first expiring insert or sweep so [`Self::new`] stays `const`.
+    origin: OnceLock<Instant>,
+    /// Earliest known entry deadline as nanoseconds since [`Self::origin`], or
+    /// `u64::MAX` when no entry in any registered memo has a TTL. Lets
+    /// [`Self::reclaim`] skip sweeping all shards when nothing can be expired.
+    earliest_expiry_ns: AtomicU64,
+    /// Coordinates [`Self::note_deadline`] and [`Self::sweep`] / [`Self::clear`]
+    /// so a sweep never publishes a transient `u64::MAX` and never clobbers a
+    /// concurrently noted deadline. [`Self::reclaim`] stays lock-free.
+    expiry_seq: Mutex<u64>,
+    /// Monotonic generation bumped after every [`Self::clear`] so downstream
+    /// thread-local caches built atop memos on this budget can invalidate in
+    /// one atomic load.
+    clear_epoch: AtomicU64,
 }
 
 /// A point-in-time split of what a [`MemoryBudget`] has charged. The two byte
@@ -95,10 +121,26 @@ impl MemoryBudget {
             limit,
             resolved: OnceLock::new(),
             used: AtomicUsize::new(0),
+            lent: AtomicUsize::new(0),
             reserved: AtomicUsize::new(0),
             memos: Mutex::new(Vec::new()),
             sweeper: OnceLock::new(),
+            origin: OnceLock::new(),
+            earliest_expiry_ns: AtomicU64::new(u64::MAX),
+            expiry_seq: Mutex::new(0),
+            clear_epoch: AtomicU64::new(1),
         }
+    }
+
+    /// Monotonic counter incremented after each [`Self::clear`].
+    pub fn clear_epoch(&self) -> u64 {
+        self.clear_epoch.load(Ordering::Acquire)
+    }
+
+    fn relative_ns(&self, at: Instant) -> u64 {
+        let origin = *self.origin.get_or_init(Instant::now);
+        let nanos = at.saturating_duration_since(origin).as_nanos();
+        u64::try_from(nanos).unwrap_or(u64::MAX - 1)
     }
 
     /// The bytes its memos may hold together; also the largest value one
@@ -109,13 +151,20 @@ impl MemoryBudget {
 
     /// The bytes its memos hold now.
     pub fn used(&self) -> usize {
+        self.charged()
+            .saturating_sub(self.lent.load(Ordering::Acquire))
+    }
+
+    pub(super) fn charged(&self) -> usize {
         self.used.load(Ordering::Relaxed)
     }
 
     /// The bytes pinned against eviction now by active [`Reservation`]s and
     /// [`PinnedShared`] borrowers.
     pub fn reserved(&self) -> usize {
-        self.reserved.load(Ordering::Acquire)
+        self.reserved
+            .load(Ordering::Acquire)
+            .saturating_sub(self.lent.load(Ordering::Acquire))
     }
 
     /// The two kinds of credit now charged, in separate fields: evictable
@@ -133,9 +182,23 @@ impl MemoryBudget {
     /// Drop every entry of every live memo built on it. Callers must quiesce
     /// tool execution first; values already borrowed by a caller stay valid.
     pub fn clear(&self) {
+        let seq_before = *self
+            .expiry_seq
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         for memo in self.live() {
             memo.clear();
         }
+        {
+            let seq = self
+                .expiry_seq
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if *seq == seq_before {
+                self.earliest_expiry_ns.store(u64::MAX, Ordering::Release);
+            }
+        }
+        self.clear_epoch.fetch_add(1, Ordering::Release);
     }
 
     pub(super) fn register(&self, memo: Arc<dyn Held>) {
@@ -174,11 +237,21 @@ impl MemoryBudget {
     /// every memo emptied: the caller stops its work instead of allocating
     /// past the budget.
     pub fn reserve(&self, bytes: usize) -> Option<Reservation<'_>> {
-        let mut held = Reservation {
+        let mut held = self.empty_reservation();
+        held.grow(bytes).then_some(held)
+    }
+
+    /// A reservation that can start empty in a static admission coordinator.
+    const fn empty_reservation(&self) -> Reservation<'_> {
+        Reservation {
             budget: self,
             bytes: 0,
-        };
-        held.grow(bytes).then_some(held)
+        }
+    }
+
+    /// A claim on cache capacity by work accounted for outside this budget.
+    pub const fn capacity_loan(&self) -> CapacityLoan<'_> {
+        CapacityLoan(self.empty_reservation())
     }
 
     /// Reserve `bytes` for a shared cached allocation ([`SharedCharge`]),
@@ -190,21 +263,58 @@ impl MemoryBudget {
 
     /// Evict the least recently used entry across its memos until they fit.
     /// Each memo is locked alone, and never while its caller holds one.
-    pub(super) fn reclaim(&self) {
-        if self.used() > self.limit() {
-            self.sweep(Instant::now());
+    pub fn reclaim(&self) {
+        const RECLAIM_BATCH_ENTRIES: usize = 8;
+
+        let limit = self.limit();
+        if self.charged() <= limit {
+            return;
         }
-        while self.used() > self.limit() {
-            let oldest = self
-                .live()
-                .into_iter()
-                .filter_map(|memo| memo.oldest().map(|used| (used, memo)))
-                .min_by_key(|(used, _)| *used);
-            let Some((used, memo)) = oldest else {
+        let earliest = self.earliest_expiry_ns.load(Ordering::Acquire);
+        if earliest != u64::MAX {
+            let now = Instant::now();
+            if self.relative_ns(now) >= earliest {
+                self.sweep(now);
+            }
+        }
+        if self.charged() <= limit {
+            return;
+        }
+        let memos = self.live();
+        if memos.is_empty() {
+            return;
+        }
+        let batch_bytes = (limit / 25).max(1);
+        while self.charged() > limit {
+            let mut best: Option<(u64, usize)> = None;
+            let mut second_oldest = u64::MAX;
+            for (idx, memo) in memos.iter().enumerate() {
+                let Some(used) = memo.oldest() else {
+                    continue;
+                };
+                match best {
+                    None => best = Some((used, idx)),
+                    Some((best_used, _)) if used < best_used => {
+                        second_oldest = best_used;
+                        best = Some((used, idx));
+                    }
+                    Some(_) if used < second_oldest => {
+                        second_oldest = used;
+                    }
+                    Some(_) => {}
+                }
+            }
+            let Some((used, idx)) = best else {
                 return;
             };
             // A memo that changed meanwhile is compared again.
-            memo.evict_oldest(used);
+            memos[idx].evict_oldest(
+                used,
+                second_oldest,
+                limit,
+                RECLAIM_BATCH_ENTRIES,
+                batch_bytes,
+            );
         }
     }
 
@@ -270,14 +380,42 @@ impl MemoryBudget {
 
     /// Drop what expired at `now` in every memo; the next deadline among them.
     pub(super) fn sweep(&self, now: Instant) -> Option<Instant> {
-        self.live()
+        let seq_before = *self
+            .expiry_seq
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let next = self
+            .live()
             .into_iter()
             .filter_map(|memo| memo.sweep(now))
-            .min()
+            .min();
+        let next_ns = next.map_or(u64::MAX, |deadline| self.relative_ns(deadline));
+        {
+            let seq = self
+                .expiry_seq
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if *seq == seq_before {
+                self.earliest_expiry_ns.store(next_ns, Ordering::Release);
+            } else if next_ns != u64::MAX {
+                self.earliest_expiry_ns
+                    .fetch_min(next_ns, Ordering::Release);
+            }
+        }
+        next
     }
 
     /// An entry now expires at `deadline`.
     pub(super) fn note_deadline(&self, deadline: Instant) {
+        let ns = self.relative_ns(deadline);
+        {
+            let mut seq = self
+                .expiry_seq
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *seq = seq.wrapping_add(1);
+            self.earliest_expiry_ns.fetch_min(ns, Ordering::Release);
+        }
         if let Some(sweeper) = self.sweeper.get() {
             sweeper.note(deadline);
         }
@@ -291,6 +429,41 @@ impl MemoryBudget {
             .iter()
             .filter_map(Weak::upgrade)
             .collect()
+    }
+}
+
+/// Capacity unavailable to memo entries while the outer coordinator uses it.
+/// Resizing cannot call into a memo under the coordinator's lock. Call
+/// [`MemoryBudget::reclaim`] after unlocking before using newly borrowed bytes.
+pub struct CapacityLoan<'a>(Reservation<'a>);
+
+impl CapacityLoan<'_> {
+    #[must_use]
+    pub fn resize(&mut self, target: usize) -> bool {
+        let held = self.0.bytes;
+        if target > held {
+            let more = target - held;
+            if !self.0.grow_deferred(more) {
+                return false;
+            }
+            self.0.budget.lent.fetch_add(more, Ordering::Release);
+        } else if target < held {
+            self.0
+                .budget
+                .lent
+                .fetch_sub(held - target, Ordering::Release);
+            self.0.shrink(held - target);
+        }
+        true
+    }
+}
+
+impl Drop for CapacityLoan<'_> {
+    fn drop(&mut self) {
+        self.0
+            .budget
+            .lent
+            .fetch_sub(self.0.bytes, Ordering::Release);
     }
 }
 
@@ -313,6 +486,17 @@ impl Reservation<'_> {
     /// Hold `more` bytes further; `false` (holding nothing more) when they
     /// cannot fit within the budget's limit even with every memo emptied.
     pub fn grow(&mut self, more: usize) -> bool {
+        if !self.grow_deferred(more) {
+            return false;
+        }
+        self.budget.reclaim();
+        true
+    }
+
+    /// Charge under an admission lock without entering any memo. The caller
+    /// must call [`MemoryBudget::reclaim`] after unlocking, before using the bytes.
+    #[must_use]
+    fn grow_deferred(&mut self, more: usize) -> bool {
         let limit = self.budget.limit();
         // Checked and counted in one step, before any eviction: concurrent
         // grows are admitted against each other's bytes, a grow that cannot
@@ -332,7 +516,6 @@ impl Reservation<'_> {
         // give way this grow fits. Bytes a concurrent insert charges after
         // the reclaim are that insert's own to reclaim: never a reason to
         // refuse a grow that fits.
-        self.budget.reclaim();
         self.bytes += more;
         true
     }

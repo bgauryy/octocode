@@ -3,7 +3,7 @@ import {
   DIRECT_TOOL_DEFINITIONS,
   gatedViews,
   publishedInputSchema,
-} from '@octocodeai/octocode-core/schema';
+} from '../src/contracts/schema.ts';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { describe, expect, it } from 'vitest';
 import {
@@ -68,11 +68,19 @@ describe.each(DIRECT_TOOL_DEFINITIONS.map(tool => [tool.name, tool] as const))(
       for (const probe of probes) {
         expect(served(probe), JSON.stringify(probe)).toBe(accepts(probe));
       }
-      expect(served({ ...sample, extra: true })).toBe(false);
+      // The listing is open; admission refuses what it does not name.
+      expect(tool.inputSchema.safeParse(sample).success).toBe(true);
+      expect(tool.inputSchema.safeParse({ ...sample, extra: true }).success).toBe(false);
       expect(served({ queries: [null] })).toBe(false);
       const cursor = { cursor: 'issued' };
       expect(served(cursor)).toBe(true);
-      expect(served({ ...cursor, mainGoal: 'same question' })).toBe(true);
+      // Every listing has `reasoning`; only clasify's, whose judge reads it, has `mainGoal`.
+      const envelope = Object.keys(at(schema, 'properties'));
+      expect(envelope).toContain('reasoning');
+      expect(envelope.includes('mainGoal')).toBe(name === 'clasify');
+      const brief = { reasoning: 'next page', mainGoal: 'same question' };
+      expect(served({ ...cursor, ...brief })).toBe(true);
+      expect(tool.inputSchema.safeParse({ ...sample, ...brief }).success).toBe(true);
       // Core leaves the cursor-versus-queries exclusion to native admission
       // (core's schema test pins that the published input has no if/then/else),
       // so these mean the same to both schemas; native refuses them.

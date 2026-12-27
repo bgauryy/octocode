@@ -9,7 +9,7 @@ No tool->tool imports; shared->`tools-shared` (`SHARED_LAYERS`, `crates/runtime/
 
 |Piece|Path|
 |---|---|
-|Defs|`TC/tools/{<tool>,_*}.ts`, `published{,Forms,Json}.ts`|
+|Defs|`TC/tools/{<tool>,_*}.ts`, `published{,Forms,Json}.ts`; graph tools: `packages/octocode-graph/contract/`|
 |Rules/lim|`TC/{nativeRules/,instructions,outputSchemas,outputEnvelope,outputResponse,limits}.ts` (`MCP_INSTRUCTIONS`,`MCP_TOOL_INSTRUCTIONS`; CLI `<cli>`: `crates/cli/src/cli/schema.rs`)|
 |Contract|`packages/octocode-config/contract/` (`crates/runtime-base/build.rs`); `contract-{types,base}`|
 |Effects|`RB/contracts/{field-effect-coverage.json,prepare.rs,validate.rs,normalize.rs}` (`field_effect_coverage.rs`; `normalize/ignored.rs`: omits unused `view`/`ordering`/`execution`, refuses others unless eq)|
@@ -21,7 +21,7 @@ No tool->tool imports; shared->`tools-shared` (`SHARED_LAYERS`, `crates/runtime/
 |Cfg/test|[ADDING_CONFIG.md](ADDING_CONFIG.md); `skills-dev/octocode-dev/scripts/providers/`; `CORE/src/__tests__/` (`publishedSurfaceBudget`), `crates/{runtime,cli}/tests/main.rs` (1 bin/crate)|
 
 ## Contract pipeline
-1. Edit/build `CORE` -> `dev contracts:regen` (refreshes sibling or npm pin post `dev setup --reset`; runs `@octocodeai/config generate:tool-contract`; `check:tool-contract` fails stale).
+1. Edit/build `CORE` or `packages/octocode-graph/contract/` -> `dev contracts:regen` (refreshes sibling or npm pin post `dev setup --reset`; runs `@octocodeai/config generate:tool-contract`; `check:tool-contract` fails stale).
 2. `dev build:dev`: `--check=fast` (JSON+headers); `check:tool-contract`/verify/`dev gates` diff full Rust bodies. Staging verifies `--version` (ver+8-char fingerprint), keeping old bin on mismatch.
 3. Release: align config dep; `npm pack --ignore-scripts` in core -> `yarn workspace @octocodeai/config check:core-contract-sync:packed /abs/core.tgz`; post-publish `check:core-contract-sync:published` pre `dev build:publish` (catches presentation edits).
 `tool_types.rs` keeps reachable native types only (regen on ref edits). Contract embedded (no runtime override). New field: core->regen->impl->effect (`dev test:dev -- field_effect_coverage::`). Public limits: core `limits`. Update `<repo>/docs/OCTOCODE_TOOLS.md`.

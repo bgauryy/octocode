@@ -60,7 +60,7 @@ libc = { workspace = true }
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus-secret-service-keyring-store = { version = "1", features = ["rt-tokio-crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "2", default-features = false, features = ["rt-tokio", "crypto-rust"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = "1"

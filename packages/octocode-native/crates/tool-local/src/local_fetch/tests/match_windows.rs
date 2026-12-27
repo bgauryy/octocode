@@ -229,6 +229,47 @@ fn multiline_matches_preserve_every_matched_source_line() {
     }
 }
 
+/// A minified page's rows state its match windows, as an exact page's do, so
+/// it lists no window again, on this page or a later one; each hit is still
+/// marked once, on the page that shows it.
+#[test]
+fn a_minified_page_lists_no_window_its_rows_state() {
+    let fixture = Fixture::new();
+    let source: String = (1..=120)
+        .map(|n| {
+            let name = if n % 3 == 0 { "skip" } else { "needle" };
+            format!("    export const {name}{n}   =    {n};    // row {n}\n")
+        })
+        .collect();
+    let path = fixture.write("a.ts", &source);
+    let paths = Paths(fixture.0.clone());
+    for before in [0, 1] {
+        let mut query = qj(
+            &path,
+            serde_json::json!({
+                "matchString": ["needle"], "view": "auto",
+                "contextLines": {"before": before, "after": 0}
+            }),
+        );
+        let (mut pages, mut marked) = (0, Vec::new());
+        loop {
+            let out = execute_local_fetch(&query, &paths, &Safe, &NeverCancel, Some(1_200), false);
+            let row = serde_json::to_value(&out).expect("row");
+            assert_eq!(row["minified"], true, "{row}");
+            assert!(row.get("matchRanges").is_none(), "{row}");
+            marked.extend(out.matched_lines);
+            pages += 1;
+            let Some(next) = out.next.and_then(|next| next.continue_window) else {
+                break;
+            };
+            query = next.query;
+        }
+        assert!(pages > 1, "the fixture pages");
+        let hits: Vec<usize> = (1..=120).filter(|n| n % 3 != 0).collect();
+        assert_eq!(marked, hits);
+    }
+}
+
 /// Each page names only the matched windows and lines it shows: a later
 /// page never restates what an earlier page sent.
 #[test]

@@ -43,6 +43,9 @@ function ownedSocket(path: string): void {
   if (!info.isSocket() || info.uid !== process.geteuid()) throw new ValidationError('Endpoint must be a socket owned by this OS user, not a symlink');
 }
 
+/** The longest Unix socket path, in bytes, a native endpoint may use. */
+export const UNIX_SOCKET_PATH_MAX = 103;
+
 export function socketPath(endpoint: string): string {
   return endpoint.startsWith(UNIX_PREFIX) ? endpoint.slice(UNIX_PREFIX.length) : endpoint;
 }
@@ -56,7 +59,7 @@ export function validate(mode: string, endpoint?: string | null): void {
   if (mode === 'opencode') loopback(endpoint, 'http', false);
   else if (mode === 'claude' || mode === 'grok' || (mode === 'codex' && endpoint.startsWith(UNIX_PREFIX))) {
     const path = socketPath(endpoint);
-    if (!isAbsolute(path) || Buffer.byteLength(path) > 103) throw new ValidationError('Unix socket endpoint must be an absolute path of at most 103 bytes');
+    if (!isAbsolute(path) || Buffer.byteLength(path) > UNIX_SOCKET_PATH_MAX) throw new ValidationError('Unix socket endpoint must be an absolute path of at most 103 bytes');
     if (mode === 'grok') ownedSocket(path);
   } else if (mode === 'codex') loopback(endpoint, 'ws', true);
   else throw new ValidationError('Unknown native transport');

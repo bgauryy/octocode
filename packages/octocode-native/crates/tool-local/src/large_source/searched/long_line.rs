@@ -35,6 +35,11 @@ impl LongLine {
         self.spans.iter().map(|(_, shown)| shown.as_str())
     }
 
+    /// Number of redacted spans on this long line.
+    pub(super) fn masked_spans(&self) -> u32 {
+        octocode_engine::num::saturating_u32(self.spans.len())
+    }
+
     pub(super) fn weight(&self) -> usize {
         self.spans
             .iter()
@@ -248,7 +253,7 @@ pub(super) fn judged_long(
 /// source piece by piece, each redaction's bytes replaced by what it shows,
 /// then its own line break.
 pub(super) struct Splice<'a> {
-    line: &'a LongLine,
+    line: std::borrow::Cow<'a, LongLine>,
     decoder: Decoder,
     /// Text source bytes not read yet, then break bytes not read yet.
     text_left: usize,
@@ -266,10 +271,27 @@ pub(super) struct Splice<'a> {
 impl<'a> Splice<'a> {
     pub(super) fn new(line: &'a LongLine) -> Self {
         Self {
-            line,
-            decoder: Decoder::new(line.charset),
             text_left: line.text_bytes,
             break_left: line.bytes.saturating_sub(line.text_bytes),
+            decoder: Decoder::new(line.charset),
+            line: std::borrow::Cow::Borrowed(line),
+            at: 0,
+            span: 0,
+            shown: false,
+            tail: [0; 2],
+            piece: String::new(),
+        }
+    }
+
+    pub(super) fn owned(line: LongLine) -> Splice<'static> {
+        let text_left = line.text_bytes;
+        let break_left = line.bytes.saturating_sub(line.text_bytes);
+        let decoder = Decoder::new(line.charset);
+        Splice {
+            line: std::borrow::Cow::Owned(line),
+            decoder,
+            text_left,
+            break_left,
             at: 0,
             span: 0,
             shown: false,

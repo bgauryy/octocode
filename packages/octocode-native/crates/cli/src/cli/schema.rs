@@ -430,9 +430,10 @@ fn materialize_enabled(machine: &Value) -> bool {
 }
 
 /// `description` without the gated clauses (presentation `gatedClauses`:
-/// `needs`, `text`) whose tool `listed` says is missing: a session is never
-/// sent to a tool it does not list. A clause is in the description word for
-/// word (core holds that), so dropping it leaves the sentences around it whole.
+/// `needs`, `text`, `otherwise`) whose tool `listed` says is missing: a
+/// session is never sent to a tool it does not list. A clause is in the
+/// description word for word (core holds that), so dropping it leaves the
+/// sentences around it whole. `otherwise` takes its place when stated.
 pub(super) fn without_unlisted_clauses(
     description: &Value,
     clauses: &Value,
@@ -450,8 +451,13 @@ pub(super) fn without_unlisted_clauses(
             (!materialize && clause["materialize"] == true)
                 || clause["needs"].as_str().is_none_or(|needs| !listed(needs))
         })
-        .filter_map(|clause| clause["text"].as_str())
-        .fold(text.to_owned(), |text, clause| text.replacen(clause, "", 1));
+        .filter_map(|clause| {
+            let otherwise = clause["otherwise"].as_str().unwrap_or_default();
+            Some((clause["text"].as_str()?, otherwise))
+        })
+        .fold(text.to_owned(), |text, (clause, otherwise)| {
+            text.replacen(clause, otherwise, 1)
+        });
     Value::String(kept)
 }
 
@@ -492,7 +498,9 @@ pub(super) fn strip_materialize_mode(value: &mut Value) {
             }
             *text = text
                 .replace(", materialize", "")
-                .replace("materialize, ", "");
+                .replace("materialize, ", "")
+                .replace("/materialize", "")
+                .replace("materialize/", "");
         }
         Value::Array(items) => {
             items.retain(|item| item.as_str() != Some("materialize"));

@@ -101,70 +101,15 @@ pub struct Published {
     pub text: usize,
 }
 
-/// Response chars of a source read's native `row` once published: its notices placed, its lines numbered, its complete blocks dropped, and each
-/// call it continues by naming the cursor publication issues for it (the
-/// same length as every issued cursor). The skeleton is `row - text`.
+/// Response chars of a source read's native `row` as the stage publishes it
+/// ([`super::stage::publish_rows`]), each call it continues by naming the
+/// cursor publication issues for it (the same length as every issued
+/// cursor). The skeleton is `row - text`.
 pub fn published_chars(row: &Value) -> Published {
-    // Fast path for the common source-read row: measure numbered `content`
-    // arithmetically in UTF-16 code units without cloning the `content` string
-    // or allocating a formatted numbered copy.
-    if let Some(map) = row.as_object()
-        && let Some(content) = map.get("content").and_then(Value::as_str)
-    {
-        let measure = super::numbered::measure_read_row(row);
-        let text = measure
-            .numbered_text_units
-            .unwrap_or_else(|| string_body_units(content));
-        let mut skeleton = serde_json::Map::with_capacity(map.len());
-        // What the row leads with rides in its `content` once published,
-        // ahead of its lines behind one gap line; the key never publishes
-        // (`numbered::number_read_row`).
-        let mut lead = 0;
-        for (key, value) in map {
-            if key == super::numbered::OUTLINE {
-                if let Some(outline) = value.as_str() {
-                    lead = string_body_units(outline) + string_body_units(super::numbered::GAP);
-                    if !outline.is_empty() && !outline.ends_with('\n') {
-                        lead += string_body_units("\n");
-                    }
-                }
-                continue;
-            }
-            if measure.drop_source_line_ranges && key == "sourceLineRanges" {
-                continue;
-            }
-            if measure.drop_window_fields
-                && matches!(key.as_str(), "startLine" | "endLine" | "returnedLines")
-            {
-                continue;
-            }
-            if measure.drop_matched_lines && key == "matchedLines" {
-                continue;
-            }
-            if key == "content" {
-                skeleton.insert(key.clone(), Value::String(String::new()));
-            } else {
-                skeleton.insert(key.clone(), value.clone());
-            }
-        }
-        let mut staged = json!({"results":[{"index":0,"data":Value::Object(skeleton)}]});
-        super::notices::place(&mut staged, "results");
-        super::pages::publish_rows(&mut staged);
-        let data = &mut staged["results"][0]["data"];
-        as_cursors(data);
-        let walk = extract_linear_walk_chars(data);
-        let text = text + lead;
-        return Published {
-            row: utf16_units(data).unwrap_or(0) + text + walk,
-            text,
-        };
-    }
-
     let mut staged = json!({"results":[{"index":0,"data":row}]});
-    super::notices::place(&mut staged, "results");
-    let data = &mut staged["results"][0]["data"];
-    super::numbered::number_read_row(data);
-    super::pages::publish_rows(&mut staged);
+    super::stage::publish_rows(&mut staged, |rows| {
+        super::numbered::number_read_row(&mut rows["results"][0]["data"]);
+    });
     let data = &mut staged["results"][0]["data"];
     as_cursors(data);
     let walk = extract_linear_walk_chars(data);
@@ -188,10 +133,8 @@ pub fn echo_chars(tool: ToolId, row: &Value, query: &Value) -> usize {
 }
 
 /// Response chars of `tool`'s native result row `row` (its `data`) once
-/// published, as the response pager counts it: its guidance kept as its
-/// type keeps it, its notices placed, its source lines numbered, its blocks
-/// published, what its hoist plan states once stated
-/// ([`super::hoist::apply_on`]), each call it
+/// published, as the response pager counts it: shaped as the stage shapes
+/// every row ([`super::stage::shape_rows`]), each call it
 /// continues by naming the cursor publication issues for it, and its own
 /// page walk stated as the reply's `next`. The one measure a tool that cuts
 /// its own windows fits its row's share with: a window counted in any other
@@ -199,19 +142,8 @@ pub fn echo_chars(tool: ToolId, row: &Value, query: &Value) -> usize {
 pub fn published_row_chars(tool: ToolId, row: &Value) -> usize {
     let mut staged =
         json!({"results":[super::rows::result_row(0, row.clone(), row["status"].as_str())]});
-    // The row's guidance as its type keeps it: an evidence row's hints and
-    // advisory leads go, and no producer's mark is served.
-    super::workflow_lead::retain_guidance(tool, &mut staged, &Value::Null);
-    super::notices::place(&mut staged, "results");
+    super::stage::shape_rows(tool, &mut staged, &Value::Null);
     let data = &mut staged["results"][0]["data"];
-    if tool.reads_source() {
-        super::numbered::number_read_row(data);
-    }
-    super::pages::publish_rows(&mut staged);
-    let data = &mut staged["results"][0]["data"];
-    if let Some(data) = data.as_object_mut() {
-        super::hoist::apply_on(tool, data);
-    }
     as_cursors(data);
     let walk = extract_linear_walk_chars(data);
     utf16_units(data).unwrap_or(0) + walk

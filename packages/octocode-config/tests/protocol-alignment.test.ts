@@ -56,8 +56,11 @@ function keepsRecursiveGrammar(view: unknown): boolean {
   });
 }
 
+/** Its full row states the nested question and source shapes as short notes; an operation's view spells them out. */
+const SHORT_NESTED_SHAPES = 'clasify';
+
 function largerThanFull(): string[] {
-  return SERVED.flatMap(({ tool, form, full, selections }) =>
+  return SERVED.filter(({ tool }) => tool !== SHORT_NESTED_SHAPES).flatMap(({ tool, form, full, selections }) =>
     Object.entries(selections)
       .filter(([, selected]) => structuralSize(selected) > structuralSize(full) && !keepsRecursiveGrammar(selected))
       .map(([name]) => `${tool} ${form} ${name}`)

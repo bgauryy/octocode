@@ -264,7 +264,7 @@ impl super::Scope {
         workspace_root: Option<&str>,
         policy: &PathPolicy,
         language_id: Option<&str>,
-        discovery: &octocode_lsp::config::LspDiscoveryOptions,
+        discovery: &Arc<octocode_lsp::config::LspDiscoveryOptions>,
     ) -> Self {
         let anchor_path = Path::new(anchor);
         let wide = search_root(anchor_path, server_root, policy);
@@ -284,7 +284,7 @@ impl super::Scope {
         scope.global_ignore = policy.global_ignore();
         scope.markup = markup_include(language_id);
         scope.server_root = std::fs::canonicalize(server_root).ok();
-        scope.discovery = discovery.clone();
+        scope.discovery = Arc::clone(discovery);
         scope
     }
 

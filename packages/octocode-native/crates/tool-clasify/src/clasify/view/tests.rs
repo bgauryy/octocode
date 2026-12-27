@@ -518,7 +518,7 @@ fn a_failed_row_and_a_model_listing_are_left_whole() {
     for row in [
         json_fixture(
             r#"{
-                "errorCode": "classificationProviderError",
+                "errorCode": "classificationProviderUnavailable",
                 "error": "x",
                 "usage": {"calls": 1, "inputTokens": 0, "outputTokens": 0}
             }"#,

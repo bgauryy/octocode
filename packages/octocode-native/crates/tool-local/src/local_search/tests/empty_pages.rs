@@ -137,6 +137,34 @@ fn a_missing_path_beside_a_broken_pattern_says_to_quote_it() {
     assert!(!hint("closed"));
 }
 
+/// `rg alpha beta .` reads `beta` as a path, not a second pattern: a missing
+/// bare word says how to search for both words. A path with a separator,
+/// and a broken pattern (the quoting hint's case), do not get it.
+#[test]
+fn a_missing_bare_word_path_says_the_second_word_is_no_pattern() {
+    let root = tempfile::tempdir().expect("fixture");
+    let (policy, security) = policy_for(root.path());
+    let hints = |path: &str, pattern: &str| {
+        let q = ls_query(
+            serde_json::json!({"path": path, "matchString": [pattern], "regexEngine": "rust"}),
+            None,
+        );
+        let error = search_in(&q, &policy, &security, None).expect_err("missing");
+        assert_eq!(error.code, ErrorCode::NotFound);
+        error.hints
+    };
+    let has = |hints: &[String], text: &str| hints.iter().any(|hint| hint.contains(text));
+    let hints_for_word = hints("beta", "alpha");
+    assert!(
+        has(&hints_for_word, "'beta' was read as a path"),
+        "{hints_for_word:?}"
+    );
+    assert!(has(&hints_for_word, "-e A -e B"), "{hints_for_word:?}");
+    assert!(!has(&hints("gone/deeper", "alpha"), "read as a path"));
+    assert!(!has(&hints("gone.txt", "alpha"), "read as a path"));
+    assert!(!has(&hints("beta", "(unclosed"), "read as a path"));
+}
+
 /// No shell expands a glob in the path, so it names no file: the reply
 /// offers one call, the same search of exactly the files the glob names.
 #[test]

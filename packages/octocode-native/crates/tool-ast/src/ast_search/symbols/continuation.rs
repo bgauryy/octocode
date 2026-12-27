@@ -19,7 +19,13 @@ use octocode_runtime_base::policy::{path::PathPolicy, prune::DefaultsFlag};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::SystemTime};
 
+/// Continuation sets keyed by issued snapshot: never bypassed by
+/// `storage.cache = false` so multi-page snapshots remain consistent.
 static SETS: ScanMemo<SymbolSet> = ScanMemo::new();
+
+/// Fresh first-page sets keyed by `"first:<key>"`: reusable across requests,
+/// so bypassed automatically when `storage.cache = false` (`PageMemo::reusable`).
+static FIRST_SETS: ScanMemo<SymbolSet> = ScanMemo::reusable();
 
 /// What an outline's stored set is keyed and watched by.
 pub(super) struct Continuation {
@@ -151,9 +157,11 @@ impl Continuation {
 
     /// The set a first page of the same outline kept, while nothing it read
     /// changed: a repeat of the request, or a row of the same batch, reads it
-    /// instead of outlining again ([`Self::first_or_outline`]).
+    /// instead of outlining again ([`Self::first_or_outline`]). Stored in
+    /// [`FIRST_SETS`] (`PageMemo::reusable`), so `storage.cache = false`
+    /// bypasses it while keeping [`SETS`] continuations active.
     fn first(&self) -> Option<Arc<SymbolSet>> {
-        SETS.get(&self.first_key(), &self.key)
+        FIRST_SETS.get(&self.first_key(), &self.key)
     }
 
     /// The store key of a first page's set: the outline's inputs, with the
@@ -165,7 +173,9 @@ impl Continuation {
     /// A first page's set: the one kept for these inputs, else `outline`'s,
     /// kept for the requests after it. Concurrent requests for one outline
     /// (the rows of one batch) outline it once ([`ScanMemo::turn`]); a
-    /// request stopped while it waits outlines for itself.
+    /// request stopped while it waits outlines for itself. Under cache bypass
+    /// (`storage.cache = false`), `FIRST_SETS` misses on read and skips
+    /// inserts while continuation pages (`SETS`) remain enabled.
     pub(super) fn first_or_outline<E>(
         &self,
         q: &StructureSearchQuerySymbols,
@@ -178,13 +188,13 @@ impl Continuation {
             if let Some(set) = self.first() {
                 return Ok(set);
             }
-            let leading = match SETS.turn(&key, stop) {
+            let leading = match FIRST_SETS.turn(&key, stop) {
                 Turn::Landed => continue,
                 Turn::Lead(leading) => Some(leading),
                 Turn::Stopped => None,
             };
             let set = outline()?;
-            self.keep(q, key, &set);
+            self.keep_in(&FIRST_SETS, q, key, &set);
             drop(leading);
             return Ok(set);
         }
@@ -234,15 +244,21 @@ impl Continuation {
     /// result be kept: a filtering scope's walk asks its verdicts again on
     /// every page anyway, for the key.
     pub(super) fn remember(&self, q: &StructureSearchQuerySymbols, set: &Arc<SymbolSet>) {
-        self.keep(q, set.snapshot.clone(), set);
+        self.keep_in(&SETS, q, set.snapshot.clone(), set);
     }
 
-    /// Keep `set` under `snapshot`, watched by every file it read.
-    fn keep(&self, q: &StructureSearchQuerySymbols, snapshot: String, set: &Arc<SymbolSet>) {
+    /// Keep `set` in `store` under `snapshot`, watched by every file it read.
+    fn keep_in(
+        &self,
+        store: &ScanMemo<SymbolSet>,
+        q: &StructureSearchQuerySymbols,
+        snapshot: String,
+        set: &Arc<SymbolSet>,
+    ) {
         if octocode_tools_shared::test_code::Keep::of(q.test_code).is_some() {
             return;
         }
-        SETS.put(
+        store.put(
             (snapshot, self.key.clone()),
             octocode_tools_shared::page_memo::Watch {
                 root: &self.root,

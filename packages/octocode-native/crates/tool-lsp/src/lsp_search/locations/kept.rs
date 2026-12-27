@@ -23,9 +23,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Kept walks against the one process budget, by the snapshot each next page
-/// pins and the read policy.
+/// pins and the read policy. Continuation state (never reusable cache) so
+/// `storage.cache = false` still preserves Page 1's walk for Page 2+.
 static WALKS: octocode_tools_shared::page_memo::PageMemo<Arc<Walked>> =
-    octocode_tools_shared::page_memo::PageMemo::reusable();
+    octocode_tools_shared::page_memo::PageMemo::new();
 
 /// One computed location answer.
 pub(super) struct Walked {
@@ -54,8 +55,16 @@ pub(super) struct Walked {
     pub(super) replay: std::sync::Mutex<Option<serde_json::Map<String, Value>>>,
 }
 
-/// The fields of page 1's finished row a later page repeats.
-const REPLAYED: [&str; 4] = ["lsp", "isPartial", "partialReasons", "coverage"];
+/// The fields of page 1's finished row a later page repeats so warm `WALKS`
+/// replays match a fresh cross-process recompute (CLI = MCP parity).
+const REPLAYED: [&str; 6] = [
+    "lsp",
+    "isPartial",
+    "partialReasons",
+    "coverage",
+    "workspaceRoot",
+    "warnings",
+];
 
 /// The `next` channels of page 1 that are the page's own, never repeated.
 fn own_channel(key: &str) -> bool {

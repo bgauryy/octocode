@@ -62,9 +62,10 @@ fn missing_grammars_and_as_is_formats_remain_exact() {
 
 #[test]
 fn the_expanded_block_qualifies_only_when_its_hits_survive() {
-    let source = "function run() {\n    // preserve this selected explanation\n    start();\n    stop();\n}\n";
+    let source = "function run() {\n        // preserve this selected explanation\n        start();\n        stop();\n}\n";
+    // Auto keeps every comment, so a hit inside one survives the view.
     let hit = auto(source, json!({"matchString":["explanation"], "block":true}));
-    assert!(hit.view.is_none());
+    assert_eq!(hit.view, Some(ReadView::Compact), "{hit:?}");
     assert!(hit.content.expect("comment").contains("explanation"));
     for selection in [
         json!({"matchString":["start"],"block":true}),
@@ -80,8 +81,8 @@ fn the_expanded_block_qualifies_only_when_its_hits_survive() {
 fn continuation_resolves_once_before_the_first_short_page() {
     for (source, expected) in [
         (
-            "call(); // long enough to cover the marker\n".repeat(21),
-            "compact",
+            "        call();        // long enough to cover the marker\n".repeat(21),
+            "auto",
         ),
         ("// comment only\n".repeat(21), "content"),
     ] {
@@ -158,17 +159,17 @@ fn supported_directives_and_docs_survive_auto() {
     for (path, source, required) in [
         (
             "app.py",
-            "import sys  # noqa\nx=1\ny=2\nz=3\n# ordinary prose worth dropping\n",
+            "import        sys  # noqa\nx        =        1\ny        =        2\nz        =        3\n# ordinary prose worth keeping\n",
             "# noqa",
         ),
         (
             "app.rs",
-            "/// # Safety\n///\n/// Requires a valid pointer.\npub unsafe fn run() {\n    call(); // ordinary prose worth dropping\n}\n",
+            "/// # Safety\n///\n/// Requires a valid pointer.\npub unsafe fn run() {\n            call();      // ordinary prose worth keeping\n}\n",
             "/// # Safety\n2:///\n3:/// Requires",
         ),
         (
             "app.ts",
-            "/** Important API contract. */\nfunction f() {\n    start(); // ordinary prose worth dropping\n    stop();\n}\n",
+            "/** Important API contract. */\nfunction f() {\n            start();     // ordinary prose worth keeping\n            stop();\n}\n",
             "/** Important API contract. */",
         ),
     ] {
@@ -216,5 +217,39 @@ fn sparse_compact_pages_return_every_hit_after_each_gap() {
             .filter_map(octocode_runtime_base::response::numbered::plain_line)
             .collect();
         assert_eq!(actual, expected, "{view}");
+    }
+}
+
+#[test]
+fn auto_keeps_every_comment_and_compact_drops_the_plain_ones() {
+    let source = "function  run() {\n    // plain overload note\n    start();   // trailing remark\n    /* block\n       remark */\n    stop();\n    done();\n}\n";
+    let auto_row = auto(source, json!({}));
+    assert_eq!(auto_row.view, Some(ReadView::Compact), "{auto_row:?}");
+    let shown = auto_row.content.expect("auto content");
+    for kept in ["// plain overload note", "// trailing remark", "remark */"] {
+        assert!(shown.contains(kept), "auto lost {kept}: {shown}");
+    }
+    let compact = fetch_window(source, &query(json!({"view":"compact"})), 50_000);
+    let shown = compact.content.expect("compact content");
+    assert!(
+        !shown.contains("remark") && !shown.contains("overload"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn json_auto_and_compact_drop_indentation_but_never_join_lines() {
+    let source = "{\n    \"a\": 1,\n    \"b\": [\n        1,\n        2\n    ],\n    \"s\": \"  // keep   \"\n}\n";
+    for view in ["auto", "compact"] {
+        let row = fetch_window(
+            source,
+            &query(json!({"path":"data.json","view":view})),
+            50_000,
+        );
+        assert_eq!(row.view, Some(ReadView::Compact), "{view}: {row:?}");
+        let shown = row.content.expect("content");
+        assert_eq!(shown.lines().count(), source.lines().count(), "{view}");
+        assert!(shown.contains("\"  // keep   \""), "{view}");
+        assert!(!shown.contains("    \"a\""), "{view}: {shown}");
     }
 }

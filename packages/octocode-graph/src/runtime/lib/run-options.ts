@@ -15,7 +15,10 @@ const common = {
   exclude: string,
   scope: { type: 'string', multiple: true } as const,
   'max-files': string,
+  'max-depth': string,
   whole: boolean,
+  partitioned: boolean,
+  prod: boolean,
   'no-cache': boolean,
   'explain-cache': boolean,
 };
@@ -48,7 +51,10 @@ interface RunFlags {
   scope?: string[];
   extend?: string;
   'max-files'?: string;
+  'max-depth'?: string;
   whole?: boolean;
+  partitioned?: boolean;
+  prod?: boolean;
   replay?: string;
   port?: string;
   'no-open'?: boolean;
@@ -107,7 +113,15 @@ export function runOptions(argv: string[], viewer = false) {
   if (values.scope) opts.scopes = values.scope;
   if (values['max-files'] !== undefined)
     opts.maxFiles = Number(values['max-files']);
+  if (values['max-depth'] !== undefined)
+    opts.maxDepth = Number(values['max-depth']);
   opts.whole = Boolean(values.whole);
+  if (values.partitioned) {
+    if (opts.whole)
+      throw new Error('--partitioned cannot be combined with --whole');
+    opts.partitioned = true;
+  }
+  if (values.prod) opts.prod = true;
   opts.lsp = lspMode(values.lsp);
   opts.exclude = (values.exclude ?? '').split(',').filter(Boolean);
   const input = values.replay ? null : resolve(positionals[0]);

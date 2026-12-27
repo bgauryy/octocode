@@ -75,11 +75,27 @@ pub(in crate::ast_graph) fn job(
 pub(in crate::ast_graph) fn try_job(
     path: &Path,
 ) -> std::io::Result<Option<octocode_io::lock::LockedFile>> {
-    let file = octocode_io::lock::open_lock_file(path)?;
-    Ok(match octocode_io::lock::try_lock(file)? {
-        octocode_io::lock::TryLock::Locked(held) => held.still_at(path).then_some(held),
-        octocode_io::lock::TryLock::Busy(_) => None,
-    })
+    try_opened(path, octocode_io::lock::open_lock_file(path)?)
+}
+
+/// [`try_job`] on `file`, opened at `path`. Its last holder may have removed
+/// it since: the file the path names now is then tried instead, as a lock on
+/// the removed one neither holds the job nor says that a build does.
+pub(super) fn try_opened(
+    path: &Path,
+    mut file: std::fs::File,
+) -> std::io::Result<Option<octocode_io::lock::LockedFile>> {
+    loop {
+        match octocode_io::lock::try_lock(file)? {
+            octocode_io::lock::TryLock::Locked(held) if held.still_at(path) => {
+                return Ok(Some(held));
+            }
+            octocode_io::lock::TryLock::Locked(_) => {
+                file = octocode_io::lock::open_lock_file(path)?;
+            }
+            octocode_io::lock::TryLock::Busy(_) => return Ok(None),
+        }
+    }
 }
 
 /// An extraction job's lock file, beside (never inside) the job directory,

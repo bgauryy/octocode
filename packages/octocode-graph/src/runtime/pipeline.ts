@@ -19,7 +19,6 @@ import { promisify } from 'node:util';
 import { safeContainedFile } from './contain.ts';
 import { writeFileAtomicSync } from './out-lock.ts';
 import {
-  closeStdioWorker,
   errorMessage,
   octocode,
   withToolHook,
@@ -32,6 +31,15 @@ import {
 import type { GraphLimits } from './lib.ts';
 import { graphSource, refine, name } from './plan.ts';
 import { planBuild, selectedScopes, SourceLimit } from './build-plan.ts';
+import {
+  chunkMaxDepth,
+  depthExcludeGlob,
+  effectiveExcludes,
+  matchesExclude,
+  pathDepth,
+  sectionExcludes,
+} from './exclude.ts';
+import { findPackageManifest, readPackageName } from './manifests.ts';
 import { buildSection, CHUNK_DATA } from './section.ts';
 import type { SectionEmit, StreamedRows } from './section.ts';
 import { chunkDeclarations, chunkOf, stitch } from './stitch.ts';
@@ -89,6 +97,8 @@ export type Publish = (read: (() => MeasuredGraph) | null) => void;
 export interface RunContext {
   root: string;
   out: string;
+  /** Optional staging directory for chunk outputs during incremental refresh (defaults to `join(out, 'chunks')`). */
+  chunksRoot?: string;
   opts: RunOptions;
   emit: Emit;
   signal?: AbortSignal;
@@ -97,6 +107,14 @@ export interface RunContext {
   chunks: Chunk[];
   partitions?: Chunk[];
   selected?: Map<string, string[]>;
+  /** Lazily built chunk-id -> root-relative files index (invalidated when chunks split). */
+  chunkFileIndex?: {
+    chunksLen: number;
+    byId: Map<string, string[]>;
+    uncovered: string[];
+  };
+  /** true when package partitions were scheduled as parallel snapshots by planBuild. */
+  partitionedByPlan?: boolean;
   contract: GraphLimits;
   datas: Map<string, SectionData>;
   used: Set<string>;
@@ -212,7 +230,8 @@ export async function listFiles(
   emit: Emit,
   file?: string,
   signal?: AbortSignal,
-  exclude: string[] = []
+  exclude: string[] = [],
+  maxDepth?: number
 ) {
   signal?.throwIfAborted();
   if (file) {
@@ -238,6 +257,7 @@ export async function listFiles(
             entryType: 'file',
             view: 'paths',
             ...(exclude.length && { exclude }),
+            ...(maxDepth !== undefined && { maxDepth }),
           },
         ],
       },
@@ -302,11 +322,22 @@ export async function listFiles(
         { cause: gitError }
       );
     }
-    const rows = raw.split('\n').filter(p => p && existsSync(join(root, p)));
+    const rows = raw
+      .split('\n')
+      .filter(
+        p =>
+          p &&
+          (maxDepth === undefined || pathDepth(p) <= maxDepth) &&
+          existsSync(join(root, p))
+      );
     for (const path of rows) files.push(path);
     emit({ type: 'skeleton', files: rows, page: 1, total: rows.length });
   }
-  return [...new Set(files)].filter(p => !p.startsWith('..'));
+  return [...new Set(files)].filter(
+    p =>
+      !p.startsWith('..') &&
+      (maxDepth === undefined || pathDepth(p) <= maxDepth)
+  );
 }
 
 // Keep all saved ids relative to the repository while native only lists selected roots.
@@ -317,17 +348,16 @@ export async function listSelection(
   extensions: ReadonlySet<string>,
   signal?: AbortSignal
 ) {
-  const { maxFiles, exclude } = opts;
+  const { maxFiles, maxDepth } = opts;
+  const exclude = effectiveExcludes(opts);
   const seen = new Set<string>();
   const publish: Emit = event => {
     if (maxFiles && event.type === 'skeleton') {
       for (const path of (event as SkeletonEvent).files) {
         if (
           !graphSource(path, extensions) ||
-          path
-            .split('/')
-            .slice(0, -1)
-            .some(d => exclude.includes(d))
+          matchesExclude(path, exclude) ||
+          (maxDepth !== undefined && pathDepth(path) > maxDepth)
         )
           continue;
         seen.add(path);
@@ -336,11 +366,15 @@ export async function listSelection(
     }
     emit(event);
   };
-  if (!opts.scopes) return listFiles(root, publish, opts.file, signal, exclude);
+  if (!opts.scopes)
+    return listFiles(root, publish, opts.file, signal, exclude, maxDepth);
   const files: string[] = [];
   let page = 0;
   for (const scope of opts.scopes) {
     const prefix = (path: string) => `${scope}/${path}`;
+    const scopeDepth =
+      maxDepth !== undefined ? maxDepth - pathDepth(scope) : undefined;
+    if (scopeDepth !== undefined && scopeDepth < 1) continue;
     const rows = await listFiles(
       join(root, scope),
       event => {
@@ -353,7 +387,8 @@ export async function listSelection(
       },
       undefined,
       signal,
-      exclude
+      sectionExcludes(scope, exclude),
+      scopeDepth
     );
     for (const path of rows) files.push(prefix(path));
   }
@@ -361,16 +396,7 @@ export async function listSelection(
 }
 
 export function manifestName(root: string, dir: string): string | undefined {
-  try {
-    const pj = join(root, dir, 'package.json');
-    if (existsSync(pj)) return JSON.parse(readFileSync(pj, 'utf8')).name;
-    const ct = join(root, dir, 'Cargo.toml');
-    if (existsSync(ct))
-      return readFileSync(ct, 'utf8').match(/^name\s*=\s*"([^"]+)"/m)?.[1];
-  } catch {
-    /* a chunk without a readable manifest has no package name */
-  }
-  return undefined;
+  return readPackageName(root, dir);
 }
 
 // Graph rows with ids relative to the repository root, so every chunk's pages share one id space.
@@ -406,15 +432,29 @@ function rebase(kind: string, rows: unknown[], prefix: string) {
   }));
 }
 
+function ensureChunkFileIndex(ctx: RunContext) {
+  if (ctx.chunkFileIndex?.chunksLen === ctx.chunks.length)
+    return ctx.chunkFileIndex;
+  const byId = new Map<string, string[]>(ctx.chunks.map(c => [c.id, []]));
+  const uncovered: string[] = [];
+  for (const p of ctx.files) {
+    const owner = chunkOf(p, ctx.chunks);
+    if (owner) byId.get(owner.id)?.push(p);
+    else uncovered.push(p);
+  }
+  ctx.chunkFileIndex = { chunksLen: ctx.chunks.length, byId, uncovered };
+  return ctx.chunkFileIndex;
+}
+
 // The listed files a chunk owns, relative to its section (a file section: the file's name).
 function chunkFiles(c: Chunk, ctx: RunContext) {
   if (ctx.opts.file) return [ctx.opts.file.split('/').pop()!];
   const selected = ctx.selected?.get(c.path);
   if (selected && !c.exclude?.length) return selected;
   const prefix = prefixOf(c.path);
-  return ctx.files
-    .filter(p => chunkOf(p, ctx.chunks)?.id === c.id)
-    .map(p => p.slice(prefix.length));
+  return (ensureChunkFileIndex(ctx).byId.get(c.id) ?? []).map(p =>
+    p.slice(prefix.length)
+  );
 }
 
 // Stream a cache hit once per kind, just as event replay reads it.
@@ -436,6 +476,7 @@ function replayChunk(c: Chunk, ctx: RunContext, d: SectionData) {
 // is refined into parts that replace it in `ctx.chunks` and are returned for building. An unchanged chunk another
 // run built comes from the graph cache without paging.
 export async function buildChunk(c: Chunk, ctx: RunContext): Promise<Chunk[]> {
+  ctx.signal?.throwIfAborted();
   const { root, out, opts, emit } = ctx;
   const t0 = Date.now();
   emit({ type: 'chunk', id: c.id, state: 'ingesting' });
@@ -455,10 +496,25 @@ export async function buildChunk(c: Chunk, ctx: RunContext): Promise<Chunk[]> {
       });
   };
   try {
-    // A selected fragment keeps its native gaps even before the next scope joins it.
-    const cross = Boolean(opts.scopes) || ctx.chunks.length > 1;
+    // A selected or depth-limited fragment keeps its native gaps even before deeper subtrees or scopes join it.
+    const cross =
+      Boolean(opts.scopes) ||
+      opts.maxDepth !== undefined ||
+      ctx.chunks.length > 1;
     const section = join(root, opts.file ?? c.path);
-    const exclude = [...opts.exclude, ...(c.exclude ?? [])];
+    const remDepth = opts.file
+      ? undefined
+      : chunkMaxDepth(c.path, opts.maxDepth);
+    const rootExcludes = effectiveExcludes(opts);
+    const exclude = [
+      ...new Set([
+        ...(opts.file ? rootExcludes : sectionExcludes(c.path, rootExcludes)),
+        ...(c.exclude ?? []),
+        ...(remDepth !== undefined
+          ? [remDepth >= 1 ? depthExcludeGlob(remDepth) : '**']
+          : []),
+      ]),
+    ];
     const probe = await ctx.cache?.chunk({
       id: c.id,
       section,
@@ -469,7 +525,7 @@ export async function buildChunk(c: Chunk, ctx: RunContext): Promise<Chunk[]> {
       cross,
       extensions: ctx.contract.extensions,
     });
-    const dir = join(out, 'chunks', c.id);
+    const dir = join(ctx.chunksRoot ?? join(out, 'chunks'), c.id);
     let cached = false;
     const d = await buildSection(section, {
       out: dir,
@@ -477,6 +533,7 @@ export async function buildChunk(c: Chunk, ctx: RunContext): Promise<Chunk[]> {
       jobs: opts.jobs,
       exclude,
       emit: onRows,
+      signal: ctx.signal,
       cross,
       restore: async snap => {
         if (!probe?.hit) return null;
@@ -527,6 +584,7 @@ export async function buildChunk(c: Chunk, ctx: RunContext): Promise<Chunk[]> {
     const parts = name(refined, ctx.used);
     for (const p of parts) p.package = manifestName(root, p.path);
     ctx.chunks.splice(ctx.chunks.indexOf(c), 1, ...parts);
+    ctx.chunkFileIndex = undefined;
     emit({
       type: 'chunk',
       id: c.id,
@@ -599,9 +657,7 @@ function packageManifests(
   for (const f of D.files.filter(x => x.kind === 'package')) {
     const owner = chunks.find(c => c.id === f.chunk);
     const dir = owner?.path ?? '.';
-    f.manifest = ['package.json', 'Cargo.toml']
-      .map(m => (dir === '.' ? m : `${dir}/${m}`))
-      .find(m => existsSync(join(root, m)));
+    f.manifest = findPackageManifest(root, dir);
   }
 }
 
@@ -619,6 +675,7 @@ function scopeNotes(
     {
       ...(opts.lsp !== defaults().lsp && { lsp: opts.lsp }),
       exclude: opts.exclude,
+      ...(opts.prod && { prod: true }),
     }
   );
   if (!scoped.length) return;
@@ -658,9 +715,28 @@ export function stitchPhase(ctx: RunContext) {
       D.coverage.partialReasons.push('selectedScopes');
       D.coverage.note =
         'Only selected directories were analyzed. Other directories were not inventoried. Cross-scope calls, cycles and findings may be incomplete.';
+    } else if (ctx.partitionedByPlan || ctx.opts?.partitioned) {
+      D.coverage.note =
+        'Package partitions were ingested as parallel snapshots and stitched across package boundaries. Cross-partition bindings, cycles and findings can be incomplete; pass --whole for one repository snapshot.';
     } else
       D.coverage.note =
         'The native scope limit required separate snapshots. All retained evidence is available, but cross-partition bindings, cycles and findings can be incomplete. Narrow the requested scope or adjust the native owning limit to obtain one semantic snapshot.';
+  }
+  if (ctx.opts?.prod) {
+    D.coverage.prod = true;
+    D.coverage.isPartial = true;
+    D.coverage.partialReasons = [
+      ...new Set([...(D.coverage.partialReasons ?? []), 'testsExcluded']),
+    ];
+    D.coverage.note = `${D.coverage.note ? `${D.coverage.note} ` : ''}Test, benchmark and fixture files were excluded (--prod).`;
+  }
+  if (ctx.opts?.maxDepth !== undefined) {
+    D.coverage.maxDepth = ctx.opts.maxDepth;
+    D.coverage.isPartial = true;
+    D.coverage.partialReasons = [
+      ...new Set([...(D.coverage.partialReasons ?? []), 'maxDepthLimited']),
+    ];
+    D.coverage.note = `${D.coverage.note ? `${D.coverage.note} ` : ''}Only files up to directory depth ${ctx.opts.maxDepth} were included (--max-depth ${ctx.opts.maxDepth}).`;
   }
   D.snapshot.isPartial = D.coverage.isPartial;
   D.snapshot.partialReasons = D.coverage.partialReasons;
@@ -669,7 +745,7 @@ export function stitchPhase(ctx: RunContext) {
   // One chunk: keep its section-wide health, which stitching cannot merge across chunks.
   if (datas.size === 1)
     D.insights.health = [...datas.values()][0].insights.health;
-  D.uncoveredFiles = files.filter(p => !chunkOf(p, chunks));
+  D.uncoveredFiles = [...ensureChunkFileIndex(ctx).uncovered];
   const nativePin = (id: string) => {
     const data = datas.get(id);
     return data?.snapshot && !data.frozen
@@ -729,6 +805,7 @@ export async function finishRun(
     graphOnly: 0,
     lspOnly: 0,
   };
+  const needsCheckpoint = status === 'pending' || Boolean(publish);
   let current: GraphData | null | undefined;
   function readLive() {
     if (!current) {
@@ -739,31 +816,42 @@ export async function finishRun(
     return current as MeasuredGraph;
   }
   const checkpoint = join(out, 'stitched.json');
-  writeGraph(checkpoint, readLive());
-  publish?.(readLive);
+  if (needsCheckpoint) {
+    writeGraph(checkpoint, readLive());
+    publish?.(readLive);
+  }
   try {
-    emit({
-      ...metricsEvent(readLive()),
-      type: 'graph-ready',
-      data: checkpoint,
-    });
+    if (needsCheckpoint) {
+      emit({
+        ...metricsEvent(readLive()),
+        type: 'graph-ready',
+        data: checkpoint,
+      });
+    }
     if (status !== 'pending') {
       phase('lsp', 'skipped', { note: status === 'off' ? lsp.note : status });
     } else {
       phase('lsp', 'start', lsp.start ? { note: lsp.start } : {});
       const unanswered: UnansweredProbe[] = [];
+      const allDeclarations = [...chunkDeclarations(ctx.chunks, ctx.datas)];
       // A pending pass has lspSearch's batch limit (an unavailable tool is not pending).
       D.callStats = await lspPhase(D, {
         root,
         signal,
         mode: opts.lsp,
-        declarations: chunkDeclarations(ctx.chunks, ctx.datas),
+        declarations: allDeclarations,
         receiverSources: receiverSourcesOf(ctx),
         carried: lsp.carried,
-        cache: await ctx.cache?.probes(
-          root,
-          [...ctx.datas.values()].map(data => data.snapshot.id)
-        ),
+        cache: await ctx.cache?.probes(root, {
+          declarations: allDeclarations,
+          options: {
+            exclude: effectiveExcludes(opts),
+            scopes: opts.scopes,
+            maxDepth: opts.maxDepth,
+            file: opts.file ?? null,
+          },
+          imports: D.imports,
+        }),
         jobs: opts.jobs,
         batchSize: ctx.contract.lspBatch!,
         emit(event) {
@@ -835,13 +923,15 @@ function receiverSourcesOf(ctx: RunContext) {
 }
 
 async function finishVerified(D: GraphData, ctx: RunContext, phase: Phase) {
-  const { root, out, opts, emit } = ctx;
+  const { root, out, opts, emit, signal } = ctx;
+  signal?.throwIfAborted();
   phase('verify', 'start', { total: D.files.length });
   const checked = await verifyPhase(D, {
     root,
     chunks: ctx.chunks,
     datas: ctx.datas,
     emit,
+    signal,
     jobs: opts.jobs,
     graphBatch: ctx.contract.graphBatch,
   });
@@ -850,22 +940,22 @@ async function finishVerified(D: GraphData, ctx: RunContext, phase: Phase) {
   });
   phase('metrics', 'start');
   // Links beside the code graph (links.ts); the metrics never count them.
-  const linked = await readLinks(
-    D,
-    root,
-    ctx.files,
-    ctx.previousLinks ?? [],
-    out
-  );
+  // Overlap sync package-closure measurement with readLinks's async contractLinks native call while keeping
+  // both promises owned by Promise.all so neither can ever surface an unhandled rejection.
+  const [linked, measuredExternals] = await Promise.all([
+    readLinks(D, root, ctx.files, ctx.previousLinks ?? [], out),
+    Promise.resolve().then(() =>
+      measurePackages(D, {
+        root,
+        bases: ctx.chunks.map(c => join(root, c.path)),
+        cache: ctx.cache?.settings.enabled ?? true,
+        ...(ctx.cache && { home: ctx.cache.home }),
+      })
+    ),
+  ]);
   D.links = linked.links;
   D.unresolvedLinks = linked.unresolved;
-  // Each external package's bytes: a found bundle's, else its installed closure (package-closure.ts).
-  D.externals = measurePackages(D, {
-    root,
-    bases: ctx.chunks.map(c => join(root, c.path)),
-    cache: ctx.cache?.settings.enabled ?? true,
-    ...(ctx.cache && { home: ctx.cache.home }),
-  });
+  D.externals = measuredExternals;
   computeMetrics(D);
   // computeMetrics measured D.
   const M = D as MeasuredGraph;
@@ -900,6 +990,7 @@ export interface PipelineOptions {
   listed?: string[];
   root: string;
   out: string;
+  chunksRoot?: string;
   opts: RunOptions;
   emit: Emit;
   signal?: AbortSignal;
@@ -927,6 +1018,7 @@ export async function runPipeline(options: PipelineOptions) {
 async function buildPipeline({
   root,
   out,
+  chunksRoot,
   opts,
   emit,
   signal,
@@ -939,7 +1031,12 @@ async function buildPipeline({
   const t0 = Date.now();
   const phase: Phase = (id, state, extra = {}) =>
     emit({ type: 'phase', id, state, ms: Date.now() - t0, ...extra });
-  if (opts.scopes !== undefined || opts.maxFiles !== undefined)
+  if (
+    opts.scopes !== undefined ||
+    opts.maxFiles !== undefined ||
+    opts.maxDepth !== undefined ||
+    opts.partitioned
+  )
     opts = { ...opts, scopes: selectedScopes(root, opts) };
   mkdirSync(out, { recursive: true });
   emit({
@@ -952,24 +1049,24 @@ async function buildPipeline({
     workspace,
   });
   // The per-user registry finds this result for `query <root>` wherever --out put it (registry.ts).
-  if (!opts.scopes)
+  // Partial fragments (--scope or --max-depth) never register as the default whole-project graph.
+  if (!opts.scopes && opts.maxDepth === undefined)
     recordRun(root, out, text => emit({ type: 'note', level: 'warn', text }));
   const contract = await prepareGraphRun();
   signal?.throwIfAborted();
   phase('list', 'start');
-  // --exclude prunes directory names everywhere, as ingest does, so excluded trees are never planned.
-  const excluded = new Set(opts.exclude);
+  // --exclude / --prod / --max-depth prune matching directories and deeper files everywhere, as ingest does.
+  const excludes = effectiveExcludes(opts);
   if (listed)
     emit({ type: 'skeleton', files: listed, page: 1, total: listed.length });
-  const files =
+  const files = (
     listed ??
-    (await listSelection(root, emit, opts, contract.extensions, signal)).filter(
-      p =>
-        !p
-          .split('/')
-          .slice(0, -1)
-          .some(d => excluded.has(d))
-    );
+    (await listSelection(root, emit, opts, contract.extensions, signal))
+  ).filter(
+    p =>
+      !matchesExclude(p, excludes) &&
+      (opts.maxDepth === undefined || pathDepth(p) <= opts.maxDepth)
+  );
   phase('list', 'done', { files: files.length });
   signal?.throwIfAborted();
   phase('plan', 'start');
@@ -977,10 +1074,13 @@ async function buildPipeline({
     snapshots: chunks,
     partitions,
     selected,
+    partitionedByPlan,
   } = planBuild(files, {
     whole: opts.whole,
     scopes: opts.scopes,
+    partitioned: opts.partitioned,
     maxFiles: opts.maxFiles,
+    maxDepth: opts.maxDepth,
     extensions: contract.extensions,
   });
   writeFileAtomicSync(join(out, 'listing.json'), JSON.stringify(files));
@@ -1004,6 +1104,7 @@ async function buildPipeline({
   const ctx: RunContext = {
     root,
     out,
+    ...(chunksRoot && { chunksRoot }),
     opts,
     emit,
     signal,
@@ -1012,19 +1113,24 @@ async function buildPipeline({
     chunks,
     partitions,
     selected,
+    partitionedByPlan,
     contract,
     datas: new Map(),
     used: new Set(chunks.map(c => c.id)),
     cache: new RunCache(cache, emit),
   };
   let warmup: Promise<void> | undefined;
+  const warmupAbort = new AbortController();
+  const onParentAbort = () => warmupAbort.abort(signal?.reason);
+  signal?.addEventListener('abort', onParentAbort, { once: true });
   try {
     // The language servers start while the graph is read; the LSP phase then finds them ready.
     if (opts.lsp !== 'off' && contract.lspBatch !== null && !signal?.aborted)
       warmup = warmLanguageServers(
         root,
         chunks.map(c => c.path),
-        files
+        files,
+        warmupAbort.signal
       ).catch(() => undefined);
     phase('graph', 'start', { total: chunks.length });
     await buildAll(ctx);
@@ -1055,11 +1161,15 @@ async function buildPipeline({
     });
     return D;
   } finally {
-    if (signal?.aborted) {
-      await closeStdioWorker().catch(() => undefined);
-    }
+    signal?.removeEventListener('abort', onParentAbort);
+    // Never call closeStdioWorker() on single-request abort (would kill concurrent MCP/viewer callers):
+    // aborting `signal` / `warmupAbort` cancels only this run's in-flight stdio requests.
     if (warmup) {
-      await warmup;
+      warmupAbort.abort(signal?.reason);
+      if (!signal?.aborted) {
+        // Detach without blocking build completion on an unneeded warmup request.
+        void warmup;
+      }
     }
   }
 }

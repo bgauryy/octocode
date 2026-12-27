@@ -69,7 +69,14 @@ impl<T> EntryEvaluator<'_, T> {
                 reference_counts: checkpoint.reference_counts,
             })
         } else {
-            crate::signatures::graph_facts_extraction_of(admitted, relative_path, parser)
+            // Bulk graph builds scan each file once; bypass `HOT_TREES` so they
+            // never pollute the interactive tree cache or recompute `parse_cost`.
+            crate::signatures::graph_facts_extraction_of_with_cache(
+                admitted,
+                relative_path,
+                parser,
+                crate::grammar::hot_trees::TreeCacheMode::Bypass,
+            )
         };
         Some((extraction?, reused))
     }

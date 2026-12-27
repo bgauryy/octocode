@@ -278,13 +278,15 @@ fn pages_are_the_same_with_and_without_the_kept_scan() {
 /// The scan `ContentSecurity` kept for `source` read at `path`.
 fn kept_scan(q: &LocalFetchQuery, source: &str, path: &str) -> Option<String> {
     retained::ScannedSource::of(
+        None,
         q,
         &octocode_engine::digest::sha256(source.as_bytes()),
         (Path::new(path), path),
         &SourceFacts::default(),
         &ContentSecurity::new(),
     )?
-    .get(q)
+    .read(q, &|| false)
+    .0
     .map(|source| source.text.clone().into_owned())
 }
 
@@ -446,4 +448,35 @@ fn a_source_with_a_key_block_is_scanned_by_each_read() {
         read(&q, &source, path, &SourceFacts::default(), &security),
         first
     );
+}
+
+#[test]
+fn simultaneous_reads_share_only_preparation_and_keep_each_rows_evidence() {
+    let source = format!("{}{}", config("concurrent source selections"), filler(800));
+    let path = "batch.rs";
+    let facts = SourceFacts::default();
+    let rows = [
+        ranged(),
+        query(json!({"ranges":[{"startLine":2,"endLine":6}]})),
+        query(json!({"matchString":["filler_210","absent"]})),
+        query(json!({"ranges":[{"startLine":9999}]})),
+        ranged(),
+    ];
+    let reference = octocode_io::memo::with_cache_bypass(true, || {
+        rows.each_ref()
+            .map(|q| read(q, &source, path, &facts, &Counted::of(&source)))
+    });
+    let scan = Counted::of(&source);
+    let start = std::sync::Barrier::new(rows.len());
+    let actual = std::thread::scope(|scope| {
+        let workers = rows.each_ref().map(|q| {
+            scope.spawn(|| {
+                start.wait();
+                read(q, &source, path, &facts, &scan)
+            })
+        });
+        workers.map(|w| w.join().unwrap())
+    });
+    assert_eq!(actual, reference);
+    assert_eq!(scan.scans(), 1);
 }

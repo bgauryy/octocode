@@ -61,6 +61,10 @@ impl<'a> NodePositions<'a> {
         }
     }
 
+    pub(super) fn line_index(&self) -> &octocode_engine::text::LineIndex {
+        &self.index
+    }
+
     pub(super) fn range(&self, node: Node<'_>) -> GraphRange {
         GraphRange {
             start: self.position(node.start_byte()),

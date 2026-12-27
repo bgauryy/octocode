@@ -8,20 +8,20 @@ npx @octocodeai/octocode-mcp schema --view full --json | node -e "let d='';proce
 
 ## Language matrix
 
-The default build registers **13 graph/search grammar entries covering 35 extensions in 12 language families**; TypeScript and TSX are separate entries. It links **15 parser grammars** in total: CSS and SCSS serve compact file reads only. The graph/search registry lives in `crates/syntax/src/signatures/languages/registry.rs`, with membership checked in `signatures/languages/tests/registry.rs`. Structural match, syntax trees, symbols, signatures, graph facts, and LSP grammar adapters derive from it. Built-in language-server routes are a separate table (`crates/lsp/src/config/catalog.rs`) covering **32 extensions**: Assembly has no route.
+The standard release registers **11 graph/search grammars for 30 extensions in 10 language families**. TypeScript and TSX have separate entries. CSS and SCSS add two parsers for compact file reads. With both optional grammars the registry covers 35 extensions in 12 families. The graph/search registry lives in `crates/syntax/src/signatures/languages/registry.rs`, with membership checked in `signatures/languages/tests/registry.rs`. Structural match, syntax trees, symbols, signatures, graph facts, and LSP grammar adapters derive from it. Built-in language-server routes are a separate table (`crates/lsp/src/config/catalog.rs`) covering **32 extensions**: Assembly has no route.
 
 | Language | Extensions | Native AST search | Cross-file import linking | Built-in LSP route |
 |---|---|---|---|---|
 | C | `c` `h` | Yes; `.h` defaults to C (see [C++ headers](#c-headers)) | Quoted relative includes | `clangd` |
 | C++ | `cc` `cpp` `cxx` `hh` `hpp` `hxx` `inl` `ipp` `tpp` `cppm` `ixx` | Yes | Quoted relative includes | `clangd` |
-| CUDA | `cu` `cuh` | Yes | Quoted relative includes | `clangd` |
+| CUDA | `cu` `cuh` | Optional | Quoted relative includes with the grammar | `clangd` |
 | Assembly | `asm` `assembly` `s` | Yes; symbols are labels and directives | None | Custom server only |
 | C# | `cs` | Yes | None | `csharp-ls` |
 | Go | `go` | Yes | Go packages under a readable `go.mod` | `gopls` |
 | Java | `java` | Yes | Imports and same-package classes | `jdtls` |
 | Python | `py` `pyi` | Yes | Bounded absolute and relative modules | `basedpyright-langserver`, else `pyright-langserver`, else `pylsp` |
 | Rust | `rs` | Yes | Modules; optional Cargo metadata | `rust-analyzer` |
-| Scala | `sc` `sbt` `scala` | Yes | None | `metals` |
+| Scala | `sc` `sbt` `scala` | Optional | None | `metals` |
 | JavaScript | `js` `jsx` `mjs` `cjs` | Yes | ESM and binding-safe CommonJS | `typescript-language-server` |
 | TypeScript | `ts` `tsx` `mts` `cts` | Yes | ESM and binding-safe CommonJS | `tsgo`, else `typescript-language-server` |
 
@@ -35,7 +35,7 @@ Languages outside the graph/search registry (Kotlin, PHP, CSS, SCSS, HTML, JSON,
 
 ### Grammar features
 
-Every grammar above ships in the default build. Assembly, C++, C#, CUDA and Scala are optional engine features, all enabled by `portable-default`; a build without one returns the typed unsupported result for its extensions, and `signatures/languages/tests/registry.rs` derives the expected set from the enabled features. CUDA is the largest grammar, about 6.8 MiB per artifact ([measurement](../DEPENDENCY_AUDIT.md#footprint-interpretation)).
+The standard release includes Assembly, C++ and C#. [Build with CUDA or Scala](../PUBLISHING.md#optional-grammars) to enable structural search, syntax-aware outlines and graph extraction for those languages. Each is a separate compile-time option. Development builds and the Rust test selection include both. Text search and the built-in language-server routes remain available independently. The registry checks in `signatures/languages/tests/registry.rs` derive their expectations from the enabled features.
 
 The inventory reports structural search, syntax trees, signature outlines, declaration facts, graph fact families and region adapters independently. An installed grammar is not evidence that every operation is available. Unknown languages report `languageUnsupported`; a registered provider without the requested operation reports `capabilityUnavailable`. The shared registry can admit a facts provider without a Tree-sitter grammar or rendered outline. This is an internal extension boundary, not support for installing arbitrary adapters at runtime; TOML remains unshipped.
 
@@ -51,13 +51,13 @@ A pattern must contain one complete node. Several top-level nodes (`a(); b()`) a
 
 `localFetch view:"symbols"` outlines every registered language with Tree-sitter body queries; Markdown has a heading fallback. Graph facts are syntax-derived and vary by language; an outline does not establish complete declaration or call extraction. Assembly exposes labels as declarations and claims no calls, containment, exports, or cross-file links.
 
-All 13 entries can contribute declarations to a graph. The 12 entries other than Assembly declare call, import, export and direct argument-reference extraction. Heritage extraction is declared for 11 entries: TypeScript, TSX, JavaScript, Python, Rust, Go (embedding), Java, Scala, C++, CUDA and C#. These flags identify implemented fact families, not complete support for every construct. A `passes` relation observes an argument reference; it does not establish callback invocation or value flow. Inspect `stats.languages`, call coverage, `argumentCoverage`, diagnostics and unresolved occurrences before making absence claims. Native `graphBuild` and `graphQuery` run through the `octocode-graph` CLI, never `octocode-mcp`'s MCP server, whatever its settings or tool preset. The graph package's MCP server exposes saved-graph tools such as `build_graph` and `query_graph`; its builds use the same native grammar registry.
+All registered entries can contribute declarations to a graph. With both optional parsers enabled, the 12 entries other than Assembly declare call, import, export and direct argument-reference extraction. Heritage extraction is declared for 11 entries: TypeScript, TSX, JavaScript, Python, Rust, Go (embedding), Java, Scala, C++, CUDA and C#. These flags identify implemented fact families, not complete support for every construct. A `passes` relation observes an argument reference; it does not establish callback invocation or value flow. Inspect `stats.languages`, call coverage, `argumentCoverage`, diagnostics and unresolved occurrences before making absence claims. Native `graphBuild` and `graphQuery` run through the `octocode-graph` CLI, never `octocode-mcp`'s MCP server, whatever its settings or tool preset. The graph package's MCP server exposes saved-graph tools such as `build_graph` and `query_graph`; its builds use the same native grammar registry.
 
 Cross-file import links cover JS/TS ESM and binding-safe CommonJS, Rust modules, bounded Python absolute and relative imports, Go packages, Java imports/same-package classes, and quoted relative C/C++/CUDA includes. Explicit relative `package.json` imports become bounded metadata leaves. CommonJS links need an unshadowed literal `require`, `module.require`, or `createRequire(import.meta.url)` binding; dynamic, shadowed, or reassigned loaders, ambiguous package attributes and stub layouts stay coverage diagnostics. C/C++ system and macro includes are not linked. Assembly, C# and Scala report unsupported import linking. In-file facts and syntax candidates can still exist for C# and Scala; an import fact does not prove a resolved dependency.
 
 ## Minification — file reads
 
-`localFetch` and `ghGetFileContent` accept `view:"auto"` for logic reads. Both choose once from the redacted selection after block expansion and before pagination. Fewer than five source lines stay exact. Larger selections need a grammar, at least one retained source row, preserved matches and at least 16 bytes of savings against numbered content. The estimate discounts empty lines and CRLF normalization. Byte windows around matches, streamed files and sources over the parse budget stay exact. Use `view:"content"` for quotations. Omitting the field follows `output.minifyDefault`.
+`localFetch` and `ghGetFileContent` accept `view:"auto"` for logic reads: layout goes, every comment stays (`compact` also drops comments that are not docs, safety notes or directives). Both choose once from the redacted selection after block expansion and before pagination. Fewer than five source lines stay exact. Larger selections need a grammar, at least one retained source row, preserved matches and at least 16 bytes of savings against numbered content. The estimate discounts empty lines and CRLF normalization. Byte windows around matches, streamed files and sources over the parse budget stay exact. Use `view:"content"` for quotations. An omitted `view` is `content` for `localFetch` and for a plain `matchString`, and `auto` for a whole file, `ranges` or `block` of `ghGetFileContent`; `output.minifyDefault: true` makes it `compact` on both.
 
 `view:"compact"` also tries short selections. The shared [renderer](../../crates/tools-shared/src/source_view/view/compact.rs) uses the [grammar registry](../../crates/syntax/src/minify/grammars.rs) plus CSS and SCSS. It removes comments and spare whitespace while protecting literals and tool directives. Kept lines retain their own source numbers. Assembly has conflicting comment conventions across assemblers. With assembly, an unknown grammar, extensive syntax errors or an interrupted parse, explicit compact may remove blank lines and trailing whitespace only. Auto keeps the exact selection in these cases.
 

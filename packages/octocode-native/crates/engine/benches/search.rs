@@ -85,5 +85,61 @@ fn high_hit_search(criterion: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, high_hit_search);
+fn sparse_trigram_search(criterion: &mut Criterion) {
+    let root = fixture_tree();
+    let path = root.display().to_string();
+    // Warm the in-memory trigram index once so sparse/zero-hit benchmarks
+    // measure Bloom + HirTrigramQuery + PCRE2 trigram filtering.
+    let _ = search_cancellable(
+        TextSearchOptions {
+            path: path.clone(),
+            pattern: "warm_trigram_seed_absent_xyz".to_owned(),
+            syntax: PatternSyntax::Literal,
+            ..Default::default()
+        },
+        Arc::new(AllowAll),
+        &|| false,
+    );
+
+    for (name, syntax, pattern, whole_word) in [
+        (
+            "text_sparse_trigram_whole_word",
+            PatternSyntax::Regex,
+            "authenticate_session_absent_q9",
+            Some(true),
+        ),
+        (
+            "text_sparse_trigram_inner_literal",
+            PatternSyntax::Regex,
+            r"fn\s+authenticate_session_absent_q9\(",
+            None,
+        ),
+        (
+            "text_sparse_trigram_pcre2_lookaround",
+            PatternSyntax::Pcre2,
+            r"(?<=const\s)authenticate_session_absent_q9(?!_mock)",
+            None,
+        ),
+    ] {
+        criterion.bench_function(name, |bencher| {
+            bencher.iter(|| {
+                let result = search_cancellable(
+                    TextSearchOptions {
+                        path: path.clone(),
+                        pattern: pattern.to_owned(),
+                        syntax,
+                        whole_word,
+                        ..Default::default()
+                    },
+                    Arc::new(AllowAll),
+                    &|| false,
+                )
+                .expect("sparse trigram bench search");
+                black_box(result)
+            });
+        });
+    }
+}
+
+criterion_group!(benches, high_hit_search, sparse_trigram_search);
 criterion_main!(benches);

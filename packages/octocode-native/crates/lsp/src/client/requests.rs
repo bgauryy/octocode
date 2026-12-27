@@ -103,6 +103,50 @@ impl NativeLspClient {
             .await
     }
 
+    /// [`Self::workspace_symbol`] scoped to a specific member project key in
+    /// the continuation answer cache, so multi-member workspace searches never
+    /// collide or wipe restored `ContinuationAnswers`.
+    pub async fn workspace_symbol_for_member(
+        &self,
+        query: String,
+        member: &str,
+    ) -> Result<Arc<Value>> {
+        self.provider_answer_keyed(
+            "workspace/symbol",
+            json!({ "query": query }),
+            None,
+            Reuse::Recorded,
+            Some(member),
+        )
+        .await
+    }
+
+    /// Whether the current [`RESPONSE_SCOPE`] already holds a recorded
+    /// `workspace/symbol` answer for `(query, member)`.
+    #[must_use]
+    pub fn has_recorded_workspace_symbol(&self, query: &str, member: &str) -> bool {
+        if super::ASKING_AGAIN.try_with(|()| ()).is_ok() {
+            return false;
+        }
+        let key = self.answer_key_with_tag(
+            "workspace/symbol",
+            &json!({ "query": query }),
+            None,
+            Some(member),
+        );
+        RESPONSE_SCOPE
+            .try_with(|scope| {
+                scope.borrow().answers.as_ref().is_some_and(|answers| {
+                    answers
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .0
+                        .contains_key(&key)
+                })
+            })
+            .unwrap_or(false)
+    }
+
     /// Prepare a type-hierarchy item at a given position — `textDocument/prepareTypeHierarchy`.
     /// Returns `TypeHierarchyItem[] | null` (raw JSON).
     pub async fn prepare_type_hierarchy(
@@ -145,19 +189,41 @@ impl NativeLspClient {
     /// *when* to request them and avoid a notification firehose.
     pub async fn get_diagnostics(&self, file_path: String) -> Result<Value> {
         let uri = path_to_uri(&file_path)?;
+        let (call, answers) = RESPONSE_SCOPE
+            .try_with(|scope| {
+                let scope = scope.borrow();
+                (scope.call, scope.answers.clone())
+            })
+            .unwrap_or_default();
+        self.sync_open_documents_for(call).await?;
+        // Key the continuation answer without `previousResultId` so page 2+
+        // hits the exact full report pinned by page 1 even after `open_docs`
+        // recorded `resultId` on page 1.
+        let base_params = json!({ "textDocument": { "uri": uri } });
+        let key = self.answer_key("textDocument/diagnostic", &base_params, None);
+        if super::ASKING_AGAIN.try_with(|()| ()).is_err()
+            && let Some(cached) = answers.as_ref().and_then(|answers| {
+                answers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0
+                    .get(&key)
+                    .cloned()
+            })
+        {
+            return Ok(Arc::unwrap_or_clone(cached));
+        }
         let previous = self
             .inner
             .open_docs
             .lock()
             .map_err(|_| Error::new("open_docs lock poisoned"))?
             .diagnostic_report(&uri);
-        let mut params = json!({ "textDocument": { "uri": uri } });
+        let mut params = base_params;
         if let Some(result_id) = previous.as_deref().and_then(result_id) {
             params["previousResultId"] = json!(result_id);
         }
-        let report = self
-            .provider_request("textDocument/diagnostic", params, None)
-            .await?;
+        let report = Arc::new(self.send_request("textDocument/diagnostic", params).await?);
         let full = match (report.get("kind").and_then(Value::as_str), previous) {
             (Some("unchanged"), Some(previous)) => {
                 let mut full = Arc::unwrap_or_clone(previous);
@@ -175,20 +241,27 @@ impl NativeLspClient {
                 .map_err(|_| Error::new("open_docs lock poisoned"))?
                 .remember_diagnostic_report(&uri, Arc::clone(&full));
         }
+        if let Some(answers) = answers {
+            answers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0
+                .insert(key, Arc::clone(&full));
+        }
         Ok(Arc::unwrap_or_clone(full))
     }
 
-    /// The first diagnostic pull attached to an answer the server has
-    /// already given. Allow a busy server up to twice the base window,
-    /// subject to the caller deadline. A quiet server gets only the base.
-    pub async fn get_opening_diagnostics(
+    /// A diagnostic pull attached to an answer the server already gave.
+    /// Use one activity budget for the original pull and its retries.
+    /// Silence, cancellation and the caller deadline end it early.
+    pub async fn get_anchor_diagnostics(
         &self,
         file_path: String,
         base_ms: u32,
     ) -> Result<Option<Value>> {
         self.connection_handle()
             .await?
-            .wait_for_optional(base_ms, self.get_diagnostics(file_path))
+            .wait_for_optional(base_ms, REQUEST_TIMEOUT_MS, self.get_diagnostics(file_path))
             .await
             .transpose()
     }
@@ -213,8 +286,20 @@ impl NativeLspClient {
             .map_err(|_| Error::new("open_docs lock poisoned"))?
             .version(&uri)
             .map(i64::from);
+        // typescript-language-server debounces separate syntax, semantic
+        // and suggestion notifications. Its first empty push can predate
+        // the semantic pass, especially on a loaded host.
+        let settle_ms = if crate::family::is_typescript_family(self.language_id()) {
+            self.settle_ms(u64::from(super::OPEN_SETTLE_MS))
+        } else {
+            0
+        };
         Ok(connection
-            .wait_for_push_diagnostics(&[(uri, min_version)], timeout_ms.unwrap_or(1_500))
+            .wait_for_push_diagnostics(
+                &[(uri, min_version)],
+                timeout_ms.unwrap_or(1_500),
+                settle_ms,
+            )
             .await
             .pop()
             .flatten())
@@ -344,15 +429,35 @@ impl NativeLspClient {
         settle: Option<Duration>,
         reuse: Reuse,
     ) -> Result<Arc<Value>> {
+        self.provider_answer_keyed(method, params, settle, reuse, None)
+            .await
+    }
+
+    async fn provider_answer_keyed(
+        &self,
+        method: &str,
+        params: Value,
+        settle: Option<Duration>,
+        reuse: Reuse,
+        tag: Option<&str>,
+    ) -> Result<Arc<Value>> {
         let (call, answers) = RESPONSE_SCOPE
             .try_with(|scope| {
                 let scope = scope.borrow();
                 (scope.call, scope.answers.clone())
             })
             .unwrap_or_default();
-        self.sync_open_documents_for(call).await?;
+        // An outline depends only on the target document: refresh just that URI
+        // (at most 1 stat) instead of scanning every other open document.
+        if method == "textDocument/documentSymbol" {
+            if let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) {
+                self.sync_open_document_uri_for(call, uri).await?;
+            }
+        } else {
+            self.sync_open_documents_for(call).await?;
+        }
         let settle = settle.map(|settle| self.settle(settle));
-        let key = self.answer_key(method, &params, settle);
+        let key = self.answer_key_with_tag(method, &params, settle, tag);
         let reuse = if super::ASKING_AGAIN.try_with(|()| ()).is_ok() {
             Reuse::Fresh
         } else {
@@ -397,16 +502,32 @@ impl NativeLspClient {
         params: &Value,
         settle: Option<Duration>,
     ) -> String {
-        octocode_engine::digest::sha256(
-            json!([
+        self.answer_key_with_tag(method, params, settle, None)
+    }
+
+    fn answer_key_with_tag(
+        &self,
+        method: &str,
+        params: &Value,
+        settle: Option<Duration>,
+        tag: Option<&str>,
+    ) -> String {
+        let tuple = match tag {
+            Some(tag) => json!([
+                self.inner.config_digest,
+                method,
+                params,
+                settle.map(|duration| duration.as_nanos()),
+                tag
+            ]),
+            None => json!([
                 self.inner.config_digest,
                 method,
                 params,
                 settle.map(|duration| duration.as_nanos())
-            ])
-            .to_string()
-            .as_bytes(),
-        )
+            ]),
+        };
+        octocode_engine::digest::sha256(tuple.to_string().as_bytes())
     }
 
     async fn send_request(&self, method: &str, params: Value) -> Result<Value> {

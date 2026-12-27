@@ -482,6 +482,7 @@ fn optional_work_obeys_silence_local_ceiling_and_caller_deadline() {
                 base * crate::transport::patience::CEILING_FACTOR,
             ),
             (true, Some(base / 2), base / 2),
+            (true, Some(10 * base), 4 * base),
         ] {
             let (connection, mut server) = connect_watched(
                 busy.then(|| cpu_clock(Duration::from_secs)),
@@ -492,7 +493,7 @@ fn optional_work_obeys_silence_local_ceiling_and_caller_deadline() {
             let work = connection.request("textDocument/diagnostic", Value::Null, 5 * BASE_MS);
             let result = with_caller_deadline(
                 caller.map(|limit| started + limit + DEADLINE_RESERVE),
-                connection.wait_for_optional(BASE_MS, work),
+                connection.wait_for_optional(BASE_MS, 4 * BASE_MS, work),
             )
             .await;
             assert!(result.is_none());

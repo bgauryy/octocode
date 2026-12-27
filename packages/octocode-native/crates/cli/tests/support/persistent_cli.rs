@@ -13,6 +13,27 @@ pub(crate) struct PersistentCli<'a> {
     executable: PathBuf,
 }
 
+/// True when `<dir>/ocXXXXXX/octocode-<uid>/serve-<16 hex>.sock` is a valid socket address.
+#[cfg(unix)]
+fn serve_socket_fits(dir: &Path) -> bool {
+    use std::os::unix::net::SocketAddr;
+    // The serve directory is named by this process's uid, which owns the temp dir.
+    let uid = std::fs::metadata(dir).map_or(0, |meta| {
+        use std::os::unix::fs::MetadataExt as _;
+        meta.uid()
+    });
+    let socket = dir
+        .join("ocXXXXXX")
+        .join(format!("octocode-{uid}"))
+        .join("serve-0123456789abcdef.sock");
+    SocketAddr::from_pathname(socket).is_ok()
+}
+
+#[cfg(not(unix))]
+fn serve_socket_fits(_dir: &Path) -> bool {
+    true
+}
+
 impl<'a> PersistentCli<'a> {
     pub(super) fn new(workspace: &'a Workspace) -> Self {
         let mut builder = tempfile::Builder::new();
@@ -22,10 +43,15 @@ impl<'a> PersistentCli<'a> {
             use std::os::unix::fs::PermissionsExt as _;
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
-        // Short enough for sockaddr_un on macOS as well as Linux.
-        let sockets = builder
-            .tempdir_in("/tmp")
-            .expect("private socket directory");
+        // The run's own temp root when a serve socket fits sockaddr_un under it (every
+        // `test-tmp` run), so nothing lands in the shared /tmp; otherwise /tmp itself
+        // (bare `cargo test` under macOS's long per-user TMPDIR).
+        let sockets = if serve_socket_fits(&std::env::temp_dir()) {
+            builder.tempdir()
+        } else {
+            builder.tempdir_in("/tmp")
+        }
+        .expect("private socket directory");
         let executable = unchanging_executable(sockets.path());
         Self {
             workspace,

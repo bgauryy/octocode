@@ -2,8 +2,8 @@
 //! through the read policy, and judged whole ([`octocode_runtime_base::security::JudgedText`]).
 //! localSearch and localFetch cut what they show of a local source from
 //! here by position, so a search hit and a read of the same lines show the
-//! same redaction (structureSearch code shape and lspSearch serve a source
-//! as written and take nothing from here). What the pass made of a text is
+//! same redaction (structureSearch code shape and lspSearch match a source
+//! as written; the runtime masks their rows with the same judgment). What the pass made of a text is
 //! kept by the text's digest ([`judged`]), so a text is scanned once while
 //! its pass is kept, whichever row, page, request or tool asks next.
 use crate::page_memo::PageMemo;

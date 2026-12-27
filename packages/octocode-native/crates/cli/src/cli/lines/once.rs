@@ -4,9 +4,8 @@
 //! list holds with one value after the list's key. Layout only: text adds no
 //! fact the JSON lacks, and what a batch's rows share is stated once by the
 //! response alone (`response::hoist`).
-use super::listing::entry_name;
 use super::table::is_word;
-use super::words;
+use super::text::{entry_name, words};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 

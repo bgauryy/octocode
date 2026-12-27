@@ -3,6 +3,7 @@ use super::*;
 use octocode_runtime_base::response::numbered::{fixture_rows, numbered_row};
 
 mod context_windows;
+mod indentation;
 
 #[test]
 fn every_keyword_line_is_numbered_case_insensitively() {
@@ -20,7 +21,7 @@ fn every_keyword_line_is_numbered_case_insensitively() {
         FileHits::Lines {
             lines: vec![
                 fixture_rows("2\tawait Wrap_App(app)"),
-                fixture_rows("4\t    await wrap_app(s)")
+                fixture_rows("4\tawait wrap_app(s)")
             ],
             matched: vec![2, 4],
             subsets: Box::default(),

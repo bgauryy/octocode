@@ -58,6 +58,20 @@ impl NativeLspClient {
         }
     }
 
+    /// Lock-free liveness check updated on connection start, failure, and stop.
+    #[must_use]
+    pub fn is_alive_fast(&self) -> bool {
+        self.inner.alive.load(Ordering::Acquire)
+    }
+
+    /// Whether this client watches external project config files (e.g.
+    /// `compile_commands.json` / `.clangd`) that require async disk
+    /// revalidation when idle.
+    #[must_use]
+    pub fn has_project_config_watch(&self) -> bool {
+        self.inner.has_project_config_watch
+    }
+
     /// See `crate::config::serves_requests_concurrently`.
     pub fn serves_requests_concurrently(&self) -> bool {
         crate::config::serves_requests_concurrently(&self.inner.config)

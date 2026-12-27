@@ -162,7 +162,7 @@ fn partial_cells_are_held_until_the_complete_section_emits_exactly_once() {
         r#"{
             "status": "error",
             "error": {
-                "errorCode": "classificationProviderError",
+                "errorCode": "classificationProviderUnavailable",
                 "error": "refused"
             }
         }"#,
@@ -541,7 +541,7 @@ fn failed_cells_and_non_noul_questions_are_never_quiet() {
         r#"{
             "status": "error",
             "error": {
-                "errorCode": "classificationProviderError",
+                "errorCode": "classificationProviderUnavailable",
                 "error": "refused"
             }
         }"#,
@@ -660,7 +660,7 @@ fn every_section_is_reachable_exactly_once_across_pages_and_next_quiet() {
         r#"{
             "status": "error",
             "error": {
-                "errorCode": "classificationProviderError",
+                "errorCode": "classificationProviderUnavailable",
                 "error": "refused"
             }
         }"#,

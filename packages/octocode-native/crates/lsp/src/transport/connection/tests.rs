@@ -72,7 +72,7 @@ fn connect(clock: &TestClock) -> (JsonRpcConnection, Server) {
 
 fn pending_len(connection: &JsonRpcConnection) -> Option<usize> {
     match &*connection.shared.state.lock().expect("state lock") {
-        shared::ConnState::Open(pending) => Some(pending.len()),
+        shared::ConnState::Open { pending, .. } => Some(pending.len()),
         shared::ConnState::Failed(_) => None,
     }
 }

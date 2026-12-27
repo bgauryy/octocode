@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, expect, it } from 'vitest';
-import { getNativeContractFingerprint } from '@octocodeai/octocode-core/schema';
+import { getNativeContractFingerprint } from '../src/contracts/schema.ts';
 import {
   checkToolContract,
   generateToolContract,

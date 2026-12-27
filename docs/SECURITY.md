@@ -1,6 +1,6 @@
 # Security
 
-Octocode runs on your machine. The CLI and MCP server share one set of path, credential and content rules. Results are screened for secrets before they reach the calling agent, except `structureSearch` code shape and `lspSearch`, which return [source as written](#source-as-written). To report a vulnerability, use the repository's [private security advisory channel](https://github.com/bgauryy/octocode/security/advisories/new).
+Octocode runs on your machine. The CLI and MCP server share one set of path, credential and content rules. Results are screened for secrets before they reach the calling agent. To report a vulnerability, use the repository's [private security advisory channel](https://github.com/bgauryy/octocode/security/advisories/new).
 
 ## What leaves your machine
 
@@ -39,11 +39,11 @@ The [policy source](../packages/octocode-native/crates/runtime-base/src/policy/d
 | Files directly inside a `kubernetes` directory | `admin.conf`, `super-admin.conf`, `kubelet.conf`, `controller-manager.conf`, `scheduler.conf` |
 | Backup/copy variants | Any repeated combination of `.old`, `.bak`, `.backup`, `.orig`, `.save`, `~` after the names above; trailing dots/spaces and case variants do not reopen them. |
 
-These are path rules, not a claim that every denied file contains a secret: for example a public certificate stored as `.pem` is still denied. Arbitrarily renamed secret files cannot be identified from their path alone. Outside this list, known credential content is redacted using the rules below, except in the [source-as-written](#source-as-written) results.
+These are path rules, not a claim that every denied file contains a secret: for example a public certificate stored as `.pem` is still denied. Arbitrarily renamed secret files cannot be identified from their path alone. Outside this list, known credential content is redacted using the rules below.
 
 ## Secrets in tool input and results
 
-Every registered tool passes the same input and output gates on CLI and MCP. A credential in query text is refused before execution; inline evidence (including `structureSearch` `content`) is redacted before a tool or classification provider receives it. Results, errors, nested object keys, continuations and cached results pass the output gate, except the result rows described in [source as written](#source-as-written). A field named `tool` or `next` grants no exemption to outside data.
+Every registered tool passes the same input and output gates on CLI and MCP. A credential in query text is refused before execution; inline evidence (including `structureSearch` `content`) is redacted before a tool or classification provider receives it. Results, errors, nested object keys, continuations and cached results pass the output gate. A field named `tool` or `next` grants no exemption to outside data.
 
 The shared response pipeline seals both agent replies and nested tool reads before pagination, rendering or forwarding. Tool handlers compose data and errors; the response gate owns redaction. Source readers judge complete text before slicing it, and the response gate reuses verified source judgments instead of scanning those fragments again. Reloaded caches are new input and are checked again. The shared classification builder screens state, questions, model metadata and assets together before sizing or splitting.
 
@@ -58,28 +58,41 @@ These forms still print unless the value itself has a known token format:
 | The later lines of a value in plain quotes | `PASSWORD="first⏎second"` |
 | A raw `/` in a URL's password after digits alone, which read as a port | `postgres://app:123/b@db/app` |
 
-### Source as written
+`localFetch`, `localSearch`, `ghGetFileContent` and the file lines `ghSearchCode` shows hide a recognized secret of 8 or more characters everywhere the file repeats it. An ordinary word that happens to be hidden once (`user:password@host`) stays elsewhere. What still shows, or can be worked out:
 
-`structureSearch` code shape (`match`, `symbols`, `syntaxTree`) and `lspSearch` return source text as written: a secret written in a readable source file appears in their matches, captures, names and hovers. This is a deliberate choice: these tools describe code by its exact text and positions, and redacting first shifted columns, changed what a pattern matched and could hide a match. To read a file with recognized secrets hidden, use `localFetch` or `localSearch`.
+- a repeat shorter than 8 characters (`structureSearch` and `lspSearch` hide that too, where it stands as a whole word);
+- in the reads, a line of a private key repeated outside its block;
+- in a file over 10 MB, a repeat in another part of the file than the original: such a file is judged in parts;
+- a repeated value by guessing: a `localSearch` pattern can match a repeat. The text shown is masked, but the match confirms the guess, and `maskedSpans` may not count it.
 
-Only the source text is exempt. Everything else in those replies passes the output gate as every tool's does:
+### Positions count the source
 
-| Part of the reply | Redacted |
+`structureSearch` code shape (`match`, `symbols`, `syntaxTree`) and `lspSearch` match the source as it is written, then hide the secrets in what they show, as `localFetch` and `localSearch` do. Redacting before matching would shift columns, change what a pattern matches and could hide a match.
+
+| Part of the reply | What it holds |
 |---|---|
-| Source text: hit and captured text, names, kinds, signatures, hover text, a language server's message about a match | No |
-| Paths, folder names, roots, continuations, hints and warnings, including a compiler error a warning quotes | Yes |
-| Any row that reports an error | Yes |
+| Matches, captures, names, signatures, hover text, a language server's messages | Recognized secrets replaced by `[REDACTED-…]`; the row states `redacted: true` |
+| Lines, columns, lengths, match counts, digests | The file's own, so columns on a masked line count the text the placeholder replaced |
 
-A path quoted inside hover text or a language server's message is source text here, so it is not redacted.
+A value secret only by its context (a credential's name beside it, the lines of a key block) is hidden even where a row shows it alone: each file a row names is judged whole, as a read of it is. A file that cannot be read again, or that changed while the row was made, is not judged: its text is withheld, its paths and positions stay, and the row says which file and why.
 
-What still holds for these two tools:
+A language server can also quote a file the row does not name. That text is judged with the queried file and the files the server links to it (the symbol's definition and type definition, a diagnostic's related files). A quoted value none of them shows is hidden, and the row says so, in these places:
 
-- The path policy withholds credential files (the [denylist](#enforced-denylist), `.env`, private keys) and paths outside the allowed roots from them, as from every tool. Withholding a file is not redaction: it is never read.
-- A result that holds a value the gate would hide is kept in process memory only, never written to disk.
-- `output.redactUuid` still masks UUIDs in their results.
-- When `clasify` reads them as a source, what it sends to the provider is redacted first, as `localFetch` redacts the files they cite: a value secret only by its context (a credential's name beside it, the lines of a key block) stays hidden even where a row shows it alone.
+| Text | Hidden when no judged file shows the value |
+|---|---|
+| The declaration in a hover, or a hover that marks no declaration | Every quoted value a credential's name would hide |
+| The documentation in a hover | A quoted value, when a credential's name is in the hover or on the queried line |
+| A diagnostic's message, also where a warning repeats it | A quoted value, when a credential's name is in the message or on the reported lines |
 
-`localSearch`, `localFetch`, `structureSearch` listings (`tree`, `files`), the GitHub and package tools, `clasify` and the graph tools redact as described above.
+A harmless string can be hidden this way. When a linked file could not be looked up or read, the row says the text was not fully checked, and whether asking again can help.
+
+Three limits remain:
+
+- **A credential under another name.** A diagnostic can quote a secret that was renamed or inferred. With no credential's name in the message or on the reported lines, it shows.
+- **Documentation of a file no tool may read.** A hover can quote a secret from such a file's documentation. With no credential's name in the hover or on the queried line, it shows.
+- **Matching reads the secret.** A `regex` rule or a match count can confirm a guess about a hidden value. To keep a file out of these tools altogether, withhold it: the [denylist](#enforced-denylist), `.env` files and private keys are never read by any tool.
+
+What a `clasify` row sends to its provider is masked in the same step.
 
 ## Trust for project code
 

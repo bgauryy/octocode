@@ -20,9 +20,11 @@ If you're a cloud session, use the local [octocode-dev skill](skills-dev/octocod
 ```mermaid
 flowchart LR
   core["octocode-core (../octocode-mcp-host): schemas, descriptions, instructions, limits"]
-  config["@octocodeai/config: generates the tool contract"]
+  graph["octocode-graph/contract: the same for graphBuild and graphQuery"]
+  config["@octocodeai/config: joins both, generates the tool contract"]
   native["octocode-native: embeds the contract; validates, runs, secures, shapes every tool"]
   core --> config --> native
+  graph --> config
   launcher["@octocodeai/octocode-mcp (npm launcher)"] -- "argv unchanged" --> native
   native -- "bare, stdin a pipe" --> mcp["MCP server"]
   native -- "<command>" --> cli["CLI"]
@@ -35,10 +37,10 @@ The launcher, plugins and the VS Code extension are thin adapters with no tool l
 | Path | npm name | What it is |
 |---|---|---|
 | `packages/octocode-native` | `@octocodeai/octocode-native` (private) | Rust engine and the `octocode-mcp` binary (CLI + stdio MCP server); platform binaries ship under `npm/<platform>` |
-| `packages/octocode-graph` | `@octocodeai/octocode-graph` | Graph MCP, CLI, tool functions and graph skill to build, query and serve stitched repository graphs. Runs the shared engine through `@octocodeai/octocode-mcp/native`. |
+| `packages/octocode-graph` | `@octocodeai/octocode-graph` | Graph MCP, CLI, tool functions and graph skill to build, query and serve stitched repository graphs. Runs the shared engine through `@octocodeai/octocode-mcp/native`. `contract/` owns the text and schemas of `graphBuild` and `graphQuery` |
 | `packages/octocode-mcp` | `@octocodeai/octocode-mcp` | The one launcher (installs the `octocode-mcp` command): forwards arguments and stdio to the native binary (bare on a pipe: the MCP server; `octocode-mcp <command>`: the CLI); no install script; bundles the public skills and docs |
 | `packages/octocode-config` | `@octocodeai/config` (private) | The only tool-contract generator; config loading (home, `.env`, `.octocoderc`) |
-| `../octocode-mcp-host/packages/octocode-core` | `@octocodeai/octocode-core` | Sibling repo: owns every agent-facing sentence and schema (tools, instructions, limits) |
+| `../octocode-mcp-host/packages/octocode-core` | `@octocodeai/octocode-core` | Sibling repo: owns every other agent-facing sentence and schema (tools, instructions, limits) |
 | `packages/octocode-vscode` | `octocode-mcp-vscode` | VS Code extension: GitHub sign-in, token sync, MCP install; runs no tools |
 | `packages/octocode-claude-plugin`, `packages/octocode-codex-plugin` | `@octocodeai/claude-plugin`, `@octocodeai/codex-plugin` | Plugins: MCP launch config, public skills, onboarding |
 | `packages/octocode-agents-communication` | `@octocodeai/octocode-agents-communication` | MCP server + CLI for cross-agent messages, identity and path leases |

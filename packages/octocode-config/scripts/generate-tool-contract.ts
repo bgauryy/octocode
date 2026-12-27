@@ -28,7 +28,7 @@ import {
   buildNativeParityFixtures,
   canonicalizeNativeContractIr,
   type EnforcementContractIr,
-} from '@octocodeai/octocode-core/schema';
+} from '../src/contracts/schema.ts';
 import { buildToolTypesBundle } from './tool-contract/bundle.ts';
 import { instructionFixtures } from './tool-contract/instruction-fixtures.ts';
 import { readGenerated, writeGenerated } from './generated-files.ts';

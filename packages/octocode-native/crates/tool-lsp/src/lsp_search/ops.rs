@@ -13,6 +13,7 @@ use super::locations::{
     RECOVERED_ALIAS, items_payload, locations, public_hover, public_range, public_workspace_symbol,
     salted_items_payload, salted_locations, snapshot_changed,
 };
+use super::quoted::DeclaringFiles;
 use super::recovery::{
     AliasSearch, get_counted_locations, get_locations, get_spelled_locations, recover_aliases,
     recover_other_builds, resolve_definition_chain, snippet_identity,
@@ -27,7 +28,8 @@ use super::{Readiness, cancellable};
 use crate::lsp_search::lsp_search_query;
 use octocode_lsp::client::{LocationRequest, NativeLspClient, SnippetReadPolicy};
 use octocode_lsp::config::{
-    directory_languages, directory_representative, representative_source_for,
+    directory_languages_with_options, directory_representative_with_options,
+    representative_source_for,
 };
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
@@ -49,7 +51,9 @@ pub(super) use gaps::verify_answer_gaps;
 #[cfg(test)]
 pub(super) use lookups::SEARCHED_MEMBERS;
 pub(super) use lookups::WorkspaceSymbols;
-pub(super) use lookups::directory_members;
+pub(super) use lookups::directory_members_with_options;
+pub(in crate::lsp_search) use lookups::rank_workspace_symbols;
+pub(super) use lookups::uses_exclusive_document_set;
 use lookups::*;
 
 /// Label for references found from a verified importer anchor.
@@ -269,6 +273,7 @@ impl Operation<'_, '_> {
         let (client, path, line, cancel, query) =
             (self.client, self.path, self.line, self.cancel, self.query);
         let anchor_opened = self.anchor_opened;
+        let (paths, security) = (self.sources.policy(), self.security);
         let anchored = !matches!(
             lsp_search_query::op(self.query),
             Op::DocumentSymbols | Op::WorkspaceSymbol | Op::Diagnostic
@@ -325,12 +330,14 @@ impl Operation<'_, '_> {
                 anchor_diagnostics(client, path, cancel, (empty, anchor_opened)).await?;
             // No report states `unavailable`: a row without its analysis
             // context would read as one whose document has no errors.
-            super::analysis_context::annotate_diagnostics(
+            super::analysis_context::annotate_judged(
                 &mut row,
                 query,
-                diagnostics.as_ref(),
-                line + 1,
-            );
+                diagnostics,
+                (path, line + 1),
+                (&mut SourceCache::new(paths), security),
+            )
+            .await;
         }
         Ok(row)
     }

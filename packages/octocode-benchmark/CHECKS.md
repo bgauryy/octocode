@@ -201,7 +201,7 @@ Review these remaining behaviors directly on the applicable surfaces.
   - Image as a source: a PNG as `source` with a question that says "the image". Pass: one request, and its
     input tokens match the same question worded without that word.
 #### ghSearchRepo
-- Calls: `search` with keywords, filters, `sort {by: stars | forks | updatedAt | relevance}`; `get`; `list` for
+- Calls: `search` with keywords, filters, `sort {by: stars | forks | pushedAt | helpWantedIssueCount | relevance}`; `get`; `list` for
   an owner; `fields` for moved columns.
 - Look for: rows of owner/repo, stars, description; the sorted value shown; moved fields back via `fields`; an
   old sort name refused with the new one named.

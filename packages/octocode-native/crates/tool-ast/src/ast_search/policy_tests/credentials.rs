@@ -1,5 +1,5 @@
-//! What structureSearch reads and what it withholds: code shape shows a file's
-//! text as written, a secret-shaped value included, and the path policy
+//! What structureSearch reads and what it withholds: code shape matches a
+//! file's text as written (the runtime masks its rows), and the path policy
 //! withholds credential files (`.env`, private keys) from every operation,
 //! named or walked. Every secret here is fake.
 
@@ -25,7 +25,7 @@ fn written_and_withheld() -> (Fixture, String) {
 }
 
 /// A file the policy does not withhold is read as written: match rows,
-/// captures and symbols show the secret it holds.
+/// captures and symbols carry the secret the runtime then masks.
 #[test]
 fn a_secret_in_a_readable_file_is_returned_as_written() {
     let (root, token) = written_and_withheld();

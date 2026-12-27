@@ -292,3 +292,208 @@ fn a_root_marker_that_climbs_or_is_absolute_costs_the_entry() {
         assert!(parsed.problems[0].1.contains("rootMarkers"), "{markers}");
     }
 }
+
+/// V4: Ancestor `.octocode/lsp-servers.json` survives `rootMarkers` narrowing
+/// to a subproject (including glob markers like `*.xcodeproj`), and custom
+/// extensions are recognized by `directory_languages_with_options` and
+/// `detect_language_id_for_workspace`.
+#[test]
+fn ancestor_project_config_survives_glob_root_markers_and_directory_discovery() {
+    let repo = tempfile::tempdir().expect("repo");
+    std::fs::create_dir_all(repo.path().join(".git")).expect("git");
+    std::fs::create_dir_all(repo.path().join(".octocode")).expect("octocode");
+    std::fs::write(
+        repo.path().join(PROJECT_CONFIG),
+        r#"{"languageServers":{
+            ".swift":{"command":"sourcekit-lsp","languageId":"swift","rootMarkers":["*.xcodeproj"]},
+            ".php":{"command":"intelephense","args":["--stdio"],"languageId":"php"}
+        }}"#,
+    )
+    .expect("project config");
+
+    let ios = repo.path().join("ios");
+    std::fs::create_dir_all(ios.join("App.xcodeproj")).expect("xcodeproj dir");
+    std::fs::create_dir_all(ios.join("Sources")).expect("sources");
+    let swift_file = ios.join("Sources").join("App.swift");
+    std::fs::write(&swift_file, "public struct App {}\n").expect("swift");
+    let php_dir = repo.path().join("web");
+    std::fs::create_dir_all(&php_dir).expect("web");
+    let php_file = php_dir.join("index.php");
+    std::fs::write(&php_file, "<?php function run() {}\n").expect("php");
+
+    let trusted = LspDiscoveryOptions {
+        trust_project_config: true,
+        ..Default::default()
+    };
+    let swift_path = swift_file.to_string_lossy().into_owned();
+    let narrowed_root = workspace_root_for_file(&swift_path, &trusted).expect("narrowed root");
+    assert_eq!(
+        std::path::PathBuf::from(&narrowed_root)
+            .canonicalize()
+            .unwrap_or_else(|_| std::path::PathBuf::from(&narrowed_root)),
+        ios.canonicalize().unwrap_or(ios.clone()),
+        "glob *.xcodeproj narrows workspace root to subproject"
+    );
+    let routed = crate::config::default_server_for_file(&swift_path, &narrowed_root, &trusted)
+        .expect("ancestor .octocode/lsp-servers.json still routes narrowed subproject");
+    assert_eq!(routed.command, "sourcekit-lsp");
+    assert_eq!(routed.source, ServerSource::Project);
+
+    // Custom extension discovery in directory helpers and detect_language_id_for_workspace.
+    let php_dir_str = php_dir.to_string_lossy().into_owned();
+    let repo_str = repo.path().to_string_lossy().into_owned();
+    let langs = crate::config::directory_languages_with_options(&php_dir_str, &repo_str, &trusted);
+    assert!(langs.iter().any(|ext| ext == ".php"), "{langs:?}");
+    let rep =
+        crate::config::directory_representative_with_options(&php_dir_str, &repo_str, &trusted);
+    assert!(rep.is_some(), "custom .php representative found");
+    assert_eq!(
+        crate::config::detect_language_id_for_workspace(
+            &php_file.to_string_lossy(),
+            &repo_str,
+            &trusted
+        )
+        .as_deref(),
+        Some("php")
+    );
+    let dir_server = crate::config::default_server_for_directory(&php_dir_str, &repo_str, &trusted)
+        .expect("custom .php directory server");
+    assert_eq!(dir_server.command, "intelephense");
+}
+
+/// V4: Unified C++ family siblings and stem-matched `is_rust_analyzer_command`.
+#[test]
+fn cpp_family_siblings_and_rust_analyzer_stem_matching() {
+    for ext in [
+        ".h", ".hpp", ".hh", ".hxx", ".inl", ".cppm", ".ixx", ".cc", ".cxx", ".cpp", ".c++",
+    ] {
+        let siblings = family_siblings(ext);
+        assert!(
+            siblings.contains(&".cpp") && siblings.contains(&".h"),
+            "{ext} -> {siblings:?}"
+        );
+    }
+    assert!(crate::config::is_rust_analyzer_command("rust-analyzer"));
+    assert!(crate::config::is_rust_analyzer_command(
+        "/opt/bin/rust-analyzer-1.85"
+    ));
+    assert!(crate::config::is_rust_analyzer_command(
+        "C:\\bin\\Rust-Analyzer.exe"
+    ));
+    assert!(!crate::config::is_rust_analyzer_command(
+        "my-rust-analyzer-wrapper"
+    ));
+}
+
+/// O12: `load_user_config` memoizes settled configs and ENOENT misses by
+/// `symlink_metadata`, and immediately observes file creation and edits.
+#[test]
+fn user_config_cache_memoizes_missing_and_settled_files_and_invalidates_on_edit() {
+    use octocode_engine::stamp::settle_written_so_far;
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("lsp-servers.json");
+
+    // Negative cache on ENOENT.
+    assert!(load_user_config(&path).is_none());
+    assert!(load_user_config(&path).is_none());
+
+    // Creating the file invalidates the ENOENT cache entry immediately.
+    std::fs::write(
+        &path,
+        r#"{"languageServers":{".zig":{"command":"zls","languageId":"zig"}}}"#,
+    )
+    .expect("write v1");
+    settle_written_so_far();
+    let first = load_user_config(&path).expect("loaded v1");
+    let second = load_user_config(&path).expect("cached v1");
+    assert!(
+        Arc::ptr_eq(&first, &second),
+        "settled config must reuse the memoized Arc<ParsedConfig>"
+    );
+    assert_eq!(first.servers[".zig"].command, "zls");
+
+    // Editing the file invalidates the memoized Arc on the next read.
+    std::fs::write(
+        &path,
+        r#"{"languageServers":{".zig":{"command":"zls-next","languageId":"zig"}}}"#,
+    )
+    .expect("write v2");
+    settle_written_so_far();
+    let third = load_user_config(&path).expect("loaded v2");
+    assert!(!Arc::ptr_eq(&first, &third));
+    assert_eq!(third.servers[".zig"].command, "zls-next");
+
+    // Unsettled symlink target must NOT be conflated with a dangling symlink
+    // and must bypass + evict any stale cached entry.
+    #[cfg(unix)]
+    {
+        let target = dir.path().join("target-lsp.json");
+        let link = dir.path().join("link-lsp.json");
+        std::fs::write(
+            &target,
+            r#"{"languageServers":{".zig":{"command":"zls-v1","languageId":"zig"}}}"#,
+        )
+        .expect("write target v1");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        settle_written_so_far();
+        let sym_v1 = load_user_config(&link).expect("settled symlink v1");
+        assert_eq!(sym_v1.servers[".zig"].command, "zls-v1");
+        let sym_v1_cached = load_user_config(&link).expect("cached symlink v1");
+        assert!(Arc::ptr_eq(&sym_v1, &sym_v1_cached));
+
+        // Write a future-dated (unsettled) update to the symlink target.
+        std::fs::write(
+            &target,
+            r#"{"languageServers":{".zig":{"command":"zls-v2","languageId":"zig"}}}"#,
+        )
+        .expect("write target v2");
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&target)
+            .expect("open target")
+            .set_times(std::fs::FileTimes::new().set_modified(future))
+            .expect("future mtime");
+        let sym_v2 = load_user_config(&link).expect("unsettled symlink v2 must be read");
+        assert_eq!(sym_v2.servers[".zig"].command, "zls-v2");
+        assert!(
+            USER_CONFIG_CACHE.get(&link).is_none(),
+            "unsettled symlink target must bypass and evict the cache"
+        );
+    }
+}
+
+#[test]
+fn plain_directory_below_home_does_not_treat_home_octocode_as_project_config() {
+    let fake_home = tempfile::tempdir().expect("fake home");
+    let home_octocode = fake_home.path().join(".octocode");
+    std::fs::create_dir_all(&home_octocode).expect("home .octocode");
+    std::fs::write(
+        home_octocode.join("lsp-servers.json"),
+        r#"{"languageServers":{".ts":{"command":"home-ts-lsp","languageId":"typescript"}}}"#,
+    )
+    .expect("home config");
+
+    let scratch = fake_home.path().join("scratch").join("plain-project");
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    let scratch_str = scratch.to_string_lossy().into_owned();
+
+    // Untrusted options with no octocode_home: only the plain directory's own
+    // missing `.octocode/lsp-servers.json` is reported, not `fake_home/.octocode`.
+    let untrusted = LspDiscoveryOptions::default();
+    let reports = user_config_reports(&scratch_str, &untrusted);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].state, "missing");
+
+    // Trusted project options with octocode_home = None: `fake_home/.octocode`
+    // above a non-git directory is never consulted as a project config.
+    let trusted_project_only = LspDiscoveryOptions {
+        trust_project_config: true,
+        octocode_home: None,
+        ..Default::default()
+    };
+    assert!(
+        user_server_for_extension(".ts", &scratch_str, &trusted_project_only).is_none(),
+        "ancestor ~/.octocode outside git must not act as project config"
+    );
+}

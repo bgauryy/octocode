@@ -41,8 +41,8 @@ impl Lang {
             "java" => Self::Java,
             "go" => Self::Go,
             "cs" => Self::CSharp,
-            // CUDA is C++ with attributes; its `.cu` keeps its own extension.
-            "cpp" | "cu" | "cuh" => Self::Cpp,
+            // Plain C and CUDA share C-family member/pointer syntax with C++.
+            "c" | "h" | "cpp" | "cu" | "cuh" => Self::Cpp,
             _ => return None,
         })
     }

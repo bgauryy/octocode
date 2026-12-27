@@ -221,7 +221,7 @@ pub(super) fn manifest_plans(
         .as_deref()
         .map(|dir| dir.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let manifests = ProjectManifests::load(&project_root, &execution.discovery());
+    let manifests = ProjectManifests::load(&project_root, execution.discovery_ref());
     let excluded = excluded_dir_names();
     let mut budget = Budget::new();
     let mut walked = HashSet::new();

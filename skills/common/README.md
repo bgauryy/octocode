@@ -32,6 +32,8 @@ Shared Markdown under `references/` is discovered automatically. Link a shared p
 | `references/report-render.md` | Same path | Check a saved report, render it to HTML, find saved reports |
 | `references/configuration.md` | Same path | Config lookup, credentials, ownership |
 | `references/evidence.md` | Same path | Source vs runtime proof, absence, verification |
+| `references/scout.md` | Same path | Optional evidence ranking, provider approval, budget and exact verification |
+| `scripts/rank-sources.mjs`, `references/rank-sources.md` | Same paths | Offline examples, preview planning and resumable reading queues in Get Started, Research, Brainstorming and Workflows |
 | `references/mental-models.md` | Same path | Select thinking lenses and turn assumptions into distinguishing checks |
 | `references/writing-tells.md` | Same path | AI-writing tells, chat residue and placeholders: judge density in added text, repair the claim |
 | `references/protocol-catalog.md` | Same path | Common task, finding, handoff, and reporting protocols |
@@ -51,7 +53,7 @@ The graph viewer consumes scan/model JSON; the report viewer consumes Markdown. 
 
 A skill whose scripts read API keys is its own private workspace: `skills/<skill>/package.json` depends on `@octocodeai/config` (`workspace:*`), lists what ships in `files`, and builds `src/*.mjs` into `scripts/` with [bundle-skill.mjs](bundle-skill.mjs) (`yarn build`; `yarn lint` fails on a stale bundle). Its `scripts/keys.mjs` carries `getKey` and the `list`/`get`/`set` CLI, so the installed skill needs no packages. `dev skills:check` runs each skill workspace's lint.
 
-Keep specialized methods with their owners: query recipes and classification decisions in Research; browser actions in Chrome DevTools; agent identity, delivery and sealed comparisons in Agentic; workflow roles and ledgers in Workflows. Similar words do not imply the same contract.
+Keep specialized methods with their owners: query recipes and source-specific classification in Research; browser actions in Chrome DevTools; agent identity, delivery and sealed comparisons in Agentic; workflow roles and ledgers in Workflows. Similar words do not imply the same contract.
 
 The report converter accepts Mermaid flows plus validated `graph` and `chart` JSON fences. It supplies shared controls, data tables, errors, export and themes; authors provide content only. Graphs load Cytoscape.js and charts load ECharts only when present. See [the input contract](references/report-widgets.md).
 

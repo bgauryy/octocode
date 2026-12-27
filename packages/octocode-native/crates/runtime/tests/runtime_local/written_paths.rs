@@ -1,6 +1,5 @@
-//! A row served as written (structureSearch code shape, lspSearch) shows its
-//! file's source as written (docs/SECURITY.md "Source as written"), never
-//! the caller's path text as written: a credential-shaped directory name in
+//! A structureSearch code-shape or lspSearch row never shows the caller's
+//! path text as written: a credential-shaped directory name in
 //! a path the row names, echoes or continues reads as a read of the same
 //! file names it, on every operation of both tools, on every page, on the
 //! CLI and MCP surfaces alike. The token is fake.

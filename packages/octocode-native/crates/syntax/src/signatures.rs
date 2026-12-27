@@ -118,7 +118,7 @@ pub(crate) mod receiver_fields;
 /// visibility decide `exported`; a require inside a function is a lazy load;
 /// `Class.forName`/`Type.GetType` literals are `reflects` calls; assembly
 /// states its calls, `.globl` exports and `.include` imports.
-pub const GRAPH_FACTS_SCHEMA_VERSION: u32 = 49;
+pub const GRAPH_FACTS_SCHEMA_VERSION: u32 = 50;
 
 /// The declaration kinds an `extends`/`implements` clause can name or
 /// declare: the nodes of a type hierarchy. One list for the graph's linking
@@ -201,6 +201,22 @@ pub(crate) fn graph_facts_extraction_of(
     file_path: &str,
     extension: Option<&str>,
 ) -> Option<GraphFactsExtraction> {
+    graph_facts_extraction_of_with_cache(
+        source,
+        file_path,
+        extension,
+        crate::grammar::hot_trees::TreeCacheMode::Populate,
+    )
+}
+
+/// [`graph_facts_extraction_of`] with explicit [`crate::grammar::hot_trees::TreeCacheMode`]:
+/// bulk one-pass graph builds pass `Bypass` so they do not pollute `HOT_TREES`.
+pub(crate) fn graph_facts_extraction_of_with_cache(
+    source: &octocode_engine::text::analysis::AdmittedSource<'_>,
+    file_path: &str,
+    extension: Option<&str>,
+    cache_mode: crate::grammar::hot_trees::TreeCacheMode,
+) -> Option<GraphFactsExtraction> {
     let digest = source.text_digest();
     let oxc_reason =
         match js_oxc::try_extract_graph_facts_as(source.text(), digest, file_path, extension) {
@@ -209,10 +225,10 @@ pub(crate) fn graph_facts_extraction_of(
             js_oxc::OxcAttempt::Failed(failure) => graph_facts::OxcFallbackReason::Known(failure),
         };
     unless_stopped(|| match extension {
-        Some(extension) => graph_facts::extract_graph_facts_with_metadata_with_oxc_reason(
-            source, file_path, extension, oxc_reason,
+        Some(extension) => graph_facts::extract_graph_facts_with_metadata_with_cache(
+            source, file_path, extension, oxc_reason, cache_mode,
         ),
-        None => tree_sitter_graph_facts_with_oxc_reason(source, file_path, oxc_reason),
+        None => tree_sitter_graph_facts_with_oxc_reason(source, file_path, oxc_reason, cache_mode),
     })
 }
 
@@ -237,6 +253,7 @@ fn tree_sitter_graph_facts(
         source,
         file_path,
         graph_facts::OxcFallbackReason::Unknown,
+        crate::grammar::hot_trees::TreeCacheMode::Populate,
     )
 }
 
@@ -244,11 +261,12 @@ fn tree_sitter_graph_facts_with_oxc_reason(
     source: &octocode_engine::text::analysis::AdmittedSource<'_>,
     file_path: &str,
     oxc_reason: graph_facts::OxcFallbackReason,
+    cache_mode: crate::grammar::hot_trees::TreeCacheMode,
 ) -> Option<GraphFactsExtraction> {
     let ext = extension_of(file_path, true, "txt");
     let grammar = crate::grammar::grammar_extension(source.text(), &ext);
-    graph_facts::extract_graph_facts_with_metadata_with_oxc_reason(
-        source, file_path, grammar, oxc_reason,
+    graph_facts::extract_graph_facts_with_metadata_with_cache(
+        source, file_path, grammar, oxc_reason, cache_mode,
     )
 }
 
@@ -268,6 +286,37 @@ pub(crate) fn declaration_doc_line(
     })
 }
 
+/// [`declaration_doc_line`] backed by an already-built [`octocode_engine::text::LineIndex`],
+/// avoiding a `Vec<&str>` allocation of all lines in the file.
+pub(crate) fn declaration_doc_line_indexed(
+    content: &str,
+    index: &octocode_engine::text::LineIndex,
+    declaration: &octocode_engine::graph::GraphFactDeclaration,
+    ext: &str,
+) -> Option<u32> {
+    let line_count = if content.is_empty() {
+        0
+    } else {
+        index.content_len()
+    };
+    let line_at = |row: usize| {
+        let line = index.line(content, row).unwrap_or_default();
+        line.strip_suffix('\r').unwrap_or(line)
+    };
+    leading_doc_line_by(
+        line_count,
+        &line_at,
+        declaration.range.start.line as usize,
+        ext,
+    )
+    .or_else(|| {
+        let item = (declaration.line as usize).saturating_sub(1);
+        (item > declaration.range.start.line as usize)
+            .then(|| leading_doc_line_by(line_count, &line_at, item, ext))
+            .flatten()
+    })
+}
+
 /// 0-based line where the doc comment above a declaration starting at
 /// `start` (0-based) begins, if any: the topmost comment of the run of
 /// comment lines and, for Rust, `#[...]` attribute lines directly above it,
@@ -276,12 +325,26 @@ pub(crate) fn declaration_doc_line(
 /// and `#define` are code), and a `*` continuation run must reach its `/*`
 /// opener.
 pub(crate) fn leading_doc_line(lines: &[&str], start: usize, ext: &str) -> Option<u32> {
+    leading_doc_line_by(
+        lines.len(),
+        &|row| lines.get(row).copied().unwrap_or_default(),
+        start,
+        ext,
+    )
+}
+
+fn leading_doc_line_by<'a>(
+    line_count: usize,
+    line_at: &dyn Fn(usize) -> &'a str,
+    start: usize,
+    ext: &str,
+) -> Option<u32> {
     let style = languages::find_entry(ext).map_or(CommentStyle::C, |entry| entry.comment_style);
     let is_comment = |line: &str| renderer::is_pure_comment(line, style);
-    let mut top = start.min(lines.len());
+    let mut top = start.min(line_count);
     let mut doc = None;
     while top > 0 {
-        let line = lines[top - 1];
+        let line = line_at(top - 1);
         if is_comment(line) {
             doc = Some(top - 1);
         } else if !(ext == "rs" && line.trim_start().starts_with("#[")) {
@@ -290,8 +353,9 @@ pub(crate) fn leading_doc_line(lines: &[&str], start: usize, ext: &str) -> Optio
         top -= 1;
     }
     // A block's continuation line alone (` * …`) is not where it starts.
-    let doc = doc
-        .filter(|&row| style == CommentStyle::Hash || !lines[row].trim_start().starts_with('*'))?;
+    let doc = doc.filter(|&row| {
+        style == CommentStyle::Hash || !line_at(row).trim_start().starts_with('*')
+    })?;
     u32::try_from(doc).ok()
 }
 
@@ -395,7 +459,14 @@ pub fn extract_named_heritage(
     name: &str,
 ) -> Option<octocode_engine::graph::GraphFactsDocument> {
     let (entry, grammar) = graph_facts_grammar(content, file_path)?;
-    let tree = extractor::parse_before(content, &entry.language, extractor::whole_file_deadline())?;
+    let tree = crate::grammar::hot_trees::parse_tree_cached(
+        content,
+        None,
+        &entry.language,
+        Some(extractor::whole_file_deadline()),
+        &|| false,
+    )
+    .ok()?;
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         graph_facts::named_heritage_from_tree(content, file_path, &grammar, &tree, name)
     }))

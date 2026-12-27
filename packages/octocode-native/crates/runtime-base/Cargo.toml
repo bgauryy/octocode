@@ -46,7 +46,6 @@ crc32fast = { workspace = true }
 flate2 = { workspace = true }
 foldhash = { workspace = true }
 parking_lot = { workspace = true }
-zerocopy = { workspace = true }
 # Path-policy prune globs (`policy/prune.rs`; already in the tree via `ignore`).
 globset = { workspace = true }
 tokio = { workspace = true, features = ["fs", "rt", "macros", "sync", "time", "signal", "process", "io-util"] }

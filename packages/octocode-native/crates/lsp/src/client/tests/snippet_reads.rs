@@ -101,7 +101,7 @@ fn parse_position_rejects_values_beyond_u32_instead_of_wrapping() {
 
 fn cached(content: &str) -> CachedSource {
     CachedSource {
-        content: content.to_owned(),
+        content: std::sync::Arc::from(content),
         lines: LineIndex::new(content),
         warning: None,
         stamp: None,

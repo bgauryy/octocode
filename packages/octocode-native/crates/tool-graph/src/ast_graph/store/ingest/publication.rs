@@ -76,8 +76,13 @@ impl Staged {
         let path = octocode_io::atomic::unique_sibling(&home.join("tmp"), "graph")?;
         octocode_io::atomic::create_private_dir_all(&path)?;
         let staged = Self { path };
-        durable::write(&staged.path.join(STAGE_MARKER), STAGE_IDENTITY)?;
-        durable::sync_dir(home)?;
+        // Mark and sync `STAGE_MARKER` so `STAGE_IDENTITY` bytes are durable
+        // if a crash interrupts `graph.bin` writes; directory syncs stay
+        // coalesced into `publish()` before rename.
+        let marker_path = staged.path.join(STAGE_MARKER);
+        let mut marker = octocode_io::atomic::create_new(&marker_path, 0o600)?;
+        std::io::Write::write_all(&mut marker, STAGE_IDENTITY)?;
+        durable::sync_file(&marker, &marker_path)?;
         Ok(staged)
     }
 
@@ -100,9 +105,14 @@ impl Staged {
             ));
         }
         let bytes = serde_json::to_vec_pretty(manifest).map_err(std::io::Error::other)?;
-        // Syncs the manifest and then the stage directory, which holds the
-        // graph's entry too.
-        durable::write(&self.path.join(MANIFEST_FILE), &bytes)?;
+        // Write the manifest directly inside the private staging directory,
+        // sync it, and sync the staging directory once to commit both
+        // `graph.bin` and `manifest.json` before the atomic rename.
+        let manifest_path = self.path.join(MANIFEST_FILE);
+        let mut manifest_file = octocode_io::atomic::create_new(&manifest_path, 0o600)?;
+        std::io::Write::write_all(&mut manifest_file, &bytes)?;
+        durable::sync_file(&manifest_file, &manifest_path)?;
+        durable::sync_dir(&self.path)?;
         let target = home.join(id);
         std::fs::rename(&self.path, &target)?;
         let committed = |error: std::io::Error| {
@@ -114,9 +124,12 @@ impl Staged {
                 ),
             )
         };
+        // Commit the renamed snapshot directory entry before `latest` points
+        // at it; removing the stage marker from the already-published target
+        // needs no extra `sync_dir(&target)` because `cleanup` never scans
+        // published directories.
         durable::sync_dir(home).map_err(committed)?;
         std::fs::remove_file(target.join(STAGE_MARKER)).map_err(committed)?;
-        durable::sync_dir(&target).map_err(committed)?;
         // Syncs `latest` and then the home, the last commit point.
         durable::write(&home.join(LATEST_FILE), id.as_bytes()).map_err(committed)?;
         Ok(target)

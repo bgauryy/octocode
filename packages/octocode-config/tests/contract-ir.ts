@@ -1,6 +1,6 @@
 // Core's contract IR for tests, built once per core build by contract-ir.global.ts.
 import { readFileSync } from 'node:fs';
-import type { buildEnforcementContractIr } from '@octocodeai/octocode-core/schema';
+import type { buildEnforcementContractIr } from '../src/contracts/schema.ts';
 import { inject } from 'vitest';
 
 export const contractIr = (): ReturnType<typeof buildEnforcementContractIr> =>

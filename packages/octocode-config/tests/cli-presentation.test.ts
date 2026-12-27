@@ -1,15 +1,15 @@
 import { readFileSync } from 'node:fs';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { describe, expect, it } from 'vitest';
-import { MCP_INSTRUCTION_PARTS, MCP_INSTRUCTIONS, MCP_TOOL_INSTRUCTIONS, mcpInstructions, RESEARCH_ROUTING, researchToolRouting } from '@octocodeai/octocode-core/mcp';
+import { MCP_INSTRUCTION_PARTS, MCP_INSTRUCTIONS, MCP_TOOL_INSTRUCTIONS, mcpInstructions, RESEARCH_ROUTING, researchToolRouting } from '../src/contracts/mcp.ts';
 import {
   DIRECT_TOOL_DEFINITIONS,
   getPublicToolCatalog,
   operationRows,
-  publishedInputSchema,
+  publishedRowSchema,
   TOOL_NAMES,
   toolVariants,
-} from '@octocodeai/octocode-core/schema';
+} from '../src/contracts/schema.ts';
 import { at, list, presentation, strings, tool, tools, type Json } from './cli-presentation-fixture.ts';
 import { toolPackage } from '../src/contracts/tool-package.ts';
 
@@ -54,13 +54,15 @@ describe('canonical CLI and MCP discovery', () => {
       const listed = at(entry, 'mcp', 'inputSchema');
       expect(at(entry, 'views', 'query').inputSchema).toEqual(listed);
       const validate = ajv.compile(listed);
+      const validateRow = ajv.compile(at(entry, 'views', 'query', 'querySchema'));
       for (const variant of toolVariants(definition)) {
         if (!variant.example) throw new Error(`Missing example for ${definition.name}`);
         const input = { queries: [variant.example] };
         expect(validate(input), JSON.stringify(validate.errors)).toBe(true);
-        // A cursor beside queries is native's to reject: the listing is one object with each field once.
+        // The listing is open: admission refuses an unknown field, and the CLI's row view states it.
         for (const rejected of [variant.example, { ...input, responseLength: 1000 }, { queries: [{ ...variant.example, extras: ['hints'] }] }])
-          expect(validate(rejected), JSON.stringify(rejected)).toBe(false);
+          expect(definition.inputSchema.safeParse(rejected).success, JSON.stringify(rejected)).toBe(false);
+        expect(validateRow({ ...variant.example, extras: ['hints'] }), definition.name).toBe(false);
       }
       expect(validate({ cursor: 'returned-token' })).toBe(true);
     }
@@ -79,8 +81,8 @@ describe('canonical CLI and MCP discovery', () => {
       return keys[0]!;
     };
     expect(toolPackage(TOOL_NAMES.LOCAL_SEARCH)).toBe(command('octocode-mcp'));
-    expect(toolPackage(TOOL_NAMES.GRAPH_QUERY)).toBe(command('octocode-graph'));
-    expect(toolPackage(TOOL_NAMES.GRAPH_BUILD)).toBe(command('octocode-graph'));
+    expect(toolPackage('graphQuery')).toBe(command('octocode-graph'));
+    expect(toolPackage('graphBuild')).toBe(command('octocode-graph'));
   });
 
   it('makes every help example an executable canonical JSON request', () => {
@@ -201,11 +203,11 @@ describe('canonical CLI and MCP discovery', () => {
     }
   });
 
-  it('states how many queries one call takes, as the published envelope bounds it', () => {
+  it('states how many queries one call takes, as admission bounds it', () => {
     for (const definition of DIRECT_TOOL_DEFINITIONS) {
-      const queries = at(publishedInputSchema(definition), 'properties', 'queries');
-      const max = queries.maxItems;
-      expect(typeof max, definition.name).toBe('number');
+      const example = toolVariants(definition)[0]?.example;
+      const admits = (rows: number) => definition.inputSchema.safeParse({ queries: Array(rows).fill(example) }).success;
+      const max = Array.from({ length: 20 }, (_, index) => index + 1).findLast(admits);
       const stated = String(tool(definition.name).help).match(/^(?:One query|Up to (\d+) queries) per call\.$/m);
       expect(stated, definition.name).not.toBeNull();
       expect(stated?.[1] === undefined ? 1 : Number(stated[1]), definition.name).toBe(max);
@@ -214,7 +216,7 @@ describe('canonical CLI and MCP discovery', () => {
 
   it('shows testCode in a help example of every tool that takes it', () => {
     for (const definition of DIRECT_TOOL_DEFINITIONS) {
-      if (!JSON.stringify(publishedInputSchema(definition)).includes('"testCode"')) continue;
+      if (!JSON.stringify(publishedRowSchema(definition)).includes('"testCode"')) continue;
       const examples = commands(String(tool(definition.name).help));
       expect(
         examples.some(({ input }) => JSON.stringify(input).includes('"testCode"')),

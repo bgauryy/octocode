@@ -22,6 +22,11 @@ path = "src/main.rs"
 name = "cli"
 path = "tests/main.rs"
 
+[features]
+# Select one grammar set for the runtime, its caches and the CLI.
+tree-sitter-cuda = ["octocode-native/tree-sitter-cuda"]
+tree-sitter-scala = ["octocode-native/tree-sitter-scala"]
+
 [dependencies]
 octocode-io = { path = "../io", features = ["http"] }
 octocode-native = { path = "../runtime" }

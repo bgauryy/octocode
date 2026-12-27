@@ -2,8 +2,9 @@
 //! known secret (a token, or a well-known key's value on its line or the
 //! next) is hidden in every response that shows text of its source, and no
 //! tool hides more than a read of the same lines. structureSearch code shape
-//! and lspSearch serve the source as written: their rows are the file's
-//! own text, a secret included (docs/SECURITY.md "Source as written").
+//! and lspSearch match the source as written, so their positions are the
+//! file's, and mask what they show (docs/SECURITY.md "Positions count the
+//! source").
 //! All secrets are fake.
 
 use crate::support::{Workspace, call, query_path};
@@ -144,7 +145,7 @@ fn written_lines(text: &str) -> BTreeMap<u64, String> {
 }
 
 #[tokio::test]
-async fn every_tool_serves_a_source_as_its_whole_file_judgment_or_as_written() {
+async fn every_tool_serves_a_source_as_its_whole_file_judgment() {
     let workspace = Workspace::new();
     let root = workspace
         .write("fx/s.ts", TS)
@@ -263,13 +264,12 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment_or_as_written() {
         }
     }
 
-    // structureSearch code shape and lspSearch: the source as written.
+    // structureSearch code shape and lspSearch: matched as written, masked.
     let raw: BTreeMap<&str, BTreeMap<u64, String>> =
         [("s.ts", TS), ("s.py", PY), ("g.rs", RS), ("code.ts", CODE)]
             .into_iter()
             .map(|(name, text)| (name, written_lines(text)))
             .collect();
-    let mut written = Vec::new();
     // structureSearch: node text, captures, names, the tree.
     for name in ["s.ts", "s.py", "g.rs", "code.ts"] {
         let kind = if name.ends_with(".rs") {
@@ -283,7 +283,7 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment_or_as_written() {
             json_fixture(r#"{"operation": "symbols"}"#),
             json_fixture(r#"{"operation": "syntaxTree"}"#),
         ] {
-            written.push(run("structureSearch", query_path(&file(name), query)).await);
+            responses.push(run("structureSearch", query_path(&file(name), query)).await);
         }
     }
     for (name, rule) in [
@@ -301,16 +301,16 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment_or_as_written() {
         rows(&output, "text", &mut nodes);
         assert!(!nodes.is_empty(), "{call}: {output}");
         for (line, value) in nodes {
-            // A node is a slice of the file as written: each of its lines is
-            // part of the file's line.
+            // A node is a slice of the file: each of its lines is part of
+            // the file's line, or of that line as a read masks it.
             for (at, piece) in (line..).zip(value.split('\n')) {
                 let whole = &raw[name][&at];
-                if !whole.contains(piece) {
+                if !whole.contains(piece) && !read[name][&at].contains(piece) {
                     differs.push(format!("{call}\n  line {line} shows {piece:?}"));
                 }
             }
         }
-        written.push((call, output));
+        responses.push((call, output));
     }
 
     // lspSearch: a multi-line declaration quoted at the server's range.
@@ -334,12 +334,12 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment_or_as_written() {
         assert!(!quoted.is_empty(), "{call}: {output}");
         for content in quoted {
             for (line, text) in numbered(&content) {
-                if text != raw["s.ts"][&line] {
+                if text != read["s.ts"][&line] {
                     differs.push(format!("{call}\n  line {line} shows {text:?}"));
                 }
             }
         }
-        written.push((call, output));
+        responses.push((call, output));
     }
 
     // The graph: facts stored at build time are the judged source's.
@@ -368,23 +368,7 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment_or_as_written() {
         ));
     }
 
-    // The source as written: a planted value comes back, and no placeholder.
-    for (call, output) in &written {
-        if redacted(&output.to_string()) {
-            differs.push(format!("{call}\n  hides text: {output}"));
-        }
-    }
-    for (name, value) in PLANTED {
-        if !written
-            .iter()
-            .any(|(call, output)| call.contains(name) && output.to_string().contains(value))
-        {
-            differs.push(format!(
-                "no code-shape or lspSearch row of {name} shows {value}"
-            ));
-        }
-    }
-    // No planted value in any response of a redacting tool.
+    // No planted value in any response.
     let mut leaks = Vec::new();
     for (call, output) in &responses {
         let text = output.to_string();
@@ -584,8 +568,8 @@ fn multiline_placeholders(text: &str) -> Vec<&str> {
 /// triple-quoted string and a raw string; a named value continued over
 /// lines), each declaration at every position of its file: a range of a read
 /// shows what the whole read shows of those lines, a declaration name is the
-/// source's identifier, and a structureSearch node shows its lines as
-/// written, each value the read hides included.
+/// source's identifier, and a structureSearch node shows its lines with each
+/// value the read hides hidden.
 #[tokio::test]
 async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
     let workspace = Workspace::new();
@@ -787,10 +771,10 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
                     differs.push(format!("{call}\n  names a declaration {name:?}"));
                 }
             }
-            let mut as_written = vec![(call, output)];
+            responses.push((call, output));
 
-            // Code-shape nodes: each line of a node is part of the line as
-            // written.
+            // Code-shape nodes: each line of a node is part of the file's
+            // line, or shows what was hidden in it.
             let mut queries: Vec<Value> = kinds
                 .iter()
                 .map(|kind| json!({"operation": "match", "rule": {"kind": kind}, "includeCaptures": true}))
@@ -808,7 +792,9 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
                         let written = usize::try_from(at)
                             .ok()
                             .and_then(|at| raw.get(at.checked_sub(1)?));
-                        if !written.is_some_and(|written| written.contains(shown)) {
+                        if !redacted(shown)
+                            && !written.is_some_and(|written| written.contains(shown))
+                        {
                             differs.push(format!(
                                 "{call}\n  line {at} shows {shown:?}, the file {written:?}"
                             ));
@@ -838,22 +824,8 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
                         differs.push(format!("{call}\n  captures the name {name:?}"));
                     }
                 }
-                as_written.push((call, output));
+                responses.push((call, output));
             }
-            for (call, output) in &as_written {
-                if redacted(&output.to_string()) {
-                    differs.push(format!("{call}\n  hides text: {output}"));
-                }
-            }
-            for value in &hidden {
-                if !as_written
-                    .iter()
-                    .any(|(_, output)| output.to_string().contains(value.as_str()))
-                {
-                    differs.push(format!("no structureSearch row of {file:?} shows {value}"));
-                }
-            }
-
             for (call, output) in &responses {
                 let text = output.to_string();
                 if text.contains("[REDACTED]") {
@@ -1026,10 +998,8 @@ async fn stale_graph_snapshot_of_another_analysis_version_serves_no_fact() {
     assert_eq!(stale_graph_data(&drift), &refusals[0], "{drift}");
 }
 
-/// A language server whose hover and diagnostics quote values of the files
-/// they are about: `use.ts` hovers the constant `cfg.ts` declares (its
-/// definition names that file), `far.ts` hovers one no location names, and
-/// `x.ts` gets a diagnostic quoting its own value.
+/// A language server that answers a hover with a value `cfg.ts` declares,
+/// whichever file asks, and a diagnostic that quotes a value of its own file.
 const LSP_TEXT_SERVER: &str = r#"
 let buffer = Buffer.alloc(0);
 function send(id, result) {
@@ -1041,9 +1011,8 @@ function handle(msg) {
   if (msg.method === 'initialize') return send(msg.id, {capabilities:{definitionProvider:true,typeDefinitionProvider:true,hoverProvider:true,diagnosticProvider:{interFileDependencies:false,workspaceDiagnostics:false},textDocumentSync:1}});
   if (msg.method === 'exit') return process.exit(0);
   if (!msg.id) return;
-  const uri = msg.params?.textDocument?.uri ?? '';
   if (msg.method === 'textDocument/hover') return send(msg.id, {contents:{kind:'markdown',value:'```typescript\nconst pw: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYZr0ub4dorX"\n```'},range:at});
-  if (msg.method === 'textDocument/definition') return send(msg.id, uri.endsWith('/use.ts') ? [{uri:uri.replace('/use.ts','/cfg.ts'),range:{start:{line:0,character:13},end:{line:0,character:16}}}] : []);
+  if (msg.method === 'textDocument/definition') return send(msg.id, []);
   if (msg.method === 'textDocument/typeDefinition') return send(msg.id, []);
   if (msg.method === 'textDocument/diagnostic') return send(msg.id, {kind:'full',items:[{range:at,severity:1,source:'ts',code:2345,message:"Argument of type '\"wrong-Value-9f86d081\"' is not assignable to parameter of type '\"Tr0ub4dorXK9zQwTr0ub4dorXK9zQwTr0ub4dorX\"'."}]});
   send(msg.id, null);
@@ -1063,11 +1032,10 @@ process.stdin.on('data', chunk => {
 "#;
 
 /// What a language server writes about a file (a hover, a diagnostic
-/// message) comes back as the server wrote it, a secret-shaped value
-/// included: lspSearch serves source text as written (docs/SECURITY.md
-/// "Source as written"). A read of the same file still hides the value.
+/// message) hides every value a read of a file the row names hides, and a
+/// hover hides a value of a file it does not name.
 #[tokio::test]
-async fn lsp_server_text_comes_back_as_the_server_wrote_it() {
+async fn lsp_server_text_hides_what_a_read_of_the_files_it_names_hides() {
     const CFG_VALUE: &str = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYZr0ub4dorX";
     const X_VALUE: &str = "Tr0ub4dorXK9zQwTr0ub4dorXK9zQwTr0ub4dorX";
     let workspace = Workspace::new();
@@ -1078,7 +1046,6 @@ async fn lsp_server_text_comes_back_as_the_server_wrote_it() {
     let root = cfg.parent().expect("dir").to_owned();
     let uses = "import { cfg } from \"./cfg\";\nexport const pw = cfg.aws_secret_access_key;\n";
     workspace.write("lt/use.ts", uses);
-    workspace.write("lt/far.ts", uses);
     workspace.write(
         "lt/x.ts",
         "export const aws_secret_access_key = \"Tr0ub4dorXK9zQwTr0ub4dorXK9zQwTr0ub4dorX\" as const;\nexport const pw = (p: typeof aws_secret_access_key) => p;\npw(\"wrong-Value-9f86d081\");\n",
@@ -1117,21 +1084,37 @@ async fn lsp_server_text_comes_back_as_the_server_wrote_it() {
         assert!(!content.contains(value), "{name} reads {value}: {content}");
         assert!(content.contains("[REDACTED"), "{name}: {content}");
     }
+    // A hover in the file that declares the value: the row is about that file.
+    let output = run(
+        "lspSearch",
+        "cfg.ts",
+        json_fixture(r#"{"operation": "hover", "symbolName": "cfg", "line": 1}"#),
+    )
+    .await;
+    let shown = output["results"][0]["data"]["hover"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{output}"));
+    assert!(
+        shown.starts_with("```typescript\nconst pw: \"[REDACTED-"),
+        "{output}"
+    );
+    assert_eq!(output["results"][0]["data"]["redacted"], true, "{output}");
+    // The same text in a file that only uses the value, from a server that
+    // names no file declaring it: no judged file shows the value, so it is
+    // hidden and the row says so.
     let hover = json_fixture(r#"{"operation": "hover", "symbolName": "pw", "line": 2}"#);
-    // A hover of a value its definition's file declares, and of one no
-    // location names a file for: both as the server wrote them.
-    for name in ["use.ts", "far.ts"] {
-        let output = run("lspSearch", name, hover.clone()).await;
-        assert_eq!(
-            output["results"][0]["data"]["hover"]["contents"]["value"],
-            format!("```typescript\nconst pw: \"{CFG_VALUE}\"\n```"),
-            "{name}: {output}"
-        );
-        assert!(
-            !output.to_string().contains("[REDACTED"),
-            "{name}: {output}"
-        );
-    }
+    let output = run("lspSearch", "use.ts", hover).await;
+    assert!(!output.to_string().contains(CFG_VALUE), "{output}");
+    let data = &output["results"][0]["data"];
+    let shown = data["hover"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{output}"));
+    assert!(
+        shown.starts_with("```typescript\nconst pw: \"[REDACTED-"),
+        "{output}"
+    );
+    assert_eq!(data["redacted"], true, "{output}");
+    assert!(data["warnings"][0].is_string(), "{output}");
     // A diagnostic that quotes its file's value.
     let diagnostics = run(
         "lspSearch",
@@ -1142,11 +1125,10 @@ async fn lsp_server_text_comes_back_as_the_server_wrote_it() {
     let message = diagnostics["results"][0]["data"]["matches"][0]["message"]
         .as_str()
         .unwrap_or_else(|| panic!("{diagnostics}"));
-    assert_eq!(
-        message,
-        format!(
-            "Argument of type '\"wrong-Value-9f86d081\"' is not assignable to parameter of type '\"{X_VALUE}\"'."
-        ),
+    assert!(!message.contains(X_VALUE), "{diagnostics}");
+    assert!(
+        message.starts_with("Argument of type '\"wrong-Value-9f86d081\"' is not assignable")
+            && message.contains("[REDACTED-"),
         "{diagnostics}"
     );
 }
@@ -1326,10 +1308,10 @@ fn numbers(value: &Value, key: &str, out: &mut Vec<u64>) {
 /// D1 and D4: structureSearch states every digest, byte range, length and
 /// coordinate of a source over the source as written, a secret-shaped value
 /// (fake) included: a provenance digest is the file's own, every length and
-/// range is the file's, and a `regex` rule reads the value's own length. A
-/// read of the same file still hides the value.
+/// range is the file's, and a `regex` rule reads the value's own length. The
+/// value itself is hidden in every row.
 #[tokio::test]
-async fn ast_search_states_every_digest_and_coordinate_over_the_source_as_written() {
+async fn ast_search_states_every_digest_and_coordinate_over_the_source_it_masks() {
     use sha2::Digest as _;
     let workspace = Workspace::new();
     let path = workspace.write("fx/weakpw.py", WEAK);
@@ -1379,7 +1361,7 @@ async fn ast_search_states_every_digest_and_coordinate_over_the_source_as_writte
         let mut texts = Vec::new();
         strings(data, &mut texts);
         assert!(
-            texts.iter().all(|text| !text.contains("[REDACTED")),
+            texts.iter().all(|text| !text.contains("Summer2024")),
             "{query}: {data}"
         );
         // Every byte length is the file's.
@@ -1400,25 +1382,16 @@ async fn ast_search_states_every_digest_and_coordinate_over_the_source_as_writte
             assert!(texts.contains(&raw_digest), "{query}: {data}");
         }
     }
-    // The string node is the value's string as written, ending at its quote.
+    // The string node starts where the file has it and hides its value.
     let matched = &crate::support::hit_object(&responses[0].1["files"][0]["matches"][0]);
     assert_eq!(matched["line"], 2, "{matched}");
-    assert_eq!(
-        matched["value"],
-        written_line["AWS_SECRET_ACCESS_KEY = ".len()..],
+    assert!(
+        matched["value"]
+            .as_str()
+            .is_some_and(|value| value.starts_with("\"[REDACTED-") && value.ends_with('"')),
         "{matched}"
     );
-    assert!(
-        responses[0].1.to_string().contains("Summer2024"),
-        "{}",
-        responses[0].1
-    );
-    let end = matched["endColumn"].as_u64().or_else(|| {
-        matched["column"]
-            .as_u64()
-            .map(|c| c + matched["value"].as_str().map_or(0, |v| v.len() as u64))
-    });
-    assert_eq!(end, Some(quote as u64 + 2), "{matched}");
+    assert_eq!(responses[0].1["redacted"], true, "{}", responses[0].1);
     // syntaxTree: the string's content spans the value as written.
     let tree = responses[3].1.to_string();
     let content_end = quote + 1;

@@ -486,3 +486,198 @@ fn a_second_declaration_render_reads_no_source_or_declaration_blocks() {
         );
     }
 }
+
+/// `SnapshotReads` and `ProcessBuildCharge` share a `ProcessMemoryEnvelope`:
+/// a build charge evicts idle retained tables to fit, and while a build pins
+/// most of the envelope, `SnapshotReads` falls back to transient `Owned`
+/// tables instead of pinning past the envelope limit.
+#[test]
+fn snapshot_reads_and_build_charges_coordinate_through_process_memory_envelope() {
+    use crate::ast_graph::limits::ProcessBuildCharge;
+    use octocode_engine::memory::ProcessMemoryEnvelope;
+
+    let dir = fixture_over_half_mib("env_coord");
+    octocode_engine::stamp::settle_written_so_far();
+
+    static BUDGET: MemoryBudget = MemoryBudget::new(|| 1 << 20);
+    static ENVELOPE: ProcessMemoryEnvelope = ProcessMemoryEnvelope::new(|| 1 << 20, &BUDGET);
+    let budget = &BUDGET;
+    let envelope = &ENVELOPE;
+    let snapshots = Arc::new(SnapshotReads::with_envelope(
+        "env-policy".into(),
+        budget,
+        envelope,
+    ));
+    let paths = workspace_policy(&dir.0);
+    let options = QueryOptions {
+        op: "symbols".into(),
+        workspace: Some(dir.0.clone()),
+        snapshots: Some(snapshots.clone()),
+        ..Default::default()
+    };
+
+    // 1. Load and drop a >512 KiB snapshot so it stays idle in `budget`.
+    let loaded = load::load(&options, &paths, &NeverCancel).unwrap();
+    let table_bytes = loaded.t.selective_weight();
+    assert!(matches!(&loaded.t, Tables::Shared(_)));
+    drop(loaded);
+    assert!(budget.used() >= table_bytes && budget.reserved() == 0);
+
+    // 2. An ingest job charges 600 KiB against the 1 MiB envelope -> evicts
+    // the idle snapshot from `budget` instead of stacking on top of it.
+    let mut build = ProcessBuildCharge::for_envelope(envelope);
+    assert!(build.try_charge(600 * 1024));
+    assert_eq!(build.reserved_bytes(), 600 * 1024);
+    assert!(
+        envelope.active_bytes() + budget.used() <= envelope.limit(),
+        "active ({}) + retained ({}) must stay within envelope ({})",
+        envelope.active_bytes(),
+        budget.used(),
+        envelope.limit()
+    );
+
+    // 3. While the build holds 600 KiB of the 1 MiB envelope, a concurrent
+    // SnapshotReads of the >512 KiB snapshot must NOT pin past the envelope
+    // (falls back to transient Tables::Owned).
+    let during_build = load::load(&options, &paths, &NeverCancel).unwrap();
+    assert!(
+        matches!(&during_build.t, Tables::Owned(_)),
+        "SnapshotReads must not retain/pin tables past ProcessMemoryEnvelope"
+    );
+    drop(during_build);
+
+    // 4. Releasing the build charge frees the envelope so SnapshotReads retains again.
+    build.release();
+    assert_eq!(envelope.active_bytes(), 0);
+    let after_build = load::load(&options, &paths, &NeverCancel).unwrap();
+    assert!(matches!(&after_build.t, Tables::Shared(_)));
+}
+
+#[test]
+fn freshly_published_snapshot_hits_cache_immediately_and_invalidates_on_change_or_removal() {
+    use crate::ast_graph::store::{IngestOptions, ingest};
+    use octocode_runtime_base::security::ContentSecurity;
+
+    let dir = octocode_runtime_base::test_support::Fixture::new();
+    dir.write(
+        "app/a.ts",
+        "import { b } from './b';\nexport function a() { return b(); }\n",
+    );
+    dir.write("app/b.ts", "export function b() { return 42; }\n");
+    let paths = workspace_policy(&dir.0);
+
+    // Intentionally DO NOT call `settle_written_so_far()`: simulate immediate
+    // post-build queries (0ms after publish).
+    let seeded_reads = Arc::new(SnapshotReads::new("seeded-fresh-policy".into()));
+    let built = ingest(
+        &IngestOptions {
+            path: dir.0.join("app"),
+            workspace: Some(dir.0.to_path_buf()),
+            snapshots: Some(Arc::clone(&seeded_reads)),
+            ..Default::default()
+        },
+        &paths,
+        &ContentSecurity::new(),
+        &NeverCancel,
+        None,
+    );
+    assert_eq!(built.class, ExitClass::Success, "{}", built.value);
+    let graph_dir = std::path::PathBuf::from(built.value["dir"].as_str().expect("dir"));
+
+    // 1. Pre-populated `SnapshotReads`: even the VERY FIRST post-build query
+    // decodes 0 topologies from disk and matches uncached output identically.
+    let seeded_opts = QueryOptions {
+        op: "callers".into(),
+        target: Some("b".into()),
+        workspace: Some(dir.0.clone()),
+        snapshots: Some(Arc::clone(&seeded_reads)),
+        ..Default::default()
+    };
+    let (first_seeded, decoded) =
+        super::super::super::format::topology_decodes_during(|| query(&seeded_opts, &paths));
+    assert_eq!(
+        first_seeded.class,
+        ExitClass::Success,
+        "{}",
+        first_seeded.value
+    );
+    assert_eq!(
+        decoded, 0,
+        "publish-seeded SnapshotReads avoids even the 1st post-build disk decode"
+    );
+    let plain = query(
+        &QueryOptions {
+            snapshots: None,
+            ..seeded_opts.clone()
+        },
+        &paths,
+    );
+    assert_eq!(first_seeded.value, plain.value);
+
+    // 2. Fresh unseeded `SnapshotReads` immediately after publish (0ms):
+    // read 1 decodes once; reads 2..4 hit Tables::Shared with 0 decodes.
+    let unseeded_reads = Arc::new(SnapshotReads::new("unseeded-fresh-policy".into()));
+    let unseeded_opts = QueryOptions {
+        op: "stats".into(),
+        workspace: Some(dir.0.clone()),
+        snapshots: Some(Arc::clone(&unseeded_reads)),
+        ..Default::default()
+    };
+    let (load1, decodes1) = super::super::super::format::topology_decodes_during(|| {
+        load::load(&unseeded_opts, &paths, &NeverCancel).unwrap()
+    });
+    assert_eq!(decodes1, 1, "first unseeded load decodes once");
+    assert!(matches!(&load1.t, Tables::Shared(_)));
+    for _ in 0..3 {
+        let (load_n, decodes_n) = super::super::super::format::topology_decodes_during(|| {
+            load::load(&unseeded_opts, &paths, &NeverCancel).unwrap()
+        });
+        assert_eq!(decodes_n, 0, "subsequent immediate loads must hit cache");
+        assert!(std::ptr::eq(&*load1.t, &*load_n.t));
+    }
+
+    // 3. Modifying `manifest.json` invalidates the cached entry immediately.
+    let manifest_path = graph_dir.join(MANIFEST_FILE);
+    let mut manifest: Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["mutated"] = json!(true);
+    std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let (reloaded, decodes_after_edit) =
+        super::super::super::format::topology_decodes_during(|| {
+            load::load(&unseeded_opts, &paths, &NeverCancel).unwrap()
+        });
+    assert_eq!(
+        decodes_after_edit, 1,
+        "manifest edit must invalidate cached SnapshotReads entry"
+    );
+    assert!(!std::ptr::eq(&*load1.t, &*reloaded.t));
+
+    // 4. Same-size in-place corruption of `graph.bin` with restored `mtime`
+    // immediately after publish (unsettled stamp) is detected by
+    // `SnapshotVerify` and fails with `snapshotIncompatible`.
+    let graph_file = graph_dir.join(GRAPH_FILE);
+    let mut corrupt = std::fs::read(&graph_file).unwrap();
+    let (offset, length) = selective_tests::section(&corrupt, b"EDGE");
+    corrupt[offset + length - 1] ^= 0xff;
+    let modified = std::fs::metadata(&graph_file).unwrap().modified().unwrap();
+    std::fs::write(&graph_file, corrupt).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&graph_file)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    let failed = query(&unseeded_opts, &paths);
+    assert_eq!(
+        failed.value["errorCode"], "snapshotIncompatible",
+        "unsettled same-size in-place tamper with restored mtime must fail: {}",
+        failed.value
+    );
+
+    // 5. Removing the snapshot directory invalidates cleanly (never serves deleted snapshot).
+    std::fs::remove_dir_all(&graph_dir).unwrap();
+    assert!(
+        load::load(&unseeded_opts, &paths, &NeverCancel).is_err(),
+        "removed snapshot must fail to load instead of hitting stale cache"
+    );
+}

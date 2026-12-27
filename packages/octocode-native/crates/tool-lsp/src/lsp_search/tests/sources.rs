@@ -21,7 +21,7 @@ async fn snippets_and_sources_share_one_read_per_file() {
     snippets.share_text(
         &read_by_snippets,
         octocode_lsp::client::SharedText {
-            content: "export const s = 1;\n".to_owned(),
+            content: std::sync::Arc::from("export const s = 1;\n"),
             warning: None,
             stamp: None,
         },
@@ -29,7 +29,7 @@ async fn snippets_and_sources_share_one_read_per_file() {
     snippets.share_text(
         "/etc/hosts",
         octocode_lsp::client::SharedText {
-            content: "outside".to_owned(),
+            content: std::sync::Arc::from("outside"),
             warning: None,
             stamp: None,
         },
@@ -45,7 +45,9 @@ async fn snippets_and_sources_share_one_read_per_file() {
     );
     sources.insert(&anchor, "export const anchor = 1;\n".to_owned());
     assert_eq!(
-        snippets.shared_text(&anchor).map(|text| text.content),
+        snippets
+            .shared_text(&anchor)
+            .map(|text| text.content.as_ref().to_owned()),
         Some("export const anchor = 1;\n".to_owned()),
         "the anchor document is the snippets' text"
     );

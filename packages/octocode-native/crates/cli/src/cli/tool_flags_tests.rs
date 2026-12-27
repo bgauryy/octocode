@@ -50,7 +50,7 @@ fn published_keys(tool: &str) -> BTreeSet<String> {
 
 #[test]
 fn tool_commands_take_the_envelope_and_no_flag_names_a_field() {
-    let command = super::Args::command();
+    let command = super::parse::Args::command();
     let mut failures = Vec::new();
     for tool in ToolId::ALL {
         let name = tool.as_str();

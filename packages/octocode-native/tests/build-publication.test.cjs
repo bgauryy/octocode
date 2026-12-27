@@ -212,6 +212,23 @@ test('host build selects the CLI crate in one locked cargo invocation', () => {
   }
 });
 
+test('release grammars are independent opt-ins on every platform', () => {
+  const { parseOptions, hostsCommand } = require('../scripts/build-native.cjs');
+  const { PLATFORMS } = require('../bin/platform.cjs');
+  for (const platform of [null, ...Object.keys(PLATFORMS)]) {
+    for (const selected of [[], ['cuda'], ['scala'], ['cuda', 'scala']]) {
+      const options = parseOptions(['--release', ...selected.flatMap(g => ['--grammar', g])]);
+      const { args } = hostsCommand(platform, options, 'target');
+      assert.equal(args.includes('--features'), selected.length > 0);
+      if (selected.length) {
+        assert.deepEqual(args[args.indexOf('--features') + 1].split(','), selected.map(g => `tree-sitter-${g}`));
+      }
+    }
+  }
+  assert.throws(() => parseOptions(['--release', '--grammar', 'unknown']), /unknown grammar/);
+  assert.throws(() => parseOptions(['--grammar', 'cuda']), /--release/);
+});
+
 test('every cargo-xwin job, build or check, holds one exclusive machine-wide lock', () => {
   const { PLATFORMS } = require('../bin/platform.cjs');
   const {
@@ -397,6 +414,17 @@ test('release builds remap build paths and pin the macOS floor; dev and check bu
       target.os === 'darwin' ? MACOS_FLOOR : undefined,
       platform
     );
+    if (args[0] === 'xwin') {
+      // Setting TARGET_CFLAGS replaces xwin's SDK include paths.
+      assert.equal(env.TARGET_CFLAGS, undefined);
+      assert.equal(env.TARGET_CXXFLAGS, undefined);
+      for (const flag of flags) {
+        const map = flag.replace('--remap-path-prefix=', '/clang:-ffile-prefix-map=');
+        assert.ok(env.CL?.includes(map), `${platform} CL missing ${map}`);
+      }
+    } else {
+      assert.equal(env.CL, undefined, platform);
+    }
     assert.equal(
       env.CFLAGS?.includes(`-ffile-prefix-map=${os.homedir()}=`) ?? false,
       target.os !== 'win32',

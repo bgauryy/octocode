@@ -224,6 +224,7 @@ fn a_row_past_the_window_that_left_the_filter_restarts_the_walk() {
 fn an_unchanged_filtered_walk_keeps_its_rows_and_its_walk() {
     for shape in shapes() {
         let root = fixture(&"x".repeat(200), "x");
+        octocode_engine::stamp::settle_written_so_far();
         let start = query(&root.0, &json_fixture(r#"{"bytes": {"min": 100}}"#), &shape);
         let walks = crate::structure_search::listing::listing_walks();
         let pages = walk_pages(&root.0, start);

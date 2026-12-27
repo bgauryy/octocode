@@ -209,6 +209,39 @@ fn an_empty_search_hints_only_what_its_premise_holds() {
     );
 }
 
+/// A qualifier spelled as a keyword matches text, so `comments:>30` returns
+/// issues that merely hold a 30. The reply warns, since a reply with rows
+/// serves no hints; plain keywords with rows get no warning.
+#[test]
+fn a_qualifier_keyword_names_its_filter_beside_rows() {
+    let warnings = |keyword: &str| {
+        let row = json!({"operation":"issue","owner":"o","repo":"r","keywords":[keyword]});
+        let query =
+            HistorySearch::new(serde_json::from_value(row).expect("query")).expect("search");
+        let rows = octocode_github::HistoryPage {
+            total_count: 1,
+            incomplete_results: false,
+            items: vec![json!({"number": 30, "title": "Date", "state": "open"})],
+            warnings: Vec::new(),
+            listed: false,
+            has_more: false,
+            list_total: None,
+            end_cursor: None,
+        };
+        let paging = super::shape::Paging::new(&rows, 1, 10);
+        let data = super::shape::shape(&query, rows, &paging, String::new());
+        let mut reply = json!({"results": [{"index": 0, "data": data}]});
+        octocode_runtime_base::response::workflow_lead::retain_guidance(
+            octocode_runtime_base::id::ToolId::GhSearchHistory,
+            &mut reply,
+            &json!({"queries": []}),
+        );
+        reply["results"][0]["data"]["warnings"].to_string()
+    };
+    assert!(warnings("comments:>30").contains("filters.commentsCount"));
+    assert_eq!(warnings("parser"), "null");
+}
+
 #[test]
 fn uncertain_evidence_never_promises_an_unavailable_rename_lead() {
     let q = search(&parse(

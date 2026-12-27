@@ -3,7 +3,7 @@
 
 use super::super::patterns::PATTERN_COUNT;
 use super::gates;
-use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind};
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
 use std::sync::LazyLock;
 
 // ---------------------------------------------------------------------------
@@ -19,7 +19,7 @@ use std::sync::LazyLock;
 //      structure requires inside every match. A pattern gates on its
 //      literals only when extraction proves the set is finite and every
 //      literal is a meaningful anchor (>= 3 bytes).
-//   2. At first call, build ONE case-insensitive aho-corasick automaton over
+//   2. At build time, freeze one case-insensitive Aho-Corasick machine over
 //      those literals.
 //   3. Per call: scan content once with aho-corasick; only patterns whose
 //      literal appears, plus the fallback patterns whose weak gate
@@ -39,25 +39,25 @@ use std::sync::LazyLock;
 // candidate — it is never gated out.
 // ---------------------------------------------------------------------------
 
-/// One automaton over every gated pattern's literals; its pattern id indexes
-/// `gates::GATE_LITERALS`.
-static PRESCAN: LazyLock<AhoCorasick> = LazyLock::new(|| automaton(AhoCorasickKind::DFA));
+/// The build script numbers the start state zero. Its transition bytes
+/// are read directly from the executable, without building a heap copy.
+static TRANSITIONS: &[[u8; 2]] = include_bytes!(concat!(env!("OUT_DIR"), "/prescan.bin"))
+    .as_chunks::<2>()
+    .0;
 
-/// The automaton over the gate literals. Overlapping search runs no
-/// prefilter, so every byte of every text goes through it: a DFA does one
-/// table lookup per byte where the contiguous NFA walks failure links.
-/// Both kinds report identical matches (`dfa_matches_the_nfa` pins it).
-fn automaton(kind: AhoCorasickKind) -> AhoCorasick {
-    // Aho-Corasick over a fixed literal set cannot fail to build.
-    #[expect(
-        clippy::expect_used,
-        reason = "built from static patterns, valid by construction"
-    )]
-    AhoCorasickBuilder::new()
-        .kind(Some(kind))
-        .ascii_case_insensitive(true)
-        .build(gates::GATE_LITERALS.iter().map(|(literal, _)| literal))
-        .expect("prescan literal automaton must build")
+/// Visit all ending literals, including duplicates, suffixes and overlaps.
+/// Each byte advances the same machine as Aho-Corasick's unanchored search.
+pub(super) fn overlapping(content: &str, mut hit: impl FnMut(usize, usize)) {
+    let mut state = 0;
+    for (index, byte) in content.bytes().enumerate() {
+        let slot = state * gates::WIDTH + gates::CLASSES[usize::from(byte)];
+        state = usize::from(u16::from_le_bytes(TRANSITIONS[slot]));
+        let start = gates::OFFSETS[state];
+        let end = gates::OFFSETS[state + 1];
+        for &literal in &gates::MATCHES[start..end] {
+            hit(literal, index + 1);
+        }
+    }
 }
 
 /// A set of pattern indices, one bit per pattern, kept on the stack: picking
@@ -93,9 +93,9 @@ pub(super) fn prescan_candidates(content: &str) -> PatternSet {
     let mut candidates = PatternSet::default();
     // Overlapping scan: a literal nested inside another match span must still
     // register its own pattern, or that pattern would be silently gated out.
-    for hit in PRESCAN.find_overlapping_iter(content) {
-        candidates.insert(gates::GATE_LITERALS[hit.pattern().as_usize()].1);
-    }
+    overlapping(content, |literal, _| {
+        candidates.insert(gates::GATE_LITERALS[literal].1);
+    });
     // A fallback pattern has no prefix literal, but may still require some text
     // in every match (its weak gate): without that text its regex cannot match.
     for (idx, gate) in WEAK_GATES.iter() {

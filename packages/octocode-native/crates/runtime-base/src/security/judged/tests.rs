@@ -166,27 +166,57 @@ fn a_placeless_fact_is_scrubbed_of_the_redacted_values() {
     assert_eq!(judged.scrubbed("getGitHubToken"), None);
 }
 
-/// A value scrubbed in place hides each value the pass replaced in every
-/// string and key, and a key that comes to equal another keeps both
-/// entries apart. The values are fake.
+/// A row masked in place hides each value the pass replaced wherever it
+/// shows source or quotes it, and keeps every path, file name and call: a
+/// place that holds a hidden word must still open. The value is fake.
 #[test]
-fn a_scrubbed_value_hides_the_values_and_keeps_every_key() {
+fn a_masked_row_hides_the_values_and_keeps_every_place_and_call() {
     let judged = keyed();
-    let mut value = json!({
-        "matches": [format!("3:\"{VALUE}\""), "4:const label = \"plain\";"],
+    let call = json!({"tool": "localFetch", "input": {"queries": [{"path": VALUE}]}});
+    let mut row = json!({
+        "path": VALUE,
+        "root": format!("/w/{VALUE}"),
+        "files": [
+            format!("{VALUE}/b.rs"),
+            {(format!("{VALUE}/")): [VALUE]},
+            {"path": VALUE, "matches": [
+                format!("3:\"{VALUE}\""),
+                "4:const label = \"plain\";",
+                {"line": 3, "value": VALUE, "metavars": {"V": VALUE}},
+            ]},
+        ],
+        "hover": {"path": VALUE, "contents": {"value": format!("const K: &str = \"{VALUE}\"")}},
+        "warnings": [format!("cannot parse \"{VALUE}\"")],
+        "next": {"read": call.clone()},
+        "related": [call],
     });
-    let placeholder = judged.scrubbed(VALUE).expect("scrubbed");
-    value[VALUE] = json!(1);
-    value[&placeholder] = json!(2);
-    judged.scrub(&mut value);
-    let text = value.to_string();
-    assert!(!text.contains(VALUE), "{text}");
-    assert!(text.contains("const label = \\\"plain\\\";"), "{text}");
-    assert_eq!(
-        value.as_object().map(serde_json::Map::len),
-        Some(3),
-        "{text}"
-    );
+    let before = row.clone();
+    assert!(judged.mask_row(&mut row));
+    for kept in [
+        "/path",
+        "/root",
+        "/files/0",
+        "/files/1",
+        "/files/2/path",
+        "/files/2/matches/1",
+        "/hover/path",
+        "/next",
+        "/related",
+    ] {
+        assert_eq!(row.pointer(kept), before.pointer(kept), "{kept}: {row}");
+    }
+    for hidden in [
+        "/files/2/matches/0",
+        "/files/2/matches/2",
+        "/hover/contents",
+        "/warnings",
+    ] {
+        let shown = row.pointer(hidden).expect("kept").to_string();
+        assert!(!shown.contains(VALUE), "{hidden}: {row}");
+        assert!(shown.contains("[REDACTED"), "{hidden}: {row}");
+    }
+    let mut plain = json!({"matches": ["4:const label = \"plain\";"]});
+    assert!(!judged.mask_row(&mut plain), "{plain}");
 }
 
 /// A request judges a source once, and the gate honors the texts it showed.
@@ -212,5 +242,41 @@ fn a_request_judges_a_source_once_and_its_shown_texts_pass_the_gate() {
     assert_ne!(
         seal(row(&other), &marks)["results"][0]["data"]["content"],
         other.as_str()
+    );
+}
+
+#[test]
+fn mask_row_spans_masks_clipped_long_lines_and_sub_node_captures() {
+    let judged = keyed();
+    let partial_prefix = &VALUE[..16];
+    let clipped_line = format!("3:  \"{partial_prefix}...");
+    let mut row = json!({
+        "matches": [
+            clipped_line,
+            {"line": 3, "value": partial_prefix, "metavars": {"PART": partial_prefix}},
+            "4:const label = \"plain\";",
+        ]
+    });
+    assert!(judged.mask_row_spans(&mut row));
+    let shown_clipped = row["matches"][0].as_str().expect("clipped");
+    assert!(
+        !shown_clipped.contains(partial_prefix) && shown_clipped.contains("[REDACTED"),
+        "clipped line overlapping redacted span must be masked: {shown_clipped}"
+    );
+    let shown_sub = row["matches"][1]["value"].as_str().expect("sub value");
+    assert!(
+        !shown_sub.contains(partial_prefix) && shown_sub.contains("[REDACTED"),
+        "sub-node capture overlapping redacted span must be masked: {shown_sub}"
+    );
+    let shown_meta = row["matches"][1]["metavars"]["PART"]
+        .as_str()
+        .expect("meta");
+    assert!(
+        !shown_meta.contains(partial_prefix) && shown_meta.contains("[REDACTED"),
+        "metavar overlapping redacted span must be masked: {shown_meta}"
+    );
+    assert_eq!(
+        row["matches"][2], "4:const label = \"plain\";",
+        "clean line outside redacted spans must stay intact"
     );
 }

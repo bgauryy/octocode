@@ -80,6 +80,9 @@ impl ScipSymbol {
     }
 }
 
+/// Marker for an occurrence that is not a reference followed by `(` or `::<`.
+const NO_CALLED_NAME: u32 = u32::MAX;
+
 #[derive(Clone, Copy, Debug)]
 struct Occurrence {
     symbol: u32,
@@ -93,13 +96,23 @@ struct Occurrence {
     /// Byte offsets in the file text; set by `bind_file`.
     start: u32,
     end: u32,
+    /// Slice into [`Document::called_names`] for a reference token followed by
+    /// `(` or `::<` (`NO_CALLED_NAME` otherwise). Allows `bind_file` to drop
+    /// the `.rs` source buffer immediately instead of holding every file's
+    /// text in RAM simultaneously.
+    name_start: u32,
+    name_len: u32,
 }
 
 struct Document {
     encoding: PositionEncoding,
     occurrences: Vec<Occurrence>,
-    /// The file text, once bound.
-    text: Option<String>,
+    /// Whether [`ScipIndex::bind_file`] has converted columns and extracted
+    /// call-token spellings for this document.
+    bound: bool,
+    /// Concatenated spelled token names for reference occurrences that are
+    /// followed by `(` or `::<`.
+    called_names: String,
 }
 
 /// A parsed SCIP index of global symbols.
@@ -139,13 +152,16 @@ impl ScipIndex {
                     end_col: occurrence.end_col,
                     start: 0,
                     end: 0,
+                    name_start: NO_CALLED_NAME,
+                    name_len: 0,
                 });
             }
             // A path repeated across documents merges, as SCIP allows.
             let document = documents.entry(raw.path.to_owned()).or_insert(Document {
                 encoding: raw.encoding,
                 occurrences: Vec::new(),
-                text: None,
+                bound: false,
+                called_names: String::new(),
             });
             document.occurrences.extend(occurrences);
         }
@@ -184,6 +200,7 @@ impl ScipIndex {
             ))
         };
         let mut bound = Vec::with_capacity(document.occurrences.len());
+        let mut called_names = String::new();
         for mut occurrence in std::mem::take(&mut document.occurrences) {
             let (Some((start_col, start)), Some((end_col, end))) = (
                 convert(occurrence.line, occurrence.start_col),
@@ -195,6 +212,22 @@ impl ScipIndex {
             occurrence.end_col = end_col;
             occurrence.start = start;
             occurrence.end = end;
+            occurrence.name_start = NO_CALLED_NAME;
+            occurrence.name_len = 0;
+            if !occurrence.definition
+                && occurrence.line == occurrence.end_line
+                && text.get(end as usize..).is_some_and(is_called)
+                && let Some(spelled) = text.get(start as usize..end as usize)
+                && let (Ok(name_start), Ok(name_len)) = (
+                    u32::try_from(called_names.len()),
+                    u32::try_from(spelled.len()),
+                )
+                && name_start != NO_CALLED_NAME
+            {
+                called_names.push_str(spelled);
+                occurrence.name_start = name_start;
+                occurrence.name_len = name_len;
+            }
             bound.push(occurrence);
         }
         bound.sort_by_key(|o| (o.start, o.end, o.symbol));
@@ -204,7 +237,8 @@ impl ScipIndex {
             .map(|o| (o.symbol, declaration_of(o, text, decls)))
             .collect::<Vec<_>>();
         document.occurrences = bound;
-        document.text = Some(text.to_owned());
+        document.called_names = called_names;
+        document.bound = true;
         for (symbol, node) in definitions {
             self.symbols[symbol as usize].merge(node);
         }
@@ -224,7 +258,9 @@ impl ScipIndex {
         utf8_col_end: u32,
     ) -> Option<&ScipSymbol> {
         let document = self.documents.get(file)?;
-        document.text.as_ref()?;
+        if !document.bound {
+            return None;
+        }
         let found = document.occurrences.iter().find(|o| {
             !o.definition
                 && o.line == line0
@@ -248,19 +284,25 @@ impl ScipIndex {
         name: &str,
     ) -> Option<u32> {
         let document = self.documents.get(file)?;
-        let text = document.text.as_deref()?;
+        if !document.bound {
+            return None;
+        }
         let first = document.occurrences.partition_point(|o| o.start < span.0);
         let mut found: Option<&Occurrence> = None;
         for occurrence in &document.occurrences[first..] {
             if occurrence.start >= span.1 || found.is_some_and(|f| f.start != occurrence.start) {
                 break;
             }
+            let spelled = (occurrence.name_start != NO_CALLED_NAME).then(|| {
+                let start = occurrence.name_start as usize;
+                let end = start.saturating_add(occurrence.name_len as usize);
+                document.called_names.get(start..end)
+            });
             let calls_name = !occurrence.definition
                 && occurrence.line == line0
                 && occurrence.end_line == line0
                 && occurrence.end <= span.1
-                && text.get(occurrence.start as usize..occurrence.end as usize) == Some(name)
-                && text.get(occurrence.end as usize..).is_some_and(is_called);
+                && spelled == Some(Some(name));
             if !calls_name {
                 continue;
             }

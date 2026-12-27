@@ -53,7 +53,7 @@ pub(in crate::gh_get_history_item) const BOT_ENTRIES_KEY: &str = "bot_entries";
 const BODY_PREVIEW_CHARS: usize = 300;
 
 /// The opening of a pull request's or an issue's body (already as GitHub
-/// shows it: [`crate::gh_get_history_item::text::shown`]) with whitespace
+/// shows it: [`crate::gh_shared::shown_body`]) with whitespace
 /// runs collapsed; a cut preview ends with `…` (`sections:["body"]` reads it
 /// whole). `None`: the body shows nothing.
 pub(in crate::gh_get_history_item) fn body_preview(body: &str) -> Option<String> {

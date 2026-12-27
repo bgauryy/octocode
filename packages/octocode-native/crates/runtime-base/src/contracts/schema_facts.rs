@@ -408,7 +408,7 @@ pub(crate) fn forbids(schema: &Value) -> bool {
 /// through every reference and nested union, or the field is the one text
 /// the tool's rows are written as.
 pub fn query_declares(tool: ToolId, field: &str) -> bool {
-    if super::text_query::field(tool) == Some(field) {
+    if text_field(tool) == Some(field) {
         return true;
     }
     static DECLARED: [OnceLock<std::collections::BTreeSet<&'static str>>; ToolId::ALL.len()] =
@@ -423,6 +423,24 @@ pub fn query_declares(tool: ToolId, field: &str) -> bool {
                 .unwrap_or_default()
         })
         .contains(field)
+}
+
+/// The one text field `tool` takes its query in, as core declares it
+/// (`textQuery`).
+pub fn text_field(tool: ToolId) -> Option<&'static str> {
+    static FIELDS: [OnceLock<Option<&'static str>>; ToolId::ALL.len()] =
+        [const { OnceLock::new() }; ToolId::ALL.len()];
+    *FIELDS[tool.index()]
+        .get_or_init(|| super::tool_contract(tool).ok()?.get("textQuery")?.as_str())
+}
+
+/// The `(tool, query)` field names of the `x-toolQuery` rule an object
+/// declaring the fields `known` follows: both are among them.
+pub(crate) fn tool_query_pair(known: &[&str]) -> Option<(&'static str, &'static str)> {
+    super::tool_query_rules()
+        .first()
+        .map(|&(_, tool, query)| (tool, query))
+        .filter(|(tool, query)| known.contains(tool) && known.contains(query))
 }
 
 /// What each operation of a tool takes, over every form of its query rows:

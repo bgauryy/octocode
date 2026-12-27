@@ -67,6 +67,12 @@ impl<'a> LazyDigest<'a> {
         self.digests().0
     }
 
+    /// The SHA-256 of [`Self::bytes`] if already computed, without hashing now.
+    #[must_use]
+    pub fn cached(&self) -> Option<[u8; 32]> {
+        self.digests.get().map(|digests| digests.0)
+    }
+
     /// The SHA-256 of `text` when it is these very bytes, or all of them but
     /// the last (the same memory, not an equal copy); `None` for any other.
     #[must_use]

@@ -75,6 +75,15 @@ impl JudgeGate {
         // each literal in every case, which the extractor cuts to a few
         // bytes, mid-character at a `k` (the Kelvin sign) or an `s`.
         let caseless_groups = with_case(&mut ast);
+        // A smart-case search compares without case when its pattern has no
+        // capital; comparing without case here only judges more.
+        let fold = opts.case != CaseRule::Sensitive || caseless_groups;
+        // Under case-insensitive matching, stripping `(?i)` before HIR
+        // translation would evaluate class intersections/differences (e.g.
+        // `[a-z&&[A-Z]]`) case-sensitively to empty and falsely prune branches.
+        if fold && ast_has_class_binary_op(&ast) {
+            return None;
+        }
         let hir = regex_syntax::hir::translate::TranslatorBuilder::new()
             .multi_line(true)
             .dot_matches_new_line(multiline && opts.multiline_dotall.unwrap_or(false))
@@ -84,9 +93,6 @@ impl JudgeGate {
             .ok()?;
         let seq = Extractor::new().kind(ExtractKind::Prefix).extract(&hir);
         let literals = seq.literals()?;
-        // A smart-case search compares without case when its pattern has no
-        // capital; comparing without case here only judges more.
-        let fold = opts.case != CaseRule::Sensitive || caseless_groups;
         let mut alternates = Vec::with_capacity(literals.len());
         let mut reach = 0;
         let mut cut = false;
@@ -205,6 +211,40 @@ fn with_case(ast: &mut regex_syntax::ast::Ast) -> bool {
         | Ast::ClassUnicode(_)
         | Ast::ClassPerl(_)
         | Ast::ClassBracketed(_) => false,
+    }
+}
+
+/// Whether `ast` contains any bracketed character-class binary operation
+/// (`&&`, `--`, `~~`), which cannot safely be translated case-sensitively
+/// when case-insensitive matching applies.
+pub(crate) fn ast_has_class_binary_op(ast: &regex_syntax::ast::Ast) -> bool {
+    use regex_syntax::ast::{Ast, ClassSet, ClassSetItem};
+    fn set_has_binary_op(set: &ClassSet) -> bool {
+        match set {
+            ClassSet::BinaryOp(_) => true,
+            ClassSet::Item(item) => item_has_binary_op(item),
+        }
+    }
+    fn item_has_binary_op(item: &ClassSetItem) -> bool {
+        match item {
+            ClassSetItem::Bracketed(bracketed) => set_has_binary_op(&bracketed.kind),
+            ClassSetItem::Union(union) => union.items.iter().any(item_has_binary_op),
+            _ => false,
+        }
+    }
+    match ast {
+        Ast::ClassBracketed(bracketed) => set_has_binary_op(&bracketed.kind),
+        Ast::Group(group) => ast_has_class_binary_op(&group.ast),
+        Ast::Repetition(rep) => ast_has_class_binary_op(&rep.ast),
+        Ast::Alternation(alt) => alt.asts.iter().any(ast_has_class_binary_op),
+        Ast::Concat(cat) => cat.asts.iter().any(ast_has_class_binary_op),
+        Ast::Empty(_)
+        | Ast::Flags(_)
+        | Ast::Literal(_)
+        | Ast::Dot(_)
+        | Ast::Assertion(_)
+        | Ast::ClassUnicode(_)
+        | Ast::ClassPerl(_) => false,
     }
 }
 

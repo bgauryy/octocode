@@ -21,7 +21,9 @@ Search narrowest first (single artifact or run folder, then `sessionTmpDir`, bef
 
 ## Semantic scouting (`clasify`)
 
-When many saved passages, scripts, HAR bodies, or screenshots remain after exact filtering and `clasify` is configured, pass the saved paths or a `localSearch` source to `octocode-mcp clasify` with independent factual predicates, then read deciding spans through `next.read` before citing. Confirm live DOM state and user authorization before acting on classified candidates.
+Filter saved captures locally first. If meaning determines which to inspect and `clasify` is available, preview a sanitized file or `localSearch` source with one observable question, `preview:true` and `maxRequests`. Check the destination, scope and cost. Exclude cookies, credentials, private data and sensitive pixels. Keep raw HAR files local.
+
+Only send evidence or continue billed pages within approval. Otherwise read locally. Ask separately about the expected UI transition and its failure state. Compare the same action and capture time before drawing a conclusion. Check `next.read` and `next.readUnsettled` when present and verify the original capture. Low scores cannot establish absence. Recheck live DOM state and authorization before acting.
 
 ## Cite
 

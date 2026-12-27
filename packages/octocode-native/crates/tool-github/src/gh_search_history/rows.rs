@@ -27,6 +27,33 @@ pub(super) fn sanitize_items(
     result
 }
 
+/// Marks an item whose `body` left a hidden HTML comment out.
+pub(super) const OMITTED: &str = "_omittedHtmlComments";
+
+/// Each item's `body` cut to what a reader sees of it, as ghGetHistoryItem
+/// shows it ([`crate::gh_shared::shown_body`]). The items are already
+/// redacted from the raw text, so no secret beside a comment was cut around;
+/// text a cut joins is judged by the output gate that seals the reply, as in
+/// ghGetHistoryItem. An item that lost a comment carries [`OMITTED`]. Run on
+/// issue and pull request items only: a commit message is not HTML.
+pub(super) fn show_bodies(items: &mut [Value]) {
+    for item in items {
+        let Some(fields) = item.as_object_mut() else {
+            continue;
+        };
+        let Some(Value::String(body)) = fields.get_mut("body") else {
+            continue;
+        };
+        let (shown, hidden) = crate::gh_shared::shown_body::render(body);
+        if let std::borrow::Cow::Owned(shown) = shown {
+            *body = shown;
+        }
+        if hidden {
+            fields.insert(OMITTED.to_owned(), Value::Bool(true));
+        }
+    }
+}
+
 fn labels(v: &Value) -> Vec<String> {
     v.get("labels")
         .and_then(Value::as_array)
@@ -108,32 +135,6 @@ pub(super) fn drop_default_base(row: &mut Value, item: &Value) {
         .and_then(Value::as_str);
     if default.is_some() && fields.get("baseRef").and_then(Value::as_str) == default {
         fields.shift_remove("baseRef");
-    }
-}
-
-/// Leaves out of each row's `labels` the ones the `labels` filter requires:
-/// every row carries them, and the request already states them. A row with
-/// no other label states none. Run after the `fields` pick, which judges
-/// what the rows carry before the request's labels leave them.
-pub(super) fn drop_filtered_labels(value: &mut Value, rows: &str, filtered: &[String]) {
-    if filtered.is_empty() {
-        return;
-    }
-    let required = |label: &str| filtered.iter().any(|name| name.eq_ignore_ascii_case(label));
-    for row in value
-        .get_mut(rows)
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object_mut)
-    {
-        let Some(Value::Array(labels)) = row.get_mut("labels") else {
-            continue;
-        };
-        labels.retain(|label| !label.as_str().is_some_and(required));
-        if labels.is_empty() {
-            row.shift_remove("labels");
-        }
     }
 }
 

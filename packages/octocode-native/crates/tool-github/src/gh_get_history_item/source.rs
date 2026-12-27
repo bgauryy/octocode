@@ -1,6 +1,6 @@
 //! The provider seam of one history-item read: the transport and the scanner
 //! that redacts every `body` GitHub returns, once, where it enters, then
-//! keeps of it what a reader sees ([`super::text::shown`]). Order is
+//! keeps of it what a reader sees ([`crate::gh_shared::shown_body`]). Order is
 //! redact -> show -> reduce (`matchString`) -> paginate: a filter, a preview
 //! or a character window sees only the redacted, shown text, so a secret is
 //! never shown in part by a window edge, a match never lands inside one, and
@@ -108,7 +108,7 @@ impl<'a> Source<'a> {
 
     /// Every `body` string under `value` (an item, or a list of them) redacted
     /// whole, by the scanner that guards the response, then cut to what a
-    /// reader sees of it ([`super::text::shown::body`]), and every changed
+    /// reader sees of it ([`crate::gh_shared::shown_body::body`]), and every changed
     /// file's raw `patch` redacted as that file's text (its `filename` is the
     /// path, so the file's own rules apply) before any view numbers its lines:
     /// redaction reads source text, never formatted text.
@@ -136,7 +136,7 @@ impl<'a> Source<'a> {
                     match child {
                         Value::String(text) if key == "body" => {
                             self.redact(text, SCAN_PATH)?;
-                            let (shown, hidden) = super::text::shown::render(text);
+                            let (shown, hidden) = crate::gh_shared::shown_body::render(text);
                             omitted = hidden;
                             if let std::borrow::Cow::Owned(shown) = shown {
                                 *text = shown;

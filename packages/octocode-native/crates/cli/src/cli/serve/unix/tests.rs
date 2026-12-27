@@ -161,7 +161,7 @@ impl Fixture {
             octocode_native::runtime::HostOptions {
                 cwd: Some(cwd.to_path_buf()),
                 env: Some(served_env(self.env.clone())),
-                ..crate::cli::mcp_server::mcp_host()
+                ..crate::cli::mcp_host()
             },
         )
         .expect("runtime");
@@ -175,7 +175,7 @@ impl Fixture {
             )
             .await;
         runtime.close().await;
-        let result = crate::cli::mcp_server::reply(tool, result, &input).expect("answered");
+        let result = crate::cli::mcp_server::reply::reply(tool, result, &input).expect("answered");
         (result.text, result.is_error)
     }
 

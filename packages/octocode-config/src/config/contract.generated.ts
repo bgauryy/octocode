@@ -366,7 +366,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     "type": "boolean",
     "resolved": true,
     "credential": false,
-    "description": "false: a localFetch or ghGetFileContent read that omits view is served exact, to quote. true: it is minified instead: comments and spare whitespace stripped, source line numbers kept, and each such row says minified: true; a matchString read still searches the exact source and is served exact when minifying would change a match. view: content or compact always wins.",
+    "description": "false (the default): a localFetch read that omits view is served exact, to quote or edit; a ghGetFileContent read that omits view is served auto (spare layout dropped, every comment kept, only when that is smaller) when it reads a whole file, ranges or a block, and exact when it is a plain matchString quote. true: both readers serve compact instead: comments other than docs, safety notes and directives (# noqa) and spare whitespace stripped, source line numbers kept; a matchString read still searches the exact source and is served exact when minifying would change a match. A row that was transformed says minified: true. view: content, auto or compact always wins.",
     "env": {
       "name": "OCTOCODE_MINIFY_DEFAULT"
     },

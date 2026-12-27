@@ -13,6 +13,7 @@ fn tree(root: &Fixture) {
             root.write(&format!("{dir}/f{n}.rs"), "x\n");
         }
     }
+    octocode_engine::stamp::settle_written_so_far();
 }
 
 fn query(root: &Fixture) -> Value {

@@ -23,7 +23,7 @@ npx -y @octocodeai/octocode-browser-tools /cli run --plan '{"observe":{"network"
 
 | Task | Best call |
 | --- | --- |
-| Saved capture on disk | `query` (rows `where`/`cursor`/`limit` or byte `offset`/`length`) or `octocode-mcp localSearch` on `files` / `sessionTmpDir` (`rgCommand` with `--hidden --no-ignore`) before recapturing. |
+| Saved capture on disk | `query` (rows `where`/`cursor`/`limit` or byte `offset`/`length`) or `octocode-mcp localSearch` on `files` / `sessionTmpDir` (`rgCommand` with `--hidden --no-ignore`) before recapturing. For many ambiguous hits, [preview `clasify`](references/capture-evidence.md#semantic-scouting-clasify). |
 | Health triage, 4xx/5xx & source maps | `check {recipe:"dev-check", options:{DEV_URL}}`, `check {recipe:"source-map", options:{SOURCEMAP_SCRIPT}}`, `check {recipe:"coverage", options:{COVERAGE_URL}}`. |
 | Closed Shadow DOM or virtual clock | Batch in one `run` (standalone `cdp` disconnects per call): Shadow DOM `cdp {method:"DOM.getDocument", params:{depth:-1, pierce:true}}`; virtual timers `listen {id:"vt", event:"Emulation.virtualTimeBudgetExpired"}` → `cdp {method:"Emulation.setVirtualTimePolicy", params:{policy:"pauseIfNetworkFetchesPending", budget:30000}}` → `waitEvent {listener:"vt"}`. |
 | Flows and discovery | `flow {action:"list"}` → `flow {action:"show", name}`. Store typed playbooks with `flow save`. Inspect `schema {command:"run", operation}`, `protocol {member:"*"}` or `schema {topic:"operating"}`. |

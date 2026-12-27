@@ -50,7 +50,7 @@ switch (command) {
     console.log('octocode-mcp ${version}+0123abcd');
     break;
   case 'schema':
-    console.log('localSearch: Search or count local text');
+    console.log(JSON.stringify({ tools: [{ name: 'localSearch' }], grammarCapabilities: ['cpp', 'csharp', 'asm'].map(languageId => ({ languageId })) }));
     break;
   case 'config':
     console.log(JSON.stringify({ home: path.join(process.env.HOME, '.octocode') }));
@@ -167,7 +167,10 @@ test(
       STEPS.map(step => step.name)
     );
     assert.ok(Object.values(own.steps).every(state => state === 'pass'));
-    assert.ok(own.notes.includes('stopped 1 warm server(s) by PID'), own.notes);
+    assert.ok(
+      own.notes.includes('stopped 1 warm server(s) by PID'),
+      own.notes.join('; ')
+    );
     assert.equal(other.result, 'not runnable');
     assert.deepEqual(other.steps, {});
     assert.match(other.notes[0], /^not runnable here: .*binary; this host is /);
@@ -281,6 +284,20 @@ test('the OS refusing to load a binary is why it is not runnable; any other star
     otherOs('win32-x64-msvc', mac),
     /^Windows x64 \(MSVC\) binary; this host is macOS/
   );
+});
+
+test('release smoke rejects custom parser builds and missing standard optional dependencies', () => {
+  const schema = STEPS.find(step => step.name === 'schema');
+  const check = languages => schema.check({
+    stdout: JSON.stringify({
+      tools: [{ name: 'localSearch' }],
+      grammarCapabilities: languages.map(languageId => ({ languageId })),
+    }),
+  });
+  const standard = ['cpp', 'csharp', 'asm'];
+  assert.equal(check(standard), null);
+  for (const name of ['cuda', 'scala']) assert.match(check([...standard, name]), /optional/);
+  for (const name of standard) assert.match(check(standard.filter(id => id !== name)), /missing/);
 });
 
 test('warm servers are found by their binary under the run root, never by name alone', () => {

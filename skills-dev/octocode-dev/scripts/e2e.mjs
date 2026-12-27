@@ -56,7 +56,7 @@ tool. Every listed operation and view needs an accepted result. The full tier al
 Exit codes: 0 every check passed; 1 a check failed; 2 a check could not run here (no server, token or key), or
 bad arguments.`;
 
-const TIERS = {
+export const TIERS = {
   local: [
     ...localCases,
     ...recoveryCases,
@@ -277,6 +277,11 @@ export async function main(argv = process.argv.slice(2)) {
   if (run.providers) console.log(`\n${tapeSummary(run.providers)}`);
   console.log(`\nledger: ${path.join(dirs.dir, 'ledger.json')}`);
   if (!run.cleanup.warmServerDrained) return 1;
+  if (
+    values.offline &&
+    (run.providers?.missing.length || run.providers?.denied.length)
+  )
+    return 1;
   return summary.failed ? 1 : summary.unverified ? 2 : 0;
 }
 

@@ -42,8 +42,8 @@ async fn repo_scoped_hits_list_every_occurrence_with_line_numbers() {
         json!(
             [
                 "1\tfrom h import wrap_app",
-                "4\t    await wrap_app(app)(scope)",
-                "7\t    await wrap_app(s)(scope)"
+                "4\tawait wrap_app(app)(scope)",
+                "7\tawait wrap_app(s)(scope)"
             ]
             .map(octocode_runtime_base::response::numbered::fixture_rows)
         ),

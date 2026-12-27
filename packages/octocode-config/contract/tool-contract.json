@@ -13770,10 +13770,7 @@
         "languageDirectoryRequired",
         "invalidClassificationContext",
         "invalidClassificationRequest",
-        "invalidClassificationView",
-        "invalidGraphQuery",
         "invalidPagination",
-        "unsupportedResponsePagination",
         "notFound",
         "scopeTooBroad",
         "responseTooLarge",
@@ -13812,8 +13809,6 @@
         "scanFailed",
         "gitFailed",
         "gitUnavailable",
-        "cacheUnavailable",
-        "candidateIneligible",
         "classificationContextEmpty",
         "classificationContextUnavailable",
         "executionFailed",
@@ -13830,7 +13825,6 @@
         "httpStatus",
         "rateLimited",
         "classificationRateLimited",
-        "classificationProviderError",
         "classificationProviderUnavailable",
         "classificationContextFailed",
         "invalidClassificationResponse",
@@ -13843,7 +13837,6 @@
         "responseSnapshotExpired",
         "staleSnapshot",
         "snapshotIncompatible",
-        "sourceMismatch",
         "closed"
       ],
       "title": "ErrorCode"
@@ -24964,6 +24957,9 @@
             "terminalLimit": {
               "type": "boolean"
             },
+            "terms": {
+              "$ref": "#/$defs/_h22"
+            },
             "testCodeExcluded": {
               "$ref": "#/$defs/_h80"
             },
@@ -25074,6 +25070,9 @@
             "terminalLimit": {
               "type": "boolean"
             },
+            "terms": {
+              "$ref": "#/$defs/_h22"
+            },
             "testCodeExcluded": {
               "$ref": "#/$defs/_h80"
             },
@@ -25183,6 +25182,9 @@
             },
             "terminalLimit": {
               "type": "boolean"
+            },
+            "terms": {
+              "$ref": "#/$defs/_h22"
             },
             "testCodeExcluded": {
               "$ref": "#/$defs/_h80"
@@ -31528,9 +31530,7 @@
     "authentication": "refused",
     "binaryFileUnsupported": "unservable",
     "busy": "transient",
-    "cacheUnavailable": "unservable",
     "cancelled": "transient",
-    "candidateIneligible": "unservable",
     "capabilityUnavailable": "unservable",
     "checkoutDirty": "refused",
     "classificationContextEmpty": "unservable",
@@ -31538,7 +31538,6 @@
     "classificationContextTooLarge": "correctInput",
     "classificationContextUnavailable": "unservable",
     "classificationOverBudget": "correctInput",
-    "classificationProviderError": "transient",
     "classificationProviderUnavailable": "transient",
     "classificationQuotaExhausted": "refused",
     "classificationRateLimited": "transient",
@@ -31563,9 +31562,7 @@
     "invalidClassificationContext": "correctInput",
     "invalidClassificationRequest": "correctInput",
     "invalidClassificationResponse": "transient",
-    "invalidClassificationView": "correctInput",
     "invalidGlob": "correctInput",
-    "invalidGraphQuery": "correctInput",
     "invalidInput": "correctInput",
     "invalidPagination": "correctInput",
     "invalidPattern": "correctInput",
@@ -31600,7 +31597,6 @@
     "serverCrashed": "transient",
     "serverUnavailable": "unservable",
     "snapshotIncompatible": "restart",
-    "sourceMismatch": "restart",
     "staleSnapshot": "restart",
     "symbolsUnsupported": "unservable",
     "symlinkEscape": "refused",
@@ -31609,14 +31605,13 @@
     "transport": "transient",
     "unavailable": "unservable",
     "unroutedTool": "unservable",
-    "unsupportedResponsePagination": "correctInput",
     "workspaceRootInvalid": "correctInput"
   },
   "errorContinuationChannels": {
     "restart": "branch",
     "retry": "branch"
   },
-  "fingerprint": "126c0ec535de09e28da85fb40ed5708f06b87e2262b4622f9cc4ac670f9a9006",
+  "fingerprint": "9b50d904a11a607ecf0ffe876f7069fd7703013016d8b393b378aa796a84536a",
   "limits": {
     "defaultReadContextLines": 0,
     "defaultResponseChars": 8000,
@@ -37570,7 +37565,7 @@
                         "type": "object"
                       },
                       "id": "history-item.include-needs-file-section",
-                      "message": "include and pathRegex filter changed files. Add files, hunks or patches to sections, or drop the path filters. For inline PR threads use reviewPath instead.",
+                      "message": "include and pathRegex filter changed files. Add files, hunks, patches or commitFiles to sections, or drop the path filters. For inline PR threads use reviewPath instead.",
                       "path": [
                         "sections"
                       ],
@@ -37579,10 +37574,57 @@
                         "additionalProperties": {},
                         "properties": {
                           "operation": {
-                            "enum": [
-                              "pullRequest",
-                              "commit"
-                            ],
+                            "const": "pullRequest",
+                            "type": "string"
+                          },
+                          "sections": {
+                            "items": {
+                              "enum": [
+                                "stats",
+                                "body",
+                                "comments",
+                                "reviewComments",
+                                "reviews",
+                                "commits"
+                              ],
+                              "type": "string"
+                            },
+                            "maxItems": 6,
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "operation",
+                          "sections"
+                        ],
+                        "type": "object"
+                      }
+                    },
+                    {
+                      "assert": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "additionalProperties": {},
+                        "properties": {
+                          "include": {
+                            "not": {}
+                          },
+                          "pathRegex": {
+                            "not": {}
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "id": "history-item.commit-include-needs-file-section",
+                      "message": "include and pathRegex filter changed files. Add files, hunks or patches to sections, or drop the path filters.",
+                      "path": [
+                        "sections"
+                      ],
+                      "when": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "additionalProperties": {},
+                        "properties": {
+                          "operation": {
+                            "const": "commit",
                             "type": "string"
                           },
                           "sections": {
@@ -38089,7 +38131,7 @@
               "type": "object"
             },
             "id": "history-item.include-needs-file-section",
-            "message": "include and pathRegex filter changed files. Add files, hunks or patches to sections, or drop the path filters. For inline PR threads use reviewPath instead.",
+            "message": "include and pathRegex filter changed files. Add files, hunks, patches or commitFiles to sections, or drop the path filters. For inline PR threads use reviewPath instead.",
             "path": [
               "sections"
             ],
@@ -38098,10 +38140,57 @@
               "additionalProperties": {},
               "properties": {
                 "operation": {
-                  "enum": [
-                    "pullRequest",
-                    "commit"
-                  ],
+                  "const": "pullRequest",
+                  "type": "string"
+                },
+                "sections": {
+                  "items": {
+                    "enum": [
+                      "stats",
+                      "body",
+                      "comments",
+                      "reviewComments",
+                      "reviews",
+                      "commits"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 6,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "operation",
+                "sections"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "assert": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "additionalProperties": {},
+              "properties": {
+                "include": {
+                  "not": {}
+                },
+                "pathRegex": {
+                  "not": {}
+                }
+              },
+              "type": "object"
+            },
+            "id": "history-item.commit-include-needs-file-section",
+            "message": "include and pathRegex filter changed files. Add files, hunks or patches to sections, or drop the path filters.",
+            "path": [
+              "sections"
+            ],
+            "when": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "additionalProperties": {},
+              "properties": {
+                "operation": {
+                  "const": "commit",
                   "type": "string"
                 },
                 "sections": {

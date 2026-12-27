@@ -6,10 +6,10 @@ mod state;
 
 pub use state::restart_backoff_delay;
 
-use crate::client::{Launch, LspLease, NativeLspClient, OpenWork};
+use crate::client::{Launch, LspLease, NativeLspClient, OpenWork, Readiness};
 use crate::commands::has_path_separator;
 use crate::types::LspLanguageServerConfig;
-use acquire::GenericPool;
+use acquire::{GenericPool, TimedAcquire};
 use octocode_engine::error::{Error, Result};
 use octocode_engine::stamp::{Proof, SourceStamp, settle_clock};
 use octocode_io::memo::{CostTier, Memo};
@@ -118,6 +118,29 @@ impl Drop for StartingEntry {
     }
 }
 
+/// Pre-resolved pool key and sibling-family key for one server configuration,
+/// computed once by [`LspClientPool::probe`] and reused across readiness checks,
+/// acquire, and continuation pinning without re-running `POOL_KEYS` `Proof::holds()`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedPoolKey {
+    pub key: String,
+    pub family: String,
+}
+
+/// Non-blocking snapshot of a pooled server's live state for a configuration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PoolReadiness {
+    /// Started, alive, past any readiness timeout, and either idle (no open
+    /// project load) or already loaded the requested file.
+    WarmReady,
+    /// Starting in-flight, or started and still indexing/loading its project.
+    Indexing,
+    /// Not started, not starting, and not backed off.
+    Cold,
+    /// Recent startup failures put this key in restart backoff.
+    BackedOff,
+}
+
 /// What [`LspClientPool::acquire_initialized`] hands its caller.
 pub enum Acquired {
     /// The initialized server, leased for the caller's operation.
@@ -158,9 +181,11 @@ async fn acquire_keyed(
             start_client(client).await
         }
     };
-    pool.acquire_leased(key.clone(), family, factory, NativeLspClient::lease)
-        .await
-        .map_err(Arc::unwrap_or_clone)
+    pool.acquire_leased_with_budget(key.clone(), family, factory, |client, over_budget| {
+        client.lease().with_pool_over_budget(over_budget)
+    })
+    .await
+    .map_err(Arc::unwrap_or_clone)
 }
 
 impl Default for LspClientPool {
@@ -243,6 +268,21 @@ impl LspClientPool {
         deadline: Option<Instant>,
     ) -> Result<Acquired> {
         let (key, family) = self.keys_of(&config).await?;
+        let resolved = ResolvedPoolKey { key, family };
+        self.acquire_initialized_with_key(&resolved, config, deadline)
+            .await
+    }
+
+    /// [`Self::acquire_initialized`] using a [`ResolvedPoolKey`] already
+    /// computed by [`Self::probe`], skipping a redundant `POOL_KEYS` lookup.
+    pub async fn acquire_initialized_with_key(
+        &self,
+        resolved: &ResolvedPoolKey,
+        config: LspLanguageServerConfig,
+        deadline: Option<Instant>,
+    ) -> Result<Acquired> {
+        let key = resolved.key.clone();
+        let family = resolved.family.clone();
         let Some(deadline) = deadline else {
             return acquire_keyed(
                 &self.inner,
@@ -254,18 +294,99 @@ impl LspClientPool {
             .await
             .map(Acquired::from);
         };
-        let pool = Arc::clone(&self.inner);
-        let starting = Arc::clone(&self.starting);
-        let task_key = key.clone();
-        let acquire = tokio::spawn(async move {
-            acquire_keyed(&pool, &starting, (task_key, family), config, Launch::Asked).await
-        });
-        match self.inner.clock.timeout_at(deadline, acquire).await {
-            Ok(joined) => joined
-                .map_err(|error| Error::new(format!("LSP pool acquire task failed: {error}")))?
-                .map(Acquired::from),
-            Err(_) => Ok(Acquired::Starting(self.starting_work(&key))),
+        let options = self.inner.options.client;
+        let starting = &self.starting;
+        let clock = &self.inner.clock;
+        let factory = || {
+            let client =
+                NativeLspClient::launched(config.clone(), options, clock.clone(), Launch::Asked);
+            let entry = StartingEntry::new(starting, &key, &client);
+            async move {
+                let _entry = entry;
+                start_client(client).await
+            }
+        };
+        match self
+            .inner
+            .acquire_leased_until(
+                key.clone(),
+                family,
+                factory,
+                |client, over_budget| client.lease().with_pool_over_budget(over_budget),
+                deadline,
+            )
+            .await
+            .map_err(Arc::unwrap_or_clone)?
+        {
+            TimedAcquire::Leased(client, lease) => Ok(Acquired::Leased(client, lease)),
+            TimedAcquire::Cleared => Ok(Acquired::Cleared),
+            TimedAcquire::Starting => Ok(Acquired::Starting(self.starting_work(&key))),
         }
+    }
+
+    /// Resolve `config`'s pool key once and snapshot its live readiness and
+    /// currently started client (if any) under one state lock. Never starts a
+    /// server, waits for an in-flight start, or leases one.
+    pub async fn probe(
+        &self,
+        config: &LspLanguageServerConfig,
+        file: Option<&str>,
+    ) -> Result<(ResolvedPoolKey, PoolReadiness, Option<NativeLspClient>)> {
+        let (key, family) = self.keys_of(config).await?;
+        let (entry, inflight_active, backed_off) = {
+            let mut state = self.inner.state.lock().await;
+            let now = self.inner.clock.now();
+            let entry = state.entries.get(&key).map(|entry| entry.client.clone());
+            let inflight_active = state
+                .inflight
+                .get(&key)
+                .is_some_and(|inflight| !inflight.is_cancelled());
+            let backed_off = state
+                .backoff
+                .get(&key)
+                .is_some_and(|backoff| now < backoff.retry_at);
+            (entry, inflight_active, backed_off)
+        };
+        let readiness = if let Some(client) = &entry {
+            let alive = client.is_alive_fast() || client.is_alive().await;
+            if !alive {
+                if inflight_active {
+                    PoolReadiness::Indexing
+                } else if backed_off {
+                    PoolReadiness::BackedOff
+                } else {
+                    PoolReadiness::Cold
+                }
+            } else {
+                let warm_ready = client.readiness() != Some(Readiness::Timeout)
+                    && (client.answer_state().is_some()
+                        || file.is_some_and(|file| client.has_loaded_document(file)));
+                if warm_ready {
+                    PoolReadiness::WarmReady
+                } else {
+                    PoolReadiness::Indexing
+                }
+            }
+        } else if inflight_active {
+            PoolReadiness::Indexing
+        } else if backed_off {
+            PoolReadiness::BackedOff
+        } else {
+            PoolReadiness::Cold
+        };
+        Ok((ResolvedPoolKey { key, family }, readiness, entry))
+    }
+
+    /// Non-blocking snapshot of `config`'s live readiness in this pool: never
+    /// starts a server, waits for an in-flight start, or leases one.
+    pub async fn readiness(
+        &self,
+        config: &LspLanguageServerConfig,
+        file: Option<&str>,
+    ) -> PoolReadiness {
+        self.probe(config, file)
+            .await
+            .map_or(PoolReadiness::Cold, |(_, readiness, _)| readiness)
     }
 
     /// The work the server starting under `key` reports open; none when no

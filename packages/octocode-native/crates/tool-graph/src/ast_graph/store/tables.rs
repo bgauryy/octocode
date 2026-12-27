@@ -148,6 +148,7 @@ pub(crate) fn project_with_scip(
         indexes: &symbols.indexes,
         star_targets: &star_targets,
         memo: std::cell::RefCell::new(HashMap::default()),
+        star_memo: std::cell::RefCell::new(HashMap::default()),
     };
     projector.use_edges(&resolver);
     let calls = projector.call_edges(&resolver, &symbols, scip);
@@ -280,6 +281,9 @@ struct Projector<'a> {
     unparsed: BTreeSet<&'a str>,
     /// The shared test-code rule over the scanned root, for file roles.
     test_code: octocode_tools_shared::test_code::TestCodeIndex,
+    /// Pre-interned `graph-analysis:{ANALYSIS_VERSION}/facts:{SCHEMA_VERSION}`
+    /// string id reused across every provenance record.
+    derivation_version: u32,
 }
 
 #[cfg(test)]

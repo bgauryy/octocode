@@ -49,6 +49,7 @@ This skill has no settings of its own and no API keys; it uses Octocode's [confi
 | `skill-sync.mjs --force` | Replaces an existing destination; only with `--approve`. | Off |
 | `skill install --global`, `--project-dir <repo>`, `--path <dest>` | Install scope: user, project or custom destination. Use exactly one. | None |
 | `skill install --mode symlink\|copy\|auto` | Link vendor folders to `<octocode-home>/skills/<name>`, copy, or use the platform default. | `symlink` |
+| `skill-review.mjs --routes` | Show trigger labels, related skills and resource paths. With `--json`, each result includes `skill`, `description`, `labels`, `relatedSkills` and `routes`. | Off |
 | `skill-review.mjs --commands`, `--tells`, `--sizes`, `--collections`, `--json` | Extra checks and output form. | Structural checks only |
 | `OCTOCODE_HOME` | Home folder for Octocode; `config home` prints the actual one. | `~/.octocode` |
 

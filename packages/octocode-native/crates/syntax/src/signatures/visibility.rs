@@ -41,11 +41,23 @@ impl VisibilityAdapter {
         match self {
             Self::TopLevel => parent.is_none() && !name.starts_with('_'),
             Self::EsModule => parent.is_none() && is_written_export(ancestors),
-            Self::Rust => node_text(node, content)
-                .unwrap_or("")
-                .trim_start()
-                .strip_prefix("pub")
-                .is_some_and(|rest| rest.starts_with(char::is_whitespace)),
+            Self::Rust => {
+                let explicit_pub = node_text(node, content)
+                    .unwrap_or("")
+                    .trim_start()
+                    .strip_prefix("pub")
+                    .is_some_and(|rest| rest.starts_with(char::is_whitespace));
+                // Variants of an enum and items declared inside a trait inherit
+                // their enclosing item's visibility (`hidden_by_owner` filters
+                // private enums/traits).
+                let implicit_pub = kind_of(node) == "enum_variant"
+                    || ancestors
+                        .iter()
+                        .rev()
+                        .find(|a| !matches!(kind_of(*a), "declaration_list" | "enum_variant_list"))
+                        .is_some_and(|owner| matches!(kind_of(owner), "trait_item" | "enum_item"));
+                explicit_pub || implicit_pub
+            }
             Self::Go => name.chars().next().is_some_and(char::is_uppercase),
             Self::CFamily => {
                 (parent.is_none() || public_namespace_scope)
@@ -54,18 +66,31 @@ impl VisibilityAdapter {
                     && !header_has(node, content, &["storage_class_specifier"], &["static"])
             }
             Self::Java => {
-                header_has(node, content, &["modifiers"], &["public"])
-                    && !header_has(node, content, &["modifiers"], &["private", "protected"])
+                let explicit_public = header_has(node, content, &["modifiers"], &["public"]);
+                let non_public =
+                    header_has(node, content, &["modifiers"], &["private", "protected"]);
+                let implicit_public = kind_of(node) == "enum_constant"
+                    || ancestors
+                        .last()
+                        .is_some_and(|owner| kind_of(*owner) == "interface_body");
+                (explicit_public || implicit_public) && !non_public
             }
             #[cfg(feature = "tree-sitter-c-sharp")]
             Self::CSharp => {
-                header_has(node, content, &["modifier"], &["public"])
-                    && !header_has(
-                        node,
-                        content,
-                        &["modifier"],
-                        &["private", "protected", "internal"],
-                    )
+                let explicit_public = header_has(node, content, &["modifier"], &["public"]);
+                let non_public = header_has(
+                    node,
+                    content,
+                    &["modifier"],
+                    &["private", "protected", "internal"],
+                );
+                let implicit_public = kind_of(node) == "enum_member_declaration"
+                    || ancestors
+                        .iter()
+                        .rev()
+                        .find(|a| kind_of(*a) != "declaration_list")
+                        .is_some_and(|owner| kind_of(owner) == "interface_declaration");
+                (explicit_public || implicit_public) && !non_public
             }
             #[cfg(feature = "tree-sitter-scala")]
             Self::Scala => {

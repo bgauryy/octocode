@@ -1,17 +1,16 @@
 ---
 name: octocode-agentic
-description: "Set up or audit local agent communication, MCP bindings, CLI delivery and host hooks. Diagnose repeated tool calls, rereads, lost context or ignored stops. Audit agent harnesses, multi-agent traces, duplicate actions, approval, cache, completion and efficiency claims."
+description: "Diagnose agent loops, missed stop signals, lost context and repeated tool calls. Audit prompts, traces, MCP bindings and host hooks."
 metadata:
+  labels: "agent loops, stop signals, lost context, repeated tool calls, MCP bindings, host hooks"
+  related-skills: "octocode-skills octocode-orchestrator octocode-workflows octocode-agentic-simulator"
   excluded-hosts: "octocode-code"
 ---
-
 # Octocode Agentic
+For repeated calls compare the model’s requested action or stop signal with the host’s actual dispatch on the same turn. Check whether the model saw both the prior result and the relevant rule. Ask only for decisive redacted evidence.
+Before judging a trace, numerical finding or full harness read [audit rules](references/audit.md). Use supplied evidence. Skip workspace discovery for scenarios. Answer requested fields first, otherwise give verdict, evidence and deciding check. An audit alone authorizes no changes.
 
-For local agent communication, [choose a route](references/coordination.md#choose-the-interface), [configure the host](references/coordination-setup.md) only when requested and [verify delivery](references/coordination-verify.md). A working binding needs no installation.
-
-For every agent audit, even a short numerical comparison within an audit, read [references/audit.md](references/audit.md) first, including single findings and trace reviews. Use the supplied evidence directly. Skip workspace discovery for scenarios. Answer the requested fields first. Otherwise give the verdict, evidence and deciding check. For a word limit aim for half and count the whole answer.
-
-For repeated calls inspect the actual model input. Check result visibility and rule delivery independently. A visible result with an uninspected rule leaves the cause unknown. Compare the model’s requested action or stop signal with the host’s dispatch. Ask only for decisive redacted evidence.
+For archived simulations use [historical results](references/harness-calibration.md). Keep virtual and measured results separate and never run retired commands. For cost per success alone use octocode-harness-review if installed.
 
 | Symptom or request | Start here |
 |---|---|
@@ -21,7 +20,7 @@ For repeated calls inspect the actual model input. Check result visibility and r
 | Tool errors or high MCP cost | Capture [served surface](references/mcp-context.md#measure-the-served-surface) with [mcp-surface](scripts/mcp-surface.mjs) before [set audit](references/tool-set-audit.md#set-audit). |
 | Lost context | Check [budget](references/context-budget.md#context-budget) and [attention failure](references/context-attention.md#context-failures). |
 | Skill missed or misrouted | [Test activation](references/skill-activation.md) · [score](scripts/activation-tally.mjs) · [reply guard](scripts/reply-guard.mjs) |
-| Cost, speed or quality | [Match the claim to its check](references/evaluation.md#match-the-claim-to-the-check) before measurement. |
+| Cost, speed or quality | [Match the claim to its check](references/evaluation.md#match-the-claim-to-the-check). For large shareable traces, [scout with `clasify`](references/scout.md) for suspect turns. Keep sealed trials separate. |
 
 1. Record version, instructions, schemas and reproduction. Without a trace, mark causes inferred.
 2. Trace request → context → decision → tool → verification → stop. Test the strongest rival with a [distinguishing check](references/mental-models.md).
@@ -42,11 +41,10 @@ For repeated calls inspect the actual model input. Check result visibility and r
 | Evaluation results | [Metrics](references/eval-kpi.md), [statistics](scripts/run-stats.mjs) or [grading](references/eval-grading.md) |
 | Interview design | [Questions](references/question-selection.md), [brief](references/interview-brief.md), [score](scripts/interview-grade.mjs) |
 | Message contracts | [ACP](references/acp.md), [typed messages](references/typed-messages.md), [versioning](references/schema-versioning.md) or [prompt protocols](references/prompt-protocols.md) |
-| Local agent setup | [Coordination](references/coordination.md), [setup](references/coordination-setup.md), [merge hooks](scripts/hook-merge.mjs) or [verify](references/coordination-verify.md) |
+| Local communication | [Choose a route](references/coordination.md#choose-the-interface). Reuse a working binding. Only on request [configure](references/coordination-setup.md) or [merge hooks](scripts/hook-merge.mjs). [Verify delivery](references/coordination-verify.md). |
 | Delivery | [Answer formats](references/answer-formats.md), [saved reports](output.md), [report sections](references/report-sections.md) or [HTML renderer](scripts/render-report.mjs) |
 
 Use installed skills for process design (`octocode-workflows`), assignments (`octocode-orchestrator`), authorized messages (`octocode-messages-proxy`) and code (`octocode-research`). In a full report include diagnosis, fix, checks and risks.
-
 - Review — [evidence](references/evidence.md), [style](references/writing-tells.md), [scan](scripts/residue-scan.mjs).
 - Delivery — [handoffs](references/protocol-catalog.md), [format](references/presentation.md), [sections](references/report-output.md), [rendering](references/report-render.md).
 - Visuals — [Mermaid](references/report-mermaid.md), [charts](references/report-widgets.md).

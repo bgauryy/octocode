@@ -173,6 +173,7 @@ test('contract regeneration is one locked run that typechecks core before anythi
   assert.deepEqual(STEPS.map(([what]) => what).slice(1), [
     'core build',
     'install pinned dependencies',
+    'graph contract typecheck',
     'generate the tool contract',
     'generate the config contract',
     'tool-flow route table',

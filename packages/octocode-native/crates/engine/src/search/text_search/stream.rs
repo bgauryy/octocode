@@ -563,40 +563,85 @@ pub(super) fn run<M: Matcher + Clone + Sync>(
         let walker = threads_scope.spawn(move || {
             walk_candidates(feeder, (commit_ref, committed_ref, work_ref), state_ref)
         });
+        struct StopOnUnwind<'a> {
+            stop: &'a std::sync::atomic::AtomicBool,
+            commit: &'a Mutex<Commit>,
+            committed: &'a Condvar,
+            work: &'a Condvar,
+            completed: bool,
+        }
+        impl Drop for StopOnUnwind<'_> {
+            fn drop(&mut self) {
+                if !self.completed {
+                    self.stop.store(true, Ordering::Release);
+                    let _guard = lock(self.commit);
+                    drop(_guard);
+                    self.committed.notify_all();
+                    self.work.notify_all();
+                }
+            }
+        }
+        let coord_scope = crate::search::trigram_index::enter_coord_scope();
+        let coord_scope_id = coord_scope.id();
+        #[cfg(any(test, feature = "test-hooks"))]
+        let settled = crate::stamp::settled_through();
         for _ in 0..threads {
             threads_scope.spawn(move || {
-                let mut searcher =
-                    file_searcher(scope_ref, mode, matchers, (&state_ref.stop, held_ref));
-                let mut next = take_candidate((commit_ref, committed_ref, work_ref), state_ref);
-                while let Some((index, path, stamp)) = next {
-                    let one = CollectState::new();
-                    let searched_stamp = {
-                        let mut recs = WorkerRecs {
-                            local: Vec::new(),
-                            state: &one,
-                        };
-                        scope_ref.search_entry_stamped(&one, &path, stamp, &mut searcher, &mut recs)
-                    };
-                    let stamp = stamp.or(searched_stamp).or_else(|| stamp_of(&path));
-                    if let Some(stamp) = stamp {
-                        filter_ref.searched(&path, stamp);
-                    }
-                    let found = one.snapshot();
-                    if let Some(prepare) = prepare.filter(|_| !state_ref.stopped()) {
-                        for rec in &found.recs {
-                            prepare(&rec.path);
+                let mut unwind_guard = StopOnUnwind {
+                    stop: &state_ref.stop,
+                    commit: commit_ref,
+                    committed: committed_ref,
+                    work: work_ref,
+                    completed: false,
+                };
+                let run_worker = || {
+                    crate::search::trigram_index::with_coord_scope(coord_scope_id, || {
+                        let mut searcher =
+                            file_searcher(scope_ref, mode, matchers, (&state_ref.stop, held_ref));
+                        let mut next =
+                            take_candidate((commit_ref, committed_ref, work_ref), state_ref);
+                        while let Some((index, path, stamp)) = next {
+                            let one = CollectState::new();
+                            let searched_stamp = {
+                                let mut recs = WorkerRecs {
+                                    local: Vec::new(),
+                                    state: &one,
+                                };
+                                scope_ref.search_entry_stamped(
+                                    &one,
+                                    &path,
+                                    stamp,
+                                    &mut searcher,
+                                    &mut recs,
+                                )
+                            };
+                            let stamp = stamp.or(searched_stamp).or_else(|| stamp_of(&path));
+                            if let Some(stamp) = stamp {
+                                filter_ref.searched(&path, stamp);
+                            }
+                            let found = one.snapshot();
+                            if let Some(prepare) = prepare.filter(|_| !state_ref.stopped()) {
+                                for rec in &found.recs {
+                                    prepare(&rec.path);
+                                }
+                            }
+                            let finished = Finished::new(path, stamp, found);
+                            // The commit and the next candidate under one lock.
+                            next = commit_and_take(
+                                opts,
+                                mode,
+                                (state_ref, commit_ref, (committed_ref, work_ref)),
+                                index,
+                                finished,
+                            );
                         }
-                    }
-                    let finished = Finished::new(path, stamp, found);
-                    // The commit and the next candidate under one lock.
-                    next = commit_and_take(
-                        opts,
-                        mode,
-                        (state_ref, commit_ref, (committed_ref, work_ref)),
-                        index,
-                        finished,
-                    );
-                }
+                    });
+                };
+                #[cfg(any(test, feature = "test-hooks"))]
+                crate::stamp::with_settled_through(settled, run_worker);
+                #[cfg(not(any(test, feature = "test-hooks")))]
+                run_worker();
+                unwind_guard.completed = true;
             });
         }
         walker

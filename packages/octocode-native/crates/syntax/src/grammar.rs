@@ -3,6 +3,9 @@
 //! compiled in.
 
 mod c_header;
+pub(crate) mod hot_trees;
+pub(crate) mod parse;
+pub(crate) mod parse_cost;
 
 use octocode_engine::text::JS_EXTENSIONS;
 

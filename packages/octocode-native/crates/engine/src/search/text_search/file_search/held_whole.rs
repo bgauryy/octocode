@@ -107,7 +107,13 @@ impl<M: Matcher> FileSearcher<'_, M> {
                 prefix_sink.term_set = self.term_set;
                 prefix_sink.cancelled = self.cancelled;
                 prefix_sink.written = written;
+                prefix_sink.test_code = self.opts.test_code.as_ref().map(|scope| (scope, path));
                 prefix_sink.source = Some(path);
+                prefix_sink.inspect_deferred = self
+                    .opts
+                    .inspect_deferred
+                    .as_ref()
+                    .map(|inspect| (inspect, path));
                 let filled_prefix = filled
                     .as_deref()
                     .map(|filled| &filled[..prefix.len().min(filled.len())]);

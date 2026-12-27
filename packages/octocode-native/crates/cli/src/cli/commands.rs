@@ -55,7 +55,7 @@ fn content_from_stdin(tool: &str, command: clap::Command) -> clap::Command {
 /// `textQuery`): that line, or the JSON envelope every tool takes.
 fn text_query_arg(tool: &str, command: clap::Command) -> clap::Command {
     let Some(field) =
-        ToolId::from_name(tool).and_then(octocode_runtime_base::contracts::text_query::field)
+        ToolId::from_name(tool).and_then(octocode_runtime_base::contracts::text_field)
     else {
         return command;
     };

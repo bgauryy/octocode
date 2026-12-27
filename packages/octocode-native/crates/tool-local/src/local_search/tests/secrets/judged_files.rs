@@ -222,3 +222,46 @@ fn page_one_of_a_large_scope_reads_only_its_page() {
         .expect("the whole-scope count is offered");
     assert!(count.get("snapshot").is_none(), "{count}");
 }
+
+/// A row shows a repeated secret as its placeholder: the whole line, a span
+/// that is the value, and a span that is only a part of it.
+#[test]
+fn a_row_hides_a_secret_the_file_repeats() {
+    const VALUE: &str = "Zk82Lmq9Rt5Xw3Bn";
+    let root = tempfile::tempdir().expect("fixture directory");
+    let root = root.path().canonicalize().expect("root");
+    fs::write(
+        root.join("a.ts"),
+        format!(
+            "send(\"{VALUE}\");\nconst apiKey = \"{VALUE}\";\nsend(\"password\", \"{VALUE}\");\n"
+        ),
+    )
+    .expect("fixture");
+    let (policy, _) = policy_for(&root);
+    let security = ContentSecurity::new();
+    for (fields, hits) in [
+        (json!({"matchString": ["send("]}), 2),
+        (json!({"matchString": [VALUE], "view": "matchOnly"}), 0),
+        (
+            json!({"matchString": [&VALUE[..6]], "view": "matchOnly"}),
+            0,
+        ),
+    ] {
+        let mut asked = fields.clone();
+        asked["path"] = json!(root.to_string_lossy());
+        let rows = search_in(&ls_query(asked, None), &policy, &security, None)
+            .expect("search")
+            .to_row()
+            .expect("serialize");
+        let shown = rows.to_string();
+        assert!(!shown.contains(&VALUE[..6]), "{fields}: {shown}");
+        if hits > 0 {
+            assert!(shown.contains("send(\\\"password\\\", "), "{shown}");
+            assert_eq!(
+                shown.matches("[REDACTED-TOKENASSIGNMENT]").count(),
+                hits,
+                "{shown}"
+            );
+        }
+    }
+}

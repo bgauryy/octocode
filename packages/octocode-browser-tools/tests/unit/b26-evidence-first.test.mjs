@@ -31,6 +31,7 @@ import {
   SCRIPT,
   captured,
   devCheckSession,
+  onMockedClock,
   session,
   withEnv,
 } from '../fixtures/capture-session.mjs';
@@ -85,31 +86,6 @@ async function devCheck(t, env, options) {
     elapsed: Date.now() - started,
     context: `${lines.join('\n')}\n${JSON.stringify(saved.report)}`,
   };
-}
-
-/**
- * Runs `work` on a mocked clock (setTimeout, setInterval and Date) advanced one millisecond at a
- * time, with the callbacks and I/O each step started drained before the next: timers fire in the
- * order of their due times, however late the machine runs them.
- */
-async function onMockedClock(t, work) {
-  t.mock.timers.enable({
-    apis: ['setTimeout', 'setInterval', 'Date'],
-    now: Date.now(),
-  });
-  const running = work();
-  const settled = running.then(
-    () => true,
-    () => true
-  );
-  for (let over = false; !over;) {
-    t.mock.timers.tick(1);
-    over = await Promise.race([
-      settled,
-      new Promise(resolve => setImmediate(() => resolve(false))),
-    ]);
-  }
-  return running;
 }
 
 /** The core evidence of a page dev-check loaded: its screenshot, final URL and title. */

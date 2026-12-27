@@ -43,15 +43,22 @@ function verifyInstall(source, root, version) {
   const library = join(root, 'node_modules/@octocodeai/mcp-to-cli');
   if (!existsSync(library)) symlinkSync(resolve(config, '../mcp-to-cli'), library, 'junction');
   // A copied entry point resolves imports inside the clean install. Running
-  // the checkout's generator directly would read the workspace override.
-  for (const dir of ['scripts', 'src/contracts', 'contract']) {
-    cpSync(join(source, dir), join(root, dir), { recursive: true });
+  // the checkout's generator directly would read the workspace override. The
+  // graph contract keeps its place beside config, where src/contracts reads it.
+  const copy = join(root, 'octocode-config');
+  for (const dir of [
+    'scripts',
+    'src/contracts',
+    'contract',
+    '../octocode-graph/contract',
+  ]) {
+    cpSync(join(source, dir), join(copy, dir), { recursive: true });
   }
   execFileSync(
     process.execPath,
     ['scripts/generate-tool-contract.ts', '--check=fast'],
     {
-      cwd: root,
+      cwd: copy,
       stdio: 'pipe',
     }
   );

@@ -648,7 +648,7 @@ else if (a[0] === 'graphBuild') {
   );
 });
 
-test('stdioWorker handles graphBuild (without onStderr), AbortSignal cancellation, timeouts, id:null frames, and closeStdioWorker', () => {
+test('stdioWorker handles graphBuild (including streaming progress via onStderr), AbortSignal cancel frames, timeouts, id:null frames, and closeStdioWorker', () => {
   const base = realpathSync(tempDir('graph-stdio-worker-'));
   const logFile = join(base, 'stdio.log');
   const fakeWorker = join(base, 'stdio-cli.cjs');
@@ -664,7 +664,11 @@ if (args[0] === 'serve' && args[1] === '--stdio') {
   rl.on('line', line => {
     if (!line.trim()) return;
     const req = JSON.parse(line);
-    appendFileSync(process.env.STDIO_LOG, 'stdio:' + req.tool + '\\n');
+    if (req.cancel !== undefined) {
+      appendFileSync(process.env.STDIO_LOG, 'cancel:' + req.cancel + '\\n');
+      return;
+    }
+    appendFileSync(process.env.STDIO_LOG, 'stdio:' + req.tool + (req.progress ? ':progress' : '') + '\\n');
     const mode = req.input?.mode;
     if (mode === 'null-id') {
       process.stdout.write(JSON.stringify({
@@ -678,6 +682,12 @@ if (args[0] === 'serve' && args[1] === '--stdio') {
     if (mode === 'hang') {
       // Intentionally never reply so AbortSignal / timeout handles it.
       return;
+    }
+    if (req.progress) {
+      process.stdout.write(JSON.stringify({
+        id: req.id,
+        progress: 'progress-line-1',
+      }) + '\\n');
     }
     process.stdout.write(JSON.stringify({
       id: req.id,
@@ -693,7 +703,7 @@ if (args[0] === 'serve' && args[1] === '--stdio') {
 } else {
   const tool = args[0] === '__graph' ? args[1] : args[0];
   appendFileSync(process.env.STDIO_LOG, 'exec:' + tool + '\\n');
-  process.stderr.write('progress-line-1\\n');
+  process.stderr.write('exec-progress-line\\n');
   process.stdout.write(JSON.stringify({ results: [{ index: 0, data: { tool, via: 'execFile' } }] }) + '\\n');
 }
 `,
@@ -712,14 +722,25 @@ const buildRes = await octocode(['graphBuild', '--json', JSON.stringify({ querie
 assert.equal(buildRes.results[0].data.tool, 'graphBuild');
 assert.equal(buildRes.results[0].data.via, 'stdio');
 
-// 2. graphBuild WITH onStderr uses one-shot execFile so live progress lines stream
+// 2. graphBuild WITH onStderr ALSO runs over warm serve --stdio and streams progress frames
 const stderrLines = [];
 const streamRes = await octocode(
   ['graphBuild', '--json', JSON.stringify({ queries: [{ path: '.' }] })],
   { onStderr: line => stderrLines.push(line) }
 );
-assert.equal(streamRes.results[0].data.via, 'execFile');
+assert.equal(streamRes.results[0].data.via, 'stdio');
 assert.deepEqual(stderrLines, ['progress-line-1']);
+
+// 2b. OCTOCODE_GRAPH_STDIO=0 cleanly falls back to one-shot execFile with live stderr
+process.env.OCTOCODE_GRAPH_STDIO = '0';
+const execLines = [];
+const execRes = await octocode(
+  ['graphBuild', '--json', JSON.stringify({ queries: [{ path: '.' }] })],
+  { onStderr: line => execLines.push(line) }
+);
+assert.equal(execRes.results[0].data.via, 'execFile');
+assert.deepEqual(execLines, ['exec-progress-line']);
+process.env.OCTOCODE_GRAPH_STDIO = '1';
 
 // 3. id: null error frame rejects immediately without hanging and keeps worker usable
 await assert.rejects(
@@ -729,7 +750,7 @@ await assert.rejects(
 const afterNull = await octocode(['graphQuery', '--json', JSON.stringify({ mode: 'ok' })]);
 assert.equal(afterNull.results[0].data.via, 'stdio');
 
-// 4. AbortSignal cancels an inflight stdio request immediately without hanging
+// 4. AbortSignal cancels an inflight stdio request via {"cancel": id} without killing the worker
 const ac = new AbortController();
 setTimeout(() => ac.abort(new Error('caller-cancelled')), 30);
 await assert.rejects(
@@ -737,7 +758,7 @@ await assert.rejects(
   /caller-cancelled/
 );
 
-// 5. Timeout rejects and recycles a wedged stdio worker so the next call gets a fresh worker
+// 5. Timeout rejects and recycles a wedged stdio worker when no other call is active
 await assert.rejects(
   () => octocode(['lspSearch', '--json', JSON.stringify({ mode: 'hang' })], { timeout: 50 }),
   /timed out/
@@ -767,8 +788,16 @@ await closeStdioWorker();
     `expected stdio:graphBuild in ${log.join(', ')}`
   );
   assert.ok(
+    log.includes('stdio:graphBuild:progress'),
+    `expected stdio:graphBuild:progress for onStderr in ${log.join(', ')}`
+  );
+  assert.ok(
     log.includes('exec:graphBuild'),
-    `expected exec:graphBuild for onStderr in ${log.join(', ')}`
+    `expected exec:graphBuild fallback when OCTOCODE_GRAPH_STDIO=0 in ${log.join(', ')}`
+  );
+  assert.ok(
+    log.some(line => line.startsWith('cancel:')),
+    `expected cancel frame in ${log.join(', ')}`
   );
   assert.ok(
     log.includes('closed'),

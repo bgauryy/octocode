@@ -4,28 +4,32 @@
 // is the row MCP lists, and each `--select operation=X` that operation's row.
 // A standalone signature needs the whole scope, even when the MCP envelope
 // lets a batch state some required query fields once beside queries.
-import { descriptionExample, fieldSummary, toolSummary } from '@octocodeai/mcp-to-cli/presentation';
+import {
+  descriptionExample,
+  fieldSummary,
+  toolSummary,
+} from '@octocodeai/mcp-to-cli/presentation';
 import {
   AGENT_TEXT,
   MCP_INSTRUCTION_PARTS,
   RESEARCH_ROUTING,
-} from '@octocodeai/octocode-core/mcp';
+} from '../../src/contracts/mcp.ts';
 import {
   buildOutputPresentationSchemas,
   continuationMeanings,
   DIRECT_TOOL_DEFINITIONS,
   gatedViews,
   getPublicToolCatalog,
+  MAX_BULK_QUERIES,
   operationRows,
   publishedInputSchema,
   publishedRowSchema,
   selectedRowSchemas,
   toolVariants,
-} from '@octocodeai/octocode-core/schema';
+} from '../../src/contracts/schema.ts';
 import {
   renderSignature,
   signatureLegend,
-  queryRow,
   type SignatureNotation,
 } from './compact-schema.ts';
 import { toolPackage } from '../../src/contracts/tool-package.ts';
@@ -47,7 +51,7 @@ function exampleJson(example: Json): string {
   return `{\n${fields.join(',\n')}\n  }`;
 }
 
-/** How many rows one fresh call takes: the published envelope's `queries` bound. */
+/** How many rows one fresh call takes: the listing states a batch only below the shared size. */
 function queriesPerCall(definition: Definition): string {
   const { properties } = publishedInputSchema(definition);
   const queries =
@@ -57,10 +61,10 @@ function queriesPerCall(definition: Definition): string {
   const max =
     queries && typeof queries === 'object' && 'maxItems' in queries
       ? queries.maxItems
-      : undefined;
-  if (typeof max !== 'number')
-    throw new Error(`${definition.name}: queries has no maxItems`);
-  return max === 1 ? 'One query per call.' : `Up to ${max} queries per call.`;
+      : MAX_BULK_QUERIES;
+  return max === 1
+    ? 'One query per call.'
+    : `Up to ${String(max)} queries per call.`;
 }
 
 const shellQuote = (text: string): string =>
@@ -77,11 +81,14 @@ function toolHelp(definition: Definition, outputSchema: unknown) {
   );
   const invocation = (input: Json) =>
     `  ${cli} ${name} ${shellQuote(exampleJson(input))}`;
-  const examples = jsonExamples.map(example => invocation({ queries: [example] }));
+  const examples = jsonExamples.map(example =>
+    invocation({ queries: [example] })
+  );
   const described = descriptionExample(definition.description);
-  const quick = described && definition.inputSchema.safeParse(described.input).success
-    ? invocation(described.input)
-    : examples[0];
+  const quick =
+    described && definition.inputSchema.safeParse(described.input).success
+      ? invocation(described.input)
+      : examples[0];
   const query = fieldSummary(publishedRowSchema(definition));
   const result = outputSchema
     ? fieldSummary(outputSchema, ['results', '', 'data'], true)
@@ -89,7 +96,9 @@ function toolHelp(definition: Definition, outputSchema: unknown) {
   const fields = [
     'Query fields:',
     query,
-    ...(result ? ['', 'Key fields in results[].data (--json, vary by form):', result] : []),
+    ...(result
+      ? ['', 'Key fields in results[].data (--json, vary by form):', result]
+      : []),
     '',
     `Fields: ${cli} schema ${name}`,
   ];
@@ -243,7 +252,7 @@ function withoutSelfRead(
   return text;
 }
 
-/** A tool's MCP listing and CLI schema views share the exact public input contract. */
+/** A tool's open MCP listing beside its exact CLI schema views. */
 function rendered(definition: Definition, used: Set<SignatureNotation>) {
   const { name } = definition;
   // An MCP host lists core's text as written; a tool no MCP host lists (the
@@ -258,18 +267,17 @@ function rendered(definition: Definition, used: Set<SignatureNotation>) {
   const gated = gatedViews(definition);
   const gatedViewsOf = Object.keys(gated).length ? { gatedViews: gated } : {};
   const selections = selectedRowSchemas(definition);
-  const signatureRow = (input: Json, standalone: Json) =>
-    definition.scopedInput ? standalone : queryRow(input);
   return {
     // What an agent reads for each row below: the query row, each gated
-    // row by its key, and each selection by its key.
+    // row by its key, and each selection by its key. Always the exact row:
+    // the MCP listing leaves out limits and rarely sent fields.
     lean: {
-      query: helpFor(signatureRow(inputSchema, row), used),
+      query: helpFor(row, used),
       ...(Object.keys(gated).length && {
         gated: Object.fromEntries(
           Object.entries(gated).map(([key, gatedView]) => [
             key,
-            helpFor(signatureRow(gatedView.inputSchema, gatedView.querySchema), used),
+            helpFor(gatedView.querySchema, used),
           ])
         ),
       }),

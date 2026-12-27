@@ -1,6 +1,8 @@
+use super::commands::Command;
+use super::dispatch::dispatch;
 use super::output::Printed;
-use super::parse::{Terminals, parse_args_from, parse_args_on};
-use super::{Command, OutputMode, dispatch, lsp_provision, start_failed};
+use super::parse::{Args, ROOT_HELP_HEAD, Terminals, parse_args_from, parse_args_on};
+use super::{OutputMode, lsp_provision, start_failed};
 use octocode_contract_types::ErrorCode;
 use octocode_native::runtime::RuntimeError;
 use octocode_native::runtime::{HostOptions, ToolRuntime};
@@ -36,7 +38,7 @@ fn json_is_indented_for_a_terminal_and_compact_for_a_pipe() {
 #[test]
 fn clap_errors_keep_every_line_in_json() {
     use clap::CommandFactory;
-    let error = super::Args::command()
+    let error = Args::command()
         .try_get_matches_from([
             "octocode-mcp",
             "schema",
@@ -92,7 +94,7 @@ fn printed_calls_round_trip_through_the_reply_line() {
 /// for work that ignores cancellation; without one, the drain completes.
 #[tokio::test]
 async fn second_interrupt_stops_waiting_for_uncooperative_work() {
-    use super::tool_call::{Interrupted, drain_after_interrupt};
+    use super::interrupt::{Interrupted, drain_after_interrupt};
     let forced = drain_after_interrupt(std::future::pending::<()>(), std::future::ready(())).await;
     assert_eq!(forced, Interrupted::Forced);
     let drained = drain_after_interrupt(std::future::ready(()), std::future::pending::<()>()).await;
@@ -260,7 +262,7 @@ fn a_continuation_prints_in_the_line_format_of_the_request_it_continued() {
 #[test]
 fn every_contract_tool_parses_as_a_tool_command() {
     use clap::CommandFactory;
-    super::Args::command().debug_assert();
+    Args::command().debug_assert();
     let contract = octocode_runtime_base::contracts::parsed_contract().expect("contract");
     for tool in contract["tools"].as_array().expect("tools") {
         let name = tool["name"].as_str().expect("name");
@@ -273,7 +275,7 @@ fn every_contract_tool_parses_as_a_tool_command() {
         let args = parse_args_from(argv).expect(name);
         assert!(args.json, "{name}");
         match args.command {
-            super::Command::Tool(command) => {
+            Command::Tool(command) => {
                 assert_eq!(command.name, name);
                 assert_eq!(command.args.json_arg(), Some("{}"));
             }
@@ -454,7 +456,7 @@ fn tool_input_reads_a_file_and_rejects_bad_json() {
 /// takes only JSON.
 #[test]
 fn a_text_query_tool_takes_its_command_line_as_the_query() {
-    let field = octocode_runtime_base::contracts::text_query::field(
+    let field = octocode_runtime_base::contracts::text_field(
         octocode_runtime_base::id::ToolId::LocalSearch,
     )
     .expect("localSearch reads a command line");
@@ -567,7 +569,7 @@ fn content_from_stdin_keeps_the_query_size_bound() {
 #[test]
 fn only_clasify_takes_content_from_stdin() {
     use clap::CommandFactory;
-    let parse = |argv: &[&str]| super::Args::command().try_get_matches_from(argv);
+    let parse = |argv: &[&str]| Args::command().try_get_matches_from(argv);
     let json = r#"{"queries":[{}]}"#;
     assert!(parse(&["octocode-mcp", "clasify", "--content", "-", json]).is_ok());
     assert!(
@@ -583,7 +585,7 @@ fn only_clasify_takes_content_from_stdin() {
     );
     assert!(parse(&["octocode-mcp", "clasify", "--content", "file.txt", json]).is_err());
     assert!(parse(&["octocode-mcp", "localSearch", "--content", "-", json]).is_err());
-    let Ok(super::Args {
+    let Ok(Args {
         command: Command::Tool(tool),
         ..
     }) = parse_args_from(["octocode-mcp", "clasify", "--content", "-", json])
@@ -591,7 +593,7 @@ fn only_clasify_takes_content_from_stdin() {
         panic!("clasify call");
     };
     assert!(tool.args.content_stdin);
-    let Ok(super::Args {
+    let Ok(Args {
         command: Command::Tool(tool),
         ..
     }) = parse_args_from(["octocode-mcp", "clasify", json])
@@ -738,9 +740,9 @@ fn root_help_names_every_request_field_of_the_contract() {
     assert!(fields.contains("queries"), "{fields:?}");
     for field in &fields {
         assert!(
-            super::ROOT_HELP_HEAD.contains(&format!("\"{field}\"")),
+            ROOT_HELP_HEAD.contains(&format!("\"{field}\"")),
             "{field} unnamed in: {}",
-            super::ROOT_HELP_HEAD
+            ROOT_HELP_HEAD
         );
     }
 }

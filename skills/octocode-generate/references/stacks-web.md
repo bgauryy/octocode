@@ -29,7 +29,7 @@ Load for browser apps, web servers, edge runtimes and JavaScript monorepos. Thes
 |---|---|---|
 | Cloudflare Workers | [C3 guide](https://developers.cloudflare.com/workers/get-started/guide/): `npm create cloudflare@latest -- <dir>` | Worker or framework app targeting Cloudflare. Keep deployment an explicit decision; browser opening applies after deployment. Template-specific scripts differ. |
 | Hono | [Platform starters](https://hono.dev/docs/getting-started/basic); [service catalog](stacks-services.md#apis-and-services) | Web-standard API/router with an entry point for the chosen runtime; select Workers, Bun, Deno or Node intentionally. |
-| Fresh | [Getting started](https://fresh.deno.dev/docs/getting-started): `deno run -Ar jsr:@fresh/init <dir>` | Deno application with server rendering and islands. Select styling/editor options and inspect Deno tasks; the initializer requests broad permissions. |
+| Fresh | [Getting started](https://fresh.deno.dev/docs/getting-started): `deno run -Ar jsr:@fresh/init "$dir"` | Deno application with server rendering and islands. Set `dir` to the new project directory and review the broad permissions before running the initializer. |
 | WXT | [Installation](https://wxt.dev/guide/installation.html): `npx -y wxt@latest init <dir>` | Browser extension with a chosen UI template. Confirm browser/manifest targets and add applicable lint/test gates. |
 
 ## Monorepos

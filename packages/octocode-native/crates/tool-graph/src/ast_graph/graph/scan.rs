@@ -123,10 +123,15 @@ pub(super) struct Extracted<'a> {
     pub(super) markup: Vec<octocode_engine::types::FileSystemEntry>,
     /// What the kept files certainly project.
     pub(super) tally: super::super::limits::Tally,
+    /// Process-wide memory reservation for the kept files, held until
+    /// projection releases the linked facts.
+    pub(super) build_charge: super::super::limits::SharedBuildCharge,
     /// The directories the walk was denied, relative to the scan root.
     pub(super) denied_dirs: Vec<String>,
     /// Each kept file a read hides a value of, with what the read replaced.
     pub(super) hidden_spans: HiddenSpans,
+    /// Shared `workspace_walk` snapshot from directory extraction.
+    pub(super) walk_snapshot: Option<super::super::types::WalkSnapshotCapture>,
 }
 
 /// What a read replaced of each kept file it hides a value of, by
@@ -390,7 +395,10 @@ pub(super) fn extract<'a>(
     let base = |facts: &octocode_engine::graph::GraphFactsDocument| {
         super::super::limits::build_charge(0, facts.declarations.len(), 0)
     };
-    let memory = octocode_syntax::fact_scan::ScanMemory::new(scan.limits.build_bytes, &base);
+    let memory = octocode_syntax::fact_scan::ScanMemory::new(
+        super::super::limits::scan_budget(scan.limits.build_bytes),
+        &base,
+    );
     let walk_stop = || request.check().is_err();
     let walk_error = |error| ToolError::graph_scan(&error, request);
     let stop = || {
@@ -402,10 +410,11 @@ pub(super) fn extract<'a>(
                 .is_some()
     };
     let scan_error = |error| ToolError::graph_scan(&error, cancel);
-    let (walk, markup) = if selected.is_none() && root.is_dir() {
-        walk_graph_and_markup_from_snapshot(
+    let (walk, markup, walk_snapshot) = if selected.is_none() && root.is_dir() {
+        let (walk, markup, capture) = walk_graph_and_markup_from_snapshot(
             scan, &options, root, paths, &discovery, &walk_stop, walk_error, registry,
-        )?
+        )?;
+        (walk, markup, Some(capture))
     } else {
         let walk = octocode_syntax::fact_scan::walk_graph_fact_files_with_registry(
             &options, &admit, &walk_stop, registry,
@@ -422,7 +431,7 @@ pub(super) fn extract<'a>(
         )
         .map_err(walk_error)?
         .entries;
-        (walk, markup)
+        (walk, markup, None)
     };
     let unreadable = walk.permission_denied.max(walk.skipped);
     let denied_dirs = walk
@@ -524,6 +533,8 @@ pub(super) fn extract<'a>(
         reused_files,
         markup,
         tally: admission.tally(),
+        build_charge: admission.take_charge(),
+        walk_snapshot,
     })
 }
 
@@ -553,6 +564,7 @@ fn walk_graph_and_markup_from_snapshot(
     (
         FileSystemQueryResult,
         Vec<octocode_engine::types::FileSystemEntry>,
+        super::super::types::WalkSnapshotCapture,
     ),
     ToolError,
 > {
@@ -588,6 +600,11 @@ fn walk_graph_and_markup_from_snapshot(
     }
     #[cfg(test)]
     SNAPSHOT_OBTAINS.with(|count| count.set(count.get() + 1));
+    let walk_started = octocode_engine::stamp::settle_clock();
+    let markers_before = octocode_tools_shared::page_memo::repository_markers(root)
+        .into_iter()
+        .filter(|marker| octocode_engine::stamp::exists(marker))
+        .collect::<Vec<_>>();
     let obtained = octocode_tools_shared::workspace_walk::obtain_snapshot(
         root,
         paths,
@@ -597,7 +614,7 @@ fn walk_graph_and_markup_from_snapshot(
         walk_stop,
     )
     .map_err(|error| walk_error(octocode_engine::error::GraphScanError::Failed(error.reason)))?;
-    let snapshot = obtained.as_arc();
+    let snapshot = obtained.into_arc();
 
     let fact_extensions: std::collections::HashSet<String> = registry
         .extensions(octocode_engine::text::analysis::AnalysisOperation::GraphFacts)
@@ -758,6 +775,16 @@ fn walk_graph_and_markup_from_snapshot(
         }
     }
 
+    // Populate file sizes so `ordered::largest_first` schedules large files
+    // first across parallel parse workers and skips oversized files without
+    // opening them.
+    populate_file_sizes(&mut fact_entries, walk_stop);
+    if walk_stop() {
+        return Err(walk_error(octocode_engine::error::GraphScanError::Failed(
+            "Scan cancelled".to_owned(),
+        )));
+    }
+
     let was_capped = (total_discovered as usize) > fact_entries.len();
     let walk = FileSystemQueryResult {
         entries: fact_entries,
@@ -770,7 +797,47 @@ fn walk_graph_and_markup_from_snapshot(
         pruned_dirs,
         ..FileSystemQueryResult::default()
     };
-    Ok((walk, markup_entries))
+    let capture = super::super::types::WalkSnapshotCapture {
+        snapshot,
+        started: walk_started,
+        markers_before,
+    };
+    Ok((walk, markup_entries, capture))
+}
+
+/// Stat each graph-fact entry in parallel chunks to populate `size` for LPT
+/// (`largest_first`) scheduling on snapshot walks.
+fn populate_file_sizes(
+    entries: &mut [octocode_engine::types::FileSystemEntry],
+    walk_stop: &(dyn Fn() -> bool + Sync),
+) {
+    const STAT_CHUNK: usize = 256;
+    const STAT_WORKERS: usize = 4;
+    let stat_slice = |slice: &mut [octocode_engine::types::FileSystemEntry]| {
+        for entry in slice {
+            if walk_stop() {
+                return;
+            }
+            entry.size = std::fs::symlink_metadata(&entry.path)
+                .ok()
+                .map(|meta| i64::try_from(meta.len()).unwrap_or(i64::MAX));
+        }
+    };
+    let workers = octocode_engine::cpu::host()
+        .share()
+        .min(STAT_WORKERS)
+        .min(entries.len() / STAT_CHUNK)
+        .max(1);
+    if workers < 2 {
+        stat_slice(entries);
+        return;
+    }
+    let chunk_size = entries.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        for chunk in entries.chunks_mut(chunk_size) {
+            scope.spawn(move || stat_slice(chunk));
+        }
+    });
 }
 
 #[cfg(test)]

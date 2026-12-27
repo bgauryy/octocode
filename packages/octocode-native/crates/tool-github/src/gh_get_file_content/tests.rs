@@ -213,3 +213,53 @@ fn binary_files_attach_parent_tree_recovery_and_images_also_attach_clasify() {
         );
     }
 }
+
+/// A page that holds only the repeat of a secret the file names elsewhere
+/// hides it, judged by the real scanner.
+#[tokio::test]
+async fn a_read_hides_a_secret_the_file_repeats() {
+    const VALUE: &str = "Zk82Lmq9Rt5Xw3Bn";
+    let server = MockServer::builder().start().await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b/commits/main",
+        200,
+        json!({"sha": sha}),
+    )
+    .await;
+    octocode_test_support::mock_http::list_in_trees(&server, "a", "b", "src/a.ts").await;
+    let text = format!("const apiKey = \"{VALUE}\";\n\n\n\n\n\nsend(\"{VALUE}\", \"password\");\n");
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/contents/src%2Fa.ts"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "type": "file", "encoding": "base64", "content": STANDARD.encode(text)
+        })))
+        .mount(&server)
+        .await;
+    let provider = mock_provider(&server, RetryPolicy::default());
+    let query: GhGetFileContentQuery = serde_json::from_value(json!({
+        "owner": "a", "repo": "b", "path": "src/a.ts", "ref": "main",
+        "ranges": [{"startLine": 7, "endLine": 7}]
+    }))
+    .expect("ghGetFileContent query");
+    let result = execute(
+        &provider,
+        &query,
+        &fixture_context(Duration::from_secs(2), 4096),
+        None,
+        Shaping {
+            security: octocode_runtime_base::security::ContentSecurity::new(),
+            context: test_context(),
+        },
+        &|_| false,
+        &mut None,
+    )
+    .await
+    .expect("result")
+    .expect("no target is withheld");
+    assert_eq!(
+        result.file.content.content.as_deref(),
+        Some("send(\"[REDACTED-TOKENASSIGNMENT]\", \"password\");\n")
+    );
+}

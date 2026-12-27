@@ -5,8 +5,8 @@ import {
   MCP_INSTRUCTION_CORE_CHARS,
   MCP_INSTRUCTION_PARTS,
   mcpInstructions,
-} from '@octocodeai/octocode-core/mcp';
-import { DIRECT_TOOL_DEFINITIONS } from '@octocodeai/octocode-core/schema';
+} from '../../src/contracts/mcp.ts';
+import { DIRECT_TOOL_DEFINITIONS } from '../../src/contracts/schema.ts';
 
 export interface InstructionFixture {
   readonly name: string;

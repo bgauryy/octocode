@@ -132,75 +132,115 @@ pub fn call(
     let gate = evaluator.gate();
     let evaluations = Evaluations::default();
     let section_budget = sections::Budget::new(dispatcher.limits().selection);
-    let outcomes = std::thread::scope(|scope| {
-        let tasks = parsed
-            .iter()
-            .map(|row| {
-                let (gate, evaluations, section_budget) = (&gate, &evaluations, &section_budget);
-                scope.spawn(octocode_io::notice::carried(move || {
-                    let _enter = dispatcher.handle().enter();
-                    if row.query["preview"] == true {
-                        return preview::row(evaluator, row, dispatcher, context);
-                    }
-                    if let Some(refused) =
-                        admission::unretainable_source(row, section_runtime.can_resume)
-                    {
-                        return refused;
-                    }
-                    if let Some(saved) = &row.saved_page {
-                        return RowOutcome::Combined(Box::new(combined::Combined {
-                            output: units::saved_details(saved),
-                            spent: None,
-                        }));
-                    }
-                    match &row.input {
-                        Input::Sections(input) => RowOutcome::Sections(sections::run(
-                            row,
-                            input,
-                            dispatcher,
-                            context,
-                            section_runtime,
-                            section_budget,
-                            gate,
-                        )),
-                        Input::Models => {
-                            RowOutcome::Models(dispatcher.handle().block_on(evaluator.models(
-                                &evaluator.budget(
-                                    octocode_runtime_base::execution::cancel::deadline_of(context),
-                                    context.cancellation.clone(),
-                                ),
-                                gate,
-                            )))
-                        }
-                        Input::Resources(resources) => evaluate::resources_row(
-                            evaluator,
-                            evaluations,
-                            row,
-                            resources,
-                            dispatcher,
-                            context,
-                            gate,
-                            section_runtime.can_resume,
-                        ),
-                        Input::Judge(target) => evaluate_row(
-                            evaluator,
-                            evaluations,
-                            row,
-                            target,
-                            dispatcher,
-                            context,
-                            gate,
-                            section_runtime.can_resume,
-                        ),
-                    }
-                }))
-            })
-            .collect::<Vec<_>>();
-        tasks
+    let eval_one = |row: &Row| -> RowOutcome {
+        let _enter = dispatcher.handle().enter();
+        if row.query["preview"] == true {
+            return preview::row(evaluator, row, dispatcher, context);
+        }
+        if let Some(refused) = admission::unretainable_source(row, section_runtime.can_resume) {
+            return refused;
+        }
+        if let Some(saved) = &row.saved_page {
+            return RowOutcome::Combined(Box::new(combined::Combined {
+                output: units::saved_details(saved),
+                spent: None,
+            }));
+        }
+        match &row.input {
+            Input::Sections(input) => RowOutcome::Sections(sections::run(
+                row,
+                input,
+                dispatcher,
+                context,
+                section_runtime,
+                &section_budget,
+                &gate,
+            )),
+            Input::Models => RowOutcome::Models(dispatcher.handle().block_on(evaluator.models(
+                &evaluator.budget(
+                    octocode_runtime_base::execution::cancel::deadline_of(context),
+                    context.cancellation.clone(),
+                ),
+                &gate,
+            ))),
+            Input::Resources(resources) => evaluate::resources_row(
+                evaluator,
+                &evaluations,
+                row,
+                resources,
+                dispatcher,
+                context,
+                &gate,
+                section_runtime.can_resume,
+            ),
+            Input::Judge(target) => evaluate_row(
+                evaluator,
+                &evaluations,
+                row,
+                target,
+                dispatcher,
+                context,
+                &gate,
+                section_runtime.can_resume,
+            ),
+        }
+    };
+    // Bound concurrent row workers to `host_cores()` instead of spawning one
+    // OS thread per row, and register each active worker under `cpu::host()`
+    // so nested local searches split cores fairly instead of stacking `N x cores`.
+    let workers = parsed
+        .len()
+        .clamp(1, octocode_engine::cpu::host_cores().max(1));
+    let outcomes = if workers <= 1 {
+        let mut results = Vec::with_capacity(parsed.len());
+        let _computing = octocode_engine::cpu::host().enter();
+        for row in &parsed {
+            results.push(Ok(eval_one(row)));
+        }
+        results
+    } else {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<Result<RowOutcome, ExecutionError>>>> = (0..parsed
+            .len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
+        let (parsed_ref, next_ref, slots_ref, eval_ref) = (&parsed, &next, &slots, &eval_one);
+        let mut guards: Vec<octocode_engine::cpu::Computing<'static>> = (0..workers)
+            .map(|_| octocode_engine::cpu::host().enter())
+            .collect();
+        let run_worker = |computing: octocode_engine::cpu::Computing<'static>| {
+            let _computing = computing;
+            loop {
+                let index = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(row) = parsed_ref.get(index) else {
+                    break;
+                };
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eval_ref(row)))
+                        .map_err(|_| ExecutionError::WorkerFailed);
+                *slots_ref[index]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
+            }
+        };
+        std::thread::scope(|scope| {
+            let inline = guards.pop();
+            for guard in guards {
+                scope.spawn(octocode_io::notice::carried(move || run_worker(guard)));
+            }
+            if let Some(guard) = inline {
+                run_worker(guard);
+            }
+        });
+        slots
             .into_iter()
-            .map(|task| task.join().map_err(|_| ExecutionError::WorkerFailed))
+            .map(|slot| {
+                slot.into_inner()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .unwrap_or(Err(ExecutionError::WorkerFailed))
+            })
             .collect::<Vec<_>>()
-    });
+    };
     context.check()?;
     let mut outcomes = outcomes.into_iter().collect::<Result<Vec<_>, _>>()?;
     settle_shared_spend(&mut outcomes);

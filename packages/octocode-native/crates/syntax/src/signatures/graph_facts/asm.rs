@@ -87,6 +87,20 @@ pub(super) fn export_globals(root: Node<'_>, content: &str, acc: &mut GraphAccum
     for declaration in &mut acc.declarations {
         if declaration.kind == "label" && globals.contains(&declaration.name) {
             declaration.exported = true;
+            if !acc.exports.iter().any(|export| {
+                export.export_kind == "language-public"
+                    && export.name == declaration.name
+                    && export.line == declaration.line
+            }) {
+                acc.exports.push(octocode_engine::graph::GraphFactExport {
+                    id: format!("export:{}:{}", declaration.name, declaration.line),
+                    name: declaration.name.clone(),
+                    line: declaration.line,
+                    export_kind: "language-public".to_owned(),
+                    local_name: Some(declaration.name.clone()),
+                    source: None,
+                });
+            }
         }
     }
 }

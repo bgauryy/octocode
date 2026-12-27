@@ -14,6 +14,7 @@ mod declarations;
 mod declared_lines;
 mod escaped_identifiers;
 mod line_arithmetic;
+mod line_scan_comments;
 mod lines_and_budget;
 mod local_binding_oxc;
 mod local_bindings;

@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 
-use super::ValidationIssue;
+use super::issue::ValidationIssue;
 
 /// The rejection for input with neither fresh queries nor a saved-response token.
 const ENVELOPE_REQUIRED: &str = "Fresh calls require {\"queries\":[...]}; continuations require {\"cursor\":\"...\"} without queries.";

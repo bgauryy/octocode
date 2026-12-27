@@ -6,7 +6,6 @@
 import { rootOf } from '../ids.ts';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { canonicalizeTarget } from './contain.ts';
 import { withOutLockSync, writeFileAtomicSync } from './out-lock.ts';
 import {
   ISOLATED,
@@ -83,18 +82,8 @@ const round = (x: number) => Number(x.toFixed(8));
 const measured = (D: GraphData | null | undefined): D is WikiGraph =>
   Boolean(D?.metrics?.communities);
 
-function isLockedByThisProcess(out: string): boolean {
-  try {
-    const lockPath = join(canonicalizeTarget(out), '.graph-write.lock');
-    const raw = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown };
-    return raw?.pid === process.pid;
-  } catch {
-    return false;
-  }
-}
-
 const lockOutSync = <T>(out: string, fn: () => T): T =>
-  isLockedByThisProcess(out) ? fn() : withOutLockSync(out, fn);
+  withOutLockSync(out, fn);
 
 function writeMapAtomic(out: string, map: WikiMap) {
   mkdirSync(wikiPaths(out).pages, { recursive: true });

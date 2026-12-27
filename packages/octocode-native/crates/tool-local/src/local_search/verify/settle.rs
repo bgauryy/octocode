@@ -516,7 +516,8 @@ pub(super) fn whole_source_scan(
 
 /// Settle `shown`, the rows of a source judged whole (`whole`), each placed
 /// by `placed`: every row is the cut of its place in that one judgment, on
-/// the page that judged the source and on every later page that reuses it.
+/// the page that judged the source and on every later page that reuses it,
+/// with the repeats of what it replaced hidden too.
 /// `lines` is how many lines the source has: a row past them is not its
 /// bytes. Each row whose value shows text the pass wrote, whether settling
 /// cut it or the search already had (a window or span of the text a read
@@ -529,6 +530,8 @@ pub(super) fn settle_judged(
     (lines, hidden): (usize, &HiddenRows),
     (source, security): (&std::path::Path, &ContentSecurity),
 ) -> Verification {
+    let repeated = whole.as_ref().and_then(|judged| judged.with_repeats());
+    let whole = repeated.as_ref().or(whole.as_deref());
     let mut verified = Verification::Verified;
     for (matched, placed) in shown.iter_mut().zip(placed) {
         let Some(RowLines { first, span }) = *placed else {

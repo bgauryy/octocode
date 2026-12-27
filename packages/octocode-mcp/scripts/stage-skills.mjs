@@ -98,13 +98,14 @@ export function stageSkills(source, target) {
 }
 
 // All managed copies share one source. Compile once, keeping relative imports
-// for the CLI, its self-test and the RFC tracer. Only touch staged files.
+// for the CLI, skill review and sync, self-tests and the RFC tracer.
 function compactReports(dirs) {
   if (!dirs.length) return;
   const { outputFiles, metafile } = buildSync({
     absWorkingDir: dirs[0],
     entryPoints: [
       'render.mjs',
+      'scratch.mjs',
       'self-test.mjs',
       'markdown.mjs',
       'workspace.mjs',

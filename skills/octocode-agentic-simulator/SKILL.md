@@ -1,14 +1,15 @@
 ---
 name: octocode-agentic-simulator
-description: "Load first to interpret archived octocode-agentic-simulator scores and claims, including what they prove."
+description: "Interpret archived simulator scores and explain what virtual steps and simulated time can tell us about deployment speed."
+metadata:
+  labels: "archived simulator scores, virtual steps, simulated time"
+  related-skills: "octocode-agentic octocode-workflows"
 ---
 
 # Octocode Agentic Simulator (retired)
 
-Interpret the supplied claim directly. Never search for an unnamed report, run retired commands or install a namesake. Treat archived figures as estimates. Leave unseen inputs and methods unknown. Under a cap use two sentences. Require live comparisons on matched tasks, acceptance criteria, failures and retries.
+Check the supplied report against the [interpretation checklist](references/harness-calibration.md). State what the estimate measures and what remains unknown. Under a cap use two sentences.
 
-- Interpret past reports with the [interpretation checklist](references/harness-calibration.md). Check attached results first. Ask only for a missing comparison that changes the verdict.
-- For live traces use `octocode-agentic` when installed. Otherwise compare against acceptance criteria and flag gaps.
-- For process design use `octocode-workflows` when installed. Otherwise specify stages, recovery and tests.
+Virtual steps or time cannot establish deployment speed. Require matched live tasks, acceptance criteria, failures and retries. Ask only for missing evidence that could change the verdict.
 
-Neither reproduces the retired simulation.
+Never run retired commands, install a namesake or search for an unnamed report. For live traces use `octocode-agentic` if installed. For process design use `octocode-workflows` if installed. Otherwise give the relevant checks directly.

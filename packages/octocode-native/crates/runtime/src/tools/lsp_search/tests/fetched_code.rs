@@ -146,14 +146,24 @@ fn symbols(path: &Path) -> Value {
     json!({"path":path,"operation":"documentSymbols"})
 }
 
-/// The refusal names why, the tools that run nothing, and the opt-in, and no
-/// call it offers is another `lspSearch`.
+/// The refusal starts no server: for files with a grammar, `lspSearch`
+/// degrades safely to in-process tree-sitter `syntax` (`isPartial`,
+/// `partialReasons: ["serverUnanswered"]`) whose `lsp.fellBackFrom.reason`
+/// names why, the tools that run nothing, and the opt-in, and no call it
+/// offers is another `lspSearch`.
 fn assert_refused(row: &Value, world: &World) {
-    assert_eq!(row["errorCode"], "policy", "{row}");
-    // No server ran: the receipt's level says so (text), no flag repeats it.
-    assert_eq!(row["lsp"]["level"], "text", "{row}");
+    assert_eq!(row["lsp"]["level"], "syntax", "{row}");
+    assert_eq!(row["lsp"]["source"], "native-graph-facts", "{row}");
     assert!(row["lsp"].get("serverAvailable").is_none(), "{row}");
-    let error = row["error"].as_str().expect("error");
+    assert!(
+        row["partialReasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.iter().any(|r| r == "serverUnanswered")),
+        "{row}"
+    );
+    let reason = row["lsp"]["fellBackFrom"]["reason"]
+        .as_str()
+        .expect("fellBackFrom.reason");
     let trust = octocode_runtime_base::config::field::LSP_TRUST_FETCHED_CODE;
     for named in [
         "run code from the repository",
@@ -163,7 +173,7 @@ fn assert_refused(row: &Value, world: &World) {
         trust.path,
         trust.env_name().expect("bound"),
     ] {
-        assert!(error.contains(named), "{named} in {error}");
+        assert!(reason.contains(named), "{named} in {reason}");
     }
     assert!(!row.to_string().contains("\"tool\":\"lspSearch\""), "{row}");
     assert!(!world.started(), "a server started: {row}");

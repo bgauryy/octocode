@@ -2,8 +2,10 @@
 
 pub mod envelope;
 mod field_effects;
+mod foreign_words;
 pub(crate) mod generated;
 mod instructions;
+mod issue;
 pub mod listing_roles;
 mod normalize;
 mod prepare;
@@ -25,9 +27,10 @@ use octocode_contract_types::ErrorCode;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use validate::pattern_matches;
 pub use validate::{
-    ContractValidationError, NOTE_RULE_PREFIX, ValidationIssue, format_input_error, levenshtein,
-    tool_error, validate, validate_output, validate_query,
+    format_input_error, levenshtein, tool_error, validate, validate_output, validate_query,
 };
+
+pub use issue::{ContractValidationError, NOTE_RULE_PREFIX, ValidationIssue};
 
 use crate::id::ToolId;
 pub(crate) use schema_facts::{
@@ -36,6 +39,7 @@ pub(crate) use schema_facts::{
 };
 pub use schema_facts::{
     query_declares, query_schema_max, query_schema_number, query_schema_value, schema_keyword,
+    text_field,
 };
 pub use validate::validate_output_in_place;
 #[cfg(any(test, feature = "test-support"))]

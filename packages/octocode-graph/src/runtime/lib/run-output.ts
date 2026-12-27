@@ -19,7 +19,15 @@ import { basename, dirname, join, resolve } from 'node:path';
 export function runHeader(dir: string): {
   root?: unknown;
   workspace?: unknown;
-  options?: { scopes?: string[]; exclude?: string[]; maxFiles?: number };
+  options?: {
+    lsp?: string;
+    scopes?: string[];
+    exclude?: string[];
+    prod?: boolean;
+    partitioned?: boolean;
+    maxFiles?: number;
+    maxDepth?: number;
+  };
 } | null {
   let fd: number | undefined;
   try {

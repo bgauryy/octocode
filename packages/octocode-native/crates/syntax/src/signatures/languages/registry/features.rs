@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "tree-sitter-asm")]
+use crate::signatures::languages::PatternExpando;
 
 /// The grammars behind cargo features, each in the literal behind its
 /// `#[cfg]`, so the list is one expression with no mutable binding.
@@ -17,7 +19,10 @@ pub(super) fn feature_languages() -> Vec<LanguageEntry> {
             test_frameworks: &[],
             fact_capabilities: LABEL_FACTS,
             pattern_syntax: PatternSyntax {
-                expando: 'Q',
+                expando: PatternExpando::Prefix {
+                    single: "__OCTO_MV_S_",
+                    multi: "__OCTO_MV_M_",
+                },
                 ..PatternSyntax::DEFAULT
             },
             selector_aliases: &[],
@@ -45,7 +50,7 @@ pub(super) fn feature_languages() -> Vec<LanguageEntry> {
             fact_capabilities: HERITAGE_FACTS,
             pattern_syntax: PatternSyntax::DEFAULT,
             selector_aliases: &[],
-            extensions: &["scala", "sc", "sbt"],
+            extensions: super::super::SCALA_EXTENSIONS,
             also_parses: &[],
             language_id: Some("scala"),
             language: tree_sitter_scala::LANGUAGE.into(),
@@ -90,7 +95,7 @@ pub(super) fn feature_languages() -> Vec<LanguageEntry> {
             fact_capabilities: HERITAGE_FACTS,
             pattern_syntax: PatternSyntax::C_FAMILY,
             selector_aliases: &[],
-            extensions: &["cu", "cuh"],
+            extensions: super::super::CUDA_EXTENSIONS,
             also_parses: &[],
             language_id: Some("cuda"),
             language: tree_sitter_cuda::LANGUAGE.into(),

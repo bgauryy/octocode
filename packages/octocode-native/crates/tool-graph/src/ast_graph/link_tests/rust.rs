@@ -529,3 +529,59 @@ fn rust_bodyless_mod_declarations_edge_to_their_files() {
     );
     assert_eq!(modules("src/nested/mod.rs"), ["src/nested/leaf.rs"]);
 }
+
+/// Implicitly public `pub enum` variants and `pub trait` items keep their own
+/// exported flag without polluting module `exports` or shadowing `pub use`
+/// re-exports of the same name.
+#[test]
+fn rust_pub_enum_variants_and_pub_trait_items_do_not_shadow_pub_use() {
+    let temp = fixture(&[
+        CARGO_APP,
+        (
+            "src/lib.rs",
+            "pub mod other;\npub mod m;\npub mod caller;\n",
+        ),
+        ("src/other.rs", "pub fn Foo() {}\npub fn bar() {}\n"),
+        (
+            "src/m.rs",
+            "pub enum Kind {\n    Foo,\n}\npub trait Runner {\n    fn bar(&self);\n}\npub use crate::other::{Foo, bar};\n",
+        ),
+        (
+            "src/caller.rs",
+            "use crate::m::{Foo, bar};\npub fn run() {\n    Foo();\n    bar();\n}\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    assert_eq!(
+        call_edges(root, "src/caller.rs#run"),
+        [
+            edge("src/other.rs#Foo", "import", "high"),
+            edge("src/other.rs#bar", "import", "high"),
+        ]
+    );
+}
+
+/// `mod a;` declares the module file; it names no item. A symbol `a` inside
+/// `a.rs` is used by `use a::a;`, never by the declaration.
+#[test]
+fn a_module_declaration_does_not_use_the_item_named_like_the_module() {
+    let uses_a = |lib: &str| {
+        let temp = fixture(&[
+            ("lib.rs", lib),
+            ("a.rs", "use super::LIMIT;\npub fn a() -> u8 { LIMIT }\n"),
+        ]);
+        let root = ingested(&temp);
+        let out = ask_with(root, "deps", Some("lib.rs"), |o| {
+            o.edges = vec!["uses".into(), "imports".into()];
+        });
+        result_ids(&out).contains(&"a.rs#a")
+    };
+    assert!(
+        !uses_a("mod a;\npub const LIMIT: u8 = 1;\n"),
+        "`mod a;` is not a use of `a.rs#a`"
+    );
+    assert!(
+        uses_a("mod a;\nuse a::a;\npub const LIMIT: u8 = 1;\n"),
+        "`use a::a;` uses `a.rs#a`"
+    );
+}

@@ -289,7 +289,7 @@ fn changes(
         } else {
             // Two fields no one form takes together: the other one goes,
             // unless the field is read only beside it.
-            let field = row
+            let single = row
                 .as_object()?
                 .keys()
                 .filter(|field| **field != path[0] && *field != "operation")
@@ -298,9 +298,27 @@ fn changes(
                     remove(&mut row, std::slice::from_ref(*field));
                     left(&row).is_some_and(|(issues, _)| issues.is_empty())
                         && keeps(tool, &row, path)
-                })?
-                .clone();
-            changes.without.push(field);
+                });
+            if let Some(field) = single {
+                changes.without.push(field.clone());
+                return Some(changes);
+            }
+            // A form may require dropping a whole group. Check the actual
+            // normalized request before offering that change to the caller.
+            if at != path {
+                return None;
+            }
+            for conflict in issue.schema.as_ref()?["conflictingFields"].as_array()? {
+                let field = conflict.as_str()?;
+                if field == path[0] || field == "operation" {
+                    return None;
+                }
+                row.as_object_mut()?.shift_remove(field)?;
+                changes.without.push(field.to_owned());
+            }
+            if !left(&row)?.0.is_empty() || !keeps(tool, &row, path) {
+                return None;
+            }
             return Some(changes);
         }
     }

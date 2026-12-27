@@ -10,7 +10,8 @@ use super::NativeLspClient;
 use octocode_engine::error::Result;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// LSP `FileChangeType`.
 const CREATED: u8 = 1;
@@ -19,10 +20,18 @@ const DELETED: u8 = 3;
 
 /// The files a server was last told of (absolute path → stamp), and the
 /// capture they came from: a later capture with the same key is the same
-/// files and owes no comparison. Shared, never copied, between requests.
+/// files and owes no comparison. When consecutive captures share the same
+/// root and covered directories, the relative map is shared by `Arc` and
+/// joined absolute paths are allocated only for changed deltas.
 #[derive(Debug, PartialEq, Eq)]
 pub struct WatchedSnapshot {
     files: BTreeMap<String, String>,
+    /// Shared relative-path snapshot when built via
+    /// [`WatchedFileUpdate::of_shared_capture`], avoiding 20k-entry `BTreeMap`
+    /// rebuilds on single-file edits within the same root.
+    shared_root: Option<PathBuf>,
+    shared_covered: Vec<PathBuf>,
+    shared_relative: Option<Arc<BTreeMap<String, String>>>,
     /// [`capture_key`] of the capture whose comparison stored `files`;
     /// `None` for a snapshot built without one.
     capture: Option<String>,
@@ -40,6 +49,9 @@ impl From<BTreeMap<String, String>> for WatchedSnapshot {
     fn from(files: BTreeMap<String, String>) -> Self {
         Self {
             files,
+            shared_root: None,
+            shared_covered: Vec::new(),
+            shared_relative: None,
             capture: None,
         }
     }
@@ -68,6 +80,100 @@ fn capture_key(root: &Path, covered: &[std::path::PathBuf], digest: &str) -> Str
 }
 
 impl WatchedFileUpdate {
+    /// [`Self::of_capture`] taking a shared `Arc<BTreeMap<String, String>>`:
+    /// when `previous` came from the same `root` and `covered` directories,
+    /// compares relative paths in place and allocates joined paths/URIs only
+    /// for changed, created, or deleted deltas instead of rebuilding the full
+    /// `BTreeMap`.
+    pub fn of_shared_capture(
+        root: &Path,
+        covered: &[PathBuf],
+        previous: Option<&WatchedSnapshot>,
+        current: Arc<BTreeMap<String, String>>,
+        digest: &str,
+        unchanged: impl Fn(&str, &str, &str) -> bool,
+    ) -> Result<Self> {
+        let capture = capture_key(root, covered, digest);
+        if previous.is_some_and(|previous| previous.capture.as_deref() == Some(capture.as_str())) {
+            return Ok(Self {
+                current: None,
+                changes: Vec::new(),
+            });
+        }
+        // Fast delta path: either first capture (baseline, no events owed), or
+        // consecutive capture over the exact same root + covered directories.
+        let same_scope = match previous {
+            None => true,
+            Some(prev) => {
+                prev.shared_root.as_deref() == Some(root)
+                    && prev.shared_covered.as_slice() == covered
+                    && prev.shared_relative.is_some()
+                    && prev.files.is_empty()
+            }
+        };
+        if same_scope {
+            let changes = match previous.and_then(|prev| prev.shared_relative.as_deref()) {
+                None => Vec::new(),
+                Some(prev_rel) => {
+                    let mut deltas = Vec::new();
+                    for (rel, stamp) in current.as_ref() {
+                        match prev_rel.get(rel) {
+                            None => deltas.push((rel.as_str(), CREATED)),
+                            Some(before) if before != stamp && !unchanged(rel, before, stamp) => {
+                                deltas.push((rel.as_str(), CHANGED));
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                    for rel in prev_rel.keys() {
+                        if !current.contains_key(rel) {
+                            deltas.push((rel.as_str(), DELETED));
+                        }
+                    }
+                    deltas
+                        .into_iter()
+                        .map(|(rel, kind)| {
+                            let full = root.join(rel).to_string_lossy().into_owned();
+                            crate::uri::path_to_uri(&full)
+                                .map(|uri| json!({ "uri": uri, "type": kind }))
+                        })
+                        .collect::<Result<Vec<Value>>>()?
+                }
+            };
+            return Ok(Self {
+                current: Some(WatchedSnapshot {
+                    files: BTreeMap::new(),
+                    shared_root: Some(root.to_path_buf()),
+                    shared_covered: covered.to_vec(),
+                    shared_relative: Some(current),
+                    capture: Some(capture),
+                }),
+                changes,
+            });
+        }
+        // Scope root or covered directories changed: materialize previous
+        // relative entries into absolute paths and run the general merge.
+        let materialized;
+        let previous_abs = match previous {
+            Some(prev) if prev.shared_relative.is_some() => {
+                materialized = prev.materialized_files();
+                Some(&materialized)
+            }
+            Some(prev) => Some(&prev.files),
+            None => None,
+        };
+        Self::compared_abs(
+            root,
+            covered,
+            previous_abs,
+            current
+                .iter()
+                .map(|(path, stamp)| (path.as_str(), stamp.as_str())),
+            Some(capture),
+            unchanged,
+        )
+    }
+
     /// [`Self::new`] of a capture whose files and stamps have `digest`
     /// (one digest names one set of entries): when the previous snapshot
     /// came from a capture of the same root, walked directories and digest,
@@ -132,7 +238,26 @@ impl WatchedFileUpdate {
         capture: Option<String>,
         unchanged: impl Fn(&str, &str, &str) -> bool,
     ) -> Result<Self> {
-        let previous = previous.map(|previous| &previous.files);
+        let materialized;
+        let previous_abs = match previous {
+            Some(prev) if prev.shared_relative.is_some() => {
+                materialized = prev.materialized_files();
+                Some(&materialized)
+            }
+            Some(prev) => Some(&prev.files),
+            None => None,
+        };
+        Self::compared_abs(root, covered, previous_abs, current, capture, unchanged)
+    }
+
+    fn compared_abs<'a>(
+        root: &Path,
+        covered: &[std::path::PathBuf],
+        previous: Option<&BTreeMap<String, String>>,
+        current: impl Iterator<Item = (&'a str, &'a str)>,
+        capture: Option<String>,
+        unchanged: impl Fn(&str, &str, &str) -> bool,
+    ) -> Result<Self> {
         let mut current = current
             .map(|(path, stamp)| {
                 (
@@ -160,10 +285,30 @@ impl WatchedFileUpdate {
         Ok(Self {
             current: Some(WatchedSnapshot {
                 files: current,
+                shared_root: None,
+                shared_covered: Vec::new(),
+                shared_relative: None,
                 capture,
             }),
             changes,
         })
+    }
+}
+
+impl WatchedSnapshot {
+    fn materialized_files(&self) -> BTreeMap<String, String> {
+        let mut out = self.files.clone();
+        if let (Some(root), Some(rel)) =
+            (self.shared_root.as_deref(), self.shared_relative.as_ref())
+        {
+            for (path, stamp) in rel.as_ref() {
+                out.insert(
+                    root.join(path).to_string_lossy().into_owned(),
+                    stamp.clone(),
+                );
+            }
+        }
+        out
     }
 }
 
@@ -198,7 +343,7 @@ impl NativeLspClient {
         F: FnOnce(Option<std::sync::Arc<WatchedSnapshot>>) -> Fut,
         Fut: std::future::Future<Output = std::result::Result<WatchedFileUpdate, E>>,
     {
-        let _ordered = self.inner.sync_lock.lock().await;
+        let _ordered = self.inner.watched_lock.lock().await;
         let connection = self.connection_handle().await.map_err(E::from)?;
         let previous = self
             .inner

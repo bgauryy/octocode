@@ -344,6 +344,7 @@ mod churned_pages;
 mod empty_pages;
 mod fill;
 mod guidance_by_row_type;
+mod hidden_chars;
 mod large_sources;
 mod long_line_rows;
 mod match_list;

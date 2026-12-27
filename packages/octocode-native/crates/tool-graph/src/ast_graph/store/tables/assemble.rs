@@ -1,11 +1,16 @@
 //! External package nodes and assembling the final projection.
 use super::*;
 
+/// The origin of a module its language's runtime or system ships
+/// (`node:path`, Rust's `std`): no registry lists it.
+const BUILTIN: &str = "builtin";
+
 impl<'a> Projector<'a> {
     /// External packages. Each unlinked external import is classified
     /// against its component manifest once; a Cargo root no manifest
     /// declares is a local module (Cargo would not build it otherwise), so
-    /// it gets no node.
+    /// it gets no node. A node's detail is where the package comes from: its
+    /// registry, else [`BUILTIN`].
     pub(super) fn externals(&mut self) -> (Vec<External<'a>>, BTreeMap<String, u32>) {
         let mut externals = Vec::<External>::new();
         let mut packages = BTreeMap::<String, &'static str>::new();
@@ -39,7 +44,17 @@ impl<'a> Projector<'a> {
                 if declared != Declared::Builtin && facts.test_scoped(line) {
                     declared = Declared::TestScoped;
                 }
-                packages.entry(name.clone()).or_insert(eco);
+                let origin = if declared == Declared::Builtin {
+                    BUILTIN
+                } else {
+                    eco
+                };
+                // One node per name: a registry package that shares its name
+                // with another language's runtime module stays a package.
+                let stated = packages.entry(name.clone()).or_insert(origin);
+                if *stated == BUILTIN {
+                    *stated = origin;
+                }
                 externals.push(External {
                     file: file.as_str(),
                     name,

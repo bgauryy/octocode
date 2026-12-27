@@ -16,7 +16,7 @@
 
 use std::cell::RefCell;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use octocode_io::memo::Memo;
 use regex_syntax::hir::literal::{ExtractKind, Extractor};
@@ -27,10 +27,11 @@ use crate::types::{CaseRule, PatternSyntax, SearchOutput, TextSearchOptions};
 
 pub mod codec;
 mod dir_summary;
+pub use crate::cpu::{CoordScopeGuard, current_coord_scope, enter_coord_scope, with_coord_scope};
 pub use codec::{
     IndexPersistence, PACK_MAGIC, PackDirRecord, PackEntryRecord, PackHeader, PackView,
     PersistedFileIndex, PersistedFilter, SubtreeDirEntries, decode_directory_shard,
-    decode_subtree_pack, encode_directory_shard, encode_subtree_pack,
+    decode_subtree_pack, encode_directory_shard, encode_merged_subtree_pack, encode_subtree_pack,
 };
 
 /// Largest file indexed into [`TRIGRAMS`] (4 MiB — matches whole-source ceiling).
@@ -39,12 +40,22 @@ pub const MAX_INDEXED_FILE_BYTES: usize = 4 * 1024 * 1024;
 /// Threshold up to which unique trigrams are stored as an exact sorted slice.
 const EXACT_TRIGRAM_CAP: usize = 128;
 
-/// Threshold up to which a 1 KiB (8,192-bit) blocked Bloom filter is used.
-const MEDIUM_FILE_BYTES: usize = 32 * 1024;
+/// Unique-trigram ceiling for a 1 KiB (8,192-bit) blocked Bloom filter
+/// (`<= 35.6%` bit occupancy, `<= 4.5%` single-trigram FP rate).
+const BLOOM_1K_MAX_UNIQUE: usize = 1_200;
 
-/// Threshold up to which a 4 KiB (32,768-bit) blocked Bloom filter is used;
-/// larger files up to [`MAX_INDEXED_FILE_BYTES`] use a 16 KiB (131,072-bit) filter.
-const LARGE_FILE_BYTES: usize = 256 * 1024;
+/// Unique-trigram ceiling for a 4 KiB (32,768-bit) blocked Bloom filter
+/// (`<= 36.7%` bit occupancy, `<= 4.9%` single-trigram FP rate); larger unique
+/// counts use a 16 KiB (131,072-bit) filter.
+const BLOOM_4K_MAX_UNIQUE: usize = 5_000;
+
+/// Byte ceiling below which unique trigrams are counted exactly via a reusable
+/// thread-local scratch vector; larger files build a 16 KiB Bloom directly and
+/// fold down by bit count without re-scanning.
+const EXACT_COUNT_MAX_BYTES: usize = 64 * 1024;
+
+/// Maximum number of CNF clauses kept per compiled query.
+const MAX_CNF_CLAUSES: usize = 16;
 
 /// Maximum alternation branches extracted per required literal clause.
 const MAX_CLAUSE_ALTERNATIVES: usize = 64;
@@ -56,7 +67,6 @@ static TRIGRAMS: Memo<String, StampedTrigrams> = Memo::new(&crate::memory::MEMOR
 static DIR_SUMMARIES: Memo<String, dir_summary::DirSummary> =
     Memo::new(&crate::memory::MEMORY).reusable();
 static HAS_ENTRIES: AtomicBool = AtomicBool::new(false);
-static NEXT_QUERY_ID: AtomicU64 = AtomicU64::new(1);
 
 const FOLD_LUT: [u8; 256] = {
     let mut table = [0xFFu8; 256];
@@ -73,6 +83,7 @@ const FOLD_LUT: [u8; 256] = {
 
 thread_local! {
     static PATH_SCRATCH: RefCell<String> = const { RefCell::new(String::new()) };
+    static TRIGRAM_SCRATCH: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
 #[derive(Clone)]
@@ -271,41 +282,66 @@ fn each_trigram(bytes: &[u8], mut found: impl FnMut(u32)) {
 }
 
 fn build_filter(bytes: &[u8]) -> Filter {
-    if bytes.len() <= 2048 {
-        let mut exact = Vec::with_capacity(bytes.len());
-        each_trigram(bytes, |tri| exact.push(tri));
-        exact.sort_unstable();
-        exact.dedup();
-        if exact.len() <= EXACT_TRIGRAM_CAP {
-            return Filter::Sorted(exact.into_boxed_slice());
-        }
-        let mut words = Box::new([0u64; 128]);
-        for tri in exact {
-            let (slot, mask) = bloom_probe::<128>(tri);
-            words[slot] |= mask;
-        }
-        return Filter::Bloom1K(words);
+    if bytes.len() <= EXACT_COUNT_MAX_BYTES {
+        return TRIGRAM_SCRATCH.with(|cell| {
+            let mut exact = cell.borrow_mut();
+            exact.clear();
+            each_trigram(bytes, |tri| exact.push(tri));
+            exact.sort_unstable();
+            exact.dedup();
+            let count = exact.len();
+            let filter = if count <= EXACT_TRIGRAM_CAP {
+                Filter::Sorted(exact.as_slice().into())
+            } else if count <= BLOOM_1K_MAX_UNIQUE {
+                let mut words = Box::new([0u64; 128]);
+                for &tri in exact.iter() {
+                    let (slot, mask) = bloom_probe::<128>(tri);
+                    words[slot] |= mask;
+                }
+                Filter::Bloom1K(words)
+            } else if count <= BLOOM_4K_MAX_UNIQUE {
+                let mut words = Box::new([0u64; 512]);
+                for &tri in exact.iter() {
+                    let (slot, mask) = bloom_probe::<512>(tri);
+                    words[slot] |= mask;
+                }
+                Filter::Bloom4K(words)
+            } else {
+                let mut words = Box::new([0u64; 2048]);
+                for &tri in exact.iter() {
+                    let (slot, mask) = bloom_probe::<2048>(tri);
+                    words[slot] |= mask;
+                }
+                Filter::Bloom16K(words)
+            };
+            exact.clear();
+            if exact.capacity() > EXACT_COUNT_MAX_BYTES {
+                exact.shrink_to(EXACT_COUNT_MAX_BYTES);
+            }
+            filter
+        });
     }
-    if bytes.len() <= MEDIUM_FILE_BYTES {
-        let mut words = Box::new([0u64; 128]);
-        each_trigram(bytes, |tri| {
-            let (slot, mask) = bloom_probe::<128>(tri);
-            words[slot] |= mask;
-        });
-        Filter::Bloom1K(words)
-    } else if bytes.len() <= LARGE_FILE_BYTES {
-        let mut words = Box::new([0u64; 512]);
-        each_trigram(bytes, |tri| {
-            let (slot, mask) = bloom_probe::<512>(tri);
-            words[slot] |= mask;
-        });
-        Filter::Bloom4K(words)
+    let mut words = Box::new([0u64; 2048]);
+    each_trigram(bytes, |tri| {
+        let (slot, mask) = bloom_probe::<2048>(tri);
+        words[slot] |= mask;
+    });
+    let set_bits: usize = words.iter().map(|w| w.count_ones() as usize).sum();
+    // Fold down losslessly (`slot_N == slot_2048 & (N - 1)`) when unique
+    // trigram density fits cleanly in a smaller Bloom filter.
+    if set_bits <= BLOOM_1K_MAX_UNIQUE * 3 {
+        let mut folded = Box::new([0u64; 128]);
+        for (idx, &word) in words.iter().enumerate() {
+            folded[idx & 127] |= word;
+        }
+        Filter::Bloom1K(folded)
+    } else if set_bits <= BLOOM_4K_MAX_UNIQUE * 3 {
+        let mut folded = Box::new([0u64; 512]);
+        for (idx, &word) in words.iter().enumerate() {
+            folded[idx & 511] |= word;
+        }
+        Filter::Bloom4K(folded)
     } else {
-        let mut words = Box::new([0u64; 2048]);
-        each_trigram(bytes, |tri| {
-            let (slot, mask) = bloom_probe::<2048>(tri);
-            words[slot] |= mask;
-        });
         Filter::Bloom16K(words)
     }
 }
@@ -359,10 +395,20 @@ pub fn hydrate_subtree_pack(bytes: &[u8]) -> bool {
     }
     let mut inserted_any = false;
     let mut dir_batch = dir_summary::DirBatchBuilder::default();
+    let mut last_dir: Option<(u32, &str)> = None;
     for rec in view.entries() {
-        let (Some(dir_str), Some(name_str)) =
-            (view.dir_path(rec.dir_index.get()), view.entry_name(rec))
-        else {
+        let dir_idx = rec.dir_index.get();
+        let dir_str = match last_dir {
+            Some((prev_idx, prev_str)) if prev_idx == dir_idx => prev_str,
+            _ => {
+                let Some(s) = view.dir_path(dir_idx) else {
+                    return false;
+                };
+                last_dir = Some((dir_idx, s));
+                s
+            }
+        };
+        let Some(name_str) = view.entry_name(rec) else {
             return false;
         };
         let mut key = String::with_capacity(dir_str.len() + 1 + name_str.len());
@@ -502,7 +548,7 @@ pub fn known_line_count(
     if let Some(store) = store
         && let Some(parent) = path.parent()
     {
-        store.ensure_directory_loaded(parent);
+        dir_summary::ensure_dir_loaded_once(current_coord_scope(), parent, store);
     }
     if !HAS_ENTRIES.load(Ordering::Relaxed) {
         return None;
@@ -733,34 +779,51 @@ impl TrigramQuery {
         judge_gated: bool,
         pattern_avoids_written: bool,
     ) -> Option<Self> {
-        let requires_clean_judged = opts.count_masked;
-        if opts.invert_match.unwrap_or(false)
-            || opts.output == SearchOutput::FilesWithoutMatch
-            || opts.syntax == PatternSyntax::Pcre2
-            || (!requires_clean_judged && opts.judge.is_some() && !judge_gated)
-            || (requires_clean_judged && !pattern_avoids_written)
-        {
+        if opts.invert_match.unwrap_or(false) || opts.output == SearchOutput::FilesWithoutMatch {
             return None;
         }
         let fold_default = opts.case != CaseRule::Sensitive;
         let mut clauses = Vec::new();
         let mut fold_unicode = fold_default;
-
-        if opts.syntax == PatternSyntax::Literal {
-            if let Some(clause) =
-                build_clause(std::iter::once(opts.pattern.as_bytes()), fold_unicode)
+        let requires_clean_judged = if opts.syntax == PatternSyntax::Pcre2 {
+            // PCRE2 is not judge-gated on raw bytes; only entries whose filter
+            // was built from judged/served text may be skipped when a judge is
+            // active or masked counts are requested.
+            opts.count_masked || opts.judge.is_some()
+        } else {
+            let need_clean = opts.count_masked;
+            if (!need_clean && opts.judge.is_some() && !judge_gated)
+                || (need_clean && !pattern_avoids_written)
             {
-                clauses.push(clause);
+                return None;
             }
-        } else if let Some((clause, had_caseless_group)) =
-            extract_regex_clause(opts, spelled, fold_default)
-        {
-            fold_unicode |= had_caseless_group;
-            clauses.push(clause);
+            need_clean
+        };
+
+        match opts.syntax {
+            PatternSyntax::Literal => {
+                if let Some(clause) =
+                    build_clause(std::iter::once(opts.pattern.as_bytes()), fold_unicode)
+                {
+                    clauses.push(clause);
+                }
+            }
+            PatternSyntax::Regex => {
+                let (extracted, had_caseless_group) =
+                    extract_hir_trigram_clauses(opts, spelled, fold_default)?;
+                fold_unicode |= had_caseless_group;
+                clauses.extend(extracted);
+            }
+            PatternSyntax::Pcre2 => {
+                let (extracted, had_caseless_group) =
+                    extract_pcre2_clauses(&opts.pattern, fold_default, opts.judge.as_ref())?;
+                fold_unicode |= had_caseless_group;
+                clauses.extend(extracted);
+            }
         }
 
         (!clauses.is_empty()).then(|| Self {
-            query_id: NEXT_QUERY_ID.fetch_add(1, Ordering::Relaxed),
+            query_id: crate::cpu::next_coord_scope_id(),
             fold_unicode,
             requires_clean_judged,
             clauses: clauses.into_boxed_slice(),
@@ -781,7 +844,7 @@ impl TrigramQuery {
             }
         }
         (!clauses.is_empty()).then(|| Self {
-            query_id: NEXT_QUERY_ID.fetch_add(1, Ordering::Relaxed),
+            query_id: crate::cpu::next_coord_scope_id(),
             fold_unicode: false,
             requires_clean_judged: false,
             clauses: clauses.into_boxed_slice(),
@@ -860,7 +923,7 @@ impl TrigramQuery {
         if let Some(store) = store
             && let Some(parent) = path.parent()
         {
-            store.ensure_directory_loaded(parent);
+            dir_summary::ensure_dir_loaded_once(self.query_id, parent, store);
         }
         self.proven_absent_digest(path, stamp)
     }
@@ -896,17 +959,67 @@ pub fn hex_lower(bytes: &[u8; 32]) -> String {
     out
 }
 
-fn extract_regex_clause(
+fn clause_rarity(clause: &Clause) -> u32 {
+    let min_alt = clause
+        .ascii_alts
+        .iter()
+        .map(|alt| {
+            alt.iter()
+                .map(|&t| u32::from(trigram_rarity(t)))
+                .sum::<u32>()
+        })
+        .min()
+        .unwrap_or(0);
+    // Prefer single-alternative clauses and high trigram rarity.
+    min_alt / u32::try_from(clause.ascii_alts.len().max(1)).unwrap_or(1)
+}
+
+fn dedup_and_cap_clauses(mut clauses: Vec<Clause>) -> Vec<Clause> {
+    if clauses.len() <= 1 {
+        return clauses;
+    }
+    clauses.sort_by(|a, b| {
+        clause_rarity(b)
+            .cmp(&clause_rarity(a))
+            .then_with(|| a.ascii_alts.len().cmp(&b.ascii_alts.len()))
+            .then_with(|| a.ascii_alts.cmp(&b.ascii_alts))
+    });
+    let mut kept: Vec<Clause> = Vec::with_capacity(clauses.len().min(MAX_CNF_CLAUSES));
+    for clause in clauses {
+        if kept.len() >= MAX_CNF_CLAUSES {
+            break;
+        }
+        if !kept
+            .iter()
+            .any(|existing| existing.ascii_alts == clause.ascii_alts)
+        {
+            kept.push(clause);
+        }
+    }
+    kept
+}
+
+/// Recursive HIR-to-CNF trigram compiler (`HirTrigramQuery`):
+/// - `Concat` -> AND of adjacent coalesced literal runs + inner sub-clauses
+/// - `Alternation` -> OR across branches when every branch implies a clause
+/// - `Repetition(min >= 1)` -> recurse into inner HIR
+/// - `Capture` -> recurse into inner HIR
+/// - Bails out when case-insensitive matching meets `ClassSet::BinaryOp`
+///   (`&&`, `--`, `~~`) so stripping `(?i)` can never cause false negatives.
+fn extract_hir_trigram_clauses(
     opts: &TextSearchOptions,
     spelled: &str,
     fold_default: bool,
-) -> Option<(Clause, bool)> {
+) -> Option<(Vec<Clause>, bool)> {
     let multiline = opts.multiline.unwrap_or(false);
     let mut ast = regex_syntax::ast::parse::Parser::new()
         .parse(spelled)
         .ok()?;
     let caseless_groups = strip_case_flags(&mut ast);
     let fold = fold_default || caseless_groups;
+    if fold && super::text_search::judge_gate::ast_has_class_binary_op(&ast) {
+        return None;
+    }
     let hir = regex_syntax::hir::translate::TranslatorBuilder::new()
         .multi_line(true)
         .dot_matches_new_line(multiline && opts.multiline_dotall.unwrap_or(false))
@@ -914,17 +1027,505 @@ fn extract_regex_clause(
         .build()
         .translate(spelled, &ast)
         .ok()?;
-    let mut extractor = Extractor::new();
-    let prefix = extractor.kind(ExtractKind::Prefix).extract(&hir);
-    if let Some(lits) = prefix.literals()
-        && let Some(clause) = build_clause_from_hir_lits(lits, fold)
-    {
-        return Some((clause, caseless_groups));
+    let mut clauses = extract_hir_cnf(&hir, fold);
+    if clauses.is_empty() {
+        let mut extractor = Extractor::new();
+        let prefix = extractor.kind(ExtractKind::Prefix).extract(&hir);
+        if let Some(lits) = prefix.literals()
+            && let Some(clause) = build_clause_from_hir_lits(lits, fold)
+        {
+            clauses.push(clause);
+        } else {
+            let suffix = extractor.kind(ExtractKind::Suffix).extract(&hir);
+            if let Some(lits) = suffix.literals()
+                && let Some(clause) = build_clause_from_hir_lits(lits, fold)
+            {
+                clauses.push(clause);
+            }
+        }
     }
-    let suffix = extractor.kind(ExtractKind::Suffix).extract(&hir);
-    let lits = suffix.literals()?;
-    let clause = build_clause_from_hir_lits(lits, fold)?;
-    Some((clause, caseless_groups))
+    let clauses = dedup_and_cap_clauses(clauses);
+    (!clauses.is_empty()).then_some((clauses, caseless_groups))
+}
+
+fn literal_bytes_of<'a>(hir: &'a regex_syntax::hir::Hir) -> Option<std::borrow::Cow<'a, [u8]>> {
+    use regex_syntax::hir::HirKind;
+    match hir.kind() {
+        HirKind::Literal(lit) => Some(std::borrow::Cow::Borrowed(&lit.0)),
+        HirKind::Class(class) => class.literal().map(std::borrow::Cow::Owned),
+        HirKind::Capture(cap) => literal_bytes_of(&cap.sub),
+        _ => None,
+    }
+}
+
+fn valid_utf8_prefix(bytes: &[u8]) -> &[u8] {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.as_bytes(),
+        Err(err) => &bytes[..err.valid_up_to()],
+    }
+}
+
+fn extract_hir_cnf(hir: &regex_syntax::hir::Hir, fold_unicode: bool) -> Vec<Clause> {
+    use regex_syntax::hir::HirKind;
+    match hir.kind() {
+        HirKind::Empty | HirKind::Look(_) => Vec::new(),
+        HirKind::Literal(lit) => {
+            let valid = valid_utf8_prefix(&lit.0);
+            build_clause(std::iter::once(valid), fold_unicode)
+                .into_iter()
+                .collect()
+        }
+        HirKind::Class(class) => class
+            .literal()
+            .as_deref()
+            .and_then(|bytes| build_clause(std::iter::once(valid_utf8_prefix(bytes)), fold_unicode))
+            .into_iter()
+            .collect(),
+        HirKind::Capture(cap) => extract_hir_cnf(&cap.sub, fold_unicode),
+        HirKind::Repetition(rep) => {
+            if rep.min >= 1 {
+                extract_hir_cnf(&rep.sub, fold_unicode)
+            } else {
+                Vec::new()
+            }
+        }
+        HirKind::Concat(parts) => {
+            let mut out = Vec::new();
+            let mut run = Vec::new();
+            for part in parts {
+                if let Some(bytes) = literal_bytes_of(part) {
+                    run.extend_from_slice(&bytes);
+                } else {
+                    if !run.is_empty() {
+                        if let Some(clause) =
+                            build_clause(std::iter::once(valid_utf8_prefix(&run)), fold_unicode)
+                        {
+                            out.push(clause);
+                        }
+                        run.clear();
+                    }
+                    out.extend(extract_hir_cnf(part, fold_unicode));
+                }
+            }
+            if !run.is_empty()
+                && let Some(clause) =
+                    build_clause(std::iter::once(valid_utf8_prefix(&run)), fold_unicode)
+            {
+                out.push(clause);
+            }
+            out
+        }
+        HirKind::Alternation(branches) => {
+            if branches.is_empty() || branches.len() > MAX_CLAUSE_ALTERNATIVES {
+                return Vec::new();
+            }
+            let mut merged_ascii = Vec::new();
+            let mut merged_unicode = fold_unicode.then(Vec::new);
+            for branch in branches {
+                let mut sub = extract_hir_cnf(branch, fold_unicode);
+                if sub.is_empty() {
+                    // At least one branch can match without any required trigram.
+                    return Vec::new();
+                }
+                // Pick the single strongest clause implied by this branch so
+                // disjunction stays linear and sound (`(A1 ∧ A2) | B => A1 | B`).
+                sub.sort_by(|a, b| {
+                    clause_rarity(b)
+                        .cmp(&clause_rarity(a))
+                        .then_with(|| a.ascii_alts.len().cmp(&b.ascii_alts.len()))
+                });
+                let chosen = sub.remove(0);
+                if merged_ascii.len().saturating_add(chosen.ascii_alts.len())
+                    > MAX_CLAUSE_ALTERNATIVES
+                {
+                    return Vec::new();
+                }
+                merged_ascii.extend(chosen.ascii_alts.into_vec());
+                if let Some(u_out) = &mut merged_unicode {
+                    match chosen.unicode_safe_alts {
+                        Some(u_alts) => u_out.extend(u_alts.into_vec()),
+                        None => merged_unicode = None,
+                    }
+                }
+            }
+            vec![Clause {
+                ascii_alts: merged_ascii.into_boxed_slice(),
+                unicode_safe_alts: merged_unicode.map(Vec::into_boxed_slice),
+            }]
+        }
+    }
+}
+
+/// Conservative required-literal extractor for PCRE2 (`-P`) patterns.
+///
+/// Soundness rules (zero false negatives):
+/// - Bails out on extended mode `(?x)`, conditionals `(?(...)`, and
+///   backtracking control verbs `(*...)`.
+/// - Never extracts literals from negative lookarounds `(?!...)` / `(?<!...)`,
+///   comments `(?#...)`, character classes `[...]`, or atoms/groups followed
+///   by optional quantifiers (`?`, `*`, `{0,...}`).
+/// - Handles alternations `a|b` by requiring every branch to yield at least
+///   one valid literal clause.
+/// - When `judge` is active, drops any clause whose literal could match text
+///   written by the judge (`(judge.writes)(lit, fold)`).
+fn extract_pcre2_clauses(
+    pattern: &str,
+    fold_default: bool,
+    judge: Option<&crate::types::SourceJudge>,
+) -> Option<(Vec<Clause>, bool)> {
+    let bytes = pattern.as_bytes();
+    let mut had_caseless = false;
+    let mut pos = 0usize;
+    let raw_clauses = parse_pcre2_alt(bytes, &mut pos, &mut had_caseless, false)?;
+    if pos != bytes.len() {
+        return None;
+    }
+    let fold = fold_default || had_caseless;
+    let mut clauses = Vec::new();
+    for alts in raw_clauses {
+        if alts.is_empty() || alts.len() > MAX_CLAUSE_ALTERNATIVES {
+            continue;
+        }
+        if let Some(judge) = judge
+            && alts.iter().any(|lit| {
+                std::str::from_utf8(lit)
+                    .map_or(true, |text| text.is_empty() || (judge.writes)(text, fold))
+            })
+        {
+            continue;
+        }
+        if let Some(clause) = build_clause(alts.iter().map(Vec::as_slice), fold) {
+            clauses.push(clause);
+        }
+    }
+    let clauses = dedup_and_cap_clauses(clauses);
+    (!clauses.is_empty()).then_some((clauses, had_caseless))
+}
+
+fn pcre2_optional_quantifier(bytes: &[u8], pos: usize) -> bool {
+    match bytes.get(pos) {
+        Some(b'?' | b'*') => true,
+        Some(b'{') => {
+            bytes.get(pos + 1) == Some(&b'0') && matches!(bytes.get(pos + 2), Some(b',' | b'}'))
+        }
+        _ => false,
+    }
+}
+
+fn skip_pcre2_quantifier(bytes: &[u8], pos: &mut usize) {
+    match bytes.get(*pos) {
+        Some(b'?' | b'*' | b'+') => {
+            *pos += 1;
+            if matches!(bytes.get(*pos), Some(b'?' | b'+')) {
+                *pos += 1;
+            }
+        }
+        Some(b'{') => {
+            let start = *pos;
+            let mut cur = start + 1;
+            while cur < bytes.len() && (bytes[cur].is_ascii_digit() || bytes[cur] == b',') {
+                cur += 1;
+            }
+            if bytes.get(cur) == Some(&b'}') {
+                *pos = cur + 1;
+                if matches!(bytes.get(*pos), Some(b'?' | b'+')) {
+                    *pos += 1;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_pcre2_alt(
+    bytes: &[u8],
+    pos: &mut usize,
+    had_caseless: &mut bool,
+    in_group: bool,
+) -> Option<Vec<Vec<Vec<u8>>>> {
+    let mut branches: Vec<Vec<Vec<Vec<u8>>>> = Vec::new();
+    loop {
+        branches.push(parse_pcre2_seq(bytes, pos, had_caseless, in_group)?);
+        if bytes.get(*pos) == Some(&b'|') {
+            *pos += 1;
+            continue;
+        }
+        break;
+    }
+    if branches.len() == 1 {
+        return branches.into_iter().next();
+    }
+    if branches.len() > MAX_CLAUSE_ALTERNATIVES {
+        return Some(Vec::new());
+    }
+    // Every branch must imply at least one literal clause; merge one clause
+    // from each branch into a single disjunction.
+    let mut merged: Vec<Vec<u8>> = Vec::new();
+    for branch in branches {
+        let best = branch
+            .into_iter()
+            .filter(|alts| !alts.is_empty())
+            .max_by_key(|alts| alts.iter().map(Vec::len).min().unwrap_or(0));
+        let Some(alts) = best else {
+            return Some(Vec::new());
+        };
+        if merged.len().saturating_add(alts.len()) > MAX_CLAUSE_ALTERNATIVES {
+            return Some(Vec::new());
+        }
+        merged.extend(alts);
+    }
+    Some(vec![merged])
+}
+
+fn parse_pcre2_seq(
+    bytes: &[u8],
+    pos: &mut usize,
+    had_caseless: &mut bool,
+    in_group: bool,
+) -> Option<Vec<Vec<Vec<u8>>>> {
+    let mut clauses: Vec<Vec<Vec<u8>>> = Vec::new();
+    let mut run: Vec<u8> = Vec::new();
+    let flush = |run: &mut Vec<u8>, clauses: &mut Vec<Vec<Vec<u8>>>| {
+        if run.len() >= 3 {
+            clauses.push(vec![std::mem::take(run)]);
+        } else {
+            run.clear();
+        }
+    };
+    while *pos < bytes.len() {
+        let b = bytes[*pos];
+        if b == b'|' || (in_group && b == b')') {
+            break;
+        }
+        match b {
+            b'[' => {
+                flush(&mut run, &mut clauses);
+                *pos += 1;
+                if bytes.get(*pos) == Some(&b'^') {
+                    *pos += 1;
+                }
+                if bytes.get(*pos) == Some(&b']') {
+                    *pos += 1;
+                }
+                while *pos < bytes.len() {
+                    if bytes[*pos] == b'\\' {
+                        *pos = (*pos + 2).min(bytes.len());
+                    } else if bytes[*pos] == b'[' && bytes.get(*pos + 1) == Some(&b':') {
+                        // POSIX class `[:alpha:]`
+                        *pos += 2;
+                        while *pos + 1 < bytes.len()
+                            && !(bytes[*pos] == b':' && bytes[*pos + 1] == b']')
+                        {
+                            *pos += 1;
+                        }
+                        *pos = (*pos + 2).min(bytes.len());
+                    } else if bytes[*pos] == b']' {
+                        *pos += 1;
+                        break;
+                    } else {
+                        *pos += 1;
+                    }
+                }
+                skip_pcre2_quantifier(bytes, pos);
+            }
+            b'(' => {
+                flush(&mut run, &mut clauses);
+                *pos += 1;
+                if bytes.get(*pos) == Some(&b'*') {
+                    // Backtracking control verb or option verb (`(*SKIP)`, `(*FAIL)`, etc.)
+                    return None;
+                }
+                let mut skip_group_contents = false;
+                if bytes.get(*pos) == Some(&b'?') {
+                    *pos += 1;
+                    match bytes.get(*pos) {
+                        Some(b'#') => {
+                            // Comment group `(?#...)`
+                            while *pos < bytes.len() && bytes[*pos] != b')' {
+                                *pos += 1;
+                            }
+                            if bytes.get(*pos) == Some(&b')') {
+                                *pos += 1;
+                            }
+                            continue;
+                        }
+                        Some(b'(') => {
+                            // Conditional `(?(cond)yes|no)` — bail out conservatively.
+                            return None;
+                        }
+                        Some(b':') | Some(b'>') | Some(b'=') => {
+                            *pos += 1;
+                        }
+                        Some(b'!') => {
+                            *pos += 1;
+                            skip_group_contents = true;
+                        }
+                        Some(b'<') => {
+                            *pos += 1;
+                            match bytes.get(*pos) {
+                                Some(b'=') => *pos += 1,
+                                Some(b'!') => {
+                                    *pos += 1;
+                                    skip_group_contents = true;
+                                }
+                                _ => {
+                                    // Named capture `(?<name>...)`
+                                    while *pos < bytes.len() && bytes[*pos] != b'>' {
+                                        *pos += 1;
+                                    }
+                                    if bytes.get(*pos) == Some(&b'>') {
+                                        *pos += 1;
+                                    }
+                                }
+                            }
+                        }
+                        Some(b'P') => {
+                            *pos += 1;
+                            if bytes.get(*pos) == Some(&b'<') {
+                                while *pos < bytes.len() && bytes[*pos] != b'>' {
+                                    *pos += 1;
+                                }
+                                if bytes.get(*pos) == Some(&b'>') {
+                                    *pos += 1;
+                                }
+                            } else {
+                                // `(?P=name)` backreference or unknown extension
+                                return None;
+                            }
+                        }
+                        Some(b'i' | b'm' | b's' | b'x' | b'U' | b'J' | b'-' | b'a' | b'u') => {
+                            let mut neg = false;
+                            while *pos < bytes.len() && !matches!(bytes[*pos], b':' | b')') {
+                                match bytes[*pos] {
+                                    b'-' => neg = true,
+                                    b'i' => *had_caseless = true,
+                                    b'x' if !neg => return None,
+                                    _ => {}
+                                }
+                                *pos += 1;
+                            }
+                            if bytes.get(*pos) == Some(&b')') {
+                                *pos += 1;
+                                continue;
+                            }
+                            if bytes.get(*pos) == Some(&b':') {
+                                *pos += 1;
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+                let sub = parse_pcre2_alt(bytes, pos, had_caseless, true)?;
+                if bytes.get(*pos) != Some(&b')') {
+                    return None;
+                }
+                *pos += 1;
+                let optional = pcre2_optional_quantifier(bytes, *pos);
+                skip_pcre2_quantifier(bytes, pos);
+                if !skip_group_contents && !optional {
+                    clauses.extend(sub);
+                }
+            }
+            b'\\' => {
+                let Some(&next) = bytes.get(*pos + 1) else {
+                    flush(&mut run, &mut clauses);
+                    *pos += 1;
+                    break;
+                };
+                if next == b'Q' {
+                    *pos += 2;
+                    while *pos < bytes.len() {
+                        if bytes[*pos] == b'\\' && bytes.get(*pos + 1) == Some(&b'E') {
+                            *pos += 2;
+                            break;
+                        }
+                        let qb = bytes[*pos];
+                        if qb < 0x80 && qb != b'\r' && qb != b'\n' {
+                            run.push(qb);
+                        } else {
+                            flush(&mut run, &mut clauses);
+                        }
+                        *pos += 1;
+                    }
+                    continue;
+                }
+                let escaped_literal = !next.is_ascii_alphanumeric() && next < 0x80;
+                if escaped_literal {
+                    let after = *pos + 2;
+                    if pcre2_optional_quantifier(bytes, after) {
+                        flush(&mut run, &mut clauses);
+                        *pos = after;
+                        skip_pcre2_quantifier(bytes, pos);
+                    } else {
+                        run.push(next);
+                        *pos = after;
+                        skip_pcre2_quantifier(bytes, pos);
+                    }
+                } else {
+                    flush(&mut run, &mut clauses);
+                    *pos += 2;
+                    // Skip braced escape payload such as `\p{L}`, `\x{...}`, `\k<name>`, `\g{1}`.
+                    if matches!(next, b'p' | b'P' | b'x' | b'o' | b'g' | b'k' | b'N')
+                        && matches!(bytes.get(*pos), Some(b'{' | b'<' | b'\''))
+                    {
+                        let close = match bytes[*pos] {
+                            b'{' => b'}',
+                            b'<' => b'>',
+                            _ => b'\'',
+                        };
+                        *pos += 1;
+                        while *pos < bytes.len() && bytes[*pos] != close {
+                            *pos += 1;
+                        }
+                        if bytes.get(*pos) == Some(&close) {
+                            *pos += 1;
+                        }
+                    } else if next == b'x' {
+                        for _ in 0..2 {
+                            if bytes.get(*pos).is_some_and(u8::is_ascii_hexdigit) {
+                                *pos += 1;
+                            }
+                        }
+                    }
+                    skip_pcre2_quantifier(bytes, pos);
+                }
+            }
+            b'^' | b'$' | b'.' | b'*' | b'+' | b'?' | b'{' | b'}' | b')' => {
+                flush(&mut run, &mut clauses);
+                *pos += 1;
+                skip_pcre2_quantifier(bytes, pos);
+            }
+            _ => {
+                if b >= 0x80 || b == b'\r' || b == b'\n' {
+                    flush(&mut run, &mut clauses);
+                    *pos += 1;
+                    while *pos < bytes.len() && (bytes[*pos] & 0xC0) == 0x80 {
+                        *pos += 1;
+                    }
+                    skip_pcre2_quantifier(bytes, pos);
+                } else if pcre2_optional_quantifier(bytes, *pos + 1) {
+                    flush(&mut run, &mut clauses);
+                    *pos += 1;
+                    skip_pcre2_quantifier(bytes, pos);
+                } else {
+                    run.push(b);
+                    *pos += 1;
+                    if matches!(bytes.get(*pos), Some(b'+' | b'{')) {
+                        // `a+` / `a{2,}` still guarantees at least one `a`,
+                        // but break the contiguous literal run after it unless
+                        // `{1}` exact.
+                        let next_byte = bytes[*pos];
+                        skip_pcre2_quantifier(bytes, pos);
+                        if next_byte == b'+' || next_byte == b'{' {
+                            flush(&mut run, &mut clauses);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    flush(&mut run, &mut clauses);
+    Some(clauses)
 }
 
 fn build_clause_from_hir_lits(

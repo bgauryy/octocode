@@ -29,7 +29,7 @@ workspace = true
 octocode-io = { path = "../io" }
 octocode-security = { path = "../security" }
 grep-matcher = "0.1.9"
-grep-pcre2 = "0.1.10"
+pcre2-sys = "0.2.10"
 grep-regex = "0.1.14"
 grep-searcher = "0.1.17"
 globset = { workspace = true }

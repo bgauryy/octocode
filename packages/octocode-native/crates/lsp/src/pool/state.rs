@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 use octocode_engine::error::Error;
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 use tokio::task::AbortHandle;
@@ -136,19 +136,80 @@ pub fn restart_backoff_delay(failures: u32) -> Duration {
         .min(RESTART_BACKOFF_MAX)
 }
 
-pub(super) struct InFlight<C> {
+pub(super) struct InFlight<C: PoolClient> {
     pub(super) result: Mutex<Option<SharedResult<C>>>,
     pub(super) notify: Notify,
     pub(super) cancelled: AtomicBool,
+    /// Number of active callers currently waiting on this in-flight operation.
+    waiters: AtomicUsize,
+    /// Set when a caller hit its own deadline (`acquire_initialized(Some(d))`)
+    /// so the start keeps warming in the background even after `waiters == 0`.
+    keep_warming: AtomicBool,
+    /// Notified when `waiters` drops to 0 while `!keep_warming`.
+    abandoned: Notify,
+    /// Temporary lease keeping a newly installed or revalidated client marked
+    /// busy from installation through stale-server teardown until all waiters
+    /// acquire their own leases and drop this `InFlight`.
+    install_lease: Mutex<Option<C::Lease>>,
 }
 
-impl<C: Clone> InFlight<C> {
+/// RAII reference count for one caller awaiting an [`InFlight`] supervisor.
+pub(super) struct WaiterGuard<C: PoolClient> {
+    inflight: Arc<InFlight<C>>,
+}
+
+impl<C: PoolClient> Drop for WaiterGuard<C> {
+    fn drop(&mut self) {
+        let prev = self.inflight.waiters.fetch_sub(1, Ordering::AcqRel);
+        if prev == 1 && !self.inflight.keep_warming.load(Ordering::Acquire) {
+            self.inflight.abandoned.notify_waiters();
+        }
+    }
+}
+
+impl<C: PoolClient> InFlight<C> {
     pub(super) fn new() -> Self {
         Self {
             result: Mutex::new(None),
             notify: Notify::new(),
             cancelled: AtomicBool::new(false),
+            waiters: AtomicUsize::new(0),
+            keep_warming: AtomicBool::new(false),
+            abandoned: Notify::new(),
+            install_lease: Mutex::new(None),
         }
+    }
+
+    pub(super) fn add_waiter(self: &Arc<Self>) -> WaiterGuard<C> {
+        self.waiters.fetch_add(1, Ordering::AcqRel);
+        WaiterGuard {
+            inflight: Arc::clone(self),
+        }
+    }
+
+    pub(super) fn keep_warming(&self) {
+        self.keep_warming.store(true, Ordering::Release);
+    }
+
+    pub(super) fn is_abandoned(&self) -> bool {
+        self.waiters.load(Ordering::Acquire) == 0 && !self.keep_warming.load(Ordering::Acquire)
+    }
+
+    pub(super) async fn wait_abandoned(&self) {
+        loop {
+            let notified = self.abandoned.notified();
+            if self.is_abandoned() {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    pub(super) fn hold_lease(&self, lease: C::Lease) {
+        *self
+            .install_lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(lease);
     }
 
     pub(super) fn complete(&self, result: SharedResult<C>) {
@@ -189,7 +250,7 @@ impl<C: Clone> InFlight<C> {
     }
 }
 
-pub(super) struct State<C> {
+pub(super) struct State<C: PoolClient> {
     pub(super) entries: HashMap<String, Entry<C>, foldhash::fast::FixedState>,
     pub(super) inflight: HashMap<String, Arc<InFlight<C>>, foldhash::fast::FixedState>,
     /// Failed starts are optional memoized state, bounded by the same owner
@@ -204,7 +265,7 @@ pub(super) struct State<C> {
     pub(super) idle_timers_spawned: usize,
 }
 
-impl<C> State<C> {
+impl<C: PoolClient> State<C> {
     pub(super) fn new(max_entries: NonZeroUsize) -> Self {
         Self {
             entries: HashMap::default(),
@@ -219,7 +280,7 @@ impl<C> State<C> {
     }
 }
 
-pub(super) fn inflight_is_current<C>(
+pub(super) fn inflight_is_current<C: PoolClient>(
     state: &State<C>,
     key: &str,
     expected: &Arc<InFlight<C>>,
@@ -231,7 +292,7 @@ pub(super) fn inflight_is_current<C>(
 }
 
 /// Mark `key` used at `now` and most recently used.
-pub(super) fn touch_entry<C>(state: &mut State<C>, key: &str, now: Instant) -> bool {
+pub(super) fn touch_entry<C: PoolClient>(state: &mut State<C>, key: &str, now: Instant) -> bool {
     let Some(entry) = state.entries.get_mut(key) else {
         return false;
     };
@@ -292,7 +353,7 @@ pub(super) fn evict_overflow<C: PoolClient>(
 }
 
 /// The most recently used key: eviction always keeps it.
-pub(super) fn newest_key<C>(state: &State<C>) -> &str {
+pub(super) fn newest_key<C: PoolClient>(state: &State<C>) -> &str {
     state.lru.back().map_or("", String::as_str)
 }
 

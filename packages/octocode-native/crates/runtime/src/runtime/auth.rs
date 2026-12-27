@@ -102,7 +102,7 @@ impl ToolRuntime {
     }
 
     async fn auth_selection(&self, host: &str) -> Option<AuthSelection> {
-        let auth = Authentication::new(std::sync::Arc::new(self.config().clone()));
+        let auth = Authentication::new(self.shared_config());
         let budget = RequestBudget::with_timeout(STATUS_WAIT, 0);
         auth.resolve(host, AuthMode::Inspect, &budget)
             .await
@@ -117,7 +117,7 @@ impl ToolRuntime {
     /// token is `Some(false)`, as requests then run anonymously.
     pub async fn github_token_found(&self) -> Option<bool> {
         let host = self.github_credential_host();
-        let auth = Authentication::new(std::sync::Arc::new(self.config().clone()));
+        let auth = Authentication::new(self.shared_config());
         let budget = RequestBudget::with_timeout(STATUS_WAIT, 0);
         match auth.resolve(&host, AuthMode::Inspect, &budget).await {
             Ok(selection) => Some(selection.is_some()),

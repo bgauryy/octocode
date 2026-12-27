@@ -1,6 +1,67 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
+#[test]
+fn auth_uses_the_same_config_snapshot_as_the_runtime() {
+    let home = tempfile::tempdir().expect("home");
+    let runtime = runtime(home.path(), &[]);
+    let shared = runtime.shared_config();
+    assert!(Arc::ptr_eq(&runtime.config, &shared));
+}
+
+#[test]
+fn discovery_skips_the_machine_catalog_grammar_inventory() {
+    let home = tempfile::tempdir().expect("home");
+    for settings in [&[][..], &[("OCTOCODE_ENABLE_LOCAL", "false")]] {
+        let runtime = runtime(home.path(), settings);
+        let discovery = runtime.discovery_catalog();
+        let mut machine = runtime.catalog().expect("machine catalog");
+        let fields = machine.as_object_mut().expect("machine catalog");
+        assert!(
+            fields
+                .remove("grammarCapabilities")
+                .unwrap()
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty())
+        );
+        assert!(fields.remove("sourceDecoding").unwrap().is_object());
+        assert_eq!(
+            discovery.as_object().unwrap().len(),
+            fields.len(),
+            "MCP only needs the tool list and its runtime facts"
+        );
+        assert_eq!(discovery, machine);
+    }
+}
+
+#[test]
+fn mcp_catalog_only_resolves_servers_for_listed_consumers() {
+    let home = tempfile::tempdir().expect("home");
+    std::fs::write(
+        home.path().join("lsp-servers.json"),
+        json!({"languageServers": {".py": {
+            "command": std::env::current_exe().expect("executable"),
+            "args": [], "languageId": "python"
+        }}})
+        .to_string(),
+    )
+    .expect("server config");
+    let local = runtime(home.path(), &[]);
+    let remote = runtime(home.path(), &[("OCTOCODE_ENABLE_LOCAL", "false")]);
+    let mut input = remote.input.as_ref().clone();
+    input.runtime_surface = RuntimeSurface::Cli;
+    let cli = ToolRuntime::new(input).expect("CLI");
+    for host in [local, cli] {
+        assert!(
+            host.discovery_catalog()["lspServers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("py"))
+        );
+    }
+    assert_eq!(remote.discovery_catalog()["lspServers"], json!([]));
+}
+
 /// A runtime given a pool runs its servers there and leaves them to the
 /// pool's owner on close; one built alone owns and stops its own.
 #[tokio::test]

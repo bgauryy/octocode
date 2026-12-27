@@ -107,7 +107,6 @@ pub struct ToolRuntime {
     pub requests: RequestRuntime,
     input: Arc<ConfigInput>,
     config: Arc<ConfigOutput>,
-    analysis_capabilities: Arc<octocode_contract_types::AnalysisCapabilities>,
     /// Whether the host serves later calls or ends with its one call.
     lifetime: HostLifetime,
     /// Internal limits: code constants ([`RuntimeLimits::DEFAULT`]), never
@@ -171,6 +170,12 @@ impl ToolRuntime {
     pub fn config(&self) -> &ConfigOutput {
         &self.config
     }
+    /// A provider that outlives the immediate call shares this runtime's
+    /// immutable configuration, including the resolved credential sources.
+    pub(super) fn shared_config(&self) -> Arc<ConfigOutput> {
+        Arc::clone(&self.config)
+    }
+
     /// The requests this runtime's providers sent and the reads they
     /// answered from saved answers so far.
     #[must_use]
@@ -212,7 +217,6 @@ impl ToolRuntime {
             requests: self.requests.clone(),
             input: Arc::clone(&self.input),
             config: Arc::clone(&self.config),
-            analysis_capabilities: Arc::clone(&self.analysis_capabilities),
             lifetime: self.lifetime,
             limits: self.limits,
             paths: Arc::clone(&self.paths),
@@ -294,17 +298,37 @@ impl ToolRuntime {
     }
 
     fn lsp_server_languages(&self) -> Vec<&'static str> {
+        // Resolving a server can launch a child process. MCP only needs these
+        // labels for listed tools, while the CLI exposes the catalog itself.
+        if self.input.runtime_surface == RuntimeSurface::Mcp
+            && !ToolId::ALL
+                .into_iter()
+                .any(|id| id.lists_lsp_servers() && self.is_available(id.as_str()))
+        {
+            return Vec::new();
+        }
         octocode_lsp::config::available_server_languages(
             &self.lsp_root().to_string_lossy(),
-            &self.lsp_execution_config.discovery(),
+            self.lsp_execution_config.discovery_ref(),
         )
     }
 
-    /// Runtime truth only: tool names, availability, grammar capabilities, and
-    /// the enforcement contract fingerprint. Native CLI and MCP surfaces render
-    /// the core-generated presentation and instructions.
-    pub fn catalog(&self) -> Value {
-        let analysis = &self.analysis_capabilities;
+    /// The MCP listing and routing need the available tools and host facts,
+    /// without converting the grammar registry to its wire representation.
+    pub fn discovery_catalog(&self) -> Value {
+        self.catalog_with(None)
+    }
+
+    /// The full machine catalog also reports grammar and source decoding
+    /// capabilities. Only this reader needs the contract conversion.
+    pub fn catalog(&self) -> Result<Value, RuntimeError> {
+        Ok(self.catalog_with(Some(construction::cached_analysis_capabilities()?)))
+    }
+
+    fn catalog_with(
+        &self,
+        analysis: Option<&octocode_contract_types::AnalysisCapabilities>,
+    ) -> Value {
         // Generated constants only: the catalog never parses the contract.
         let tools = ToolId::ALL
             .into_iter()
@@ -324,20 +348,18 @@ impl ToolRuntime {
                 entry
             })
             .collect::<Vec<_>>();
-        json!({
+        let mut catalog = json!({
             "fingerprint": octocode_contract_types::TOOL_TYPES_CONTRACT_FINGERPRINT,
-            "grammarCapabilities": analysis.grammar_capabilities,
-            "sourceDecoding": analysis.source_decoding,
-            // Languages whose lspSearch server resolves here (resolution only);
-            // hosts render it into the lspSearch description.
-            "lspServers": self.lsp_server_languages(),
-            // `storage.mode` is persistent: ghCloneRepo and ghStructure's
-            // materialize write under the home, so hosts hide them otherwise.
-            "persistentStorage": octocode_runtime_base::config::is_persistent_storage_enabled(
-                &self.config.resolved,
-            ),
-            "tools": tools,
-        })
+        });
+        if let Some(analysis) = analysis {
+            catalog["grammarCapabilities"] = json!(analysis.grammar_capabilities);
+            catalog["sourceDecoding"] = json!(analysis.source_decoding);
+        }
+        catalog["lspServers"] = json!(self.lsp_server_languages());
+        catalog["persistentStorage"] =
+            Value::Bool(config::is_persistent_storage_enabled(&self.config.resolved));
+        catalog["tools"] = Value::Array(tools);
+        catalog
     }
 }
 

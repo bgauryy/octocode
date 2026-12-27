@@ -55,13 +55,22 @@ type KeyChanges = HashMap<String, Option<String>, foldhash::fast::RandomState>;
 /// adapted the sanitizer returns the error it kept.
 struct Refused;
 
-/// What the walk hands each leaf, with its path, to: its new text, `None`
-/// when unchanged. One type for every sanitizer, so the walk is compiled once.
-type Sanitize<'a> = dyn FnMut(&str, Option<&str>) -> Result<Option<String>, Refused> + 'a;
-
-/// [`Sanitize`] that also gets the path a marked leaf's source was judged at.
-type SanitizeJudged<'a> =
+/// What the walk hands each leaf to, with its path and the path a marked
+/// leaf's source was judged at: its new text, `None` when unchanged. One type
+/// for every sanitizer, so the walk is compiled once.
+type Sanitize<'a> =
     dyn FnMut(&str, Option<&str>, Option<&str>) -> Result<Option<String>, Refused> + 'a;
+
+/// What one walk of a value found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Walked {
+    /// Whether the walk changed any text or key.
+    pub(crate) changed: bool,
+    /// For an envelope judged with [`Messages::Authored`]: the placeholders
+    /// each row's `data` held before the walk, its messages aside, in row
+    /// order ([`crate::response::rows::placeholders_per_row`]).
+    pub(crate) placeholders: Vec<usize>,
+}
 
 /// `sanitize` gets each string leaf and the file path of its enclosing result,
 /// if any, and must be a pure function of the two: an object key repeated in
@@ -77,6 +86,7 @@ pub fn sanitize_json<E, R: Rewrite>(
         Messages::Judged,
         &mut |text, path, _| sanitize(text, path),
     )
+    .map(|walked| walked.changed)
 }
 
 /// How a walk treats the runtime's own messages of a response envelope
@@ -99,29 +109,16 @@ pub(super) struct Held(Vec<(String, Value)>);
 
 impl Held {
     fn take(value: &mut Value, paths: Vec<Vec<String>>) -> Self {
-        Self::take_at(
-            value,
-            paths.iter().map(|path| crate::json_pointer::of(path)),
-        )
-    }
-
-    /// The values at `pointers` (RFC 6901) taken out of `value`; a pointer
-    /// that names nothing takes nothing.
-    pub(super) fn take_at(value: &mut Value, pointers: impl IntoIterator<Item = String>) -> Self {
         Self(
-            pointers
-                .into_iter()
+            paths
+                .iter()
+                .map(|path| crate::json_pointer::of(path))
                 .filter_map(|pointer| {
                     let leaf = std::mem::take(value.pointer_mut(&pointer)?);
                     Some((pointer, leaf))
                 })
                 .collect(),
         )
-    }
-
-    /// The values taken.
-    pub(super) fn values(&self) -> impl Iterator<Item = &Value> {
-        self.0.iter().map(|(_, value)| value)
     }
 
     /// Each leaf back at its pointer. Judging replaces strings and renames
@@ -138,8 +135,7 @@ impl Held {
 
 /// [`sanitize_json`] where `sanitize` also gets, for a leaf `judged` marks
 /// (and whose text still has the marked digest), the path its whole source
-/// was judged at. Marks are resolved after the structured pass, which may
-/// replace a leaf; each is taken once, as the walk reaches its leaf. A value
+/// was judged at. A mark is resolved as the walk reaches its leaf. A value
 /// redacted in one leaf is redacted where a leaf about the same source
 /// repeats it ([`Hidden`]), except inside a string of `own`, the request's
 /// admitted text, that a leaf repeats ([`super::Admitted::replace_outside`]).
@@ -152,9 +148,9 @@ pub(crate) fn sanitize_judged_json<E, R: Rewrite>(
     own: &super::Admitted,
     messages: Messages,
     sanitize: &mut impl FnMut(&str, Option<&str>, Option<&str>) -> Result<R, E>,
-) -> Result<bool, E> {
+) -> Result<Walked, E> {
     let mut error = None;
-    let changed = judge_json(value, judged, own, messages, &mut |text, path, source| {
+    let walked = judge_json(value, judged, own, messages, &mut |text, path, source| {
         sanitize(text, path, source)
             .map(|rewrite| rewrite.change(text))
             .map_err(|failed| {
@@ -165,7 +161,7 @@ pub(crate) fn sanitize_judged_json<E, R: Rewrite>(
     match error {
         Some(error) => Err(error),
         // Only the sanitizer refuses, and its error is kept above.
-        None => Ok(changed.unwrap_or_default()),
+        None => Ok(walked.unwrap_or_default()),
     }
 }
 
@@ -174,33 +170,29 @@ fn judge_json(
     judged: &super::JudgedLeaves,
     own: &super::Admitted,
     messages: Messages,
-    sanitize: &mut SanitizeJudged<'_>,
-) -> Result<bool, Refused> {
+    sanitize: &mut Sanitize<'_>,
+) -> Result<Walked, Refused> {
     let mut authored = match messages {
         Messages::Authored => Held::take(value, crate::contracts::envelope::message_paths(value)),
         Messages::Judged => Held(Vec::new()),
     };
     let mut redacted: Vec<Hidden> = Vec::new();
     let mut changed = false;
-    let mut marks = if judged.is_empty() {
-        HashMap::default()
-    } else {
-        judged.resolve(value)
+    let mut placeholders = Vec::new();
+    let marks = judged.marks(value);
+    let mut hide = |text: &str, path: Option<&str>, source: Option<&str>| {
+        let clean = sanitize(text, path, source)?;
+        if let Some(clean) = &clean {
+            changed = true;
+            Hidden::of_leaf(text, clean, path, &mut redacted);
+        }
+        Ok(clean)
     };
-    let judging = walk(
-        value,
-        None,
-        &mut KeyChanges::default(),
-        &mut |text: &str, path: Option<&str>| {
-            let source = marks.remove(&(text.as_ptr() as usize));
-            let clean = sanitize(text, path, source)?;
-            if let Some(clean) = &clean {
-                changed = true;
-                Hidden::of_leaf(text, clean, path, &mut redacted);
-            }
-            Ok(clean)
-        },
-    );
+    let mut walker = Walker::new(marks, &mut hide);
+    let judging = match messages {
+        Messages::Authored => walker.envelope(value, &mut placeholders),
+        Messages::Judged => walker.walk(value, None),
+    };
     let judging = judging.and_then(|()| {
         for (_, message) in &mut authored.0 {
             let Value::String(text) = message else {
@@ -217,7 +209,10 @@ fn judge_json(
     authored.restore(value);
     judging?;
     if redacted.is_empty() {
-        return Ok(changed);
+        return Ok(Walked {
+            changed,
+            placeholders,
+        });
     }
     // Longest first, so a value never leaves the tail of a longer one behind.
     redacted.sort_by(|a, b| {
@@ -237,31 +232,30 @@ fn judge_json(
             .or_default()
             .push(hidden);
     }
-    walk(
-        value,
-        None,
-        &mut KeyChanges::default(),
-        &mut |text: &str, path: Option<&str>| {
-            let Some(secrets) = by_source.get(&path) else {
-                return Ok(None);
-            };
-            let mut changed: Option<String> = None;
-            let digest = std::cell::OnceCell::new();
-            for hidden in secrets {
-                if !hidden.reaches(text, &digest) {
-                    continue;
-                }
-                let current = changed.as_deref().unwrap_or(text);
-                if let Some(replaced) =
-                    own.replace_outside(current, &hidden.secret, &hidden.placeholder)
-                {
-                    changed = Some(replaced);
-                }
+    let mut spread = |text: &str, path: Option<&str>, _: Option<&str>| {
+        let Some(secrets) = by_source.get(&path) else {
+            return Ok(None);
+        };
+        let mut changed: Option<String> = None;
+        let digest = std::cell::OnceCell::new();
+        for hidden in secrets {
+            if !hidden.reaches(text, &digest) {
+                continue;
             }
-            Ok(changed)
-        },
-    )?;
-    Ok(changed)
+            let current = changed.as_deref().unwrap_or(text);
+            if let Some(replaced) =
+                own.replace_outside(current, &hidden.secret, &hidden.placeholder)
+            {
+                changed = Some(replaced);
+            }
+        }
+        Ok(changed)
+    };
+    Walker::new(super::judged::Marks::default(), &mut spread).walk(value, None)?;
+    Ok(Walked {
+        changed,
+        placeholders,
+    })
 }
 
 /// A value the walk hid, and where else it is hidden: in the leaves about the
@@ -299,7 +293,7 @@ impl Hidden {
 /// The original values behind each placeholder of `clean`, paired with that
 /// placeholder. Redaction keeps line count, so lines align one to one; a line
 /// the redaction emptied (a multi-line secret's body) is wholly secret.
-fn redacted_values(original: &str, clean: &str, out: &mut Vec<(String, String)>) {
+pub(super) fn redacted_values(original: &str, clean: &str, out: &mut Vec<(String, String)>) {
     let original_lines: Vec<&str> = original.split('\n').collect();
     let clean_lines: Vec<&str> = clean.split('\n').collect();
     if original_lines.len() != clean_lines.len() {
@@ -367,113 +361,202 @@ fn push_value(value: &str, placeholder: &str, out: &mut Vec<(String, String)>) {
     }
 }
 
-/// `sanitize` returns a string's new text, `None` when it is unchanged.
-fn walk(
-    value: &mut Value,
-    path: Option<&str>,
-    keys: &mut KeyChanges,
-    sanitize: &mut Sanitize<'_>,
-) -> Result<(), Refused> {
-    match value {
-        Value::String(text) => {
-            if let Some(clean) = sanitize(text, path)? {
-                *text = clean;
-            }
-            Ok(())
+/// One walk of a value: every string leaf and key through `sanitize`.
+struct Walker<'w, 's> {
+    keys: KeyChanges,
+    marks: super::judged::Marks<'s>,
+    /// The placeholders met so far in the row data being walked, as they
+    /// were before the walk; `None` outside one.
+    counted: Option<usize>,
+    sanitize: &'w mut Sanitize<'w>,
+}
+
+impl<'w, 's> Walker<'w, 's> {
+    fn new(marks: super::judged::Marks<'s>, sanitize: &'w mut Sanitize<'w>) -> Self {
+        Self {
+            keys: KeyChanges::default(),
+            marks,
+            counted: None,
+            sanitize,
         }
-        Value::Array(values) => {
-            for child in values {
-                walk(child, path, keys, sanitize)?;
-            }
-            Ok(())
+    }
+
+    /// [`Self::walk`] of a response envelope, which also adds to
+    /// `placeholders` how many each row's `data` holds.
+    fn envelope(
+        &mut self,
+        value: &mut Value,
+        placeholders: &mut Vec<usize>,
+    ) -> Result<(), Refused> {
+        if rows_of(value, "results").is_none() {
+            return self.walk(value, None);
         }
-        Value::Object(map) => {
-            sanitize_keys(map, keys, sanitize)?;
-            // An object's own `path` names the source of its leaves, read
-            // before any redaction rewrites it. Its buffer is taken out of its
-            // slot (the same bytes, no copy), so the leaves beside it borrow it
-            // while the walk rewrites them, and is put back afterwards.
-            let Some(Value::String(slot)) = map.get_mut("path") else {
-                for child in map.values_mut() {
-                    walk(child, path, keys, sanitize)?;
+        let outside = self.marks.enter(value);
+        let Some(map) = rows_of(value, "results") else {
+            return Ok(());
+        };
+        self.sanitize_keys(map)?;
+        for (key, child) in map.iter_mut() {
+            let around = self.marks.enter(child);
+            match child {
+                Value::Array(rows) if key == "results" => {
+                    for row in rows {
+                        placeholders.push(self.row(row)?);
+                    }
                 }
-                return Ok(());
+                child => self.walk(child, None)?,
+            }
+            self.marks.leave(around);
+        }
+        self.marks.leave(outside);
+        Ok(())
+    }
+
+    /// [`Self::walk`] of an envelope's row; the placeholders its `data` held.
+    fn row(&mut self, row: &mut Value) -> Result<usize, Refused> {
+        let outside = self.marks.enter(row);
+        let Some(fields) = rows_of(row, "data") else {
+            self.walk(row, None)?;
+            self.marks.leave(outside);
+            return Ok(0);
+        };
+        self.sanitize_keys(fields)?;
+        let mut held = 0;
+        for (key, child) in fields.iter_mut() {
+            if key == "data" {
+                self.counted = Some(0);
+                self.walk(child, None)?;
+                held = self.counted.take().unwrap_or_default();
+            } else {
+                self.walk(child, None)?;
+            }
+        }
+        self.marks.leave(outside);
+        Ok(held)
+    }
+
+    fn count(&mut self, text: &str) {
+        if let Some(counted) = &mut self.counted {
+            *counted += super::placeholders(text);
+        }
+    }
+
+    fn leaf(&mut self, text: &str, path: Option<&str>) -> Result<Option<String>, Refused> {
+        self.count(text);
+        let source = self.marks.of(text);
+        (self.sanitize)(text, path, source)
+    }
+
+    fn walk(&mut self, value: &mut Value, path: Option<&str>) -> Result<(), Refused> {
+        let outside = self.marks.enter(value);
+        match value {
+            Value::String(text) => {
+                if let Some(clean) = self.leaf(text, path)? {
+                    *text = clean;
+                }
+            }
+            Value::Array(values) => {
+                for child in values {
+                    self.walk(child, path)?;
+                }
+            }
+            Value::Object(map) => self.object(map, path)?,
+            _ => {}
+        }
+        self.marks.leave(outside);
+        Ok(())
+    }
+
+    fn object(&mut self, map: &mut Map<String, Value>, path: Option<&str>) -> Result<(), Refused> {
+        self.sanitize_keys(map)?;
+        // An object's own `path` names the source of its leaves, read
+        // before any redaction rewrites it. Its buffer is taken out of its
+        // slot (the same bytes, no copy), so the leaves beside it borrow it
+        // while the walk rewrites them, and is put back afterwards.
+        let Some(Value::String(slot)) = map.get_mut("path") else {
+            for child in map.values_mut() {
+                self.walk(child, path)?;
+            }
+            return Ok(());
+        };
+        let own = std::mem::take(slot);
+        let mut own_clean = None;
+        let walked = self.beside(map, &own, &mut own_clean);
+        if let Some(Value::String(slot)) = map.get_mut("path") {
+            *slot = own_clean.unwrap_or(own);
+        }
+        walked
+    }
+
+    /// [`Self::walk`] of the entries of an object whose own `path` value,
+    /// `own`, is out of its slot: that entry's sanitized text goes to
+    /// `own_clean` (unchanged: `None`), every other entry is walked with
+    /// `own` as its path.
+    fn beside(
+        &mut self,
+        map: &mut Map<String, Value>,
+        own: &str,
+        own_clean: &mut Option<String>,
+    ) -> Result<(), Refused> {
+        for (key, child) in map.iter_mut() {
+            if key == "path" {
+                *own_clean = self.leaf(own, Some(own))?;
+            } else {
+                self.walk(child, Some(own))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Redact secrets in object keys (content-derived keys such as paths or
+    /// ids can carry one). The map is rebuilt in order only when a key
+    /// changes; a redacted key that collides with another gets a ` #n` suffix
+    /// so no entry is dropped.
+    fn sanitize_keys(&mut self, map: &mut Map<String, Value>) -> Result<(), Refused> {
+        let mut renamed = Vec::new();
+        for (index, key) in map.keys().enumerate() {
+            self.count(key);
+            let change = match self.keys.get(key) {
+                Some(change) => change.clone(),
+                None => {
+                    // A key is a name, never a file's text: no path context.
+                    let change = (self.sanitize)(key, None, None)?;
+                    self.keys.insert(key.clone(), change.clone());
+                    change
+                }
             };
-            let own = std::mem::take(slot);
-            let mut own_clean = None;
-            let walked = walk_beside(map, &own, &mut own_clean, keys, sanitize);
-            if let Some(Value::String(slot)) = map.get_mut("path") {
-                *slot = own_clean.unwrap_or(own);
+            if let Some(clean) = change {
+                renamed.push((index, clean));
             }
-            walked
         }
-        _ => Ok(()),
+        if renamed.is_empty() {
+            return Ok(());
+        }
+        let mut renamed = renamed.into_iter().peekable();
+        let entries = std::mem::take(map);
+        for (index, (key, value)) in entries.into_iter().enumerate() {
+            let key = match renamed.next_if(|(at, _)| *at == index) {
+                Some((_, clean)) => clean,
+                None => key,
+            };
+            let mut unique = key.clone();
+            let mut n = 2;
+            while map.contains_key(&unique) {
+                unique = format!("{key} #{n}");
+                n += 1;
+            }
+            map.insert(unique, value);
+        }
+        Ok(())
     }
 }
 
-/// [`walk`] of the entries of an object whose own `path` value, `own`, is out
-/// of its slot: that entry's sanitized text goes to `own_clean` (unchanged:
-/// `None`), every other entry is walked with `own` as its path.
-fn walk_beside(
-    map: &mut Map<String, Value>,
-    own: &str,
-    own_clean: &mut Option<String>,
-    keys: &mut KeyChanges,
-    sanitize: &mut Sanitize<'_>,
-) -> Result<(), Refused> {
-    for (key, child) in map.iter_mut() {
-        if key == "path" {
-            *own_clean = sanitize(own, Some(own))?;
-        } else {
-            walk(child, Some(own), keys, sanitize)?;
-        }
-    }
-    Ok(())
-}
-
-/// Redact secrets in object keys (content-derived keys such as paths or ids
-/// can carry one). The map is rebuilt in order only when a key changes; a
-/// redacted key that collides with another gets a ` #n` suffix so no entry
-/// is dropped.
-fn sanitize_keys(
-    map: &mut Map<String, Value>,
-    keys: &mut KeyChanges,
-    sanitize: &mut Sanitize<'_>,
-) -> Result<(), Refused> {
-    let mut renamed = Vec::new();
-    for (index, key) in map.keys().enumerate() {
-        let change = match keys.get(key) {
-            Some(change) => change.clone(),
-            None => {
-                // A key is a name, never a file's text: no path context.
-                let change = sanitize(key, None)?;
-                keys.insert(key.clone(), change.clone());
-                change
-            }
-        };
-        if let Some(clean) = change {
-            renamed.push((index, clean));
-        }
-    }
-    if renamed.is_empty() {
-        return Ok(());
-    }
-    let mut renamed = renamed.into_iter().peekable();
-    let entries = std::mem::take(map);
-    for (index, (key, value)) in entries.into_iter().enumerate() {
-        let key = match renamed.next_if(|(at, _)| *at == index) {
-            Some((_, clean)) => clean,
-            None => key,
-        };
-        let mut unique = key.clone();
-        let mut n = 2;
-        while map.contains_key(&unique) {
-            unique = format!("{key} #{n}");
-            n += 1;
-        }
-        map.insert(unique, value);
-    }
-    Ok(())
+/// The entries of `value`, an object of a response envelope that holds `key`
+/// and names no `path` of its own (whose leaves would be read against it).
+fn rows_of<'v>(value: &'v mut Value, key: &str) -> Option<&'v mut Map<String, Value>> {
+    value
+        .as_object_mut()
+        .filter(|map| map.contains_key(key) && !map.contains_key("path"))
 }
 
 #[cfg(test)]

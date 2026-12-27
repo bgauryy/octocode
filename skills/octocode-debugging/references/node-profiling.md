@@ -8,10 +8,10 @@ Identify the worker handling the request. For an existing private inspector, [at
 
 ## Launch
 
-Use the production entry point and TypeScript loader, and a fresh `out` directory per run.
+Set `entry` to the production entry file. Use the production TypeScript loader when needed and a fresh `out` directory per run.
 
 ```bash
-node --cpu-prof --cpu-prof-dir="$out" app.mjs
+node --cpu-prof --cpu-prof-dir="$out" "$entry"
 node "$skill/scripts/profile-top.mjs" "$out" --sort self
 node "$skill/scripts/profile-top.mjs" "$out" --sort total
 ```
@@ -30,7 +30,7 @@ Each isolate writes its own `.cpuprofile` (the main thread and one per worker). 
 
 | Question | Measure |
 |---|---|
-| Which synchronous file or process calls run on the event loop | `node --trace-sync-io app.mjs 2>>"$out/sync.log"` prints a stack for each one after the first tick. Append (`2>>`) so the phase markers a driver appends to the same file (`echo "phase: <name>" >>"$out/sync.log"`) survive, then run `node "$skill/scripts/profile-top.mjs" "$out/sync.log" --sync-io --owner "$PWD/src"`: each row counts the synchronous operations of one phase, runtime API (such as `readFileSync`, whose open, stat, read and close each count) and first frame of your code |
+| Which synchronous file or process calls run on the event loop | `node --trace-sync-io "$entry" 2>>"$out/sync.log"` prints a stack for each one after the first tick. Append (`2>>`) so the phase markers a driver appends to the same file (`echo "phase: <name>" >>"$out/sync.log"`) survive, then run `node "$skill/scripts/profile-top.mjs" "$out/sync.log" --sync-io --owner "$PWD/src"`: each row counts the synchronous operations of one phase, runtime API (such as `readFileSync`, whose open, stat, read and close each count) and first frame of your code |
 | Is the compile cache used | `NODE_DEBUG_NATIVE=COMPILE_CACHE` logs whether each module's cache was accepted, rejected or written. `module.enableCompileCache()` covers the process that calls it; a launched child or worker needs its own call or `NODE_COMPILE_CACHE` |
 | Why a worker or small entry is large | List the modules the bundler put in that entry (its metafile or module ids) and find the import chain to the heaviest package. Usually one import of a hub module or package root where a leaf module would do. Import graphs that do not mark type-only imports overstate what ships |
 | A large string held from startup | A module-level `const` with a long literal (an embedded script, licenses) is created when the module loads; a function that returns it defers that to the first call |

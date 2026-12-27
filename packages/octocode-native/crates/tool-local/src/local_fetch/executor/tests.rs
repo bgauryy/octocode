@@ -150,3 +150,74 @@ fn five_row_batch_share_coalesces_file_read_and_content_scan_to_one() {
         );
     }
 }
+
+#[test]
+fn grouped_selections_prepare_once_even_without_cross_call_reuse() {
+    struct CountPreparations(AtomicUsize);
+    impl ContentScan for CountPreparations {
+        fn kept(&self) -> Option<&ContentSecurity> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+        fn sanitize(
+            &self,
+            text: &str,
+            _: &Path,
+        ) -> Result<(String, Vec<String>), (ErrorCode, String)> {
+            Ok((text.replace("PRIVATE_VALUE", "[REDACTED]"), Vec::new()))
+        }
+    }
+    let dir = Fixture::new();
+    let path = dir.0.join("groups.txt");
+    let paths = Paths(dir.0.clone());
+    fs::write(&path, "alpha\nPRIVATE_VALUE\nβeta\nlast\n").unwrap();
+    let first = qj(
+        &path,
+        serde_json::json!({"ranges":[{"startLine":1,"endLine":3}]}),
+    );
+    let second = qj(
+        &path,
+        serde_json::json!({"ranges":[{"startLine":2,"endLine":4}]}),
+    );
+    let matched = qj(&path, serde_json::json!({"matchString":["βeta","missing"]}));
+    let mut stale = second.clone();
+    local_fetch_query::set_snapshot(&mut stale, Some(&"0".repeat(64))).unwrap();
+    let scan = CountPreparations(AtomicUsize::new(0));
+    octocode_io::memo::with_cache_bypass(true, || {
+        let share = LocalFetchBatchShare::new();
+        for row in [&first, &second, &matched, &first, &stale] {
+            let expected = fetch_with(row, &paths, &CountPreparations(AtomicUsize::new(0)));
+            let got = with_batch_share(&share, || fetch_with(row, &paths, &scan));
+            assert_eq!(got.content, expected.content);
+            assert_eq!(got.status, expected.status);
+            assert_eq!(got.source_sha256, expected.source_sha256);
+            assert_eq!(got.warnings, expected.warnings);
+            assert_eq!(got.unmatched, expected.unmatched);
+        }
+        assert_eq!(share.file_reads(), 1);
+        assert_eq!(scan.0.load(Ordering::Relaxed), 1);
+        let fresh = LocalFetchBatchShare::new();
+        with_batch_share(&fresh, || fetch_with(&first, &paths, &scan));
+        assert_eq!(scan.0.load(Ordering::Relaxed), 2);
+    });
+}
+
+#[test]
+fn planning_skips_singletons_even_beside_repeated_reads() {
+    let dir = Fixture::new();
+    let paths = Paths(dir.0.clone());
+    let a = dir.0.join("a.txt");
+    let b = dir.0.join("b.txt");
+    fs::write(&a, "first").unwrap();
+    fs::write(&b, "second").unwrap();
+    let a = a.canonicalize().unwrap();
+    let b = b.canonicalize().unwrap();
+    assert!(LocalFetchBatchShare::plan([a.clone(), b.clone()]).is_none());
+    let share = LocalFetchBatchShare::plan([a.clone(), b.clone(), a.clone()]).unwrap();
+    for path in [&a, &b, &a] {
+        let row = q(path);
+        let got = with_batch_share(&share, || fetch(&row, &paths));
+        assert_eq!(got.content, fetch(&row, &paths).content);
+    }
+    assert_eq!(share.file_reads(), 1);
+}

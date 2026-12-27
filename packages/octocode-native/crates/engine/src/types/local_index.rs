@@ -45,4 +45,11 @@ pub trait IndexPersistence: Send + Sync + std::fmt::Debug {
     /// on disk only then: a small file's exact trigrams spell most of its
     /// text, so a filter on disk is of text a reply would show.
     fn serves_unchanged(&self, path: &Path, bytes: &[u8]) -> bool;
+
+    /// Process-unique store identifier (`0` for unkeyed test doubles), used to
+    /// key per-thread directory-load caches without relying on raw pointer
+    /// addresses.
+    fn store_id(&self) -> u64 {
+        0
+    }
 }

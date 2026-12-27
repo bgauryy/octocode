@@ -315,11 +315,32 @@ fn dunder_all(root: Node<'_>, content: &str) -> Option<Vec<String>> {
 
 /// A module's `__all__` decides which of its top-level names are exported:
 /// a listed name is (even with a leading underscore), an unlisted one is not.
+/// Keeps `acc.exports` synchronized with `declaration.exported`.
 pub(super) fn apply_dunder_all(root: Node<'_>, content: &str, acc: &mut GraphAccumulator) {
     let Some(listed) = dunder_all(root, content) else {
         return;
     };
+    acc.exports.retain(|export| {
+        export.export_kind != "language-public" || listed.iter().any(|name| name == &export.name)
+    });
     for declaration in acc.declarations.iter_mut().filter(|d| d.parent.is_none()) {
-        declaration.exported = listed.contains(&declaration.name);
+        let is_listed = listed.contains(&declaration.name);
+        declaration.exported = is_listed;
+        if is_listed
+            && !acc.exports.iter().any(|export| {
+                export.export_kind == "language-public"
+                    && export.name == declaration.name
+                    && export.line == declaration.line
+            })
+        {
+            acc.exports.push(octocode_engine::graph::GraphFactExport {
+                id: format!("export:{}:{}", declaration.name, declaration.line),
+                name: declaration.name.clone(),
+                line: declaration.line,
+                export_kind: "language-public".to_owned(),
+                local_name: Some(declaration.name.clone()),
+                source: None,
+            });
+        }
     }
 }

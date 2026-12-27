@@ -1,0 +1,18 @@
+{
+  "github": {
+    "Configuration": "A library to load, manage or validate application configuration, settings or environment variables.",
+    "Database": "Software for database storage, caching, SQL queries or data persistence.",
+    "Distributed Systems": "Software for distributed systems coordination, consensus, replication, service discovery or cluster orchestration.",
+    "Logging": "Software to write, format, collect or manage application logs and structured logging.",
+    "Messaging": "Software for sending and consuming messages via queues, event buses, brokers or publish subscribe systems.",
+    "Testing": "Software for testing programs, generating mocks, fixtures, assertions, benchmarks or test automation."
+  },
+  "arxiv": {
+    "IR": "Information retrieval research on search, ranking, recommender systems or document retrieval.",
+    "CL": "Natural language processing research on language models, text understanding, translation, dialogue or generation.",
+    "CV": "Computer vision research on images, videos, visual recognition, segmentation or detection.",
+    "RO": "Robotics research on robot control, manipulation, navigation, motion planning or autonomous agents.",
+    "DB": "Database research on query processing, data management, SQL, indexes or transactions.",
+    "SE": "Software engineering research on program development, testing, debugging, code generation or maintenance."
+  }
+}

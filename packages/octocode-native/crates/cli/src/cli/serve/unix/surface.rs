@@ -54,7 +54,7 @@ impl Surface {
     pub(super) fn host(self) -> HostOptions {
         match self {
             Self::Cli => crate::cli::cli_host(),
-            Self::Mcp => crate::cli::mcp_server::mcp_host(),
+            Self::Mcp => crate::cli::mcp_host(),
         }
     }
 }

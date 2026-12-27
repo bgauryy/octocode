@@ -60,6 +60,10 @@ pub(super) use spelling_index::in_flight;
 mod text;
 #[cfg(test)]
 pub(super) use fingerprint::fingerprint as scope_fingerprint;
+#[cfg(test)]
+pub(super) fn fingerprint_walks_for(root: &Path) -> usize {
+    fingerprint::WALKS.of(root)
+}
 use fingerprint::{Fingerprint, fingerprint};
 pub(super) use fingerprint::{FingerprintScope, same_file, written_since};
 pub(super) use paths::{
@@ -186,7 +190,7 @@ pub struct Scope {
     dependents: std::sync::OnceLock<Dependents>,
     /// Language server discovery of the request: what roots each scanned
     /// file's own server ([`Self::project_root_of`]).
-    discovery: octocode_lsp::config::LspDiscoveryOptions,
+    pub(super) discovery: Arc<octocode_lsp::config::LspDiscoveryOptions>,
     /// What the server resolved at the anchor of an empty type answer
     /// ([`Self::note_anchor_resolved`]).
     anchor_resolved: std::sync::OnceLock<AnchorResolved>,
@@ -239,7 +243,7 @@ impl Scope {
             listed: Mutex::default(),
             gaps: Mutex::new(None),
             dependents: std::sync::OnceLock::new(),
-            discovery: octocode_lsp::config::LspDiscoveryOptions::default(),
+            discovery: Arc::default(),
             anchor_resolved: std::sync::OnceLock::new(),
         }
     }

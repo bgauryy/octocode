@@ -269,7 +269,7 @@ pub(super) fn scope_listing(
         let include = if query.include.is_empty() {
             name_globs(query)
         } else {
-            query.include.clone()
+            rebased_include(query, folder)
         };
         if !include.is_empty() {
             listing["include"] = json!(include);
@@ -298,6 +298,27 @@ pub(super) fn scope_listing(
         }
     }
     Some(Continuation::related(ToolId::GhStructure, listing).build())
+}
+
+/// The row's `include` globs as the listing of `folder` reads them: below the
+/// folder, so a glob that restates it loses that prefix.
+fn rebased_include(query: &GhSearchCodeQuery, folder: &str) -> Vec<String> {
+    let include: Vec<&str> = query.include.iter().map(String::as_str).collect();
+    crate::gh_shared::include_base::rebase_include(Some(folder), &include)
+        .map_or_else(|| query.include.clone(), |(_, rebased)| rebased.globs)
+}
+
+/// The hint for an empty search whose `include` globs restate its `path`, as
+/// the listing of that folder reads them; `None` when none does.
+pub(super) fn restated_include_hint(query: &GhSearchCodeQuery) -> Option<String> {
+    let include: Vec<&str> = query.include.iter().map(String::as_str).collect();
+    let path = query.path.as_deref().map(String::as_str)?;
+    // A file's path lists its parent, whose globs the row never asked of.
+    if super::code_output::file_scope(path).is_some() {
+        return None;
+    }
+    crate::gh_shared::include_base::rebase_include(Some(path), &include)
+        .map(|(root, rebased)| rebased.hint(&root))
 }
 
 /// The file names a row asked for, as `include` globs that match at any

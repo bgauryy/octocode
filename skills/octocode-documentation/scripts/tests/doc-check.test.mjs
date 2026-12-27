@@ -190,6 +190,14 @@ test('commands: missing scripts and package scripts; skill folders, cd, inline c
   assert.deepEqual(checkDocs({ paths: ['n.md'], checks: ['commands'], cwd: none }).counts, { files: 1, links: 0, externalLinks: 0, skippedLinks: 0, commands: 0, missingCommands: 0 });
 });
 
+test('Deno package and URL imports are external while local scripts are checked', (t) => {
+  const root = fixture(t, {
+    'use.md': [`${FENCE}sh`, 'deno run -Ar jsr:@scope/init', 'deno run npm:@scope/tool', 'deno run https://example.org/main.ts', 'deno run ./missing.ts', FENCE].join('\n'),
+  });
+  const result = checkDocs({ paths: ['use.md'], checks: ['commands'], cwd: root });
+  assert.deepEqual(result.missingCommands.map(item => item.missing), ['./missing.ts']);
+});
+
 test('commands resolve from the package above the file and from declared workspaces', (t) => {
   const root = fixture(t, {
     'package.json': JSON.stringify({ workspaces: ['packages/*'] }),

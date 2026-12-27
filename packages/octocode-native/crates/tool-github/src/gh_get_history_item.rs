@@ -459,7 +459,7 @@ fn publish_section_pages(data: &mut Value) {
     if omitted {
         octocode_runtime_base::response::paging::push_notice(
             data,
-            "Bodies omit HTML comments hidden by GitHub. Comments in code are preserved.",
+            crate::gh_shared::shown_body::OMITTED_NOTICE,
         );
     }
 }

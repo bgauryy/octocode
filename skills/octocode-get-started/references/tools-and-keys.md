@@ -10,7 +10,7 @@ Load when choosing a first tool call, enabling an optional tool, or adding a pro
 | Read GitHub code or history | Locate the repository with `ghSearchRepo`, find files with `ghStructure` or `ghSearchCode`, then use `ghGetFileContent`. For history, use `ghSearchHistory` then `ghGetHistoryItem`. |
 | Check a dependency | Take the version from the lockfile, look it up with `artifactSearch` and check known advisories with `securityCheck`. |
 | Explore dependencies locally | `ghCloneRepo` creates a checkout. `graphBuild` then `graphQuery` give dependency paths, cycles and change impact within an available graph scope; both come from the separate graph package (`npx -y @octocodeai/octocode-graph graphBuild`), not from `octocode-mcp`. |
-| Filter results by meaning | `clasify` can use local or GitHub reads, images, public pages and supported search results. A fresh evaluation sends evidence to the configured provider and can incur charges. |
+| Decide what to open first | Read short lists and simple images directly. When meaning could save many reads, [preview `clasify`](scout.md). Try the [offline example](rank-sources.md) before sharing evidence or spending provider requests. |
 
 ## Optional tools
 

@@ -41,7 +41,10 @@ use std::path::Path;
 use window::{Opened, stream_window};
 
 pub(crate) use octocode_tools_shared::source_view::prepare::MAX_STREAM_SOURCE_BYTES;
-pub(crate) use searched::{ChangedLines, Patched, changed_lines};
+pub(crate) use searched::{
+    ChangedLines, LargeSearchJudge, OwnedPatched, Patched, Utf16ToUtf8, changed_lines,
+    judge_for_search,
+};
 /// Lines held by one streamed window; response pages are sized separately.
 const WINDOW_LINES: usize = 5_000;
 #[cfg(test)]

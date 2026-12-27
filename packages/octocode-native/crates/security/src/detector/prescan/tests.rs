@@ -1,9 +1,18 @@
 use super::*;
 
-/// The shipped automaton and a contiguous-NFA twin, for the differential
-/// test.
-pub(in crate::detector) fn shipped_and_reference() -> (&'static AhoCorasick, AhoCorasick) {
-    (&PRESCAN, automaton(AhoCorasickKind::ContiguousNFA))
+/// Every reachable state has exactly one static transition per byte class.
+/// No process needs to allocate any of the DFA's transitions.
+#[test]
+fn the_literal_dfa_is_a_complete_static_table() {
+    let slots: &'static [[u8; 2]] = TRANSITIONS;
+    let states = gates::OFFSETS.len() - 1;
+    assert_eq!(slots.len(), states * gates::WIDTH);
+    assert!(
+        slots
+            .iter()
+            .all(|&to| usize::from(u16::from_le_bytes(to)) < states)
+    );
+    assert!(gates::CLASSES.iter().all(|&class| class < gates::WIDTH));
 }
 
 /// A text selects a fallback pattern exactly when it holds one of that

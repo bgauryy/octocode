@@ -157,6 +157,32 @@ fn an_oversized_name_glob_preserves_explicit_filters_on_recovery() {
     assert_eq!(tree["pathRegex"], "^tests/");
 }
 
+/// Globs are read below the listed `path`: the listing that checks an empty
+/// search sends a glob that restates `path` without that prefix, and leaves
+/// every other glob as written.
+#[test]
+fn the_scope_listing_rebases_include_globs_that_restate_path() {
+    let query: GhSearchCodeQuery = serde_json::from_value(json!({
+        "owner":"o", "repo":"r", "keywords":["x"], "path":"packages/zod/src",
+        "include":["packages/zod/src/v4/classic/*.ts", "*.md"],
+    }))
+    .expect("search query");
+    let lead = scope_listing(&query, "packages/zod/src", true).expect("listing");
+    let tree = &lead["input"]["queries"][0];
+    assert_eq!(tree["path"], "packages/zod/src", "{tree}");
+    assert_eq!(
+        tree["include"],
+        json!(["v4/classic/*.ts", "*.md"]),
+        "{tree}"
+    );
+    let plain: GhSearchCodeQuery = serde_json::from_value(json!({
+        "owner":"o", "repo":"r", "keywords":["x"], "path":"src", "include":["v4/*.ts"],
+    }))
+    .expect("search query");
+    let lead = scope_listing(&plain, "src", true).expect("listing");
+    assert_eq!(lead["input"]["queries"][0]["include"], json!(["v4/*.ts"]));
+}
+
 #[test]
 fn unresolved_hits_keep_literal_terms_context_and_revision() {
     let input = json!({

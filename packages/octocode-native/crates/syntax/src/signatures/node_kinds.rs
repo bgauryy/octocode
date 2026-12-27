@@ -49,14 +49,10 @@ thread_local! {
     clippy::disallowed_methods,
     reason = "Interns the fixed compiled-in C tree-sitter grammar symbol names once per grammar so kind_of<'t> returns &'t str"
 )]
-fn ensure_language_entry(language: &tree_sitter::Language) -> (usize, &'static [&'static str]) {
+fn kind_table(language: &tree_sitter::Language) -> &'static [&'static str] {
     let mut tables = KIND_TABLES.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((pos, (_, table))) = tables
-        .iter()
-        .enumerate()
-        .find(|(_, (held, _))| held == language)
-    {
-        return (pos, *table);
+    if let Some((_, table)) = tables.iter().find(|(held, _)| held == language) {
+        return table;
     }
     let names: Vec<&'static str> = (0..language.node_kind_count())
         .map(|id| {
@@ -68,13 +64,8 @@ fn ensure_language_entry(language: &tree_sitter::Language) -> (usize, &'static [
         })
         .collect();
     let table: &'static [&'static str] = Box::leak(names.into_boxed_slice());
-    let pos = tables.len();
     tables.push((language.clone(), table));
-    (pos, table)
-}
-
-fn kind_table(language: &tree_sitter::Language) -> &'static [&'static str] {
-    ensure_language_entry(language).1
+    table
 }
 
 /// `node.kind()`, read from a per-grammar table: the same string for every
@@ -97,12 +88,6 @@ pub(crate) fn kind_of<'t>(node: impl std::borrow::Borrow<tree_sitter::Node<'t>>)
         .get(usize::from(node.kind_id()))
         .copied()
         .unwrap_or_else(|| node.kind())
-}
-
-/// Stable small integer id for `language` within this process, suitable for
-/// compact memo keys alongside a language equality check on hit.
-pub(crate) fn language_slot(language: &tree_sitter::Language) -> usize {
-    ensure_language_entry(language).0
 }
 
 #[cfg(test)]

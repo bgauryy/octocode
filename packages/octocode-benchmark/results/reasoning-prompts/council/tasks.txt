@@ -1,0 +1,21 @@
+Answer these independent exercises with a single JSON object. Use the capital letter of each exercise as its key. Give only the requested values. For a string of letters use alphabetical order without separators, or "" for none. No outside information, tools, code execution, file access or delegation after reading this brief.
+
+A. Direct check. A 90 second job starts at second 37. At which second does it finish? Return an integer.
+
+B. Split a build into the minimum number of synchronous waves with unlimited workers. Edges XY mean X finishes before Y starts. Edges are AB AC AD BD BE CD CF DG EG FH GH FI HI GI AI. Start each task as early as possible. Return an array of letter strings, one per wave in chronological order.
+
+C. Plan a rollout. Nine jobs A through I each require one of two identical workers continuously. Durations in that order are 4,3,5,2,4,3,2,4,1. Finish-before-start edges are AD AE BE BF CG DG EH FH GI HI. Additionally C, E and G each need the same exclusive rig for their entire run. Integer starts from time 0. Return the minimum completion time as an integer.
+
+D. Three tasks must be covered by different qualified people. R can use Ana or Bo. S can use Ana or Bo. T can use Bo or Cy. A fourth task U can use Cy or Di. All four run at once. Return the string of tasks for which the same person is forced in every valid assignment.
+
+E. Every successful run has a receipt. Some runs with receipts are never audited. Every audited run with a receipt is archived. No archived run is lost. Which claims must hold? A some successful run is never audited. B every lost successful run is unaudited. C every archived run is successful. D some run with a receipt is never audited. E no lost audited run has a receipt. F some receipt belongs to a lost run. Return a letter string.
+
+F. Sessions randomly receive package X or Y. X enables both a cache and compression, Y enables neither. All sessions share the same finite queue and affect each other's waits. The observed mean wait for X is lower. Which follow from the report alone? A cache alone lowers wait. B compression alone lowers wait. C deploying X everywhere lowers overall mean wait. D the sample mean for Y exceeds X. E there is no possible queue interference. F separate component effects are unidentified. Return a letter string.
+
+G. A team must choose a cheapest set of tests that detects all faults 1 through 8 even after losing any one selected test. Tests (cost/detected faults): A 4/1234, B 3/3456, C 4/5678, D 3/1278, E 2/1357, F 3/2468, G 2/158, H 2/267, I 2/348. Return the selected letters as a string. Break equal-cost ties by lexicographically first sorted string.
+
+H. An inspector records the length and sum of a nondecreasing list of three positive integers. A proposed extra check records the sum of their squares. Give the lexicographically first pair of different lists that pass all three checks, restricting entries to 1 through 8. Sort each pair lexicographically and compare pairs lexicographically. Return an array of two arrays of integers.
+
+I. A scheduler wants a two-stage plan. At stage one choose exactly two distinct sites from A through F. At stage two one chosen site can fail. The survivor must reach every zone using its own routes or at most one extra route total, chosen after the failure. There are four zones 1 to 4. Reachable zones are A 123, B 14, C 234, D 124, E 34, F 1234. Site costs are 4,1,3,5,2,8 respectively. Each extra route reaches one missing zone and costs 3. Minimize upfront cost plus worst-case extra cost. Return [chosen letter string, total worst-case cost].
+
+J. Audit two workers who choose effort high or low simultaneously. Individual effort costs 3 for high and 0 for low. If both choose high each receives 7 before cost. If one chooses high each receives 5 before cost. If neither chooses high each receives 0. Return [number of pure Nash equilibria, maximum combined net payoff among those equilibria, highest combined net payoff over all profiles].

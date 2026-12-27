@@ -309,3 +309,34 @@ fn every_cut_row_states_the_lines_left() {
         }
     }
 }
+
+/// A whole-file read that states `auto` (the smart default of
+/// ghGetFileContent) leads exactly as one that leaves its view out, and its
+/// continuation pages never lead.
+#[test]
+fn a_whole_auto_read_keeps_the_outline_lead_of_a_plain_read() {
+    let auto: LocalFetchQuery =
+        serde_json::from_value(json!({"path": "/fixture/app.ts", "view": "auto"})).expect("query");
+    for (source, window) in [(long_bodies(5, 18), 1_400), (one_class(9_998), 8_000)] {
+        let lead_of = |q: &LocalFetchQuery| {
+            fetch_as(&source, "/fixture/app.ts", q, window)
+                .outline
+                .map(|outline| outline.lines().next().unwrap_or_default().to_owned())
+        };
+        let expected = lead_of(&plain("/fixture/app.ts"));
+        assert!(expected.is_some(), "the plain read leads");
+        assert_eq!(lead_of(&auto), expected);
+        let mut q = auto.clone();
+        let mut pages = 0;
+        loop {
+            let page = fetch_as(&source, "/fixture/app.ts", &q, window);
+            assert!(pages == 0 || page.outline.is_none(), "only page 1 leads");
+            pages += 1;
+            let Some(next) = page.next.and_then(|next| next.continue_window) else {
+                break;
+            };
+            q = next.query;
+        }
+        assert!(pages > 1);
+    }
+}

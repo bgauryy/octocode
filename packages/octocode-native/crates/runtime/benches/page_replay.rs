@@ -1,17 +1,20 @@
-//! Page-replay benchmark for the runtime's `PageReplayMemo` (B59).
+//! Page-replay benchmark for the runtime's saved response pages.
 //!
-//! For each workload (the largest paged envelopes the local tools produce) it
-//! measures, on one warm runtime:
-//! - page 1: execution plus storing the replay seed;
-//! - a replayed page: a continuation served from the memo;
-//! - a re-executed page: the same continuation after eight other paged calls
-//!   evicted the entry (`MAX_ENTRIES` = 8), which is what every page costs
-//!   when the entry is over the byte cap.
+//! For each workload (a batch of local rows whose reply pages) it measures, on
+//! one warm runtime with persistent storage. The reads' one-line files are cut
+//! into display pages that the store saves ([`support::display`]); a search
+//! walks its own pages and saves none, so each of its pages reads the source.
+//! Per saved workload:
+//! - page 1: execution plus saving the response;
+//! - a replayed page: the continuation (`next.input`, a cursor) served from the
+//!   saved response;
+//! - a recomputed page: the same continuation after the saved responses were
+//!   deleted from the store, so its rows run again.
 //!
-//! The byte cap only decides whether an entry is kept (entry bytes <= cap)
-//! and how many fit (at most 8, at most cap bytes in total), so the table at
-//! the end maps each candidate cap to the page latency and retained bytes the
-//! measured workloads would see.
+//! A walking workload prints page 1 and its continuation only.
+//!
+//! Each reply's rows must have succeeded: a refusal is a cheap reply that says
+//! nothing about a real page, so the benchmark panics on one.
 //!
 //! Run: `cargo bench -p octocode-native --bench page_replay`.
 //!
@@ -33,154 +36,151 @@
 #[path = "../tests/support/mod.rs"]
 mod support;
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use octocode_native::runtime::{Channel, ToolRuntime};
 use serde_json::{Value, json};
-use support::Workspace;
+use support::{Workspace, assert_cursor_only, display};
 
 const ITERATIONS: usize = 25;
 /// Small enough that every workload pages.
-const RESPONSE_LENGTH: u64 = 4_000;
-const MIB: usize = 1024 * 1024;
-const CAPS: [usize; 8] = [
-    256 * 1024,
-    MIB,
-    4 * MIB,
-    8 * MIB,
-    16 * MIB,
-    32 * MIB,
-    64 * MIB,
-    128 * MIB,
-];
-const MAX_ENTRIES: usize = 8;
+const PAGE_CHARS: u64 = 600;
 
 struct Workload {
     name: &'static str,
     tool: &'static str,
     queries: Vec<Value>,
+    /// Whether the store saves the reply, so a continuation can replay it.
+    saved: bool,
 }
 
 struct Measured {
     name: &'static str,
-    /// Characters of the whole paged response (the stored envelope's size).
-    total_chars: usize,
+    /// Bytes of the first page's reply.
+    page_bytes: usize,
     page_one: Vec<Duration>,
     replayed: Vec<Duration>,
-    re_executed: Vec<Duration>,
+    recomputed: Vec<Duration>,
 }
 
-/// `call` with the call's brief beside its queries, as an agent states it.
-fn briefed(mut call: Value) -> Value {
-    call["mainGoal"] = json!("Benchmark page replay.");
-    call["reasoning"] = json!("Measure replayed against re-executed pages.");
-    call
-}
-
-fn workloads(root: &str, wide: &str) -> Vec<Workload> {
+fn workloads(root: &str, files: &[String]) -> Vec<Workload> {
+    let reads = |count: usize| -> Vec<Value> {
+        files[..count]
+            .iter()
+            .map(|file| display::query(Path::new(file)))
+            .collect()
+    };
     vec![
-        // A single read fits its share of the page (its own
-        // `nextPage` pages the file), so a read never pages alone.
+        Workload {
+            name: "localFetch 1 row",
+            tool: "localFetch",
+            queries: reads(1),
+            saved: true,
+        },
         Workload {
             name: "localFetch 5 rows",
             tool: "localFetch",
-            queries: (0..5)
-                .map(|i| json!({"path": wide, "offset": i * 3_000, "length": 50_000}))
-                .collect(),
+            queries: reads(5),
+            saved: true,
         },
         Workload {
-            name: "localSearch 5x1000",
+            name: "localSearch 5 rows (walks its own pages)",
             tool: "localSearch",
             queries: (0..5)
-                .map(|i| {
-                    json!({"path": root, "matchString": format!("needle {i}"),
-                        "pageSize": 1000})
-                })
+                .map(|i| json!({"rgCommand": format!("rg -F 'needle ünï {i:03}' '{root}'")}))
                 .collect(),
+            saved: false,
         },
     ]
 }
 
-async fn call(runtime: &ToolRuntime, tool: &str, envelope: Value) -> (Value, Duration) {
+/// One call's reply and its time. Its rows must have succeeded: a refusal is a
+/// cheap page that says nothing about a real one.
+async fn call(runtime: &ToolRuntime, tool: &str, request: Value) -> (Value, Duration) {
     let started = Instant::now();
     let admission = runtime.admit("bench".into()).expect("admitted");
-    let outcome = runtime
-        .execute(admission, tool.into(), envelope, Channel::Cli)
+    let reply = runtime
+        .execute(admission, tool.into(), request, Channel::Cli)
         .await
-        .expect("tool call");
-    (outcome.structured_content.into_value(), started.elapsed())
+        .expect("tool call")
+        .structured_content
+        .into_value();
+    let elapsed = started.elapsed();
+    let rows = reply["results"].as_array().expect("results");
+    assert!(
+        !rows.is_empty()
+            && rows
+                .iter()
+                .all(|row| row["data"].get("errorCode").is_none()),
+        "{tool}: {reply}"
+    );
+    (reply, elapsed)
 }
 
-/// Eight distinct paged calls: each stores a replay entry, so together they
-/// evict every older entry.
-async fn evict(runtime: &ToolRuntime, filler: &str) {
-    for i in 0..MAX_ENTRIES {
-        let (structured, _) = call(
-            runtime,
-            "localFetch",
-            briefed(json!({"queries": [
-                    json!({"path": filler, "matchString": format!("line {i}")}),
-                    json!({"path": filler, "matchString": format!("filler {i}")}),
-                ], "responseLength": 50})),
-        )
-        .await;
-        assert!(
-            structured["next"].is_object(),
-            "filler call must page to be stored"
-        );
+/// The first page of `workload` and the input that continues it.
+async fn first_page(runtime: &ToolRuntime, workload: &Workload) -> (Value, Duration, Value) {
+    let request = json!({"queries": workload.queries, "responseChars": PAGE_CHARS});
+    let (page, elapsed) = call(runtime, workload.tool, request).await;
+    let next = page["next"]["input"].clone();
+    assert_cursor_only(&next);
+    (page, elapsed, next)
+}
+
+/// Delete every saved response, as a store under memory pressure does.
+fn evict(saved: &Path) {
+    for entry in std::fs::read_dir(saved).expect("saved responses").flatten() {
+        std::fs::remove_file(entry.path()).expect("evict entry");
     }
 }
 
-async fn measure(runtime: &ToolRuntime, workload: &Workload, filler: &str) -> Measured {
-    let first = briefed(json!({"queries": workload.queries, "responseLength": RESPONSE_LENGTH}));
+async fn measure(runtime: &ToolRuntime, workload: &Workload, saved: &Path) -> Measured {
     let mut measured = Measured {
         name: workload.name,
-        total_chars: 0,
+        page_bytes: 0,
         page_one: Vec::new(),
         replayed: Vec::new(),
-        re_executed: Vec::new(),
+        recomputed: Vec::new(),
     };
     for _ in 0..ITERATIONS {
-        let (page_one, elapsed) = call(runtime, workload.tool, first.clone()).await;
+        let (page, elapsed, next) = first_page(runtime, workload).await;
         measured.page_one.push(elapsed);
-        let pagination = &page_one;
-        assert!(
-            pagination["next"].is_object(),
-            "{} must page",
-            workload.name
-        );
-        measured.total_chars = pagination["totalChars"]
-            .as_u64()
-            .and_then(|chars| usize::try_from(chars).ok())
-            .expect("totalChars");
-        let next = pagination["next"]["query"].clone();
+        measured.page_bytes = page.to_string().len();
 
         let (replayed, elapsed) = call(runtime, workload.tool, next.clone()).await;
-        assert_ne!(replayed["responsePagination"]["restart"], true);
+        assert!(
+            replayed["results"] != page["results"],
+            "{}: the continuation is the next page",
+            workload.name
+        );
         measured.replayed.push(elapsed);
 
-        evict(runtime, filler).await;
-        let (re_executed, elapsed) = call(runtime, workload.tool, next).await;
-        assert_ne!(re_executed["responsePagination"]["restart"], true);
-        assert_eq!(
-            response_of(&re_executed["responsePagination"]),
-            response_of(pagination),
-            "re-execution reproduces the same response"
+        if !workload.saved {
+            continue;
+        }
+        assert!(
+            saved.is_dir(),
+            "{}: the store saved the response",
+            workload.name
         );
-        measured.re_executed.push(elapsed);
+        evict(saved);
+        let (recomputed, elapsed) = call(runtime, workload.tool, next).await;
+        assert_eq!(
+            recomputed["results"], replayed["results"],
+            "{}: recomputing reproduces the replayed page",
+            workload.name
+        );
+        measured.recomputed.push(elapsed);
     }
     measured
 }
 
 /// Replay-only loop for a sampling profiler: one page 1, then `repeats`
-/// continuations served from the memo.
+/// continuations served from the saved response.
 async fn replay_only(runtime: &ToolRuntime, workload: &Workload, repeats: usize) {
-    let first = briefed(json!({"queries": workload.queries, "responseLength": RESPONSE_LENGTH}));
-    let (page_one, _) = call(runtime, workload.tool, first).await;
-    let next = page_one["next"]["query"].clone();
+    let (_, _, next) = first_page(runtime, workload).await;
     for _ in 0..repeats {
-        let (replayed, _) = call(runtime, workload.tool, next.clone()).await;
-        assert_ne!(replayed["responsePagination"]["restart"], true);
+        std::hint::black_box(call(runtime, workload.tool, next.clone()).await);
     }
 }
 
@@ -190,43 +190,21 @@ fn median(samples: &[Duration]) -> f64 {
     ms[ms.len() / 2]
 }
 
-fn mib(bytes: usize) -> String {
-    if bytes >= MIB {
-        format!("{} MiB", bytes / MIB)
-    } else {
-        format!("{} KiB", bytes / 1024)
-    }
-}
-
-/// Source files backdated past the replay freshness window.
-fn settle(paths: &[&std::path::Path]) {
-    let then = std::time::SystemTime::now() - Duration::from_secs(10);
-    for path in paths {
-        std::fs::File::open(path)
-            .expect("open fixture")
-            .set_modified(then)
-            .expect("backdate fixture");
-    }
-}
-
 fn main() {
     let workspace = Workspace::new();
-    let wide: String = (0..20_000)
-        .map(|i| format!("needle {} {}\n", i % 5, "x".repeat(400)))
+    let files: Vec<String> = (0..5)
+        .map(|i| {
+            let path = workspace.write(&format!("data/line{i}.txt"), display::line());
+            path.to_string_lossy().into_owned()
+        })
         .collect();
-    let wide_path = workspace.write("data/wide.txt", wide);
-    let filler: String = (0..400)
-        .map(|i| format!("line {i} filler text\n"))
-        .collect();
-    let filler_path = workspace.write("filler/lines.txt", filler);
-    settle(&[&wide_path, &filler_path]);
-    let root = wide_path
-        .parent()
-        .expect("data dir")
+    let root = workspace
+        .workspace
+        .join("data")
         .to_string_lossy()
         .into_owned();
-    let wide = wide_path.to_string_lossy().into_owned();
-    let filler = filler_path.to_string_lossy().into_owned();
+    let saved = workspace.home.join("tmp/response-pages");
+    let storage = [("OCTOCODE_STORAGE_MODE", "persistent".to_owned())];
 
     let tokio = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -237,8 +215,8 @@ fn main() {
         .and_then(|value| value.parse().ok())
     {
         tokio.block_on(async {
-            let runtime = workspace.runtime(&[]);
-            for workload in workloads(&root, &wide) {
+            let runtime = workspace.runtime(&storage);
+            for workload in workloads(&root, &files) {
                 replay_only(&runtime, &workload, repeats).await;
             }
             runtime.close().await;
@@ -246,10 +224,10 @@ fn main() {
         return;
     }
     let results: Vec<Measured> = tokio.block_on(async {
-        let runtime = workspace.runtime(&[]);
+        let runtime = workspace.runtime(&storage);
         let mut results = Vec::new();
-        for workload in workloads(&root, &wide) {
-            results.push(measure(&runtime, &workload, &filler).await);
+        for workload in workloads(&root, &files) {
+            results.push(measure(&runtime, &workload, &saved).await);
         }
         runtime.close().await;
         results
@@ -257,68 +235,32 @@ fn main() {
 
     println!("page replay, median of {ITERATIONS} (ms)");
     println!(
-        "| workload | envelope chars | page 1 | replayed page | re-executed page | replay saves |"
+        "| workload | page 1 bytes | page 1 | replayed page | recomputed page | replay saves |"
     );
     println!("|---|---|---|---|---|---|");
-    for m in &results {
-        let (hit, miss) = (median(&m.replayed), median(&m.re_executed));
+    for m in results.iter().filter(|m| !m.recomputed.is_empty()) {
+        let (hit, miss) = (median(&m.replayed), median(&m.recomputed));
         println!(
             "| {} | {} | {:.3} | {:.3} | {:.3} | {:.1}% |",
             m.name,
-            m.total_chars,
+            m.page_bytes,
             median(&m.page_one),
             hit,
             miss,
             100.0 * (1.0 - hit / miss)
         );
     }
-
     println!();
-    println!(
-        "cap model: per workload, entries kept (of {MAX_ENTRIES}) / retained bytes / later-page ms"
-    );
-    print!("| cap |");
-    for m in &results {
-        print!(" {} |", m.name);
+    println!("own-walk pages, median of {ITERATIONS} (ms)");
+    println!("| workload | page 1 bytes | page 1 | continuation |");
+    println!("|---|---|---|---|");
+    for m in results.iter().filter(|m| m.recomputed.is_empty()) {
+        println!(
+            "| {} | {} | {:.3} | {:.3} |",
+            m.name,
+            m.page_bytes,
+            median(&m.page_one),
+            median(&m.replayed)
+        );
     }
-    println!();
-    println!("|---|{}", "---|".repeat(results.len()));
-    for cap in CAPS {
-        print!("| {} |", mib(cap));
-        for m in &results {
-            let entry = m.total_chars.max(1);
-            let kept = if entry > cap {
-                0
-            } else {
-                MAX_ENTRIES.min(cap / entry)
-            };
-            let latency = if kept == 0 {
-                median(&m.re_executed)
-            } else {
-                median(&m.replayed)
-            };
-            print!(" {kept} / {} / {latency:.3} |", mib(kept * entry));
-        }
-        println!();
-    }
-}
-
-/// The saved response a page's cursor names (key, content, scope, page
-/// length: every byte but the offset): `next` carries the cursor while more
-/// is left; the last page names its own in the block.
-fn response_of(pagination: &Value) -> Vec<u8> {
-    use base64::Engine as _;
-    let cursor = match &pagination["next"]["query"]["responseSnapshot"] {
-        Value::Null => &pagination["snapshot"],
-        cursor => cursor,
-    };
-    let encoded = cursor
-        .as_str()
-        .and_then(|cursor| cursor.strip_prefix("saved-v2:"))
-        .expect("a cursor");
-    let mut bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(encoded)
-        .expect("base64url cursor");
-    bytes.truncate(73);
-    bytes
 }

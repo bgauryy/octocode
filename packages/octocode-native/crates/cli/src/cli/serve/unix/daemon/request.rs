@@ -1,6 +1,7 @@
 //! One connection: read the request line, run it, write the reply.
 
-use super::{Daemon, MAX_REQUEST_BYTES};
+use super::Daemon;
+use crate::cli::mcp_server::reply;
 use crate::cli::output::Printed;
 use crate::cli::serve::pool::{ManagedRuntime, RuntimeLease};
 use crate::cli::serve::runs_on_server;
@@ -8,8 +9,8 @@ use crate::cli::serve::unix::frames::{
     Backlog, Frames, Gone, MCP, MCP_ERROR, PREWARM, progress_scope,
 };
 use crate::cli::serve::unix::identity::own_process_identity;
-use crate::cli::serve::unix::read_line_bounded;
 use crate::cli::serve::unix::surface::Surface;
+use crate::cli::serve::unix::{MAX_REQUEST_BYTES, read_line_bounded};
 use octocode_native::runtime::RuntimeError;
 use octocode_native::runtime::error::McpResult;
 use octocode_runtime_base::id::ToolId;
@@ -237,12 +238,12 @@ async fn answer(
         };
         // Rendered off the reactor, which keeps serving the other
         // connections meanwhile.
-        let rendered = crate::cli::mcp_server::off_reactor(move || match surface {
+        let rendered = reply::off_reactor(move || match surface {
             Surface::Cli => cli_reply(
                 Printed::finish(&tool, result, cli_mode, &query, cwd.as_deref()),
                 &cli_notices,
             ),
-            Surface::Mcp => mcp_reply(crate::cli::mcp_server::reply(&tool, result, &query)),
+            Surface::Mcp => mcp_reply(reply::reply(&tool, result, &query)),
         })
         .await;
         Some(match rendered {

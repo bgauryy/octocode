@@ -53,6 +53,7 @@ struct VerifiedLayout {
     checked: BTreeSet<([u8; 4], Option<usize>)>,
     bytes_read: u64,
     snapshot_bytes: u64,
+    verify: crate::ast_graph::store::snapshots::SnapshotVerify,
 }
 
 impl VerifiedLayout {
@@ -70,6 +71,7 @@ impl VerifiedLayout {
                     .fold(0usize, usize::saturating_add),
             )
             .saturating_add(self.checked.len().saturating_mul(24))
+            .saturating_add(self.verify.weight())
     }
 }
 
@@ -116,33 +118,34 @@ impl SnapshotReader {
         key_hasher.update([0]);
         key_hasher.update(expected);
         let layout_key = hex::encode(key_hasher.finalize());
-        if let Some(layout) = LAYOUTS.current(&layout_key, "")
-            && layout.snapshot_bytes == size
-        {
-            cancel.check()?;
-            return Ok(Self {
-                file,
-                sections: std::sync::Arc::clone(&layout.sections),
-                blocks: std::sync::Arc::clone(&layout.blocks),
-                checked: layout.checked.clone(),
-                degrees: Vec::new(),
-                node_cache: BTreeMap::new(),
-                declaration_cache: None,
-                sources: None,
-                shared: shared::Shared::new(path.to_path_buf(), layout_key),
-                bytes_read: layout.bytes_read,
-                snapshot_bytes: size,
-                decoded_nodes: 0,
-                decoded_edges: 0,
-                decoded_occurrences: 0,
-                point: false,
-                evidence: None,
-            });
+        if let Some(layout) = LAYOUTS.current(&layout_key, "") {
+            if layout.snapshot_bytes == size && layout.verify.holds() {
+                cancel.check()?;
+                return Ok(Self {
+                    file,
+                    sections: std::sync::Arc::clone(&layout.sections),
+                    blocks: std::sync::Arc::clone(&layout.blocks),
+                    checked: layout.checked.clone(),
+                    degrees: Vec::new(),
+                    node_cache: BTreeMap::new(),
+                    declaration_cache: None,
+                    sources: None,
+                    shared: shared::Shared::new(path.to_path_buf(), layout_key),
+                    bytes_read: layout.bytes_read,
+                    snapshot_bytes: size,
+                    decoded_nodes: 0,
+                    decoded_edges: 0,
+                    decoded_occurrences: 0,
+                    point: false,
+                    evidence: None,
+                });
+            }
+            LAYOUTS.evict(&layout_key);
         }
         let proof = octocode_engine::stamp::Proof::capture(
             [path.to_path_buf()],
             octocode_engine::stamp::Link::Follow,
-            Some(octocode_engine::stamp::settle_clock()),
+            None,
         );
         let mut header = [0; HEADER_LEN];
         file.read_exact(&mut header).map_err(|e| e.to_string())?;
@@ -241,13 +244,19 @@ impl SnapshotReader {
             reader.checked.insert((tag, None));
         }
         reader.blocks = std::sync::Arc::new(blocks);
-        if let Some(proof) = proof.filter(octocode_engine::stamp::Proof::holds) {
+        if let Some(proof) = proof
+            && let Some(verify) = crate::ast_graph::store::snapshots::SnapshotVerify::from_proof(
+                proof.clone(),
+                &[(path, None, LIMITS.snapshot_bytes as u64)],
+            )
+        {
             let layout = std::sync::Arc::new(VerifiedLayout {
                 sections: std::sync::Arc::clone(&reader.sections),
                 blocks: std::sync::Arc::clone(&reader.blocks),
                 checked: reader.checked.clone(),
                 bytes_read: reader.bytes_read,
                 snapshot_bytes: reader.snapshot_bytes,
+                verify,
             });
             let weight = layout.weight().saturating_add(proof.weight());
             LAYOUTS.put_proven(layout_key, String::new(), weight, proof, layout);

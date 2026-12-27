@@ -20,6 +20,13 @@ pub(super) fn facts_from_tree(
     parsed: Result<&tree_sitter::Tree, &crate::signatures::extractor::ParseFailure>,
     oxc_reason: js_fallback::OxcFallbackReason,
 ) -> Option<crate::signatures::GraphFactsExtraction> {
+    if matches!(
+        parsed,
+        Err(crate::signatures::extractor::ParseFailure::Interrupted)
+    ) && crate::signatures::extractor::is_stopped()
+    {
+        return None;
+    }
     let content = source.text();
     let tree = parsed.ok();
     // One spelling per language for every dispatch below: `pyi` is `py`,
@@ -67,6 +74,7 @@ pub(super) fn facts_from_tree(
         .unwrap_or_default();
     // An outline still reads such a file; only a graph leaves it out.
     let build_excluded = go_header.build_excluded && !declarations_only;
+    let mut built_positions = None;
     if build_excluded {
         acc.diagnostics.push(note(GraphFactCode::BuildExcluded));
     } else if let Some(tree) = tree {
@@ -83,7 +91,15 @@ pub(super) fn facts_from_tree(
                 .push(note(GraphFactCode::RustCrateAttributes));
         }
         if root.has_error() {
-            acc.diagnostics.push(note(GraphFactCode::RecoveredParse));
+            if matches!(extension, "cppm" | "ixx") {
+                acc.diagnostics.push(GraphFactDiagnostic {
+                    code: GraphFactCode::RecoveredParse,
+                    message: "C++20 module declarations in .cppm/.ixx files are not natively supported by the linked tree-sitter-cpp grammar; recovered facts may be incomplete".to_owned(),
+                    line: None,
+                });
+            } else {
+                acc.diagnostics.push(note(GraphFactCode::RecoveredParse));
+            }
             error_lines = syntax_error_lines(root);
         }
         acc.name_tokens = (!declarations_only).then(Vec::new);
@@ -107,6 +123,9 @@ pub(super) fn facts_from_tree(
         if !visited
             || !visit_macro_bodies(content, &entry.language, &line_index, &mut acc, deadline)
         {
+            if crate::signatures::extractor::is_stopped() {
+                return None;
+            }
             // Facts gathered before the deadline are positive syntax facts and
             // stay. The diagnostic marks the file incomplete, so consumers must
             // not read a missing import, call or module as absent.
@@ -123,6 +142,7 @@ pub(super) fn facts_from_tree(
                 })
                 .collect();
         }
+        built_positions = Some(line_index);
     } else {
         acc.diagnostics.push(parse_failure_note(parsed.err()));
     }
@@ -130,10 +150,24 @@ pub(super) fn facts_from_tree(
     if acc.js_fallback {
         js_fallback::apply_local_exports(&mut acc);
     }
-    let lines = content.lines().collect::<Vec<_>>();
     arguments::join_bindings(&mut acc);
-    for declaration in &mut acc.declarations {
-        declaration.doc_line = crate::signatures::declaration_doc_line(&lines, declaration, &ext);
+    if !acc.declarations.is_empty() {
+        let fallback_index;
+        let line_index = match built_positions.as_ref() {
+            Some(positions) => positions.line_index(),
+            None => {
+                fallback_index = octocode_engine::text::LineIndex::tree_sitter(content);
+                &fallback_index
+            }
+        };
+        for declaration in &mut acc.declarations {
+            declaration.doc_line = crate::signatures::declaration_doc_line_indexed(
+                content,
+                line_index,
+                declaration,
+                &ext,
+            );
+        }
     }
     let facts = GraphFactsDocument {
         declarations: acc.declarations,
@@ -376,7 +410,14 @@ fn declarations_on_lines_inner(
     wanted.dedup();
     let deadline = crate::signatures::extractor::whole_file_deadline();
     let parsed = octocode_engine::contain::within(octocode_engine::contain::Phase::Parse, || {
-        super::parse_facts_tree(content, &entry.language, &ext, deadline)
+        super::parse_facts_tree(
+            content,
+            None,
+            &entry.language,
+            &ext,
+            deadline,
+            crate::grammar::hot_trees::TreeCacheMode::Populate,
+        )
     });
     // No tree: the whole outline declares nothing either.
     let Ok(tree) = parsed else {
@@ -409,7 +450,12 @@ fn declarations_on_lines_inner(
     {
         return None;
     }
-    let source_lines = content.lines().collect::<Vec<_>>();
+    if ext == "py" {
+        super::python::apply_dunder_all(root, content, &mut acc);
+    }
+    if super::asm::is_asm(&ext) {
+        super::asm::export_globals(root, content, &mut acc);
+    }
     Some(
         acc.declarations
             .into_iter()
@@ -419,8 +465,12 @@ fn declarations_on_lines_inner(
                     .is_ok()
             })
             .map(|mut declaration| {
-                declaration.doc_line =
-                    crate::signatures::declaration_doc_line(&source_lines, &declaration, &ext);
+                declaration.doc_line = crate::signatures::declaration_doc_line_indexed(
+                    content,
+                    positions.line_index(),
+                    &declaration,
+                    &ext,
+                );
                 declaration
             })
             .collect(),

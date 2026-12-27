@@ -48,7 +48,7 @@ pub struct SourceStamp {
     /// Status change time in nanoseconds (Unix), or the file attributes
     /// (Windows), else 0.
     pub changed_ns: u64,
-    /// Inode number (Unix), else 0.
+    /// Inode number (Unix) or creation time (Windows), else 0.
     pub inode: u64,
 }
 
@@ -167,7 +167,7 @@ impl SourceStamp {
         #[cfg(windows)]
         let (changed_ns, inode) = {
             use std::os::windows::fs::MetadataExt as _;
-            (u64::from(meta.file_attributes()), 0)
+            (u64::from(meta.file_attributes()), meta.creation_time())
         };
         #[cfg(not(any(unix, windows)))]
         let (changed_ns, inode) = (0, 0);
@@ -177,6 +177,13 @@ impl SourceStamp {
             changed_ns,
             inode,
         })
+    }
+
+    /// Whether this stamp was last written at least its
+    /// [`SourceStamp::settle_for`] window before `now`.
+    #[must_use]
+    pub fn is_settled_at(&self, now: SystemTime) -> bool {
+        epoch_nanos(now).is_some_and(|now_ns| self.settled_by(now_ns))
     }
 
     /// [`SourceStamp::of`] when the file was last written at least

@@ -1,6 +1,6 @@
 //! The byte tokenizer against the scan it replaced, and the mention memo.
 use super::*;
-use octocode_engine::search::walk::GlobalIgnore;
+use octocode_runtime_base::test_support::workspace_policy;
 use std::sync::Arc;
 
 /// The tokenizer the byte scan replaced, word for word: one line at a time,
@@ -297,22 +297,16 @@ fn the_mention_memo_covers_every_file_it_read() {
     let settle = octocode_engine::stamp::settle_written_so_far;
     let run = |scan: &MentionHits| references(scan, "run");
 
+    let paths = workspace_policy(root);
+
     settle();
-    let first =
-        memoized_mentions(root, GlobalIgnore::NONE, &stems, &names, &|| false).expect("scan");
+    let first = memoized_mentions(root, &paths, &stems, &names, &|| false).expect("scan");
     assert_eq!(run(&first), Some(vec!["a.ts:1".to_owned()]));
-    let again =
-        memoized_mentions(root, GlobalIgnore::NONE, &stems, &names, &|| false).expect("scan");
+    let again = memoized_mentions(root, &paths, &stems, &names, &|| false).expect("scan");
     assert!(Arc::ptr_eq(&first, &again), "an unchanged tree is one scan");
 
-    let other_keys = memoized_mentions(
-        root,
-        GlobalIgnore::NONE,
-        &stems,
-        &set(&["run", "nothing"]),
-        &|| false,
-    )
-    .expect("scan");
+    let other_keys = memoized_mentions(root, &paths, &stems, &set(&["run", "nothing"]), &|| false)
+        .expect("scan");
     assert!(!Arc::ptr_eq(&first, &other_keys), "the keys are in the key");
 
     // Same size, modification time restored: only the status time moves.
@@ -329,15 +323,13 @@ fn the_mention_memo_covers_every_file_it_read() {
         .set_modified(modified)
         .expect("restore mtime");
     settle();
-    let edited =
-        memoized_mentions(root, GlobalIgnore::NONE, &stems, &names, &|| false).expect("scan");
+    let edited = memoized_mentions(root, &paths, &stems, &names, &|| false).expect("scan");
     assert!(!Arc::ptr_eq(&first, &edited));
     assert_eq!(edited.words.get("run"), Some(&vec!["b.md:1".to_owned()]));
 
     write("c.ts", "run();\n");
     settle();
-    let added =
-        memoized_mentions(root, GlobalIgnore::NONE, &stems, &names, &|| false).expect("scan");
+    let added = memoized_mentions(root, &paths, &stems, &names, &|| false).expect("scan");
     assert_eq!(
         run(&added),
         Some(vec!["a.ts:1".to_owned(), "c.ts:1".to_owned()])
@@ -346,14 +338,12 @@ fn the_mention_memo_covers_every_file_it_read() {
     write(".gitignore", "c.ts\n");
     std::fs::create_dir_all(root.join(".git")).expect("git marker");
     settle();
-    let ignored =
-        memoized_mentions(root, GlobalIgnore::NONE, &stems, &names, &|| false).expect("scan");
+    let ignored = memoized_mentions(root, &paths, &stems, &names, &|| false).expect("scan");
     assert_eq!(run(&ignored), Some(vec!["a.ts:1".to_owned()]));
 
     std::fs::remove_file(root.join("a.ts")).expect("remove");
     settle();
-    let removed =
-        memoized_mentions(root, GlobalIgnore::NONE, &stems, &names, &|| false).expect("scan");
+    let removed = memoized_mentions(root, &paths, &stems, &names, &|| false).expect("scan");
     assert_eq!(run(&removed), None);
 }
 
@@ -375,10 +365,9 @@ fn the_mention_memo_keeps_no_unsettled_scan() {
         .expect("date ahead of settle clock");
     let names = set(&["run"]);
     let stems = BTreeSet::new();
-    let first =
-        memoized_mentions(dir.path(), GlobalIgnore::NONE, &stems, &names, &|| false).expect("scan");
-    let second =
-        memoized_mentions(dir.path(), GlobalIgnore::NONE, &stems, &names, &|| false).expect("scan");
+    let paths = workspace_policy(dir.path());
+    let first = memoized_mentions(dir.path(), &paths, &stems, &names, &|| false).expect("scan");
+    let second = memoized_mentions(dir.path(), &paths, &stems, &names, &|| false).expect("scan");
     assert!(!Arc::ptr_eq(&first, &second));
     assert_eq!(references(&first, "run"), references(&second, "run"));
 }
@@ -476,8 +465,93 @@ fn a_stopped_mention_scan_keeps_nothing() {
     std::fs::write(dir.path().join("a.ts"), "run();\n").expect("write");
     octocode_engine::stamp::settle_written_so_far();
     let (stems, names) = (BTreeSet::new(), set(&["run"]));
-    assert!(memoized_mentions(dir.path(), GlobalIgnore::NONE, &stems, &names, &|| true).is_none());
-    let scanned =
-        memoized_mentions(dir.path(), GlobalIgnore::NONE, &stems, &names, &|| false).expect("scan");
+    let paths = workspace_policy(dir.path());
+    assert!(memoized_mentions(dir.path(), &paths, &stems, &names, &|| true).is_none());
+    let scanned = memoized_mentions(dir.path(), &paths, &stems, &names, &|| false).expect("scan");
     assert_eq!(references(&scanned, "run"), Some(vec!["a.ts:1".to_owned()]));
+}
+
+/// Withheld/secret files (`.env`, `.ssh/id_rsa`, etc.) are refused by
+/// `PathPolicy` and must NEVER be read or appear in mentions or `unread`.
+#[test]
+fn withheld_secret_files_never_appear_in_mentions_or_issues() {
+    let dir = octocode_runtime_base::test_support::Fixture::new();
+    dir.write("app/src/index.ts", "export function main() { return 1; }\n");
+    dir.write(
+        "app/src/orphan.ts",
+        "export function secretRefOnly() { return 2; }\n",
+    );
+    // Secret/withheld files that mention both the orphan file and its export.
+    dir.write(
+        "app/.env",
+        "ENTRYPOINT=src/orphan.ts\nCALLBACK=mod.secretRefOnly\n",
+    );
+    dir.write("app/.ssh/id_rsa", "src/orphan.ts mod.secretRefOnly\n");
+    let root = dir.0.join("app");
+    let paths = workspace_policy(&dir.0);
+    let stems = set(&["orphan", "src/orphan"]);
+    let names = set(&["secretRefOnly"]);
+    let hits = scan_mentions_with_policy(&root, &paths, &stems, &names, &|| false).expect("scan");
+    assert!(
+        hits.stems.is_empty()
+            && hits.qualified.is_empty()
+            && mentions_outside(&hits.bare, "secretRefOnly", "src/orphan.ts").is_empty()
+            && hits.words.is_empty()
+            && hits.unread.is_empty(),
+        "withheld files must never be read or cited: stems={:?} qualified={:?} bare={:?} words={:?} unread={:?}",
+        hits.stems,
+        hits.qualified,
+        hits.bare,
+        hits.words,
+        hits.unread
+    );
+
+    // End-to-end `graphQuery issues` must never cite `.env` or `.ssh/id_rsa`.
+    let out = crate::ast_graph::store::ingest(
+        &crate::ast_graph::store::IngestOptions {
+            path: root.clone(),
+            workspace: Some(dir.0.clone()),
+            ..Default::default()
+        },
+        &paths,
+        &octocode_runtime_base::security::ContentSecurity::new(),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
+        None,
+    );
+    assert_eq!(
+        out.class,
+        octocode_runtime_base::response::exit::ExitClass::Success,
+        "{}",
+        out.value
+    );
+    let issues = crate::ast_graph::store::query(
+        &crate::ast_graph::store::QueryOptions {
+            op: "issues".into(),
+            workspace: Some(dir.0.clone()),
+            min_tier: Some(0),
+            ..Default::default()
+        },
+        &paths,
+    );
+    let rendered = issues.value.to_string();
+    assert!(
+        !rendered.contains(".env") && !rendered.contains("id_rsa"),
+        "withheld secret paths must never appear in issues output: {rendered}"
+    );
+}
+
+/// When both `stems` and `names` are empty, `memoized_mentions` and
+/// `scan_mentions_with_policy` short-circuit immediately without walking.
+#[test]
+fn empty_stems_and_names_short_circuit_without_walking() {
+    let missing = std::path::Path::new("/nonexistent/octocode/empty-mention-root");
+    let dir = tempfile::tempdir().expect("dir");
+    let paths = workspace_policy(dir.path());
+    let empty = BTreeSet::new();
+    let hits =
+        memoized_mentions(missing, &paths, &empty, &empty, &|| false).expect("short-circuit");
+    assert!(hits.stems.is_empty() && hits.unread.is_empty());
+    let direct = scan_mentions_with_policy(missing, &paths, &empty, &empty, &|| false)
+        .expect("short-circuit");
+    assert!(direct.stems.is_empty() && direct.unread.is_empty());
 }

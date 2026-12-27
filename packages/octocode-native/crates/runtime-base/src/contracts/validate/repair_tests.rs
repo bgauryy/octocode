@@ -204,6 +204,24 @@ fn every_misuse_shape_gets_a_one_line_repair() {
             r#"Resume the request with cursor alone. Copy {"cursor":"…"} from next. Omit 'queries'."#,
         ),
         (
+            // A cursor no reply issued, beside rows: never "unknown field
+            // 'cursor'" with cursor among the allowed fields.
+            "localFetch",
+            json_fixture(r#"{"cursor": 5, "queries": [{"path": "a.ts"}]}"#),
+            r#"'cursor' is not allowed beside queries: omit it to run them, or send {"cursor":"…"} from next alone."#,
+        ),
+        (
+            // The tool that bills repairs nothing, so an empty cursor stays.
+            "clasify",
+            json_fixture(
+                r#"{
+                    "cursor": "",
+                    "queries": [{"operation": "models"}]
+                }"#,
+            ),
+            r#"'cursor' is not allowed beside queries: omit it to run them, or send {"cursor":"…"} from next alone."#,
+        ),
+        (
             // A row that is wrong beside the cursor: the cursor rule leads.
             "ghSearchRepo",
             json_fixture(

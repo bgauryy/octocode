@@ -130,39 +130,30 @@ fn successful_answers_retain_their_evidence_when_diagnostics_degrade_coverage() 
     assert_eq!(error, before);
 }
 
-/// A warning that quotes a language server's error is a message, judged by
-/// the output gate as an error row is, though the row it stands in serves
-/// its source as written (`JudgedLeaves::as_written`): the value the error
-/// quotes is redacted in the agent's reply, while a hit of the same file
-/// shows that line as written. A copy of the same rows that leaves this
-/// machine (an egress) shows the value nowhere.
+/// A warning that quotes a language server's error is judged by the output
+/// gate, as the source line it quotes is: neither shows the value, and a
+/// message without a secret passes unchanged.
 #[test]
-fn a_quoted_anchor_error_is_redacted_where_its_source_line_is_served_as_written() {
+fn a_quoted_anchor_error_and_its_source_line_are_redacted() {
     use octocode_runtime_base::{id::ToolId, response::rows as reply_rows, security};
     let token = format!("ghp_{}", "a1B2".repeat(9));
     let line = format!("GITHUB_TOKEN = \"{token}\"");
     // A reply of two rows of one file: the warned row, and one hit on the
     // line its error quotes.
-    let reply = |message: &str, egress: bool| {
+    let reply = |message: &str| {
         let mut warned = json_fixture(r#"{"status": "empty", "path": "/repo/src/main.rs"}"#);
         let items =
             json!([{"severity":"error", "message": message, "line": 20, "source": "rustc"}]);
         annotate_diagnostics(&mut warned, &query(), Some(&items), 20);
         let hit = json!({"path": "/repo/src/main.rs", "matches": [{"line": 20, "value": line}]});
-        let mut judged = security::JudgedLeaves::default();
         let mut rows = Vec::new();
-        for (index, mut row) in [warned, hit].into_iter().enumerate() {
-            let mut marks = security::JudgedLeaves::as_written();
-            if egress {
-                marks = marks.for_egress(&mut row, &[]);
-            }
-            judged.extend(marks.under(&format!("/results/{index}/data")));
+        for (index, row) in [warned, hit].into_iter().enumerate() {
             rows.push(reply_rows::result_row(index, row, None));
         }
         reply_rows::seal(
             ToolId::LspSearch,
             rows,
-            &judged,
+            &security::JudgedLeaves::default(),
             &security::Admitted::default(),
             &security::ContentSecurity::new(),
             security::Pii::default(),
@@ -183,32 +174,18 @@ fn a_quoted_anchor_error_is_redacted_where_its_source_line_is_served_as_written(
     let source = |reply: &Value| reply["results"][1]["data"]["matches"][0]["value"].clone();
     let quoted = format!("expected `;`, found `{line}`");
 
-    // The agent's reply: the message is judged, the source is as written.
-    let served = reply(&quoted, false);
-    let message = warning(&served);
+    let served = reply(&quoted);
+    assert!(warning(&served).contains("[REDACTED-"), "{served}");
+    let line = source(&served);
     assert!(
-        !message.contains(&token) && message.contains("[REDACTED-"),
-        "{message}"
-    );
-    assert_eq!(source(&served), json!(line), "the source line as written");
-
-    // The egress: neither the message nor the source shows the value.
-    let egress = reply(&quoted, true);
-    assert!(
-        warning(&egress).contains("[REDACTED-"),
-        "{}",
-        warning(&egress)
-    );
-    let sent = source(&egress);
-    assert!(
-        sent.as_str()
+        line.as_str()
             .is_some_and(|text| text.contains("[REDACTED-")),
-        "{sent}"
+        "{line}"
     );
-    assert!(!egress.to_string().contains(&token), "an egress shows it");
+    assert!(!served.to_string().contains(&token), "{served}");
 
     // A message without a secret passes unchanged.
-    let plain = warning(&reply("mismatched types", false));
+    let plain = warning(&reply("mismatched types"));
     assert!(
         plain.contains("line 20: mismatched types (rustc)."),
         "{plain}"

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 /// counted in its reason.
 const LISTED_DECLARATIONS: usize = 5;
 
-impl Request<'_> {
+impl Request<'_, '_> {
     /// A call or type hierarchy walked by name, `depth` levels from the
     /// anchor declaration, each node expanded once.
     pub(super) async fn hierarchy(&self, site: &Site, op: Op, name: &str) -> Result<Value, Exit> {

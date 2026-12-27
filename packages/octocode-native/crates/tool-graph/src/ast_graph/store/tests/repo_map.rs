@@ -82,6 +82,29 @@ fn walk_map(root: &Path, limit: usize, tweak: impl Fn(&mut QueryOptions)) -> (Ve
     }
 }
 
+/// `map` ranks around every target it is sent, one or several.
+#[test]
+fn map_ranks_around_several_targets() {
+    let dir = sem();
+    let root = dir.0.as_path();
+    let every = rows(&ask(root, "map", None, |_| {}))
+        .iter()
+        .map(|row| row["path"].as_str().expect("a path").to_owned())
+        .collect::<Vec<_>>();
+    let mut targets = every[..2].to_vec();
+    let out = ask(root, "map", None, |o| o.targets = targets.clone());
+    assert_eq!(out.class, ExitClass::Success, "{}", out.value);
+    let mut around = out.value["around"]
+        .as_array()
+        .expect("the targets it ranked around")
+        .iter()
+        .map(|path| path.as_str().expect("a path").to_owned())
+        .collect::<Vec<_>>();
+    around.sort();
+    targets.sort();
+    assert_eq!(around, targets, "{}", out.value);
+}
+
 /// The most depended-on file ranks first, a cycle nobody else imports does
 /// not outrank it by passing rank to itself, and each row says why.
 #[test]

@@ -77,6 +77,8 @@ pub(super) fn collect<M: Matcher + Clone + Send + Sync>(
     (state, held): (&CollectState, &Arc<Held>),
     control: WalkControl<'_>,
 ) -> Result<()> {
+    let coord_scope = crate::search::trigram_index::enter_coord_scope();
+    let coord_scope_id = coord_scope.id();
     let (walk_builder, scope) = walk_scope(opts, mode, state, control)?;
     let scope = &scope;
     if let Some(snapshot) = opts.walk_snapshot.as_deref()
@@ -102,7 +104,11 @@ pub(super) fn collect<M: Matcher + Clone + Send + Sync>(
             state,
         };
         let mut files = file_searcher(scope, mode, (matcher, terms), (&state.stop, held));
-        move |dent| scope.visit(dent, &*path_filter, &mut files, &mut worker_recs)
+        move |dent| {
+            crate::search::trigram_index::with_coord_scope(coord_scope_id, || {
+                scope.visit(dent, &*path_filter, &mut files, &mut worker_recs)
+            })
+        }
     };
     // A file root is one entry: the parallel walker would spawn its pool and
     // poll in idle 1 ms sleeps to search it, so it is searched on this thread.

@@ -9,7 +9,7 @@ use super::NOTIFY_BASE_DEADLINE_MS;
 use crate::clock::LspClock;
 use octocode_engine::error::{Error, Result};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Duration;
@@ -29,8 +29,12 @@ pub(super) struct Outbound {
 
 /// Whether the connection still serves requests.
 pub(super) enum ConnState {
-    /// Serving: the waiter of each request still pending, by id.
-    Open(std::collections::HashMap<u64, PendingSender, foldhash::fast::FixedState>),
+    /// Serving: the waiter of each request still pending, by id, and an
+    /// optional client-owned lock-free liveness flag cleared on failure.
+    Open {
+        pending: std::collections::HashMap<u64, PendingSender, foldhash::fast::FixedState>,
+        alive_flag: Option<Arc<AtomicBool>>,
+    },
     /// Failed, for this reason (the first wins): new requests are refused
     /// with it and every waiter has already been failed.
     Failed(Error),
@@ -64,7 +68,10 @@ pub(super) struct Shared {
 
 impl Shared {
     pub(super) fn new_state() -> Mutex<ConnState> {
-        Mutex::new(ConnState::Open(std::collections::HashMap::default()))
+        Mutex::new(ConnState::Open {
+            pending: std::collections::HashMap::default(),
+            alive_flag: None,
+        })
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, ConnState> {
@@ -74,14 +81,30 @@ impl Shared {
     }
 
     pub(super) fn is_alive(&self) -> bool {
-        matches!(*self.state(), ConnState::Open(_))
+        matches!(*self.state(), ConnState::Open { .. })
+    }
+
+    /// Bind a client-owned atomic liveness flag to this connection: sets it
+    /// `true` if the connection is currently open (and clears it when the
+    /// connection fails), or `false` immediately if already failed.
+    pub(super) fn bind_alive(&self, flag: Arc<AtomicBool>) {
+        let mut state = self.state();
+        match &mut *state {
+            ConnState::Open { alive_flag, .. } => {
+                flag.store(true, Ordering::Release);
+                *alive_flag = Some(flag);
+            }
+            ConnState::Failed(_) => {
+                flag.store(false, Ordering::Release);
+            }
+        }
     }
 
     /// Registers a waiter for `id`; refused once the connection has failed.
     pub(super) fn register(&self, id: u64) -> Result<oneshot::Receiver<Result<Value>>> {
         let (tx, rx) = oneshot::channel();
         match &mut *self.state() {
-            ConnState::Open(pending) => {
+            ConnState::Open { pending, .. } => {
                 pending.insert(id, tx);
                 Ok(rx)
             }
@@ -92,7 +115,7 @@ impl Shared {
     /// Removes and returns the waiter for `id`, if it is still pending.
     pub(super) fn take_pending(&self, id: u64) -> Option<PendingSender> {
         match &mut *self.state() {
-            ConnState::Open(pending) => pending.remove(&id),
+            ConnState::Open { pending, .. } => pending.remove(&id),
             ConnState::Failed(_) => None,
         }
     }
@@ -108,9 +131,16 @@ impl Shared {
     pub(super) fn fail_with(&self, error: Error) {
         let drained = {
             let mut state = self.state();
-            let ConnState::Open(pending) = &mut *state else {
+            let ConnState::Open {
+                pending,
+                alive_flag,
+            } = &mut *state
+            else {
                 return;
             };
+            if let Some(flag) = alive_flag.take() {
+                flag.store(false, Ordering::Release);
+            }
             let drained = std::mem::take(pending);
             *state = ConnState::Failed(error.clone());
             drained
@@ -176,6 +206,17 @@ impl Shared {
     /// the frames ahead of it and then this one: a server that reads
     /// nothing for `stall` fails the connection.
     pub(super) async fn write_frame(&self, frame: Vec<u8>, stall: Duration) -> Result<()> {
+        self.write_frame_with_hook(frame, stall, || {}).await
+    }
+
+    /// [`Self::write_frame`], invoking `on_enqueued` synchronously right after
+    /// the frame enters the ordered writer queue.
+    pub(super) async fn write_frame_with_hook(
+        &self,
+        frame: Vec<u8>,
+        stall: Duration,
+        on_enqueued: impl FnOnce(),
+    ) -> Result<()> {
         let (tx, rx) = oneshot::channel();
         self.enqueue(Outbound {
             frame,
@@ -183,6 +224,7 @@ impl Shared {
             written: Some(tx),
         })
         .await?;
+        on_enqueued();
         match self.while_reading(stall, rx).await {
             Some(Ok(result)) => result,
             // The writer drops a frame it never reached when the stream
@@ -196,7 +238,7 @@ impl Shared {
     pub(super) fn closed(&self) -> Error {
         match &*self.state() {
             ConnState::Failed(error) => error.clone(),
-            ConnState::Open(_) => closed_error(),
+            ConnState::Open { .. } => closed_error(),
         }
     }
 

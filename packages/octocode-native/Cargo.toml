@@ -324,6 +324,10 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package."tree-sitter-c"]
 opt-level = 3
+[profile.dev.package."tree-sitter-css"]
+opt-level = 3
+[profile.dev.package."tree-sitter-scss"]
+opt-level = 3
 [profile.dev.package."oxc_parser"]
 opt-level = 2
 [profile.dev.package."oxc_semantic"]

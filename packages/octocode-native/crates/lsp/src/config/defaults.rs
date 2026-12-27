@@ -57,17 +57,49 @@ pub(super) fn light_load_defaults(config: &LspLanguageServerConfig) -> Option<Va
     }
 }
 
-/// clangd flags that keep it read-only and quiet: no background index unless a
-/// mirrored database keeps it out of the repository (`clangd_database`), no
-/// clang-tidy, errors-only logging, and precompiled preambles in memory rather
-/// than temp files. Without an index, requests that need other files open them
-/// first (`lsp_search::importers::index_window`) and say the answer is partial.
+/// clangd flags that keep it read-only, quiet, and memory-bounded: no
+/// background index unless a mirrored database keeps it out of the repository
+/// (`clangd_database`), no clang-tidy, errors-only logging, and disk-backed
+/// precompiled preambles (avoiding 3-5x RAM spikes on large C++ headers).
+/// Without an index, requests that need other files open them first
+/// (`lsp_search::importers::index_window`) and say the answer is partial.
 pub(crate) const CLANGD_HEADLESS_ARGS: &[&str] = &[
     "--background-index=false",
     "--clang-tidy=false",
     "--log=error",
-    "--pch-storage=memory",
+    "--pch-storage=disk",
 ];
+
+/// Bounded worker thread count for clangd (`-j=<n>`): avoids oversubscribing
+/// the host when multiple language servers or concurrent search batches run.
+pub(crate) fn clangd_default_jobs() -> usize {
+    octocode_engine::cpu::host().share().clamp(1, 4)
+}
+
+/// basedpyright / pyright `initializationOptions` for headless, memory-bounded
+/// runs: restrict background diagnostics to open files only and disable
+/// auto-import completion scans.
+pub(crate) fn pyright_headless_options() -> Value {
+    json!({
+        "python": {
+            "analysis": {
+                "diagnosticMode": "openFilesOnly",
+                "autoImportCompletions": false
+            }
+        }
+    })
+}
+
+/// gopls `initializationOptions` for headless, read-only runs: filter out
+/// common non-Go / vendored directories and disable expensive background
+/// staticcheck / vulncheck analyzers.
+pub(crate) fn gopls_headless_options() -> Value {
+    json!({
+        "directoryFilters": ["-**/node_modules", "-**/.git", "-**/vendor"],
+        "staticcheck": false,
+        "vulncheck": "Off"
+    })
+}
 
 /// What clangd resolves a file's compile command from, relative to the file's
 /// directory and each ancestor: a compilation database, its `build/` variant,
@@ -197,12 +229,22 @@ fn is_native_typescript_server(config: &LspLanguageServerConfig) -> bool {
     }
 }
 
-/// Whether the server answers overlapping requests in parallel, so a caller
-/// with many independent requests may pipeline them. tsgo / `tsc --lsp` does;
-/// tsserver (behind typescript-language-server) works through them one at a
-/// time, where queueing only spends each request's timeout waiting.
-pub(crate) fn serves_requests_concurrently(config: &LspLanguageServerConfig) -> bool {
-    is_native_typescript_server(config)
+/// Whether the server answers overlapping read requests in parallel, so a
+/// caller with many independent requests may pipeline them. `tsgo` / `tsc --lsp`,
+/// `rust-analyzer`, `gopls`, `clangd`, `basedpyright`, and `pyright` serve
+/// concurrent read requests safely; `typescript-language-server` (tsserver)
+/// works through them one at a time, where queueing only spends each request's
+/// timeout waiting.
+pub fn serves_requests_concurrently(config: &LspLanguageServerConfig) -> bool {
+    if is_native_typescript_server(config) {
+        return true;
+    }
+    matches!(
+        server_stem(&config.command).as_deref(),
+        Some(
+            "rust-analyzer" | "gopls" | "clangd" | "basedpyright-langserver" | "pyright-langserver"
+        )
+    )
 }
 
 /// Most `workspace/symbol` results the server returns for one query, for a
@@ -286,11 +328,24 @@ fn clangd_result_limit(args: &[String]) -> usize {
 /// not added again. A non-object user value is left
 /// untouched. Idempotent. Without `octocode_home` (a launch outside
 /// discovery) jdtls gets no `-data` directory.
+/// Whether `config` is an assembly `Finish::AsIs` launch that must run
+/// verbatim without Octocode injecting headless flags or options.
+fn is_as_is_launch(config: &LspLanguageServerConfig) -> bool {
+    matches!(config.language_id.as_deref(), Some("asm" | "assembly"))
+        || config
+            .document_language_ids
+            .keys()
+            .any(|ext| matches!(ext.as_str(), ".asm" | ".assembly" | ".s"))
+}
+
 pub(crate) fn apply_server_default_options(
     config: &mut LspLanguageServerConfig,
     octocode_home: Option<&Path>,
     index_home: Option<&Path>,
 ) {
+    if is_as_is_launch(config) {
+        return;
+    }
     match server_stem(&config.command).as_deref() {
         Some("rust-analyzer") => apply_rust_analyzer_defaults(config, octocode_home),
         Some("clangd") => {
@@ -298,9 +353,42 @@ pub(crate) fn apply_server_default_options(
                 crate::clangd_database::mirror_database(config, home);
             }
             add_default_args(config, CLANGD_HEADLESS_ARGS);
+            add_clangd_jobs_arg(config);
             if let Some(options) = clangd_default_options(config.language_id.as_deref()) {
                 merge_default_options(config, options);
             }
+        }
+        Some("basedpyright-langserver" | "pyright-langserver") => {
+            if let Some(cap) = crate::spawn_limits::effective_memory_cap_mb(config.max_memory_mb) {
+                let heap_mb = cap.saturating_sub(512).max(1024);
+                let env = config.env.get_or_insert_with(Default::default);
+                match env.get_mut("NODE_OPTIONS") {
+                    Some(existing) if !existing.contains("--max-old-space-size") => {
+                        if !existing.is_empty() {
+                            existing.push(' ');
+                        }
+                        existing.push_str(&format!("--max-old-space-size={heap_mb}"));
+                    }
+                    None => {
+                        env.insert(
+                            "NODE_OPTIONS".to_owned(),
+                            format!("--max-old-space-size={heap_mb}"),
+                        );
+                    }
+                    Some(_) => {}
+                }
+            }
+            merge_default_options(config, pyright_headless_options());
+        }
+        Some("gopls") => {
+            if let Some(cap) = crate::spawn_limits::effective_memory_cap_mb(config.max_memory_mb) {
+                config
+                    .env
+                    .get_or_insert_with(Default::default)
+                    .entry("GOMEMLIMIT".to_owned())
+                    .or_insert_with(|| format!("{}MiB", cap.saturating_sub(512).max(1024)));
+            }
+            merge_default_options(config, gopls_headless_options());
         }
         Some("jdtls") => {
             let has_data = config
@@ -357,11 +445,12 @@ fn runs_typescript_language_server(config: &LspLanguageServerConfig) -> bool {
 /// Lower-cased file stem of a server command (`/usr/bin/clangd-18` →
 /// `clangd`: a trailing `-<version>` is dropped), with `.exe`/`.cmd`/`.bat`
 /// removed.
-fn server_stem(command: &str) -> Option<String> {
-    let name = Path::new(command)
-        .file_name()?
-        .to_str()?
-        .to_ascii_lowercase();
+pub(super) fn server_stem(command: &str) -> Option<String> {
+    let file_name = command
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())?;
+    let name = file_name.to_ascii_lowercase();
     let stem = [".exe", ".cmd", ".bat"]
         .iter()
         .find_map(|suffix| name.strip_suffix(suffix))
@@ -375,6 +464,24 @@ fn server_stem(command: &str) -> Option<String> {
         _ => stem,
     };
     Some(base.to_owned())
+}
+
+/// Append a bounded `-j=<n>` flag for clangd unless the user already passed
+/// `-j`, `-j=<n>`, `-j<n>`, or `--jobs`.
+fn add_clangd_jobs_arg(config: &mut LspLanguageServerConfig) {
+    let args = config.args.get_or_insert_with(Vec::new);
+    let has_jobs = args.iter().any(|arg| {
+        arg == "-j"
+            || arg.starts_with("-j=")
+            || arg
+                .strip_prefix("-j")
+                .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+            || arg == "--jobs"
+            || arg.starts_with("--jobs=")
+    });
+    if !has_jobs {
+        args.push(format!("-j={}", clangd_default_jobs()));
+    }
 }
 
 /// Append each default flag whose name (the part before `=`) the args do

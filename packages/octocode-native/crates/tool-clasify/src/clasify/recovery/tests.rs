@@ -54,7 +54,7 @@ fn failed_judgment_retains_exact_captured_read_and_provider_guidance_without_sou
     };
     let mut failure = json_fixture(
         r#"{
-            "errorCode": "classificationProviderError",
+            "errorCode": "classificationProviderUnavailable",
             "hints": ["Provider guidance."]
         }"#,
     );
@@ -142,7 +142,7 @@ fn an_image_row_over_the_provider_window_says_to_ask_fewer_image_questions() {
     let once = image.clone();
     add(&row, None, &mut image, true);
     assert_eq!(image, once);
-    let mut other = json_fixture(r#"{"errorCode": "classificationProviderError"}"#);
+    let mut other = json_fixture(r#"{"errorCode": "classificationProviderUnavailable"}"#);
     add(&row, None, &mut other, true);
     assert!(!other.to_string().contains(IMAGE_WINDOW_HINT), "{other}");
 }
@@ -169,7 +169,7 @@ fn an_input_refusal_carries_only_its_input_fix() {
         );
     }
     // A judgment that failed still says so, with the image route.
-    let mut failed = json_fixture(r#"{"errorCode": "classificationProviderError"}"#);
+    let mut failed = json_fixture(r#"{"errorCode": "classificationProviderUnavailable"}"#);
     add(&row, None, &mut failed, true);
     let hints = failed["hints"].as_array().unwrap();
     assert!(hints.contains(&json!(notice("failed"))), "{failed}");
@@ -229,7 +229,7 @@ fn a_glob_in_source_points_to_resources() {
 fn literal_content_and_model_discovery_do_not_fabricate_source_reads() {
     let mut row = source_row();
     row.input = Input::Judge(Target::Content(json!("literal")));
-    let mut failure = json_fixture(r#"{"errorCode": "classificationProviderError"}"#);
+    let mut failure = json_fixture(r#"{"errorCode": "classificationProviderUnavailable"}"#);
     add(&row, None, &mut failure, true);
     assert!(failure.get("next").is_none());
     assert!(failure.get("related").is_none());

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildEnforcementContractIr, DIRECT_TOOL_DEFINITIONS } from '@octocodeai/octocode-core/schema';
+import { buildEnforcementContractIr, DIRECT_TOOL_DEFINITIONS } from '../src/contracts/schema.ts';
 import { at, tool } from './cli-presentation-fixture.ts';
 
 type Registry = Readonly<Record<string, { readonly row: Readonly<Record<string, unknown>> }>>;

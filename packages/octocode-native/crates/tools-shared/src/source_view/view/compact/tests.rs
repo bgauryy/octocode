@@ -19,6 +19,7 @@ fn a_small_selection_reserves_space_for_its_own_output() {
         "m.js",
         Some(&[first, first + 1]),
         true,
+        octocode_syntax::minify::apply::Comments::Drop,
         &NeverCancel,
     )
     .expect("within parse budget");
@@ -36,6 +37,7 @@ fn omitted_windows_survive_even_when_their_comments_disappear() {
         "m.js",
         Some(&lines),
         false,
+        octocode_syntax::minify::apply::Comments::Drop,
         &NeverCancel,
     )
     .expect("within parse budget");

@@ -60,7 +60,9 @@ fn a_contended_file_runs_again_alone_once_the_others_release() {
             let hold = FileHold::new(memory);
             assert!(hold.draw(50).is_err() && hold.take_contended());
             go.send(()).unwrap();
-            memory.alone(&hold, || hold.draw(100).is_ok())
+            memory
+                .alone(&hold, || hold.draw(100).is_ok())
+                .expect("not cancelled")
         });
         ready.recv().unwrap();
         // The waiter cannot run while this file holds memory.
@@ -88,7 +90,9 @@ fn parallel_files_never_hold_more_than_the_budget() {
                     let size = 50 + (worker * 37 + round * 11) % 400;
                     let mut drew = hold.draw(size).is_ok();
                     if !drew && hold.take_contended() {
-                        drew = memory.alone(&hold, || hold.draw(size).is_ok());
+                        drew = memory
+                            .alone(&hold, || hold.draw(size).is_ok())
+                            .expect("not cancelled");
                     }
                     assert!(drew, "every size fits alone");
                 }
@@ -137,4 +141,55 @@ fn small_draws_come_from_one_reserved_chunk() {
     other
         .draw(budget)
         .expect("a dropped hold returns its credit");
+}
+
+#[test]
+fn alone_releases_hold_before_waking_waiters() {
+    let memory = ScanMemory::new(100, &base);
+    let hold = FileHold::new(&memory);
+    assert!(
+        memory
+            .alone(&hold, || hold.draw(100).is_ok())
+            .expect("not cancelled")
+    );
+    // Even while `hold` is still alive in the caller's stack frame, `alone`
+    // must have released its bytes before clearing `solo` and waking waiters.
+    assert_eq!(memory.lock().held, 0);
+    let next = FileHold::new(&memory);
+    next.draw(100)
+        .expect("next worker sees freed bytes immediately after alone returns");
+    drop(hold);
+}
+
+#[test]
+fn cancel_wakes_blocked_alone_and_draw_waiters() {
+    let memory = ScanMemory::new(100, &base);
+    std::thread::scope(|scope| {
+        let holder = FileHold::new(&memory);
+        holder.draw(100).expect("full budget");
+        let memory_ref = &memory;
+        let alone_waiter = scope.spawn(move || {
+            let hold = FileHold::new(memory_ref);
+            memory_ref.alone(&hold, || ())
+        });
+        while memory.lock().waiting == 0 {
+            std::thread::yield_now();
+        }
+        let draw_waiter = scope.spawn(move || {
+            let hold = FileHold::new(memory_ref);
+            hold.draw(10)
+        });
+        // Give draw_waiter a moment to enter the condvar wait on `waiting > 0`.
+        std::thread::yield_now();
+        memory.cancel();
+        assert!(matches!(
+            alone_waiter.join().unwrap(),
+            Err(SourceError::Cancelled)
+        ));
+        assert!(matches!(
+            draw_waiter.join().unwrap(),
+            Err(SourceError::Cancelled)
+        ));
+        drop(holder);
+    });
 }

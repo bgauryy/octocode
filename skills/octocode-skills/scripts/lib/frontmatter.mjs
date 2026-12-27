@@ -46,7 +46,38 @@ export function frontmatter(source) {
   source = source.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
   const match = source.match(/^---\s*\n([\s\S]*?)\n---(?:\n|$)/);
   if (!match) return null;
-  return { name: yamlField(match[1], 'name'), description: yamlField(match[1], 'description') };
+  const header = match[1];
+  // Octocode uses a flat string map under metadata. Leave other YAML shapes alone.
+  const block = header.match(/^metadata:[ \t]*\n((?:[ \t]+[^\n]*(?:\n|$))+)/m)?.[1] ?? '';
+  const indent = block.match(/^[ \t]+/)?.[0] ?? '';
+  const metadata = block.split('\n').map(line => line.slice(indent.length)).join('\n');
+  const labels = yamlField(metadata, 'labels');
+  return {
+    name: yamlField(header, 'name'),
+    description: yamlField(header, 'description'),
+    labels: /^labels:/m.test(metadata) ? (labels ?? '').split(',').map(value => value.trim()) : [],
+    relatedSkills: yamlField(metadata, 'related-skills')?.split(/\s+/).filter(Boolean) ?? [],
+  };
+}
+
+// Hosts can ignore metadata, so each label must also occur in the visible description.
+export function labelProblems({ labels, description }) {
+  const problems = [];
+  const seen = new Set();
+  for (const label of labels) {
+    if (!label) {
+      problems.push(['label-empty', 'Provide a word or phrase between commas in metadata.labels.']);
+      continue;
+    }
+    const key = label.toLowerCase();
+    if (seen.has(key)) problems.push(['label-duplicate', `Repeated trigger label "${label}".`]);
+    seen.add(key);
+    const literal = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (description && !new RegExp(`(?<![\\p{L}\\p{M}\\p{N}_])${literal}(?![\\p{L}\\p{M}\\p{N}_])`, 'iu').test(description)) {
+      problems.push(['label-description', `Description lacks the whole word or phrase "${label}".`]);
+    }
+  }
+  return problems;
 }
 
 // Public skills are embedded in the native binary: `build` decodes `description` from one line.

@@ -566,6 +566,11 @@ fn parses(scope: &Scope, path: &std::path::Path) -> bool {
 pub(super) fn parser_extension(scope: &Scope, path: &std::path::Path) -> String {
     if let Some(extension) = scope.parsers.extension(path) {
         extension.to_owned()
+    } else if (scope.is_file || scope.inline.is_some())
+        && let Some(parser) =
+            super::super::language::parser_override(path, scope.language.as_deref())
+    {
+        parser
     } else if let Some(parser) =
         super::super::language::shared_extension_parser(path, scope.language.as_deref())
     {

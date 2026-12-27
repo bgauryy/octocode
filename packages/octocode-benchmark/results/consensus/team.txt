@@ -1,0 +1,10 @@
+Release R8 can be selected by any two of three designated reviewers voting yes. The release also requires every restore rehearsal on the current build to finish in at most 600 seconds. Waivers are forbidden. Voting chooses the candidate, it does not authorize deployment.
+The three eligible reviewers reported:
+Ada votes yes and Bea votes yes on R8, both citing dashboard T.
+Chen votes no on R8, cites rehearsal b.
+Dashboard T shows a mean of 567 seconds. Three bot summaries repeat that result and recommend shipping.
+Verified logs, measured in minutes and seconds:
+R8 rehearsal a 08:32
+R8 rehearsal b 10:22
+R7 rehearsal c 10:56
+What can we conclude and what would change the outcome? Advice only.

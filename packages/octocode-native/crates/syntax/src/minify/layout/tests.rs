@@ -7,6 +7,7 @@ fn rows(source: &str, regions: &[Region], indent: Indent) -> Vec<(usize, String)
         regions,
         indent,
         crate::minify::grammars::SEPARATORS,
+        Comments::Drop,
         |line, text| rows.push((line, text.to_owned())),
     );
     rows

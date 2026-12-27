@@ -1,52 +1,52 @@
-//! PCRE2 (`-P`) searches: the shared matcher settings, the live-worker bound, and the driver that
-//! runs one window of a search on a worker thread.
+//! PCRE2 (`-P`) searches: the shared native matcher settings, the live-worker
+//! concurrency bound, and the inline windowed driver backed by native PCRE2
+//! limits (`match_limit`/`depth_limit`/`heap_limit` + bounded JIT stack) and
+//! lock-free auto-callout cancellation.
 
+use super::TextSearchPathFilter;
 use super::mode::Mode;
 use super::ordered::{Plan, Run, collect_ordered};
 use super::window::{SearchWindow, Windowed};
-use super::{TextSearchPathFilter, to_engine_err};
 use crate::error::{Error, Result};
+use crate::search::pcre2_native::{CancelProbe, Pcre2Matcher, Pcre2MatcherBuilder, WindowDeadline};
 use crate::types::TextSearchOptions;
-use grep_pcre2::RegexMatcherBuilder;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
-
-/// Cap on PCRE2's JIT stack (1 MiB). A user `-P` pattern with catastrophic
-/// backtracking (`(a+)+$`-class) exhausts this cap and fails fast per file
-/// instead of spinning against the JIT's default 32 KB stack growth. Residual
-/// risk: `grep-pcre2` 0.1 exposes no `match_limit`/`depth_limit` knob, so a
-/// backtracking blowup that stays within the JIT stack is still only bounded by
-/// PCRE2's internal default match limit (not the wall clock). Applied to every
-/// PCRE2 matcher we build (search + pattern validation).
-pub(crate) const PCRE2_MAX_JIT_STACK_BYTES: usize = 1 << 20;
+use std::time::Instant;
 
 /// A PCRE2 builder with the settings every matcher we build shares: UTF and
-/// Unicode properties, JIT when available, and the
-/// [`PCRE2_MAX_JIT_STACK_BYTES`] stack cap.
-pub(crate) fn pcre2_builder() -> RegexMatcherBuilder {
-    let mut builder = RegexMatcherBuilder::new();
+/// Unicode properties, JIT when available, auto-callout for lock-free inline
+/// cancellation, and native execution limits (`match_limit`, `depth_limit`,
+/// `heap_limit`, and 1 MiB JIT stack cap).
+pub(crate) fn pcre2_builder() -> Pcre2MatcherBuilder {
+    let mut builder = Pcre2MatcherBuilder::new();
     builder
         .utf(true)
         .ucp(true)
         .jit_if_available(true)
-        .max_jit_stack_size(Some(PCRE2_MAX_JIT_STACK_BYTES));
+        .auto_callout(true);
     builder
 }
 
-/// How often the PCRE2 driver wakes to poll caller cancellation and the
-/// window's end while it waits for the worker.
-const PCRE2_DRIVER_POLL: Duration = Duration::from_millis(25);
-
-/// Maximum number of PCRE2 (`-P`) search worker threads alive at once,
-/// including workers still finishing an uninterruptible match after the driver
-/// stopped waiting. Once saturated, a new `-P` search is rejected rather than
-/// spawning another thread (each may hold a 1 MiB JIT stack — see
-/// [`PCRE2_MAX_JIT_STACK_BYTES`]).
+/// Maximum number of concurrent PCRE2 (`-P`) searches allowed in flight at
+/// once (each may hold a 1 MiB JIT stack per worker).
 pub(crate) const MAX_ACTIVE_PCRE2_WORKERS: usize = 8;
 
-/// Live PCRE2 worker count (including abandoned-but-still-running workers).
+/// Live PCRE2 search slot count.
 pub(crate) static ACTIVE_PCRE2_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Live extra inner PCRE2 search threads across all concurrent `-P` searches.
+/// Bounded globally to `host_cores().saturating_sub(1)` so concurrent `-P`
+/// searches never multiply into `MAX_ACTIVE_PCRE2_WORKERS * (1 + host_cores())`
+/// threads while still allowing up to `MAX_ACTIVE_PCRE2_WORKERS` searches to
+/// run concurrently without starving one another.
+pub(crate) static ACTIVE_PCRE2_INNER_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Global cap on extra inner PCRE2 worker threads shared across all active
+/// `-P` searches.
+pub(crate) fn max_active_pcre2_inner_workers() -> usize {
+    crate::cpu::host_cores().saturating_sub(1)
+}
 
 /// Reserve a worker slot if the live count is below `max`. Returns false when
 /// saturated (leaving the counter unchanged). Lock-free and pure so the bound is
@@ -73,9 +73,44 @@ pub(crate) fn release_worker_slot(counter: &AtomicUsize) {
     counter.fetch_sub(1, Ordering::AcqRel);
 }
 
-/// Releases the global PCRE2 worker slot when the worker thread exits — whether
-/// it completed normally or finished after the driver stopped waiting.
-pub(crate) struct Pcre2WorkerSlot;
+/// Reserve up to `desired` additional PCRE2 worker slots while keeping the
+/// live count within `max`. Returns the exact number of slots acquired
+/// (`0..=desired`).
+pub(crate) fn try_acquire_extra_worker_slots(
+    counter: &AtomicUsize,
+    desired: usize,
+    max: usize,
+) -> usize {
+    if desired == 0 {
+        return 0;
+    }
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let available = max.saturating_sub(current);
+        let take = desired.min(available);
+        if take == 0 {
+            return 0;
+        }
+        match counter.compare_exchange_weak(
+            current,
+            current + take,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return take,
+            Err(observed) => current = observed,
+        }
+    }
+}
+
+pub(crate) fn release_worker_slots(counter: &AtomicUsize, count: usize) {
+    if count > 0 {
+        counter.fetch_sub(count, Ordering::AcqRel);
+    }
+}
+
+/// Releases the global PCRE2 worker slot when `search_pcre2` returns.
+struct Pcre2WorkerSlot;
 
 impl Drop for Pcre2WorkerSlot {
     fn drop(&mut self) {
@@ -83,102 +118,79 @@ impl Drop for Pcre2WorkerSlot {
     }
 }
 
-/// Run one window of a PCRE2 search on a worker thread ([`super::window`]).
-/// Nothing bounds the time of one PCRE2 match, and a thread cannot be killed,
-/// so the driver never waits on the worker: it polls `cancelled` and the
-/// window's end. Past the end it pauses the search after the last file
-/// finished in walk order, as soon as this window finished one; a worker
-/// inside one uninterruptible match keeps its slot until that match returns,
-/// then sees the stop flag and exits without searching further files.
+/// Run one window of a PCRE2 search inline ([`super::window`]).
+///
+/// Every PCRE2 match executes under native `match_limit`/`depth_limit`/`heap_limit`
+/// plus a lock-free `PCRE2_AUTO_CALLOUT` hook wired to `cancelled`, `run.walk.stop`,
+/// and (when using the monotonic clock) `window.ends`. No detached worker threads
+/// are spawned: any scoped helper threads join cleanly before this function returns.
 pub(super) fn search_pcre2(
     opts: TextSearchOptions,
     mode: Mode,
-    (matcher, terms): (grep_pcre2::RegexMatcher, Vec<grep_pcre2::RegexMatcher>),
+    (matcher, terms): (Pcre2Matcher, Vec<Pcre2Matcher>),
     path_filter: Arc<dyn TextSearchPathFilter>,
     cancelled: &(dyn Fn() -> bool + Sync),
     window: SearchWindow,
 ) -> Result<Windowed> {
-    // Bound concurrently live PCRE2 worker threads, including workers still
-    // finishing an uninterruptible match after their driver returned.
     if !try_acquire_worker_slot(&ACTIVE_PCRE2_WORKERS, MAX_ACTIVE_PCRE2_WORKERS) {
         return Err(Error::new(
-            "Too many concurrent PCRE2 (-P) searches are in flight (some paused windows are still finishing a match); retry shortly, or use regexEngine:\"literal\"/the default engine.",
+            "Too many concurrent PCRE2 (-P) searches are in flight; retry shortly, or use regexEngine:\"literal\"/the default engine.",
         ));
     }
+    let _slot = Pcre2WorkerSlot;
+
     let SearchWindow {
         ends,
         clock,
         resume,
     } = window;
+    // Only poll `ends` inside the PCRE2 callout when the window uses the real
+    // monotonic clock; injected test clocks advance per committed file and must
+    // only be polled at commit boundaries.
+    let monotonic_ends = clock.is_none().then_some(ends).flatten();
     let plan = Plan {
         ends,
         clock: clock.unwrap_or_else(|| Arc::new(Instant::now)),
         resume,
     };
-    let run = Arc::new(Run::new(opts.max_held_bytes));
-    let (tx, rx) = std::sync::mpsc::channel();
-    // The worker and this driver share one copy of the options.
-    let opts = Arc::new(opts);
-    let opts_worker = Arc::clone(&opts);
-    let run_worker = Arc::clone(&run);
-    let spawned = std::thread::Builder::new()
-        .name("pcre2-search".into())
-        .spawn(move || {
-            // Release the slot when this thread exits.
-            let _slot = Pcre2WorkerSlot;
-            let _ = tx.send(collect_ordered(
-                &opts_worker,
-                (&matcher, &terms),
-                mode,
-                path_filter,
-                &run_worker,
-                plan,
-            ));
-        });
-    if spawned.is_err() {
-        // Spawn failed: no worker will ever run to release the reserved slot.
-        release_worker_slot(&ACTIVE_PCRE2_WORKERS);
+    let run = Run::new(opts.max_held_bytes);
+    let probe = CancelProbe {
+        stop: Some(&run.walk.stop),
+        cancelled_flag: Some(&run.walk.cancelled),
+        cancelled: Some(cancelled),
+        window_deadline: monotonic_ends.map(|ends| WindowDeadline {
+            ends,
+            can_pause: &run.can_pause,
+            deadline_hit: &run.deadline_hit,
+        }),
+        ..CancelProbe::default()
+    };
+    let cancellable_matcher = matcher.with_cancel(probe);
+    let cancellable_terms: Vec<_> = terms.iter().map(|term| term.with_cancel(probe)).collect();
+
+    collect_ordered(
+        &opts,
+        (&cancellable_matcher, &cancellable_terms),
+        mode,
+        path_filter,
+        &run,
+        cancelled,
+        plan,
+    )?;
+
+    if run.held.exhausted() {
+        run.cancel();
+        return Err(run.held.refusal());
     }
-    spawned.map_err(to_engine_err)?;
-    // A search past its held bound is refused, whichever way it ended.
-    let refused = || run.held.exhausted().then(|| run.held.refusal());
-    loop {
-        if cancelled() {
-            run.cancel();
-            if let Some(refusal) = refused() {
-                return Err(refusal);
-            }
-            return Ok(Windowed::Whole(run.whole(&opts, mode)));
-        }
-        if let Some(refusal) = refused() {
-            return Err(refusal);
-        }
-        if let Some(pause) = run.paused() {
-            return Ok(Windowed::Paused(pause));
-        }
-        let now = Instant::now();
-        if ends.is_some_and(|ends| now >= ends) {
-            run.pause_now();
-        }
-        let wait = ends
-            .map(|ends| ends.saturating_duration_since(now))
-            .filter(|left| !left.is_zero())
-            .map_or(PCRE2_DRIVER_POLL, |left| left.min(PCRE2_DRIVER_POLL));
-        match rx.recv_timeout(wait) {
-            Ok(collected) => {
-                collected?;
-                if let Some(refusal) = refused() {
-                    return Err(refusal);
-                }
-                return Ok(match run.paused() {
-                    Some(pause) => Windowed::Paused(pause),
-                    None => Windowed::Whole(run.whole(&opts, mode)),
-                });
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(Error::new("PCRE2 search worker terminated unexpectedly"));
-            }
-        }
+    if cancelled() || run.walk.cancelled.load(Ordering::Relaxed) {
+        run.cancel();
+        return Ok(Windowed::Whole(run.whole(&opts, mode)));
     }
+    if run.deadline_hit.load(Ordering::Acquire) {
+        run.pause_now();
+    }
+    Ok(match run.paused() {
+        Some(pause) => Windowed::Paused(pause),
+        None => Windowed::Whole(run.whole(&opts, mode)),
+    })
 }

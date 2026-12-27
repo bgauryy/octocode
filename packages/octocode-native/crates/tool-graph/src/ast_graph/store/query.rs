@@ -237,16 +237,24 @@ fn run_with(
     // walk reads one immutable snapshot, so its first page checks the tree
     // and states the verdict for the whole walk; a later page repeats
     // neither the check nor the statement.
-    let freshness = (options.check_freshness
-        && !continues_walk(options)
-        && !matches!(op, Op::Stale))
-    .then(|| {
-        let root = Path::new(graph.manifest["root"].as_str().unwrap_or_default());
-        let checked = super::snapshot_changes(paths, root, &graph.t, &graph.manifest, true);
-        let analysis_current = super::analysis_current(&graph.manifest);
-        json!({"fresh": checked.changes.is_empty() && analysis_current,
-            "analysisCurrent": analysis_current})
-    });
+    let freshness =
+        if options.check_freshness && !continues_walk(options) && !matches!(op, Op::Stale) {
+            let root = Path::new(graph.manifest["root"].as_str().unwrap_or_default());
+            let is_fresh = super::snapshot_is_fresh_coalesced(
+                &graph.id,
+                paths,
+                root,
+                &graph.t,
+                &graph.manifest,
+                cancel,
+            )
+            .map_err(|message| GraphOutput::error(ErrorCode::Cancelled, message))?;
+            let analysis_current = super::analysis_current(&graph.manifest);
+            Some(json!({"fresh": is_fresh && analysis_current,
+            "analysisCurrent": analysis_current}))
+        } else {
+            None
+        };
     let result = (|| match op {
         Op::Stats => stats(g, options),
         Op::Candidates => query.candidates(),

@@ -12,9 +12,10 @@
 /// Grammar extension for a `.h` header holding `content`, or `None` when
 /// it stays C (or its dialect's grammar is not compiled in).
 pub(super) fn header_grammar(content: &str) -> Option<&'static str> {
+    let stripped = strip_comments_and_strings(content);
     // A macro may spell an execution space for both dialects
     // (`#define HD __host__ __device__`); only a declaration proves one.
-    let cuda = content.lines().any(|line| {
+    let cuda = stripped.lines().any(|line| {
         !line.trim_start().starts_with('#')
             && line
                 .split(|c: char| !is_ident(c))
@@ -22,11 +23,76 @@ pub(super) fn header_grammar(content: &str) -> Option<&'static str> {
     });
     if cuda && cfg!(feature = "tree-sitter-cuda") {
         Some("cuh")
-    } else if (cuda || content.lines().any(cpp_only_line)) && cfg!(feature = "tree-sitter-cpp") {
+    } else if (cuda || stripped.lines().any(cpp_only_line)) && cfg!(feature = "tree-sitter-cpp") {
         Some("hpp")
     } else {
         None
     }
+}
+
+/// Replace `//...` line comments, `/*...*/` block comments, and `"..."` / `'...'`
+/// literals (keeping `extern "C++"`'s literal intact via preservation of
+/// `"C++"` or handling outside quotes) with spaces while preserving `\n` so
+/// line-oriented checks never trigger on comments or arbitrary string literals.
+fn strip_comments_and_strings(content: &str) -> String {
+    let bytes = content.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < bytes.len() {
+                    if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                        i += 2;
+                        break;
+                    }
+                    if bytes[i] == b'\n' {
+                        out.push(b'\n');
+                    }
+                    i += 1;
+                }
+            }
+            quote @ (b'"' | b'\'') => {
+                // Keep exact `"C++"` literal so `extern "C++"` is still recognized.
+                if quote == b'"' && bytes.get(i..i + 5) == Some(b"\"C++\"") {
+                    out.extend_from_slice(b"\"C++\"");
+                    i += 5;
+                    continue;
+                }
+                out.push(b' ');
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        if bytes[i + 1] == b'\n' {
+                            out.push(b'\n');
+                        }
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'\n' {
+                        out.push(b'\n');
+                    }
+                    let done = bytes[i] == quote;
+                    i += 1;
+                    if done {
+                        break;
+                    }
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| content.to_owned())
 }
 
 fn is_ident(c: char) -> bool {

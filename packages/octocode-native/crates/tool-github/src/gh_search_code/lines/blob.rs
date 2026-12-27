@@ -364,15 +364,16 @@ impl Blob<'_> {
     /// before response pagination. Overlapping windows merge: a line lists once.
     /// A line too long for a byte page is listed as windows of it
     /// ([`line_windows`]), and its number goes to the second list: its
-    /// row's read reads it whole.
+    /// row's read reads it whole. Each snippet, a run of consecutive lines,
+    /// drops the indentation its lines share ([`shared_indentation`]), here,
+    /// so a listing is kept, priced and cut as it is shown.
     pub(super) fn listing(
         &self,
         hits: &[Hit],
         window: Window,
         needles: &[String],
     ) -> (Vec<String>, Vec<super::Windowed>) {
-        let mut listed = Vec::with_capacity(hits.len());
-        let mut windowed = Vec::new();
+        let mut lines: Vec<(usize, Mark)> = Vec::with_capacity(hits.len());
         // The first line not yet listed: hits ascend, so windows only advance.
         let mut next = 0;
         for hit in hits {
@@ -389,15 +390,43 @@ impl Blob<'_> {
                 } else {
                     Mark::Context
                 };
-                self.list(index, mark, needles, &mut listed, &mut windowed);
+                lines.push((index, mark));
             }
             next = next.max(to + 1);
+        }
+        let mut listed = Vec::with_capacity(lines.len());
+        let mut windowed = Vec::new();
+        for snippet in lines.chunk_by(|(line, _), (after, _)| line + 1 == *after) {
+            let snippet = snippet
+                .iter()
+                .map(|&(index, mark)| {
+                    let text = self.shown(index);
+                    let windows = line_windows(&text, needles);
+                    Shown {
+                        index,
+                        mark,
+                        text,
+                        windows,
+                    }
+                })
+                .collect::<Vec<_>>();
+            // A window states columns of its source line and may start inside
+            // it: beside one, every line keeps the indentation it is read by.
+            let shared = if snippet.iter().any(|line| line.windows.is_some()) {
+                ""
+            } else {
+                shared_indentation(snippet.iter().map(|line| line.text.as_ref()))
+            };
+            for line in &snippet {
+                self.list(line, shared, &mut listed, &mut windowed);
+            }
         }
         (listed, windowed)
     }
 
-    /// Line `index` as listed: one numbered row (`"<number>:<text>"`, `-` for
-    /// a context line, [`push_row`]), or, for a line longer than a byte
+    /// `line` as listed: one numbered row (`"<number>:<text>"`, `-` for
+    /// a context line, [`push_row`]) less the indentation its snippet
+    /// `shared`, or, for a line longer than a byte
     /// page, one `"<number>:<text> (col N)"` entry per
     /// window of it ([`line_windows`]), N the 1-based column (UTF-16 units)
     /// of the window's first hit, as a localSearch hit states its own: `col`
@@ -406,17 +435,22 @@ impl Blob<'_> {
     /// states no column.
     fn list(
         &self,
-        index: usize,
-        mark: Mark,
-        needles: &[String],
+        line: &Shown<'_>,
+        shared: &str,
         listed: &mut Vec<String>,
         windowed: &mut Vec<super::Windowed>,
     ) {
+        let Shown {
+            index,
+            mark,
+            text: shown,
+            windows,
+        } = line;
         let number = saturating_u32(index + 1);
-        let shown = self.shown(index);
-        let Some(windows) = line_windows(&shown, needles) else {
-            let mut entry = String::with_capacity(shown.len() + 8);
-            push_row(&mut entry, number, mark, &shown);
+        let Some(windows) = windows else {
+            let text = shown.get(common_prefix(shown, shared)..).unwrap_or(shown);
+            let mut entry = String::with_capacity(text.len() + 8);
+            push_row(&mut entry, number, *mark, text);
             listed.push(entry);
             return;
         };
@@ -424,17 +458,17 @@ impl Blob<'_> {
         // the listed text is the line's own bytes, read from the file's own.
         let from = self
             .base
-            .filter(|_| *shown == *self.raw[index])
+            .filter(|_| *shown == self.raw[*index])
             .zip(windows.first())
             .map(|(_, (range, _))| u64::try_from(range.start).unwrap_or(u64::MAX));
         windowed.push(super::Windowed { line: number, from });
         for (range, first_hit) in windows {
-            let text = shown.get(range).unwrap_or_default();
+            let text = shown.get(range.clone()).unwrap_or_default();
             let mut entry = String::with_capacity(text.len() + 16);
-            push_row(&mut entry, number, mark, text);
+            push_row(&mut entry, number, *mark, text);
             if let Some(hit) = first_hit {
                 let column =
-                    octocode_engine::text::utf8_offsets::byte_to_utf16_offset(&shown, hit) + 1;
+                    octocode_engine::text::utf8_offsets::byte_to_utf16_offset(shown, *hit) + 1;
                 entry.push_str(&format!(" (col {column})"));
             }
             listed.push(entry);
@@ -503,6 +537,38 @@ impl Blob<'_> {
     }
 }
 
+/// One line to list: its index, whether it is a hit, its sealed text and,
+/// for a line longer than a byte page, its windows ([`line_windows`]).
+struct Shown<'a> {
+    index: usize,
+    mark: Mark,
+    text: Cow<'a, str>,
+    windows: Option<Vec<LineWindow>>,
+}
+
+/// The bytes of a line one window shows, and its first hit's byte.
+type LineWindow = (std::ops::Range<usize>, Option<usize>);
+
+/// The spaces and tabs every one of `lines` starts with, character for
+/// character. A blank line has no indentation of its own, so it is not asked.
+fn shared_indentation<'a>(lines: impl Iterator<Item = &'a str>) -> &'a str {
+    lines
+        .filter_map(|line| {
+            let text = line.trim_start_matches([' ', '\t']);
+            line.strip_suffix(text).filter(|_| !text.is_empty())
+        })
+        .reduce(|shared, own| shared.get(..common_prefix(shared, own)).unwrap_or_default())
+        .unwrap_or_default()
+}
+
+/// How many leading bytes `text` has in common with the ASCII `indentation`.
+fn common_prefix(text: &str, indentation: &str) -> usize {
+    text.bytes()
+        .zip(indentation.bytes())
+        .take_while(|(own, shared)| own == shared)
+        .count()
+}
+
 /// The windows a line too long for one byte page is listed as, each with
 /// the byte its first keyword hit starts at: `None` for a line of at most
 /// [`MIN_BYTE_PAGE`] bytes, listed whole. Else the line's text
@@ -513,10 +579,7 @@ impl Blob<'_> {
 /// context line, or one whose keyword the sealed view hides) shows its first
 /// [`MATCH_MARGIN`] bytes, with no hit. `None` too when the windows join
 /// into the whole line.
-pub(super) fn line_windows(
-    text: &str,
-    needles: &[String],
-) -> Option<Vec<(std::ops::Range<usize>, Option<usize>)>> {
+pub(super) fn line_windows(text: &str, needles: &[String]) -> Option<Vec<LineWindow>> {
     if text.len() <= MIN_BYTE_PAGE {
         return None;
     }
@@ -545,7 +608,7 @@ pub(super) fn line_windows(
         })
         .collect::<Vec<_>>();
     found.sort_by_key(|hit| (hit.start, hit.end));
-    let mut windows: Vec<(std::ops::Range<usize>, Option<usize>)> = Vec::new();
+    let mut windows: Vec<LineWindow> = Vec::new();
     for hit in found {
         let from = text.floor_char_boundary(hit.start.saturating_sub(MATCH_MARGIN));
         let to = text.ceil_char_boundary(hit.end.saturating_add(MATCH_MARGIN).min(text.len()));

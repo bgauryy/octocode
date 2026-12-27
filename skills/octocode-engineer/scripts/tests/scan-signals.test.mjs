@@ -153,6 +153,8 @@ test('--diff reports only lines added since the base, plus untracked files, and 
 test('invalid input exits 2: unknown signal, a base that is not a commit, --diff outside git', () => {
   const { dir, env } = gitRepo({ 'a.js': 'x\n' });
   const plain = mkdtempSync(join(tmpdir(), 'scan-signals-plain-'));
+  // A repository-local temp directory must not inherit the checkout's Git history.
+  env.GIT_CEILING_DIRECTORIES = dirname(plain);
   try {
     const bad = args => {
       const result = spawnSync(process.execPath, [script, ...args.slice(1)], { cwd: args[0], encoding: 'utf8', env });

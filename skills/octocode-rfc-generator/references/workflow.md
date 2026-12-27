@@ -22,10 +22,10 @@ Only when a consequential disagreement survives source review, no direct check s
 
 - Keep RFC revision, criteria, source evidence, proposed answers, and gaps together; [closure rules](questions.md#track-and-close-questions) still apply.
 - Delegated reviewers (when authorized): Delphi: same evidence, independent first positions, then share; keep dissent. Task contract for each: objective a different question, inputs the shared evidence, constraints read-only (you keep write authority and judgment), output a position; keep partial returns.
-- Credential: `OCTOCODE_TYPESAFE_KEY` or `classification.api` in `.octocoderc`; use [shared configuration handling](configuration.md).
+- Credential: `OCTOCODE_TYPESAFE_KEY` or global `classification.api` from trusted configuration; use [shared configuration handling](configuration.md).
 
 1. Name the next action this judgment could change; inspect the live query: `octocode-mcp schema clasify --view query`. Check credentials without displaying them; missing access leaves review partial, never approved.
-2. Submit typed questions over the pinned evidence and competing arguments, including an uncertainty outcome. Inspect every page, error and coverage limit. Retry only for a useful repair or new evidence; otherwise preserve the partial result.
+2. Use the [scout preview](scout.md) on pinned evidence and competing arguments. Ask which passage supports or challenges a premise. Keep uncertainty explicit. Check approval before live requests and billed pages. Inspect errors and coverage limits. Retry only for a useful repair or new evidence; otherwise preserve the partial result.
 3. Verify the deciding original source before updating the same RFC with conclusion, dissent and uncertainty. Confidence is not correctness; a provider answer grants no implementation authority. Omit requests, receipts, timing and usage.
 - Measuring whether assisted review helps: `octocode-agentic`; no evaluation report in the RFC.
 

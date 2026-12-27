@@ -6,7 +6,10 @@ use octocode_contract_types::{ErrorCode, LocalFetchQuery};
 use octocode_github::ProviderError;
 use octocode_runtime_base::security::scan::ContentScan;
 use octocode_tools_shared::source_view::local_query::local_query;
-use octocode_tools_shared::source_view::{ReadStatus, view::process_fetched_content_with};
+use octocode_tools_shared::source_view::{
+    ReadStatus,
+    view::{FetchedSource, read_source},
+};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -42,6 +45,8 @@ pub(super) fn shape(
     security: &impl ContentScan,
     cancel: &octocode_runtime_base::execution::ExecutionContext,
 ) -> Result<GhGetFileContentResult, ProviderError> {
+    // Page fitting can render several times. Hash the acquired body once.
+    let source = FetchedSource::single(&acquired.bytes);
     let local = local_query(query).map_err(access::decode_display)?;
     // What the row adds beside the shared read before any continuation is
     // rewritten: its repository and commit, measured.
@@ -49,8 +54,15 @@ pub(super) fn shape(
         identity_chars(query, &acquired.resolved_ref, &fetched)
     });
     loop {
-        let (result, shared, freed) =
-            shape_beside(query, &local, &acquired, &fetched, beside, security, cancel)?;
+        let (result, shared, freed) = shape_beside(
+            query,
+            &local,
+            (&acquired, &source),
+            &fetched,
+            beside,
+            security,
+            cancel,
+        )?;
         let Some(window) = fetched.window else {
             return Ok(result);
         };
@@ -65,7 +77,7 @@ pub(super) fn shape(
             let (wider, ..) = shape_beside(
                 query,
                 &local,
-                &acquired,
+                (&acquired, &source),
                 &fetched,
                 beside.saturating_sub(freed),
                 security,
@@ -117,7 +129,7 @@ fn published(value: &impl serde::Serialize) -> usize {
 fn shape_beside(
     query: &GhGetFileContentQuery,
     local: &LocalFetchQuery,
-    acquired: &octocode_github::ContentResponse,
+    (acquired, source): (&octocode_github::ContentResponse, &FetchedSource<'_>),
     fetched: &Fetched,
     beside: usize,
     security: &impl ContentScan,
@@ -140,9 +152,9 @@ fn shape_beside(
         .file_name()
         .unwrap_or_else(|| std::ffi::OsStr::new("."))
         .to_string_lossy();
-    let mut content = process_fetched_content_with(
+    let mut content = read_source(
+        source,
         local,
-        &acquired.bytes,
         (scan_path, &provider_path),
         &facts,
         security,

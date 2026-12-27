@@ -96,25 +96,6 @@ impl Outlined {
     }
 }
 
-/// `path`'s source and declarations; none for a file without a parse or a
-/// readable source.
-async fn outline_of(
-    path: &str,
-    sources: &mut SourceCache<'_>,
-    cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
-) -> Outlined {
-    let Some(source) = sources.get(path).await else {
-        return Outlined {
-            source: None,
-            declared: Vec::new(),
-        };
-    };
-    Outlined {
-        declared: declarations_of(path, std::sync::Arc::clone(&source), cancel).await,
-        source: Some(source),
-    }
-}
-
 /// The source and declarations of each file `entries` name, by URI: each
 /// source read once through the request's cache, then the files parsed side
 /// by side on blocking workers (the call's share of the cores at a time).
@@ -479,28 +460,56 @@ pub(in crate::lsp_search) async fn state_end_lines(
     sources: &mut SourceCache<'_>,
     cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
 ) {
-    let mut by_file: BTreeMap<String, Outlined> = BTreeMap::new();
+    let mut seen = std::collections::HashSet::new();
+    let files = rows
+        .iter()
+        .filter(|row| row.get("endLine").is_none())
+        .filter_map(|row| {
+            let path = row.get("path").and_then(Value::as_str)?;
+            let _line = row.get("line").and_then(Value::as_u64)?;
+            let _name = row.get("symbolName").and_then(Value::as_str)?;
+            Some(path.to_owned())
+        })
+        .filter(|path| seen.insert(path.clone()))
+        .collect::<Vec<_>>();
+    if files.is_empty() {
+        return;
+    }
+    sources.read_all(files.iter().map(String::as_str)).await;
+    let mut read = Vec::with_capacity(files.len());
+    for path in files {
+        let source = sources.get(&path).await;
+        read.push((path, source));
+    }
+    let width = octocode_engine::cpu::host().share();
+    let by_file: BTreeMap<String, Outlined> =
+        futures_util::stream::iter(read.into_iter().map(|(path, source)| async move {
+            let declared = match &source {
+                Some(source) => declarations_of(&path, std::sync::Arc::clone(source), cancel).await,
+                None => Vec::new(),
+            };
+            (path, Outlined { source, declared })
+        }))
+        .buffered(width)
+        .collect()
+        .await;
     for row in rows.iter_mut() {
         if row.get("endLine").is_some() {
             continue;
         }
         let (Some(path), Some(line), Some(name)) = (
-            row.get("path").and_then(Value::as_str).map(str::to_owned),
+            row.get("path").and_then(Value::as_str),
             row.get("line").and_then(Value::as_u64),
-            row.get("symbolName")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            row.get("symbolName").and_then(Value::as_str),
         ) else {
             continue;
         };
-        if !by_file.contains_key(&path) {
-            let outlined = outline_of(&path, sources, cancel).await;
-            by_file.insert(path.clone(), outlined);
-        }
-        let declared = by_file[&path]
-            .declared
-            .iter()
-            .find(|declaration| declaration.line == line && declaration.name == name);
+        let declared = by_file.get(path).and_then(|outlined| {
+            outlined
+                .declared
+                .iter()
+                .find(|declaration| declaration.line == line && declaration.name == name)
+        });
         if let Some(declared) = declared
             && declared.end != line
         {

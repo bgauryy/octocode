@@ -118,57 +118,59 @@ pub(super) struct Encoder<'t> {
 
 impl<'t> Encoder<'t> {
     pub(super) fn new(tables: &'t GraphTables) -> Self {
-        let mut texts = Vec::<&str>::new();
+        let string_count = tables.strings.len();
+        // 0 = unreferenced, 1 = record string (`STRS`), 2 = evidence-only (`STRE`).
+        let mut mark = vec![0u8; string_count];
+        let mut record_absent = false;
+        let mut note_record = |id: u32| match mark.get_mut(id as usize) {
+            Some(slot) => *slot = 1,
+            None => record_absent = true,
+        };
         for node in &tables.nodes {
-            texts.push(tables.str(node.key));
-            texts.push(tables.str(node.name));
-            texts.push(tables.str(node.detail));
+            note_record(node.key);
+            note_record(node.name);
+            note_record(node.detail);
         }
-        texts.extend(tables.edges.iter().map(|edge| tables.str(edge.detail)));
+        for edge in &tables.edges {
+            note_record(edge.detail);
+        }
         for decl in &tables.declarations {
-            texts.extend([
-                tables.str(decl.occurrence),
-                tables.str(decl.source_digest),
-                tables.str(decl.test_identity),
-                tables.str(decl.assessment),
-            ]);
-            texts.extend(
-                [decl.params, decl.returns]
-                    .into_iter()
-                    .filter(|text| *text != NONE)
-                    .map(|text| tables.str(text)),
-            );
+            note_record(decl.occurrence);
+            note_record(decl.source_digest);
+            note_record(decl.test_identity);
+            note_record(decl.assessment);
+            if decl.params != NONE {
+                note_record(decl.params);
+            }
+            if decl.returns != NONE {
+                note_record(decl.returns);
+            }
         }
         for diag in &tables.diagnostics {
-            texts.extend([
-                tables.str(diag.file),
-                tables.str(diag.code),
-                tables.str(diag.message),
-            ]);
+            note_record(diag.file);
+            note_record(diag.code);
+            note_record(diag.message);
             if diag.import_kind != NONE {
-                texts.push(tables.str(diag.import_kind));
+                note_record(diag.import_kind);
             }
         }
-        texts.extend(tables.digests.iter().map(|(_, digest)| tables.str(*digest)));
+        for (_, digest) in &tables.digests {
+            note_record(*digest);
+        }
         for (_, dir, name, meta) in &tables.components {
-            texts.extend([tables.str(*dir), tables.str(*name), tables.str(*meta)]);
+            note_record(*dir);
+            note_record(*name);
+            note_record(*meta);
         }
-        texts.extend(tables.entries.iter().map(|(_, rule)| tables.str(*rule)));
-        texts.sort_unstable();
-        texts.dedup();
-        let records = texts.len();
-        // Occurrences repeat a few strings many times: each string id is
-        // looked up once. An absent id names the empty string.
-        let mut seen = vec![false; tables.strings.len()];
-        let mut evidence = Vec::<&str>::new();
-        let mut absent = false;
-        let mut note = |id: u32| match seen.get_mut(id as usize) {
-            Some(seen) if *seen => {}
-            Some(seen) => {
-                *seen = true;
-                evidence.push(tables.str(id));
-            }
-            None => absent = true,
+        for (_, rule) in &tables.entries {
+            note_record(*rule);
+        }
+
+        let mut evidence_absent = false;
+        let mut note_evidence = |id: u32| match mark.get_mut(id as usize) {
+            Some(slot) if *slot == 0 => *slot = 2,
+            Some(_) => {}
+            None => evidence_absent = true,
         };
         for witness in &tables.witnesses {
             for id in [
@@ -179,7 +181,7 @@ impl<'t> Encoder<'t> {
                 witness.provenance.source_digest,
                 witness.provenance.derivation_version,
             ] {
-                note(id);
+                note_evidence(id);
             }
         }
         for site in &tables.unresolved {
@@ -192,31 +194,179 @@ impl<'t> Encoder<'t> {
                 site.provenance.source_digest,
                 site.provenance.derivation_version,
             ] {
-                note(id);
+                note_evidence(id);
             }
         }
-        if absent {
-            evidence.push("");
+
+        let mut record_count = usize::from(record_absent);
+        let mut evidence_count = usize::from(evidence_absent);
+        for &flag in &mark {
+            if flag == 1 {
+                record_count += 1;
+            } else if flag == 2 {
+                evidence_count += 1;
+            }
         }
-        evidence.sort_unstable();
-        evidence.dedup();
-        evidence.retain(|text| texts.binary_search(text).is_err());
-        texts.extend(evidence);
+
+        let mut record_pairs = Vec::<(&'t str, u32)>::with_capacity(record_count);
+        let mut evidence_pairs = Vec::<(&'t str, u32)>::with_capacity(evidence_count);
+        for (old_id, &flag) in mark.iter().enumerate() {
+            if flag == 1 {
+                record_pairs.push((
+                    tables.str(octocode_engine::num::saturating_u32(old_id)),
+                    octocode_engine::num::saturating_u32(old_id),
+                ));
+            } else if flag == 2 {
+                evidence_pairs.push((
+                    tables.str(octocode_engine::num::saturating_u32(old_id)),
+                    octocode_engine::num::saturating_u32(old_id),
+                ));
+            }
+        }
+        if record_absent {
+            record_pairs.push(("", NONE));
+        }
+        if evidence_absent {
+            evidence_pairs.push(("", NONE));
+        }
+
+        record_pairs.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        evidence_pairs.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
         // String ids are `u32` columns; the preflight refuses a dictionary
         // past them before any id is written.
-        let ids = (0..=u32::MAX)
-            .zip(&texts)
-            .map(|(index, text)| (*text, index))
-            .collect::<HashMap<_, _, crate::ast_graph::hashing::FastState>>();
-        let id = |text: &str| ids.get(text).copied().unwrap_or(0);
-        let sids = tables.strings.iter().map(&id).collect();
-        let empty = id("");
+        let mut texts = Vec::<&'t str>::with_capacity(record_pairs.len() + evidence_pairs.len());
+        let mut sids = vec![0u32; string_count];
+        let mut last_rec: Option<(&'t str, u32)> = None;
+        for (text, old_id) in record_pairs {
+            let new_id = if let Some((prev, prev_id)) = last_rec
+                && prev == text
+            {
+                prev_id
+            } else {
+                let id = octocode_engine::num::saturating_u32(texts.len());
+                texts.push(text);
+                last_rec = Some((text, id));
+                id
+            };
+            if old_id != NONE {
+                sids[old_id as usize] = new_id;
+            }
+        }
+        let records = texts.len();
+
+        // Linear two-pointer merge against sorted `STRS` deduplicates evidence
+        // strings that collide with record strings (e.g. after redaction)
+        // without hashing or binary searches.
+        let mut rec_i = 0usize;
+        let mut last_ev: Option<(&'t str, u32)> = None;
+        for (text, old_id) in evidence_pairs {
+            while rec_i < records && texts[rec_i] < text {
+                rec_i += 1;
+            }
+            let new_id = if rec_i < records && texts[rec_i] == text {
+                octocode_engine::num::saturating_u32(rec_i)
+            } else if let Some((prev, prev_id)) = last_ev
+                && prev == text
+            {
+                prev_id
+            } else {
+                let id = octocode_engine::num::saturating_u32(texts.len());
+                texts.push(text);
+                last_ev = Some((text, id));
+                id
+            };
+            if old_id != NONE {
+                sids[old_id as usize] = new_id;
+            }
+        }
+
+        let empty = texts[..records]
+            .binary_search(&"")
+            .or_else(|_| {
+                texts[records..]
+                    .binary_search(&"")
+                    .map(|index| records + index)
+            })
+            .map_or(0, octocode_engine::num::saturating_u32);
         Self {
             tables,
             texts,
             records,
             sids,
             empty,
+        }
+    }
+
+    /// Builds the decoded topology [`GraphTables`] (matching
+    /// `SnapshotReader::topology_tables`) directly from the in-memory encoder
+    /// so `graphBuild` can pre-populate `SnapshotReads` with zero disk decode.
+    pub(super) fn topology_tables(&self) -> GraphTables {
+        let t = self.tables;
+        GraphTables {
+            sources: sources::SourceTable::default(),
+            strings: Strings::from_packed(&self.texts[..self.records]),
+            nodes: t
+                .nodes
+                .iter()
+                .map(|node| NodeRec {
+                    key: self.sid(node.key),
+                    name: self.sid(node.name),
+                    detail: self.sid(node.detail),
+                    ..*node
+                })
+                .collect(),
+            edges: t
+                .edges
+                .iter()
+                .map(|edge| EdgeRec {
+                    detail: self.sid(edge.detail),
+                    ..*edge
+                })
+                .collect(),
+            witnesses: Vec::new(),
+            unresolved: Vec::new(),
+            declarations: Vec::new(),
+            out_offsets: t.out_offsets.clone(),
+            in_offsets: t.in_offsets.clone(),
+            in_edges: t.in_edges.clone(),
+            key_index: t.key_index.clone(),
+            name_index: t.name_index.clone(),
+            diagnostics: t
+                .diagnostics
+                .iter()
+                .map(|diag| DiagRec {
+                    file: self.sid(diag.file),
+                    line: diag.line,
+                    code: self.sid(diag.code),
+                    message: self.sid(diag.message),
+                    target: diag.target,
+                    import_kind: if diag.import_kind == NONE {
+                        NONE
+                    } else {
+                        self.sid(diag.import_kind)
+                    },
+                })
+                .collect(),
+            digests: t
+                .digests
+                .iter()
+                .map(|&(node, digest)| (node, self.sid(digest)))
+                .collect(),
+            stamps: t.stamps.clone(),
+            components: t
+                .components
+                .iter()
+                .map(|&(node, dir, name, meta)| {
+                    (node, self.sid(dir), self.sid(name), self.sid(meta))
+                })
+                .collect(),
+            entries: t
+                .entries
+                .iter()
+                .map(|&(node, rule)| (node, self.sid(rule)))
+                .collect(),
+            redacted: RedactedRows::default(),
         }
     }
 
@@ -236,7 +386,7 @@ impl<'t> Encoder<'t> {
 
     pub(super) fn nodes(&self) -> Vec<u8> {
         let tables = self.tables;
-        let mut nodes = Vec::new();
+        let mut nodes = Vec::with_capacity(tables.nodes.len().saturating_mul(20).saturating_add(5));
         put(&mut nodes, tables.nodes.len() as u64);
         for node in &tables.nodes {
             nodes.push(node.kind as u8);
@@ -260,7 +410,8 @@ impl<'t> Encoder<'t> {
     }
 
     pub(super) fn edges(&self) -> Vec<u8> {
-        let mut edges = Vec::new();
+        let mut edges =
+            Vec::with_capacity(self.tables.edges.len().saturating_mul(10).saturating_add(5));
         put(&mut edges, self.tables.edges.len() as u64);
         let mut last_src = 0u32;
         for edge in &self.tables.edges {
@@ -279,7 +430,13 @@ impl<'t> Encoder<'t> {
     }
 
     pub(super) fn diagnostics(&self) -> Vec<u8> {
-        let mut diags = Vec::new();
+        let mut diags = Vec::with_capacity(
+            self.tables
+                .diagnostics
+                .len()
+                .saturating_mul(16)
+                .saturating_add(5),
+        );
         put(&mut diags, self.tables.diagnostics.len() as u64);
         for diag in &self.tables.diagnostics {
             put(&mut diags, u64::from(self.sid(diag.file)));
@@ -306,7 +463,11 @@ pub(super) fn shared_prefix(left: &[u8], right: &[u8]) -> usize {
 
 /// Sorted strings, front-coded: shared prefix length, suffix length, suffix.
 fn front_coded(texts: &[&str]) -> Vec<u8> {
-    let mut strs = Vec::new();
+    let total_len: usize = texts.iter().map(|text| text.len()).sum();
+    let capacity = (total_len / 2)
+        .saturating_add(texts.len().saturating_mul(4))
+        .saturating_add(5);
+    let mut strs = Vec::with_capacity(capacity);
     put(&mut strs, texts.len() as u64);
     let mut previous: &[u8] = &[];
     for text in texts {

@@ -202,6 +202,12 @@ impl Proof {
         self.add(path, Seen::Presence(present));
     }
 
+    /// Record an already-observed existence verdict for `path` without
+    /// repeating `symlink_metadata`.
+    pub fn record_presence(&mut self, path: PathBuf, present: bool) {
+        self.add(path, Seen::Presence(present));
+    }
+
     /// The stamps of `paths`, all of which exist; `None` when one is gone, or,
     /// with `settled_before`, was written within [`SourceStamp::settle_for`] before
     /// it (a write could race the reads the proof is taken for).

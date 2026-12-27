@@ -1,0 +1,50 @@
+{
+ "compare":[
+ ["spread edge","Math.abs(difference) > Math.max","Math.abs(difference) >= Math.max"],
+ ["unequal spreads","Math.max(b.spread, a.spread)","Math.min(b.spread, a.spread)"],
+ ["even median","(sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2","sorted[sorted.length / 2]"],
+ ["zero baseline","b.median === 0 ? null","b.median === 0 ? 0"],
+ ["negative baseline","difference / Math.abs(b.median)","difference / b.median"],
+ ["new metric","...Object.keys(after.metrics)","...Object.keys(before.metrics)"],
+ ["duplicate loss","[...new Set(before.evidence)]","before.evidence"],
+ ["acceptance","ok: after.acceptancePassed &&","ok: before.acceptancePassed &&"],
+ ["asymmetric evidence","(before.evidence === undefined) !== (after.evidence === undefined)","false"],
+ ["invalid samples","typeof item === 'number' && Number.isFinite(item)","typeof item === 'number'"]
+ ],
+ "graph":[
+ ["reported input","tasks.get(id).status === 'accepted' && !stale.has(id)","['reported','accepted'].includes(tasks.get(id).status) && !stale.has(id)"],
+ ["stale producer"," && !stale.has(id);",";"],
+ ["propagation","for (const consumer of consumersOf.get(id)) queue.push","for (const consumer of []) queue.push"],
+ ["pending evidence","if (HOLDS_EVIDENCE.has(tasks.get(id).status))","if (true)"],
+ ["failed chain","if (!held.has(next)) { held.add(next); pending.push(next); }","if (!held.has(next)) { held.add(next); }"],
+ ["same owner","a.owner && a.owner === b.owner","false"],
+ ["ordered writers","ancestorsOf(a.id).has(b.id) || ancestorsOf(b.id).has(a.id)","false"],
+ ["available input","available.has(input) || (producers.get(input) ?? []).some(accepted)","(producers.get(input) ?? []).some(accepted)"],
+ ["blocked dispatch","task.status === 'pending' && !on.length","!on.length"],
+ ["cancelled producer","else if (task.status === 'cancelled') result","else if (false) result"]
+ ],
+ "logic":[
+ ["converse","!a || b","a || !b"],
+ ["equivalence","a === b","!a || b"],
+ ["premise filter","premises.every(holds)","premises.some(holds) || premises.length === 0"],
+ ["vacuity","if (antecedentReachable === false && holds(claim[1]))","if (antecedentReachable === false)"],
+ ["inconsistent premises","counterexample === null : null","counterexample === null : true"],
+ ["contradiction","contradiction: claimModels === 0","contradiction: premiseModels === 0"],
+ ["counterexample","counterexample ??= values","counterexample ??= {}"],
+ ["node boundary","++nodes <= 128","++nodes < 128"],
+ ["atom boundary","atoms.size <= 12","atoms.size < 12"],
+ ["arity","term.length === operators.get(term[0]).length + 1","term.length >= operators.get(term[0]).length + 1"]
+ ],
+ "rows":[
+ ["prefix dependents","prefix !== null && name.startsWith(prefix)","false"],
+ ["prefix roots","rows.filter(row => row.name.startsWith(prefix))","[]"],
+ ["transitive","queue.push({ name: row.name, via: path });",""],
+ ["failed evidence","new Set(['verified', 'failed'])","new Set(['verified'])"],
+ ["queued evidence","if (EVIDENCE_STATES.has(row.state))","if (true)"],
+ ["extra metadata"," && !row.source.extra",""],
+ ["preserve evidence"," && !row.evidence &&"," &&"],
+ ["different prerequisites","JSON.stringify([row.check, row.dependsOn])","JSON.stringify([row.check])"],
+ ["different checks","JSON.stringify([row.check, row.dependsOn])","JSON.stringify([row.dependsOn])"],
+ ["retained later","new Set(group.filter(row => !canRemove(row)).map(signature))","new Set()"]
+ ]
+}

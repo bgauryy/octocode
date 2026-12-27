@@ -154,6 +154,7 @@ impl NativeLspClient {
         let initialize_result = match initialized {
             Ok(value) => value,
             Err(error) => {
+                drop(memory_watchdog);
                 cleanup_failed_start(&mut child, Some(&mut memory_cap_guard), stderr_task).await;
                 return Err(self.with_server_stderr(error));
             }
@@ -164,6 +165,7 @@ impl NativeLspClient {
         if let Some(encoding) = negotiated_encoding.as_deref()
             && encoding != "utf-16"
         {
+            drop(memory_watchdog);
             cleanup_failed_start(&mut child, Some(&mut memory_cap_guard), stderr_task).await;
             return Err(Error::new(format!(
                 "Unsupported language server positionEncoding '{encoding}': \
@@ -172,10 +174,12 @@ impl NativeLspClient {
         }
         self.record_server(&initialize_result);
         if let Err(error) = connection.notify("initialized", json!({})).await {
+            drop(memory_watchdog);
             cleanup_failed_start(&mut child, Some(&mut memory_cap_guard), stderr_task).await;
             return Err(self.with_server_stderr(error));
         }
 
+        connection.bind_alive(Arc::clone(&self.inner.alive));
         *self.inner.connection.lock().await = Some(connection);
         *self.inner.stderr_task.lock().await = stderr_task;
         {
@@ -271,6 +275,9 @@ impl NativeLspClient {
             Some(pid) => octocode_engine::process::TreeSnapshot::read(pid).await,
             None => octocode_engine::process::TreeSnapshot::default(),
         };
+        self.inner
+            .alive
+            .store(false, std::sync::atomic::Ordering::Release);
         let connection = self.inner.connection.lock().await.take();
         if let Some(connection) = connection {
             // A fixed second: an evicted server mid-index shows progress for

@@ -152,6 +152,7 @@ pub(super) fn paused_row(
             matched_files: None,
             ..super::executor::search_stats(local_search_query::view(query), &so_far, 0)
         },
+        terms: Vec::new(),
         files: Vec::new(),
         pagination: None,
         hints: Vec::new(),

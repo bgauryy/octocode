@@ -17,8 +17,10 @@
 //! prints; nothing is clipped.
 use super::follow::split_stated;
 use super::once;
+use super::printable::one_line;
 use super::table::{fact_table, is_word, table};
-use super::{Row, tail, words};
+use super::text::words;
+use super::{Row, tail};
 use serde_json::{Map, Value};
 
 /// A row as `key: value` text. The fields of `data` the trailer states
@@ -80,7 +82,7 @@ fn inline_deep_field(key: &str, value: &Value) -> Option<String> {
     match value {
         v if is_word(v) => {
             let text = match v {
-                Value::String(text) => super::one_line(text).into_owned(),
+                Value::String(text) => one_line(text).into_owned(),
                 other => other.to_string(),
             };
             Some(format!("{key}: {text}"))
@@ -98,7 +100,7 @@ fn inline_deep_field(key: &str, value: &Value) -> Option<String> {
             let items: Vec<String> = items
                 .iter()
                 .map(|item| match item {
-                    Value::String(text) => super::one_line(text).into_owned(),
+                    Value::String(text) => one_line(text).into_owned(),
                     other => other.to_string(),
                 })
                 .collect();
@@ -110,7 +112,7 @@ fn inline_deep_field(key: &str, value: &Value) -> Option<String> {
                 && is_word(only)
             {
                 let text = match only {
-                    Value::String(text) => super::one_line(text).into_owned(),
+                    Value::String(text) => one_line(text).into_owned(),
                     other => other.to_string(),
                 };
                 return Some(format!("{key}[].{field}: {text}"));
@@ -146,7 +148,7 @@ pub(super) fn object(fields: &Map<String, Value>, indent: &str, out: &mut Vec<St
             inline_deep_field(key, value)
         } else if is_word(value) {
             let text = match value {
-                Value::String(text) => super::one_line(text).into_owned(),
+                Value::String(text) => one_line(text).into_owned(),
                 other => other.to_string(),
             };
             Some(format!("{key}: {text}"))
@@ -234,7 +236,7 @@ fn entry(head: &str, value: &Value, indent: &str, out: &mut Vec<String>) {
             let items: Vec<String> = items
                 .iter()
                 .map(|item| match item {
-                    Value::String(text) => super::one_line(text).into_owned(),
+                    Value::String(text) => one_line(text).into_owned(),
                     other => other.to_string(),
                 })
                 .collect();
@@ -333,7 +335,7 @@ fn single_field_pairs(items: &[Value]) -> Option<Vec<String>> {
                 return None;
             }
             let text = match value {
-                Value::String(text) => super::one_line(text).into_owned(),
+                Value::String(text) => one_line(text).into_owned(),
                 other => other.to_string(),
             };
             Some(format!("{key} {text}"))

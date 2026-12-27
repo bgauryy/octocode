@@ -42,3 +42,35 @@ fn a_member_crate_scope_reads_the_workspace_index_by_scope_relative_paths() {
         "a truncated index is an error"
     );
 }
+
+#[test]
+fn rebase_rejects_64bit_varint_and_length_overflow_without_panicking() {
+    // 10-byte varint with shift == 63 and value == 2 (overflows u64).
+    let varint_overflow_val = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02];
+    assert!(
+        varint(&varint_overflow_val, &mut 0).is_err(),
+        "byte 10 with value > 1 must be rejected"
+    );
+    // 10-byte varint with shift == 63 and continuation bit set (0x81).
+    let varint_overflow_cont = [
+        0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x81, 0x00,
+    ];
+    assert!(
+        varint(&varint_overflow_cont, &mut 0).is_err(),
+        "byte 10 with continuation bit set must be rejected"
+    );
+    // Valid u64::MAX varint (byte 10 == 0x01) still decodes.
+    let varint_max = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+    assert_eq!(varint(&varint_max, &mut 0), Ok(u64::MAX));
+
+    // Length-delimited field with len = u64::MAX (`at + len` would wrap/overflow).
+    let mut huge_len = vec![2 << 3 | 2];
+    huge_len.extend_from_slice(&varint_max);
+    assert!(
+        rebase(&huge_len, "crates/a").is_err(),
+        "length overflow must return Err, never panic/wrap"
+    );
+    // Fixed-64 / fixed-32 wire types truncated at end.
+    assert!(rebase(&[1 << 3 | 1, 0x00, 0x01], "crates/a").is_err());
+    assert!(rebase(&[1 << 3 | 5, 0x00, 0x01], "crates/a").is_err());
+}

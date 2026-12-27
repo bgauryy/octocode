@@ -246,6 +246,93 @@ pub(super) fn scope_files(
     current
 }
 
+/// Derives [`scope_files`] from an already-collected [`octocode_engine::search::walk::WalkSnapshot`]
+/// without performing any filesystem traversal.
+pub(super) fn scope_files_from_snapshot(
+    snapshot: &octocode_engine::search::walk::WalkSnapshot,
+    paths: &PathPolicy,
+    root: &Path,
+    scope: &crate::ast_graph::build_scope::BuildScope,
+    extensions: &[String],
+    dir: &mut dyn FnMut(&Path),
+) -> BTreeSet<String> {
+    let globs = scope
+        .language_globs
+        .values()
+        .flatten()
+        .filter_map(|pattern| {
+            octocode_engine::search::glob::set(
+                root,
+                [pattern.as_str()].into_iter(),
+                "languageGlobs",
+            )
+            .ok()
+            .flatten()
+        })
+        .collect::<Vec<_>>();
+    let excluded = octocode_engine::search::glob::compile(root, &[], &scope.exclude).ok();
+    let admission = build_admission(paths, root);
+    let mut skip_deeper_than: Option<u32> = None;
+    let mut current = BTreeSet::new();
+
+    for step in snapshot.steps() {
+        if let Some(cut) = skip_deeper_than {
+            if step.depth() > cut {
+                continue;
+            }
+            skip_deeper_than = None;
+        }
+        let octocode_engine::types::SnapshotStep::Entry {
+            rel_path,
+            depth,
+            file_type,
+        } = step
+        else {
+            continue;
+        };
+        let path = if *depth == 0 {
+            root.to_path_buf()
+        } else {
+            snapshot.resolve(rel_path)
+        };
+        let is_dir = file_type.is_some_and(|kind| kind.is_dir());
+        let is_file = file_type.is_some_and(|kind| kind.is_file());
+        if excluded
+            .as_ref()
+            .is_some_and(|globs| globs.excludes(&path, is_dir))
+        {
+            if is_dir {
+                skip_deeper_than = Some(*depth);
+            }
+            continue;
+        }
+        if path != root && !admission.admit(&path, *file_type, |_| false) {
+            if is_dir {
+                skip_deeper_than = Some(*depth);
+            }
+            continue;
+        }
+        if is_dir {
+            dir(&path);
+        }
+        if !is_file {
+            continue;
+        }
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase());
+        if !ext.is_some_and(|ext| extensions.contains(&ext))
+            && !globs
+                .iter()
+                .any(|matcher| octocode_engine::search::glob::matches(matcher, &path, false))
+        {
+            continue;
+        }
+        if let Ok(rel) = path.strip_prefix(root) {
+            current.insert(octocode_engine::text::slash_path(rel));
+        }
+    }
+    current
+}
+
 #[cfg(test)]
 thread_local! {
     /// Tests: the source walks this thread's freshness checks and proofs ran.
@@ -253,6 +340,23 @@ thread_local! {
     /// Tests: the freshness checks ([`snapshot_changes`]) this thread ran.
     pub(super) static FRESHNESS_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
+#[cfg(test)]
+pub(super) type SnapshotHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Tests: per-snapshot observer invoked inside `snapshot_changes` with the
+/// snapshot id from `manifest["id"]`, keeping concurrent tests isolated from
+/// sibling tests running in the same process.
+#[cfg(test)]
+pub(super) static SNAPSHOT_CHANGES_HOOK: std::sync::Mutex<Option<SnapshotHook>> =
+    std::sync::Mutex::new(None);
+
+/// Tests: optional hook invoked by the leader of an in-flight freshness check
+/// right after registering the flight, allowing concurrent tests to align
+/// sibling threads deterministically before the leader finishes.
+#[cfg(test)]
+pub(super) static FRESHNESS_FLIGHT_HOOK: std::sync::Mutex<Option<SnapshotHook>> =
+    std::sync::Mutex::new(None);
 
 /// One way the tree differs from a snapshot of it.
 pub(crate) struct Change {
@@ -436,7 +540,16 @@ pub(crate) fn snapshot_changes(
     first_only: bool,
 ) -> Freshness {
     #[cfg(test)]
-    FRESHNESS_CHECKS.with(|checks| checks.set(checks.get() + 1));
+    {
+        FRESHNESS_CHECKS.with(|checks| checks.set(checks.get() + 1));
+        let hook = SNAPSHOT_CHANGES_HOOK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(hook) = hook {
+            hook(manifest["id"].as_str().unwrap_or_default());
+        }
+    }
     let mut changes = Vec::new();
     let done = |changes: &Vec<Change>| first_only && !changes.is_empty();
     let stamps = tables.stamps_by_node();
@@ -549,4 +662,132 @@ fn scope_changes(
         .filter(|file| !recorded.contains(file.as_str()))
         .map(|file| (file.clone(), "added"));
     added.chain(excluded).collect()
+}
+
+/// Polling granularity while awaiting an in-flight freshness check so
+/// cancellation ends the wait promptly.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "polling granularity for noticing a cancel while awaiting an in-flight freshness check, not a work budget"
+    )
+)]
+const FRESHNESS_WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(25);
+
+type FreshnessKey = (String, PathBuf, String);
+
+#[derive(Clone, Copy)]
+enum FlightState {
+    Running,
+    Done(bool),
+    Aborted,
+}
+
+struct FreshnessFlight {
+    state: std::sync::Mutex<FlightState>,
+    ready: std::sync::Condvar,
+}
+
+static IN_FLIGHT_FRESHNESS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<FreshnessKey, std::sync::Arc<FreshnessFlight>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Coalesces concurrent `snapshot_changes(..., first_only: true)` checks for
+/// the same `(snapshot_id, root, policy)`: while one thread checks freshness,
+/// concurrent `graphQuery` callers share its in-flight result instead of
+/// launching N parallel full-repo walks. Sequential callers after completion
+/// run a fresh check so edits made between calls are observed immediately.
+pub(crate) fn snapshot_is_fresh_coalesced(
+    snapshot_id: &str,
+    paths: &PathPolicy,
+    root: &Path,
+    tables: &format::GraphTables,
+    manifest: &Value,
+    cancel: &dyn CancellationCheck,
+) -> Result<bool, String> {
+    let key: FreshnessKey = (snapshot_id.to_owned(), root.to_path_buf(), paths.identity());
+    loop {
+        cancel.check()?;
+        let (flight, leader) = {
+            let mut map = IN_FLIGHT_FRESHNESS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(existing) = map.get(&key) {
+                (std::sync::Arc::clone(existing), false)
+            } else {
+                let created = std::sync::Arc::new(FreshnessFlight {
+                    state: std::sync::Mutex::new(FlightState::Running),
+                    ready: std::sync::Condvar::new(),
+                });
+                map.insert(key.clone(), std::sync::Arc::clone(&created));
+                (created, true)
+            }
+        };
+        if leader {
+            struct FlightGuard {
+                key: FreshnessKey,
+                flight: std::sync::Arc<FreshnessFlight>,
+                outcome: FlightState,
+            }
+            impl Drop for FlightGuard {
+                fn drop(&mut self) {
+                    let mut map = IN_FLIGHT_FRESHNESS
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if map
+                        .get(&self.key)
+                        .is_some_and(|cur| std::sync::Arc::ptr_eq(cur, &self.flight))
+                    {
+                        map.remove(&self.key);
+                    }
+                    drop(map);
+                    let mut state = self
+                        .flight
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    *state = self.outcome;
+                    self.flight.ready.notify_all();
+                }
+            }
+            let mut guard = FlightGuard {
+                key,
+                flight,
+                outcome: FlightState::Aborted,
+            };
+            #[cfg(test)]
+            {
+                let hook = FRESHNESS_FLIGHT_HOOK
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                if let Some(hook) = hook {
+                    hook(snapshot_id);
+                }
+            }
+            let fresh = snapshot_changes(paths, root, tables, manifest, true)
+                .changes
+                .is_empty();
+            guard.outcome = FlightState::Done(fresh);
+            return Ok(fresh);
+        }
+        let mut state = flight
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            match *state {
+                FlightState::Done(fresh) => return Ok(fresh),
+                FlightState::Aborted => break,
+                FlightState::Running => {}
+            }
+            cancel.check()?;
+            state = flight
+                .ready
+                .wait_timeout(state, FRESHNESS_WAIT_SLICE)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
 }

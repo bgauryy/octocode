@@ -9,6 +9,7 @@ pub mod failed_read;
 pub mod failure;
 pub mod fields;
 pub mod history;
+pub(crate) mod include_base;
 pub(crate) mod keywords;
 pub(crate) mod merge_commit;
 pub mod paths;
@@ -16,6 +17,7 @@ pub mod query;
 pub mod ranges;
 pub mod rename;
 pub mod search;
+pub mod shown_body;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 #[cfg(test)]

@@ -37,8 +37,8 @@ fn main() -> std::process::ExitCode {
         }
     };
     runtime.block_on(async {
-        match cli::parse_args() {
-            Ok(args) => std::process::ExitCode::from(cli::run(args).await),
+        match cli::parse::parse_args() {
+            Ok(args) => std::process::ExitCode::from(cli::dispatch::run(args).await),
             Err(code) => std::process::ExitCode::from(code),
         }
     })

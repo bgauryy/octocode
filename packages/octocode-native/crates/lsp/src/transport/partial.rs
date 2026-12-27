@@ -45,9 +45,14 @@ impl PartialResultStore {
         let Some(buffer) = buffers.get_mut(token) else {
             return;
         };
+        if buffer.overflowed {
+            return;
+        }
         let bytes = octocode_engine::json_size::bytes_or(&value, usize::MAX);
         if buffer.bytes.saturating_add(bytes) > MAX_PARTIAL_RESULT_BYTES {
             buffer.overflowed = true;
+            buffer.values.clear();
+            buffer.values.shrink_to_fit();
             return;
         }
         buffer.bytes += bytes;
@@ -95,13 +100,13 @@ impl PartialTokenGuard<'_> {
                 "LSP partial results exceeded the bounded collection limit",
             ));
         }
-        Ok(buffer
-            .values
-            .into_iter()
-            .rev()
-            .fold(final_result, |accumulated, partial| {
-                merge_partial_result(partial, accumulated)
-            }))
+        let mut values = buffer.values;
+        values.push(final_result);
+        let mut iter = values.into_iter();
+        let Some(first) = iter.next() else {
+            return Ok(Value::Null);
+        };
+        Ok(iter.fold(first, merge_partial_result))
     }
 }
 
@@ -111,24 +116,24 @@ impl Drop for PartialTokenGuard<'_> {
     }
 }
 
-fn merge_partial_result(partial: Value, final_result: Value) -> Value {
-    match (partial, final_result) {
-        (Value::Array(mut partial), Value::Array(final_values)) => {
-            partial.extend(final_values);
-            Value::Array(partial)
+fn merge_partial_result(earlier: Value, later: Value) -> Value {
+    match (earlier, later) {
+        (Value::Array(mut earlier), Value::Array(later)) => {
+            earlier.extend(later);
+            Value::Array(earlier)
         }
-        (Value::Object(partial), Value::Object(mut final_values)) => {
-            for (key, partial_value) in partial {
-                let merged = final_values
-                    .remove(&key)
-                    .map(|final_value| merge_partial_result(partial_value.clone(), final_value))
-                    .unwrap_or(partial_value);
-                final_values.insert(key, merged);
+        (Value::Object(mut earlier), Value::Object(later)) => {
+            for (key, later_value) in later {
+                let merged = match earlier.remove(&key) {
+                    Some(earlier_value) => merge_partial_result(earlier_value, later_value),
+                    None => later_value,
+                };
+                earlier.insert(key, merged);
             }
-            Value::Object(final_values)
+            Value::Object(earlier)
         }
-        (partial, Value::Null) => partial,
-        (_, final_result) => final_result,
+        (earlier, Value::Null) => earlier,
+        (_, later) => later,
     }
 }
 

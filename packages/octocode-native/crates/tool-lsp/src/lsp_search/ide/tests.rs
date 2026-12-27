@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod adaptive;
 mod answers;
 mod fallbacks;
 mod locks;
@@ -236,12 +237,6 @@ impl Editor {
     /// A live lock for this workspace on `bridge`.
     fn open(&self, bridge: &Bridge) {
         self.lock(std::process::id(), bridge.port, &[&self.root], 0o600);
-    }
-
-    /// Route `.zzz` files to a server that does not exist, with no grammar to
-    /// answer instead: the server rung's own row is then the final one.
-    fn without_server(&self) {
-        self.without_server_for(".zzz");
     }
 
     /// Route `extension` files to a server that does not exist.

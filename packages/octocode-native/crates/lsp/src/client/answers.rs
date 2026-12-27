@@ -30,6 +30,12 @@ impl<'de> Deserialize<'de> for ProviderAnswers {
 }
 
 impl ProviderAnswers {
+    /// Read-only view of recorded provider answers by request key.
+    #[must_use]
+    pub fn entries(&self) -> &BTreeMap<String, Arc<Value>> {
+        &self.0
+    }
+
     /// Whether `self` holds exactly the answers `other` holds, the same
     /// shared values under the same keys: nothing was recorded, replaced or
     /// dropped since `other` was copied from it.

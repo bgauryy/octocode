@@ -25,6 +25,7 @@ import {
   PAGE,
   captured,
   devCheckSession,
+  onMockedClock,
   session,
   withEnv,
 } from '../fixtures/capture-session.mjs';
@@ -36,10 +37,10 @@ const BODY_WINDOW_MS = 500;
 /** network-body-har-fetch-check's hermetic fixture (no BODY_URL) runs this fixed window. */
 const FIXTURE_BODY_WINDOW_MS = 1500;
 const LATENCY_MS = 2;
-// Timers fire late on a loaded machine: a run holds its bound when it ends within one more bound.
+// Keep the original tolerance of one extra bound for completion after a timeout.
 // Every wait this test exists to catch runs past it by far more (350 ms, 500 ms, the 60 s default).
 const SLACK_MS = BOUND_MS;
-// A call sent this long after the estimated deadline was sent once the bound was spent.
+// Check calls sent this long after the deadline.
 const AFTER_MS = 10;
 /** What closes the connection in these runs: the closure line must name it. */
 const CAUSE = 'WebSocket error: read ECONNRESET (fake)';
@@ -198,10 +199,9 @@ async function runRecipe(t, recipe, options) {
     `../../dist/engine/cdp-checks/${recipe.name}.mjs${recipe.fixture ? '?fixture' : ''}`
   );
   const exitCode = process.exitCode;
-  const started = Date.now();
   let cdp;
   let error;
-  const { lines } = await captured(t, async dir => {
+  const { lines, elapsed } = await captured(t, async dir => {
     const settings = {
       latencyMs: LATENCY_MS,
       closeReason: CAUSE,
@@ -215,22 +215,26 @@ async function runRecipe(t, recipe, options) {
     cdp = recipe.dev
       ? devCheckSession(dir, settings, {})
       : session(dir, settings);
-    try {
-      await run(cdp);
-    } catch (thrown) {
-      error = thrown;
-    }
-    return {};
+    return onMockedClock(t, async () => {
+      // Stamp the same instant the recipes use, as the real runner does.
+      // The fixture's directory setup and teardown lie outside this bound.
+      cdp.runStartedAt = Date.now();
+      try {
+        await run(cdp);
+      } catch (thrown) {
+        error = thrown;
+      }
+      return { elapsed: Date.now() - cdp.runStartedAt };
+    });
   });
-  const elapsed = Date.now() - started;
   const failedRun = process.exitCode;
   process.exitCode = exitCode;
-  return { lines, cdp, error, elapsed, started, failedRun };
+  return { lines, cdp, error, elapsed, failedRun };
 }
 
 /** The rules every run keeps, whatever call was held or closed on. */
 function assertRules(recipe, label, result) {
-  const { lines, cdp, error, elapsed, started, failedRun } = result;
+  const { lines, cdp, error, elapsed, failedRun } = result;
   const context = `${label}\n${lines.join('\n')}`;
   assert.equal(error, undefined, `${context}\nthrew: ${error?.stack}`);
   assert.ok(
@@ -241,7 +245,7 @@ function assertRules(recipe, label, result) {
     lines.some(line => line.startsWith(`[ARTIFACT] ${recipe.artifact} `)),
     `${context}\nits report was not written`
   );
-  const deadline = started + recipe.windowMs + BOUND_MS;
+  const deadline = cdp.runStartedAt + recipe.windowMs + BOUND_MS;
   assert.ok(
     elapsed <= recipe.windowMs + BOUND_MS + SLACK_MS,
     `${context}\nran ${elapsed} ms, past its bound of ${recipe.windowMs + BOUND_MS} ms`

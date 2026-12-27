@@ -22,7 +22,7 @@ use octocode_engine::num::saturating_u32;
 use octocode_lsp::client::Readiness;
 use octocode_lsp::config::{
     LspDiscoveryOptions, default_server_for_directory, default_server_for_file,
-    directory_representative, typescript_server_fallback, typescript_server_fallback_for_directory,
+    typescript_server_fallback, typescript_server_fallback_for_directory,
 };
 use octocode_lsp::pool::LspClientPool;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
@@ -55,10 +55,12 @@ pub mod output;
 mod page;
 mod paths;
 pub mod prewarm;
+mod quoted;
 pub mod receipt;
 mod recovery;
 mod render;
 mod responses;
+mod router;
 pub use continuations::ContinuationAnswers;
 mod roles;
 pub mod scope;
@@ -146,7 +148,7 @@ impl Op {
 /// coordinates.
 pub mod lsp_search_query;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct LspExecutionConfig {
     pub trust_project_config: bool,
     /// Resolved `OCTOCODE_*` settings and the environment variables a call
@@ -171,6 +173,28 @@ pub struct LspExecutionConfig {
     /// Outlines and workspace symbols servers gave for unchanged code, kept
     /// on disk under persistent storage ([`SavedSymbols`]).
     pub saved_symbols: SavedSymbols,
+    /// Lazily-built shared [`LspDiscoveryOptions`] so callers borrow instead of
+    /// cloning `env: BTreeMap` on every local tool row and `lspSearch` call.
+    #[doc(hidden)]
+    pub cached_discovery: std::sync::OnceLock<std::sync::Arc<LspDiscoveryOptions>>,
+}
+
+impl Clone for LspExecutionConfig {
+    fn clone(&self) -> Self {
+        Self {
+            trust_project_config: self.trust_project_config,
+            env: self.env.clone(),
+            octocode_home: self.octocode_home.clone(),
+            invocation_dir: self.invocation_dir.clone(),
+            index_on_disk: self.index_on_disk,
+            fetched_code_roots: self.fetched_code_roots.clone(),
+            light_load_roots: self.light_load_roots.clone(),
+            security: self.security.clone(),
+            prewarm_state: self.prewarm_state.clone(),
+            saved_symbols: self.saved_symbols.clone(),
+            cached_discovery: std::sync::OnceLock::new(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -190,19 +214,56 @@ impl LspExecutionConfig {
 }
 
 impl LspExecutionConfig {
+    /// Shared pre-built [`LspDiscoveryOptions`] for these settings.
+    #[must_use]
+    pub fn discovery_arc(&self) -> &std::sync::Arc<LspDiscoveryOptions> {
+        let cached = self.cached_discovery.get_or_init(|| {
+            std::sync::Arc::new(LspDiscoveryOptions {
+                trust_project_config: self.trust_project_config,
+                env: self.env.clone(),
+                octocode_home: self.octocode_home.clone(),
+                invocation_dir: self.invocation_dir.clone(),
+                index_on_disk: self.index_on_disk,
+                fetched_code_roots: self.fetched_code_roots.clone(),
+                light_load_roots: self.light_load_roots.clone(),
+                ..LspDiscoveryOptions::default()
+            })
+        });
+        debug_assert!(
+            cached.trust_project_config == self.trust_project_config
+                && cached.env == self.env
+                && cached.octocode_home == self.octocode_home
+                && cached.invocation_dir == self.invocation_dir
+                && cached.index_on_disk == self.index_on_disk
+                && cached.fetched_code_roots == self.fetched_code_roots
+                && cached.light_load_roots == self.light_load_roots,
+            "LspExecutionConfig fields mutated after discovery_arc() cached LspDiscoveryOptions"
+        );
+        cached
+    }
+
+    /// Borrowed engine discovery options for these settings (zero clones).
+    #[must_use]
+    pub fn discovery_ref(&self) -> &LspDiscoveryOptions {
+        self.discovery_arc().as_ref()
+    }
+
+    /// Per-request discovery options: shares the cached `Arc` with zero
+    /// `BTreeMap` clones when no fetched/light-load roots need per-request
+    /// symlink memoization.
+    #[must_use]
+    pub(crate) fn discovery_for_request(&self) -> std::sync::Arc<LspDiscoveryOptions> {
+        if self.fetched_code_roots.is_empty() && self.light_load_roots.is_empty() {
+            std::sync::Arc::clone(self.discovery_arc())
+        } else {
+            std::sync::Arc::new(self.discovery_ref().clone().for_one_request())
+        }
+    }
+
     /// Engine discovery options for these settings.
     #[must_use]
     pub fn discovery(&self) -> LspDiscoveryOptions {
-        LspDiscoveryOptions {
-            trust_project_config: self.trust_project_config,
-            env: self.env.clone(),
-            octocode_home: self.octocode_home.clone(),
-            invocation_dir: self.invocation_dir.clone(),
-            index_on_disk: self.index_on_disk,
-            fetched_code_roots: self.fetched_code_roots.clone(),
-            light_load_roots: self.light_load_roots.clone(),
-            ..LspDiscoveryOptions::default()
-        }
+        self.discovery_ref().clone()
     }
 }
 
@@ -288,8 +349,9 @@ impl From<LspFailure> for Exit {
 }
 
 /// Execute one `lspSearch` row. Its rows carry the sources and the server's
-/// text as written: the runtime serves them unjudged
-/// ([`octocode_runtime_base::security::JudgedLeaves::as_written`]).
+/// text as written, so positions are the file's: the runtime masks what they
+/// show before anything leaves it
+/// ([`octocode_runtime_base::security::JudgedText::mask_row`]).
 pub async fn execute(
     query: LspSearchQuery,
     cancel: &dyn CancellationCheck,
@@ -302,28 +364,32 @@ pub async fn execute(
     // A background build of spelling entries yields while a request runs.
     let _in_flight = scope::in_flight();
     let (query, scope, opened) = answers.open(query)?;
+    let initial_provider = opened.as_ref().and_then(continuations::Opened::provider);
     let work = octocode_lsp::client::RESPONSE_SCOPE.scope(
         std::cell::RefCell::new(scope),
-        observation::with_observation(scope::with_canonical_memo(async {
-            let mut row = execute_page(
-                query,
-                cancel,
-                pool,
-                paths,
-                execution_config,
-                response_window,
-            )
-            .await?;
-            let selected =
-                octocode_lsp::client::RESPONSE_SCOPE.with(|scope| scope.borrow().clone());
-            answers.retain(
-                &mut row,
-                &selected,
-                opened.as_ref(),
-                octocode_runtime_base::execution::cancel::deadline_of(cancel),
-            )?;
-            Ok(row)
-        })),
+        continuations::PINNED_PROVIDER.scope(
+            std::cell::RefCell::new(initial_provider),
+            observation::with_observation(scope::with_canonical_memo(async {
+                let mut row = execute_page(
+                    query,
+                    cancel,
+                    pool,
+                    paths,
+                    execution_config,
+                    response_window,
+                )
+                .await?;
+                let selected =
+                    octocode_lsp::client::RESPONSE_SCOPE.with(|scope| scope.borrow().clone());
+                answers.retain(
+                    &mut row,
+                    &selected,
+                    opened.as_ref(),
+                    octocode_runtime_base::execution::cancel::deadline_of(cancel),
+                )?;
+                Ok(row)
+            })),
+        ),
     );
     Box::pin(work).await
 }

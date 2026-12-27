@@ -17,7 +17,7 @@ Pin the manager in `"packageManager": "<name>@<version>"` and Node in `.nvmrc` o
 |---|---|---|---|---|
 | Install from lockfile (CI) | `npm ci` | `pnpm install --frozen-lockfile` | `yarn install --immutable` | `bun install --frozen-lockfile` |
 | Add dev dependency | `npm i -D x` | `pnpm add -D x` | `yarn add -D x` | `bun add -d x` |
-| Run script | `npm run x` | `pnpm x` | `yarn x` | `bun run x` |
+| Run a script named by `script` in package.json | `npm run "$script"` | `pnpm run "$script"` | `yarn run "$script"` | `bun run "$script"` |
 | One-off binary | `npx -y x` | `pnpm dlx x` | `yarn dlx x` | `bunx x` |
 | Scaffold | `npm create x@latest` | `pnpm create x` | `yarn create x` | `bun create x` |
 | Workspaces | `workspaces` in package.json | `pnpm-workspace.yaml` | `workspaces` in package.json | `workspaces` in package.json |

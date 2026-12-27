@@ -214,7 +214,7 @@ pub(crate) fn kept_run(
     only: &[String],
     root: Option<&std::path::Path>,
     entries: Option<&[String]>,
-    global: octocode_engine::search::walk::GlobalIgnore,
+    paths: &octocode_runtime_base::policy::path::PathPolicy,
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> Result<std::sync::Arc<Report>, String> {
     static REPORTS: octocode_tools_shared::page_memo::PageMemo<
@@ -225,13 +225,14 @@ pub(crate) fn kept_run(
         root.map(std::path::Path::to_string_lossy),
         only,
         entries,
-        // The call's own global ignore file shapes the mention scan.
-        format!("{:?}", global.file()),
+        // The call's own policy and global ignore file shape the mention scan.
+        paths.identity(),
+        format!("{:?}", paths.global_ignore().file()),
     ]));
     if let Some(kept) = REPORTS.current(&key, "") {
         return Ok(kept);
     }
-    let report = std::sync::Arc::new(run(t, only, root, entries, global, stopped)?);
+    let report = std::sync::Arc::new(run(t, only, root, entries, paths, stopped)?);
     if !stopped()
         && let Some(proof) = &report.proof
     {
@@ -254,7 +255,7 @@ pub(crate) fn run(
     only: &[String],
     root: Option<&std::path::Path>,
     entries: Option<&[String]>,
-    global: octocode_engine::search::walk::GlobalIgnore,
+    paths: &octocode_runtime_base::policy::path::PathPolicy,
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> Result<Report, String> {
     for name in only {
@@ -291,7 +292,7 @@ pub(crate) fn run(
         .retain(|f| wants(f.detector) || (spread && f.detector == "unreachable-file"));
     let mut proof = Some(octocode_engine::stamp::Proof::default());
     if let Some(root) = root {
-        proof = tier_dead_code(&c.v, &mut c.findings, &mut c.notes, root, global, stopped);
+        proof = tier_dead_code(&c.v, &mut c.findings, &mut c.notes, root, paths, stopped);
         spread_mentioned_liveness(&c.v, &mut c.findings);
         c.findings.retain(|f| wants(f.detector));
     } else if c.findings.iter().any(|f| {

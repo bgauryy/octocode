@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import {
   clasify,
   directToolOutputSchema,
-} from '@octocodeai/octocode-core/schema';
+} from '../src/contracts/schema.ts';
 import { expect, it } from 'vitest';
 import { buildToolTypesBundle } from '../scripts/tool-contract/bundle.ts';
 import { isObject } from '../scripts/tool-contract/json.ts';

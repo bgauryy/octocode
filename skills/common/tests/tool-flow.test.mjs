@@ -50,15 +50,15 @@ test('the checked-in guide lists exactly the routes core serves', () => {
   assert.equal(buildToolFlow({ check: true }).stale, false);
 });
 
-test('the research loop carries the served Intent line, steps and Prove section, nothing else', () => {
-  const head = 'Octocode: title.\nIntent: claims come from replies.\n\n## Think before calling\n1. Frame.\n2. Stop.\n\n## Route\n';
+test('the research loop carries the served lead, steps and Prove section, nothing else', () => {
+  const head = 'Octocode: title.\nClaims come from replies.\n\n## Think before calling\n1. Frame.\n2. Stop.\n\n## Route\n';
   const body = '\n## Replies\n- Rows.\n\n## Prove\nRead the deciding span.';
   const loop = researchLoop({ head, body });
   assert.match(loop, /^Load before the first tool call /);
-  assert.match(loop, /\n# Research loop\n\nIntent: claims come from replies\.\n\n## Think before calling\n1\. Frame\.\n2\. Stop\.\n\n## Prove\nRead the deciding span\.\n$/);
+  assert.match(loop, /\n# Research loop\n\nClaims come from replies\.\n\n## Think before calling\n1\. Frame\.\n2\. Stop\.\n\n## Prove\nRead the deciding span\.\n$/);
   assert.doesNotMatch(loop, /## Route|## Replies|Octocode: title/);
-  assert.throws(() => researchLoop({ head: 'Intent: x', body }), /no "## Think before calling"/);
-  assert.throws(() => researchLoop({ head: head.replace('Intent:', 'Aim:'), body }), /no "Intent:"/);
+  assert.throws(() => researchLoop({ head: 'Title.\nLead.', body }), /no "## Think before calling"/);
+  assert.throws(() => researchLoop({ head: head.replace('Claims come from replies.', ''), body }), /no lead under its title/);
   assert.throws(() => researchLoop({ head, body: '## Replies' }), /no "## Prove"/);
 });
 

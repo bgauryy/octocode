@@ -21,6 +21,7 @@ import { statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { format as formatUtil } from 'node:util';
 import { lspMode, lspModes } from './lib/run-options.ts';
+import { runHeader } from './lib/run-output.ts';
 import { OPS, formatResult, runQuery, type QueryResult } from './query-api.ts';
 import type { WikiAnswer } from './serve-answers.ts';
 import type { ChatSelection, ChatTransport, ViewerServer } from './serve.ts';
@@ -57,6 +58,11 @@ import {
   resolveWithinRoot,
 } from './contain.ts';
 import { withOutLock } from './out-lock.ts';
+import {
+  createBuildProgressBridge,
+  extractProgressToken,
+  type ProgressReporter,
+} from './mcp-progress.ts';
 import { rootOf } from '../ids.ts';
 
 /** A JSON-RPC 2.0 request: a method and an id (echoed back as the client sent it). */
@@ -128,7 +134,11 @@ interface ToolResult {
 type ToolArgs = Record<string, unknown>;
 /** What a tool returns: a finished result, or a value sent as text (a string verbatim, anything else as JSON). */
 type ToolReturn = ToolResult | string | Record<string, unknown>;
-type ToolCall = (args: ToolArgs, signal: AbortSignal) => Promise<ToolReturn>;
+type ToolCall = (
+  args: ToolArgs,
+  signal: AbortSignal,
+  progress?: ProgressReporter
+) => Promise<ToolReturn>;
 
 /** An open viewer: `n` numbers its chat ids, `key` is the repository root or the replayed result directory. */
 interface Viewer {
@@ -181,8 +191,17 @@ const FIELD = {
   },
   whole: {
     type: 'boolean',
+    description: 'One export partition and repository binding snapshot.',
+  },
+  partitioned: {
+    type: 'boolean',
     description:
-      'One export partition instead of package groups; both use one repository binding snapshot unless the native scope is refused.',
+      'true: ingest each package partition in parallel and stitch across packages (discloses bindingScopePartitioned). Omit or false: build one shared repository snapshot.',
+  },
+  prod: {
+    type: 'boolean',
+    description:
+      'Exclude conventional test, benchmark and fixture directories and files before ingestion for faster architectural builds (discloses testsExcluded in coverage).',
   },
   result: {
     type: 'string',
@@ -246,6 +265,14 @@ const TOOLS_ALL: ToolDefinition[] = [
         path: FIELD.source,
         lsp: FIELD.lsp,
         whole: FIELD.whole,
+        partitioned: FIELD.partitioned,
+        prod: FIELD.prod,
+        exclude: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Extra directory names or gitignore globs to exclude before ingestion.',
+        },
         scopes: {
           type: 'array',
           items: { type: 'string' },
@@ -262,6 +289,12 @@ const TOOLS_ALL: ToolDefinition[] = [
           minimum: 1,
           description:
             'Refuse a larger source inventory before graph ingestion.',
+        },
+        maxDepth: {
+          type: 'integer',
+          minimum: 1,
+          description:
+            'Include only files up to directory depth N relative to path (1 = top-level files, 2 = one subdir deep). Useful for huge repositories; marks coverage maxDepthLimited.',
         },
       },
       ['path'],
@@ -694,6 +727,10 @@ function pathArg(value: unknown, name: string) {
 
 // Open viewers by key (repository root or replayed result directory); channel chat_ids map back to their viewer.
 const viewers = new Map<string, Viewer>();
+const openingViewers = new Map<
+  string,
+  { promise: Promise<Viewer>; waiters: number }
+>();
 const chats = new Map<string, { viewer: Viewer; id: string }>();
 let lastViewer: Viewer | null = null;
 let nextViewer = 1;
@@ -750,6 +787,27 @@ function directory(path: unknown, what: string) {
   return p;
 }
 
+async function awaitWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal
+): Promise<T> {
+  signal.throwIfAborted();
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    const onAbort = () => rejectPromise(signal.reason ?? new Error('aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort);
+        resolvePromise(value);
+      },
+      err => {
+        signal.removeEventListener('abort', onAbort);
+        rejectPromise(err);
+      }
+    );
+  });
+}
+
 async function openGraph(args: ToolArgs, signal: AbortSignal) {
   signal.throwIfAborted();
   if (!args.path && !args.result)
@@ -777,27 +835,59 @@ async function openGraph(args: ToolArgs, signal: AbortSignal) {
     lastViewer = known;
     return { url: known.server.url, out: known.server.out, reused: true };
   }
-  // `server` is set right below: a chat needs the browser, which connects only after startServer returns.
-  const viewer = { n: nextViewer++, key } as Viewer;
-  viewer.server = await startServer({
-    root,
-    out: replay ? key : undefined,
-    opts,
-    replay,
-    open,
-    transport: deliverer(viewer),
-  });
-  if (signal.aborted) {
-    await viewer.server.close();
-    signal.throwIfAborted();
+  const inFlightOpen = openingViewers.get(buildKey);
+  if (inFlightOpen) {
+    inFlightOpen.waiters++;
+    try {
+      const joined = await awaitWithAbort(inFlightOpen.promise, signal);
+      if (open) openBrowser(joined.server.url);
+      lastViewer = joined;
+      return { url: joined.server.url, out: joined.server.out, reused: true };
+    } finally {
+      inFlightOpen.waiters--;
+    }
   }
-  viewers.set(buildKey, viewer);
-  lastViewer = viewer;
-  void viewer.server.finished.then(r =>
-    log(`${key}: build ${r.ok ? 'done' : `failed: ${r.error}`}`)
-  );
-  log(`viewer for ${key}: ${viewer.server.url}`);
-  return { url: viewer.server.url, out: viewer.server.out, building: !replay };
+  // Single-flight viewer startup: concurrent open_graph calls for the same key share one server.
+  const entry: { waiters: number; promise: Promise<Viewer> } = {
+    waiters: 1,
+    promise: undefined as unknown as Promise<Viewer>,
+  };
+  entry.promise = (async () => {
+    // `server` is set right below: a chat needs the browser, which connects only after startServer returns.
+    const viewer = { n: nextViewer++, key } as Viewer;
+    viewer.server = await startServer({
+      root,
+      out: replay ? key : undefined,
+      opts,
+      replay,
+      open,
+      transport: deliverer(viewer),
+    });
+    if (entry.waiters === 0) {
+      await viewer.server.close();
+      throw new Error('open_graph cancelled before viewer became ready');
+    }
+    viewers.set(buildKey, viewer);
+    lastViewer = viewer;
+    void viewer.server.finished.then(r =>
+      log(`${key}: build ${r.ok ? 'done' : `failed: ${r.error}`}`)
+    );
+    log(`viewer for ${key}: ${viewer.server.url}`);
+    return viewer;
+  })().finally(() => {
+    if (openingViewers.get(buildKey) === entry) openingViewers.delete(buildKey);
+  });
+  openingViewers.set(buildKey, entry);
+  try {
+    const viewer = await awaitWithAbort(entry.promise, signal);
+    return {
+      url: viewer.server.url,
+      out: viewer.server.out,
+      building: !replay,
+    };
+  } finally {
+    entry.waiters--;
+  }
 }
 
 async function reply(args: ToolArgs) {
@@ -835,18 +925,34 @@ const resultDir = (arg: unknown) => {
 
 // A saved result refreshes through this channel's viewer when one serves it, so its page follows; any other here
 // (refreshGraph refuses a run another process's viewer serves).
-async function refreshOut(out: string, signal?: AbortSignal) {
+async function refreshOut(
+  out: string,
+  signal?: AbortSignal,
+  progress?: ProgressReporter
+) {
   const mine = [...viewers.values()].find(v => v.server.out === out);
-  return mine
-    ? { ...(await mine.server.refresh()), viewer: true }
-    : await (
-        await import('./api.ts')
-      ).refreshGraph(out, signal ? { signal } : {});
+  if (mine) return { ...(await mine.server.refresh()), viewer: true };
+  const bridge = progress
+    ? createBuildProgressBridge(progress, {
+        lspOff: runHeader(out)?.options?.lsp === 'off',
+      })
+    : undefined;
+  try {
+    return await (
+      await import('./api.ts')
+    ).refreshGraph(out, {
+      ...(signal && { signal }),
+      ...(bridge && { onEvent: bridge.onEvent }),
+    });
+  } finally {
+    bridge?.close();
+  }
 }
 
 async function queryGraph(
   args: ToolArgs,
-  signal: AbortSignal
+  signal: AbortSignal,
+  progress?: ProgressReporter
 ): Promise<ToolResult> {
   signal.throwIfAborted();
   if (args.result !== undefined) {
@@ -857,7 +963,7 @@ async function queryGraph(
     if (args.refresh === true) {
       assertRefreshableExport(opened.path, opened.data);
       const out = resultDir(target);
-      await refreshOut(out, signal);
+      await refreshOut(out, signal, progress);
       opened = openCachedGraph(out, 'result');
     }
     const { path: graphFile, data: D } = opened;
@@ -873,7 +979,8 @@ async function queryGraph(
     );
   }
   const viewer = viewerFor(args.path);
-  if (args.refresh === true) await refreshOut(viewer.server.out, signal);
+  if (args.refresh === true)
+    await refreshOut(viewer.server.out, signal, progress);
   return answer(
     await viewer.server.query(args.query, args.refresh === true),
     args.format
@@ -988,13 +1095,17 @@ const wikiCall =
       : output;
   };
 
-async function refreshGraph(args: ToolArgs, signal: AbortSignal) {
+async function refreshGraph(
+  args: ToolArgs,
+  signal: AbortSignal,
+  progress?: ProgressReporter
+) {
   signal.throwIfAborted();
   const result =
     args.result === undefined
       ? viewerFor(args.path).server.out
       : resultDir(args.result);
-  const r = await refreshOut(result, signal);
+  const r = await refreshOut(result, signal, progress);
   const display = `graph refreshed in ${(r.ms / 1000).toFixed(1)} s`;
   if ('viewer' in r) return structured({ ...r, result }, display);
   const { out, ...summary } = r;
@@ -1017,7 +1128,11 @@ async function refreshGraph(args: ToolArgs, signal: AbortSignal) {
   );
 }
 
-async function buildSaved(args: ToolArgs, signal: AbortSignal) {
+async function buildSaved(
+  args: ToolArgs,
+  signal: AbortSignal,
+  progress?: ProgressReporter
+) {
   signal.throwIfAborted();
   const target = pathArg(args.path, 'path');
   assertAllowedHostPath(target, 'path');
@@ -1025,21 +1140,49 @@ async function buildSaved(args: ToolArgs, signal: AbortSignal) {
     args.extend === undefined ? undefined : pathArg(args.extend, 'extend');
   if (extend) assertAllowedHostPath(extend, 'extend');
   const { buildGraph } = await import('./api.ts');
-  const r = await buildGraph(target, {
-    extend,
-    scopes: args.scopes as string[] | undefined,
-    maxFiles: args.maxFiles as number | undefined,
-    lsp: lspMode(args.lsp),
-    whole: Boolean(args.whole),
-    signal,
-  });
+  const resolvedLsp = lspMode(args.lsp);
+  const bridge = progress
+    ? createBuildProgressBridge(progress, { lspOff: resolvedLsp === 'off' })
+    : undefined;
+  let r;
+  try {
+    r = await buildGraph(target, {
+      extend,
+      scopes: args.scopes as string[] | undefined,
+      maxFiles: args.maxFiles as number | undefined,
+      ...(args.maxDepth !== undefined && {
+        maxDepth: args.maxDepth as number,
+      }),
+      lsp: resolvedLsp,
+      whole: Boolean(args.whole),
+      ...(args.partitioned !== undefined && {
+        partitioned: Boolean(args.partitioned),
+      }),
+      ...(args.prod !== undefined && { prod: Boolean(args.prod) }),
+      ...(Array.isArray(args.exclude) && {
+        exclude: args.exclude as string[],
+      }),
+      ...(bridge && { onEvent: bridge.onEvent }),
+      signal,
+    });
+  } finally {
+    bridge?.close();
+  }
   const next = {
     tool: 'query_graph',
     arguments: { result: r.out, query: 'overview' },
   };
+  const notes = [
+    ...(r.scopes ? [`Partial graph of ${r.scopes.join(', ')}.`] : []),
+    ...(r.maxDepth !== undefined ? [`Max depth ${r.maxDepth}.`] : []),
+    ...(r.bindingScope === 'partitioned' && !r.scopes && (r.chunks ?? 0) > 1
+      ? [`Partitioned across ${r.chunks} package snapshots.`]
+      : []),
+    ...(r.prod ? ['Tests excluded (--prod).'] : []),
+  ].join(' ');
   return structured(
     { ...r, result: r.out, next },
-    `built ${r.out} in ${(r.ms / 1000).toFixed(1)} s: ${r.files} files, ${r.imports} imports, ${r.calls} calls, LSP ${r.lsp}.${r.scopes ? ` Partial graph of ${r.scopes.join(', ')}.` : ''} Next: query_graph(${JSON.stringify(next.arguments)})`
+    `built ${r.out} in ${(r.ms / 1000).toFixed(1)} s: ${r.files} files, ${r.imports} imports, ${r.calls} calls, LSP ${r.lsp}.${notes ? ` ${notes}` : ''} Next: query_graph(${JSON.stringify(next.arguments)})`
   );
 }
 
@@ -1254,10 +1397,11 @@ const isResult = (r: ToolReturn): r is ToolResult =>
 export async function invokeTool(
   { call }: { call: ToolCall },
   input: () => ToolArgs,
-  signal: AbortSignal
+  signal: AbortSignal,
+  progress?: ProgressReporter
 ): Promise<ToolResult> {
   try {
-    const r = await call(input(), signal);
+    const r = await call(input(), signal, progress);
     return isResult(r) ? r : text(r);
   } catch (error) {
     if (signal.aborted) throw error;
@@ -1314,7 +1458,35 @@ const METHODS: Partial<Record<string, MethodHandler>> = {
         code: -32602,
       });
     const args = p.arguments ?? {};
-    return invokeTool(call, () => checkArgs(call.tool, args), signal);
+    const progressToken = extractProgressToken(p);
+    let finished = false;
+    const progress: ProgressReporter | undefined =
+      progressToken !== undefined
+        ? update => {
+            if (finished || signal.aborted) return;
+            write({
+              method: 'notifications/progress',
+              params: {
+                progressToken,
+                progress: update.progress,
+                ...(update.total !== undefined && { total: update.total }),
+                ...(update.message !== undefined && {
+                  message: update.message,
+                }),
+              },
+            });
+          }
+        : undefined;
+    try {
+      return await invokeTool(
+        call,
+        () => checkArgs(call.tool, args),
+        signal,
+        progress
+      );
+    } finally {
+      finished = true;
+    }
   },
 };
 
@@ -1710,6 +1882,10 @@ export function serve(m: Mode, options: ServeOptions = {}): Promise<void> {
       await (
         lib as { closeStdioWorker?: () => Promise<void> }
       ).closeStdioWorker?.();
+      await Promise.allSettled(
+        [...openingViewers.values()].map(entry => entry.promise)
+      );
+      openingViewers.clear();
       await Promise.allSettled(
         [...viewers.values()].map(v => v.server.close())
       );

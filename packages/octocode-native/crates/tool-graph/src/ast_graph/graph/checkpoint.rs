@@ -6,12 +6,14 @@ use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
 mod artifact;
+mod clear;
 mod compact;
 pub(in crate::ast_graph) mod lock;
 mod state;
 #[cfg(test)]
 mod tests;
 use artifact::{Encoded, decode, encode};
+pub use clear::{ClearedJobs, clear_jobs};
 pub(in crate::ast_graph) use state::job_path;
 use state::{Manifest, Stage};
 
@@ -475,13 +477,20 @@ impl Job<'_> {
 /// Settles a published build's extraction artifacts as its scope's fact
 /// cache: the next build of the scope reuses every file whose bytes did not
 /// change. A held or newer job belongs to its own build, even if the older
-/// build published first.
+/// build published first. The build's own lock ended with its extraction, so
+/// a cache clear may have removed the job since: nothing is left to settle.
 pub(in crate::ast_graph) fn settle(path: &Path, generation: &str) -> Result<(), ToolError> {
     let lock_path = lock::job_lock_path(path);
-    let Some(held) = lock::try_job(&lock_path)
-        .map_err(|error| write_failure(format!("cannot lock graph checkpoint: {error}")))?
-    else {
-        return Ok(());
+    let held = match lock::try_job(&lock_path) {
+        Ok(Some(held)) => held,
+        Ok(None) => return Ok(()),
+        // The folder of every job is gone, this one with it.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(write_failure(format!(
+                "cannot lock graph checkpoint: {error}"
+            )));
+        }
     };
     if !path.exists() {
         let _ = held.remove_held(&lock_path);
@@ -519,7 +528,7 @@ pub(in crate::ast_graph) fn prune_jobs_of(
     published: Published<'_>,
     root: Option<&Path>,
 ) -> u64 {
-    let Ok(entries) = std::fs::read_dir(base.join("jobs")) else {
+    let Ok(entries) = std::fs::read_dir(state::jobs_dir(base)) else {
         return 0;
     };
     let mut kept = 0_u64;

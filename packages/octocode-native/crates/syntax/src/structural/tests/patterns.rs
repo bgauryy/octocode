@@ -388,3 +388,145 @@ fn an_appended_terminator_is_not_required_of_the_candidate() {
     assert_eq!(lines("struct $S;"), [2]);
     assert_eq!(lines("let $X = $Y"), [9]);
 }
+
+#[test]
+fn precedes_and_follows_skip_punctuation_and_comments() {
+    let rule = json!({"kind": "identifier", "precedes": {"kind": "identifier"}});
+    let found = search("foo(a, /* comment */ b);", "ts", None, Some(&rule)).expect("precedes");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].text, "a");
+
+    let follows = json!({"kind": "identifier", "follows": {"kind": "identifier"}});
+    let found = search("foo(a, /* comment */ b);", "ts", None, Some(&follows)).expect("follows");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].text, "b");
+}
+
+#[cfg(feature = "tree-sitter-asm")]
+#[test]
+fn assembly_sentinel_expando_never_collides_with_qword_or_q_metavars() {
+    // Literal `QWORD` must NOT match `rax` as `$WORD`.
+    let qword_matches = run_pattern("mov rax, rbx\n", "asm", "mov QWORD, rbx");
+    assert!(
+        qword_matches.is_empty(),
+        "mov QWORD, rbx must not match mov rax, rbx (got {} matches)",
+        qword_matches.len()
+    );
+    // `$Q`, `$QUAD`, and `$$$Q` must compile and capture cleanly.
+    let single_q = run_pattern("mov rax, rbx\n", "asm", "mov $Q, rbx");
+    assert_eq!(single_q.len(), 1);
+    assert_eq!(single_q[0].metavars["Q"], ["rax"]);
+
+    let quad = run_pattern("mov rax, rbx\n", "asm", "mov $QUAD, rbx");
+    assert_eq!(quad.len(), 1);
+    assert_eq!(quad[0].metavars["QUAD"], ["rax"]);
+}
+
+#[test]
+fn has_with_field_matches_anonymous_operator_children() {
+    let rule = json!({
+        "kind": "binary_expression",
+        "has": { "field": "operator", "regex": "^\\+$" }
+    });
+    let found = search("const x = a + b; const y = a - b;", "ts", None, Some(&rule))
+        .expect("has field operator");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].text, "a + b");
+}
+
+#[test]
+fn css_has_direct_child_combinator_scopes_descendants_correctly() {
+    // `a` must be a descendant of candidate, NOT candidate itself:
+    // `function_declaration:has(call_expression > arguments)` matches the function,
+    // NOT the call_expression itself, and `:has(> statement_block > return_statement)`
+    // matches 2-level direct nesting.
+    let src = "function f() { return g(1); }\nfunction h() { if (x) { return 2; } }\n";
+    let rule = json!({"kind": "function_declaration:has(> statement_block > return_statement)"});
+    let found = search(src, "ts", None, Some(&rule)).expect(":has(> a > b)");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].start_line, 1);
+
+    let call_rule = json!({"kind": "call_expression:has(call_expression > arguments)"});
+    let nested = search("outer(inner(1)); simple(2);", "ts", None, Some(&call_rule))
+        .expect(":has(a > b) excludes self");
+    assert_eq!(nested.len(), 1);
+    assert_eq!(nested[0].text, "outer(inner(1))");
+}
+
+#[test]
+fn variadic_capture_with_leading_positional_args_matches_empty_tail() {
+    let empty_tail = run_pattern("f(1);", "ts", "f(1, $$$A)");
+    assert_eq!(empty_tail.len(), 1, "f(1, $$$A) must match f(1)");
+    assert!(empty_tail[0].metavars.get("A").is_none_or(Vec::is_empty));
+
+    let with_tail = run_pattern("f(1, 2, 3);", "ts", "f(1, $$$A)");
+    assert_eq!(with_tail.len(), 1);
+    assert_eq!(with_tail[0].metavars["A"], ["2", ",", "3"]);
+}
+
+#[test]
+fn preprocess_pattern_preserves_string_literals_and_double_dollar() {
+    let found = run_pattern(
+        "fn main() { println!(\"$HOME\"); println!(\"other\"); }",
+        "rs",
+        "println!(\"$HOME\")",
+    );
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].text, "println!(\"$HOME\")");
+}
+
+#[test]
+fn repeated_metavar_ignores_insignificant_whitespace_and_comments() {
+    let found = run_pattern(
+        "const a = foo(x,  y) == foo(x, y); const b = foo(x, y) == foo(x, z);",
+        "ts",
+        "$A == $A",
+    );
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].text, "foo(x,  y) == foo(x, y)");
+
+    let spaced = run_pattern("const c = a + b == a+b;", "ts", "$A == $A");
+    assert_eq!(spaced.len(), 1);
+}
+
+#[test]
+fn generalized_bottom_up_memmem_matches_combined_any_and_keyword_rules() {
+    let src = "async function run() {\n  const x = await fetchData();\n  console.log(x);\n  warnUser(x);\n}\n";
+    let combined = json!({"kind": "call_expression", "pattern": "console.log($X)"});
+    let found = search(src, "ts", None, Some(&combined)).expect("combined");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].metavars["X"], ["x"]);
+
+    let any_rule = json!({
+        "any": [
+            {"pattern": "console.log($X)"},
+            {"pattern": "warnUser($X)"}
+        ]
+    });
+    let any_found = search(src, "ts", None, Some(&any_rule)).expect("any");
+    assert_eq!(any_found.len(), 2);
+
+    let kw_found = run_pattern(src, "ts", "await $E");
+    assert_eq!(kw_found.len(), 1);
+    assert_eq!(kw_found[0].metavars["E"], ["fetchData()"]);
+}
+
+#[cfg(feature = "tree-sitter-cpp")]
+#[test]
+fn search_detailed_and_syntax_tree_route_cpp_headers_via_grammar_extension() {
+    let cpp_header = "namespace demo {\nclass Widget {\npublic:\n  void draw();\n};\n}\n";
+    let res = crate::structural::search_detailed(
+        cpp_header,
+        "widget.h",
+        None,
+        None,
+        Some(&json!({"kind": "class_specifier"})),
+    );
+    assert_eq!(res.status, "ok");
+    assert_eq!(res.matches.len(), 1);
+
+    let st =
+        crate::structural::syntax_tree::inspect_with_extension(cpp_header, "widget.h", None, None);
+    assert_eq!(st.status, "ok");
+    assert!(st.nodes.iter().any(|n| n.kind == "class_specifier"));
+}

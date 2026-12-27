@@ -6,6 +6,15 @@ Load for reviews, collection audits and validation. For “all,” inventory and
 
 Record requests and expected skill/action/output/check: ordinary and implicit intent, missing input, neighbor, no-skill and failure/recovery. Preserve original text and baseline results for revisions. Keep held-out requests separate when making activation claims.
 
+### Compare neighbors
+
+List each canonical entry once inside the requested scope. Include this skill when it is in scope. Flag retired entries and report generated copies separately.
+
+1. Compare the requested result, required evidence, permission to act and completion check. Shared wording or identical bundled files only suggest where to look.
+2. Give each neighbor a request it alone should own and a request that needs both. Name which goes first, what it passes on and where each must stop.
+3. Merge only if one route can deliver both results without extra reads, lost safeguards or broken callers. Otherwise clarify triggers or share the common procedure. Keep standalone installs usable.
+4. Measure description length, entry bytes and the files needed for the same branch before and after. Score the first open separately from answer quality. Report misses and unrelated requests too.
+
 ## 2. Walk the route
 
 | Surface | Check |

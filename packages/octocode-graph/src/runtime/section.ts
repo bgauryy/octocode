@@ -168,19 +168,24 @@ async function ingest(
   section: string,
   out: string,
   exclude: string[],
-  onProgress: (line: string) => void
+  onProgress: (line: string) => void,
+  signal?: AbortSignal
 ) {
   const run = async (path: string) => ({
     path,
     snap: await graphBuild(
       { path, ...(exclude.length ? { exclude: exclude } : {}) },
-      { onProgress }
+      { onProgress, signal }
     ),
   });
   try {
     return { ...(await run(section)), frozen: false };
   } catch (e) {
-    if (!/changed during graph analysis/.test(errorMessage(e))) throw e;
+    if (
+      signal?.aborted ||
+      !/changed during graph analysis/.test(errorMessage(e))
+    )
+      throw e;
     return { ...(await run(freeze(section, out))), frozen: true };
   }
 }
@@ -190,17 +195,62 @@ const gzipAsync = promisify(gzip);
 /** A chunk's section result inside chunks/<id>/. */
 export const CHUNK_DATA = 'data.json.gz';
 
+const MAX_PENDING_EVIDENCE_WRITES = 8;
+
 // Evidence files, one gzip member per page. Pages compress on the thread pool while the walk continues (a
 // synchronous gzip of every 8 MB page would stall all the section's other tool calls) and append in page order.
 export function evidenceWriter() {
   const chains = new Map<string, Promise<void>>();
+  let firstError: unknown;
+  let hasError = false;
+  let pending = 0;
+  let drainWaiters: (() => void)[] = [];
+
+  const notifyDrain = () => {
+    if (pending < MAX_PENDING_EVIDENCE_WRITES && drainWaiters.length) {
+      const waiters = drainWaiters;
+      drainWaiters = [];
+      for (const wake of waiters) wake();
+    }
+  };
+
+  const recordError = (error: unknown) => {
+    if (!hasError) {
+      hasError = true;
+      firstError = error;
+    }
+  };
+
   const queue = (file: string, text: string, fresh: boolean) => {
+    if (hasError) {
+      const rejected = Promise.reject(firstError);
+      rejected.catch(() => {});
+      return rejected;
+    }
     const previous = chains.get(file) ?? Promise.resolve();
-    const written = previous.then(async () =>
-      (fresh ? writeFile : appendFile)(file, await gzipAsync(text))
-    );
-    // The caller awaits persistence before requesting the next native page.
-    // flush() also propagates failures for callers submitting several streams.
+    // Start threadpool compression immediately while any prior disk write finishes; silence standalone rejection
+    // here because `written` (and `flush()`) observes and propagates it.
+    const compressed = gzipAsync(text);
+    compressed.catch(() => {});
+    pending++;
+    const written = previous
+      .then(async () =>
+        (fresh ? writeFile : appendFile)(file, await compressed)
+      )
+      .then(
+        () => {
+          pending--;
+          notifyDrain();
+        },
+        (error: unknown) => {
+          pending--;
+          recordError(error);
+          notifyDrain();
+          throw error;
+        }
+      );
+    // Callers may fire-and-forget per page and await flush() at section end; attach a no-op handler so a
+    // failure before flush() never turns into an unhandled rejection while flush() still rejects with it.
     written.catch(() => {});
     chains.set(file, written);
     return written;
@@ -212,8 +262,22 @@ export function evidenceWriter() {
      * reused snapshot (same queries, same file name) never keeps the previous build's pages. */
     append: (file: string, text: string) =>
       queue(file, text, !chains.has(file)),
+    /** Surfaces an earlier background failure immediately and bounds concurrent in-flight gzip/disk work. */
+    async ready() {
+      const saturated = () => pending >= MAX_PENDING_EVIDENCE_WRITES;
+      if (hasError) throw firstError;
+      while (saturated()) {
+        await new Promise<void>(resolveReady => {
+          drainWaiters.push(resolveReady);
+        });
+        if (hasError) throw firstError;
+      }
+    },
     async flush() {
-      await Promise.all(chains.values());
+      const results = await Promise.allSettled(chains.values());
+      if (hasError) throw firstError;
+      for (const result of results)
+        if (result.status === 'rejected') throw result.reason;
     },
   };
 }
@@ -221,42 +285,76 @@ export function evidenceWriter() {
 // One edge per (from, to): every witness line, occurrence count, strongest confidence, resolutions seen, and
 // `test` when every witness is test code (a test file, or an item compiled only under test).
 export function foldEdges(witnesses: readonly Witness[], kind: string) {
-  const by = new Map<string, GraphEdge>();
-  for (const w of witnesses.filter(x => x.edge === kind)) {
+  interface Acc {
+    edge: GraphEdge;
+    lines: Set<number>;
+    resolutions: Set<string>;
+    kindLines?: Map<string, Set<number>>;
+  }
+  const by = new Map<string, Acc>();
+  const isImports = kind === 'imports';
+  for (const w of witnesses) {
+    if (w.edge !== kind) continue;
     const k = `${w.from}>${w.to}`;
-    const e = by.get(k) ?? {
-      source: w.from,
-      target: w.to,
-      line: w.line,
-      lines: [],
-      count: 0,
-      confidence: w.confidence,
-      resolution: [],
-      test: true,
-    };
+    let acc = by.get(k);
+    if (!acc) {
+      acc = {
+        edge: {
+          source: w.from,
+          target: w.to,
+          line: w.line,
+          lines: [],
+          count: 0,
+          confidence: w.confidence,
+          resolution: [],
+          test: true,
+        },
+        lines: new Set(),
+        resolutions: new Set(),
+      };
+      by.set(k, acc);
+    }
+    const e = acc.edge;
     e.count++;
     e.test &&= !!w.test;
-    if (isInteger(w.line) && !e.lines.includes(w.line)) e.lines.push(w.line);
+    if (isInteger(w.line) && !acc.lines.has(w.line)) {
+      acc.lines.add(w.line);
+      e.lines.push(w.line);
+    }
     // A line-less (null) witness compares as 0, as the comparison always did.
     if (Number(w.line) < Number(e.line)) e.line = w.line;
     if ((RANK[w.confidence] ?? 0) > (RANK[e.confidence] ?? 0))
       e.confidence = w.confidence;
     for (const recorded of [w.via, w.importKind]) {
       if (!recorded) continue;
-      if (!e.resolution.includes(recorded)) e.resolution.push(recorded);
-      if (kind === 'imports' && isInteger(w.line)) {
+      if (!acc.resolutions.has(recorded)) {
+        acc.resolutions.add(recorded);
+        e.resolution.push(recorded);
+      }
+      if (isImports && isInteger(w.line)) {
+        acc.kindLines ??= new Map();
         e.kindLines ??= {};
-        const at = (e.kindLines[recorded] ??= []);
-        if (!at.includes(w.line)) at.push(w.line);
+        let seen = acc.kindLines.get(recorded);
+        if (!seen) {
+          seen = new Set();
+          acc.kindLines.set(recorded, seen);
+          e.kindLines[recorded] = [];
+        }
+        if (!seen.has(w.line)) {
+          seen.add(w.line);
+          e.kindLines[recorded].push(w.line);
+        }
       }
     }
     // The engine's load belongs to the import's kind: a package import's, not its declaration status (`via`).
-    if (kind === 'imports' && w.load)
-      (e.loads ??= {})[w.importKind ?? w.via] = w.load;
-    by.set(k, e);
+    if (isImports && w.load) (e.loads ??= {})[w.importKind ?? w.via] = w.load;
   }
-  for (const e of by.values()) e.lines.sort((a, b) => a - b);
-  return [...by.values()];
+  const out: GraphEdge[] = [];
+  for (const { edge } of by.values()) {
+    edge.lines.sort((a, b) => a - b);
+    out.push(edge);
+  }
+  return out;
 }
 
 // What each file takes from the files it imports, one row per name: the declaration it resolves to and how
@@ -628,6 +726,7 @@ export interface SectionOptions {
   jobs?: number;
   exclude?: string[];
   emit?: SectionEmit;
+  signal?: AbortSignal;
   cross?: boolean;
   graphBatch?: number;
   maxTargets?: number;
@@ -647,6 +746,7 @@ export async function buildSection(
     jobs = 8,
     exclude = [],
     emit = () => {},
+    signal,
     cross = false,
     graphBatch = 1,
     maxTargets,
@@ -655,12 +755,17 @@ export async function buildSection(
     restore,
   }: SectionOptions
 ): Promise<SectionData> {
+  signal?.throwIfAborted();
   // Kept: the lossless native pages behind every row (tmp/ holds only the frozen copy a build removes).
   const evidence = join(out, 'evidence');
   mkdirSync(evidence, { recursive: true });
   const t0 = Date.now();
-  const { path, snap, frozen } = await ingest(section, out, exclude, line =>
-    emit('build', [], { line })
+  const { path, snap, frozen } = await ingest(
+    section,
+    out,
+    exclude,
+    line => emit('build', [], { line }),
+    signal
   );
   const frozenDir = frozen
     ? statSync(path).isFile()
@@ -668,6 +773,7 @@ export async function buildSection(
       : path
     : null;
   let frozenCommitted = false;
+  let saved: ReturnType<typeof evidenceWriter> | undefined;
   try {
     const ingestMs = Date.now() - t0;
     emit('snapshot', [], {
@@ -687,10 +793,11 @@ export async function buildSection(
       : snap.root!;
     const workspaceRoot = await nativeWorkspaceRoot();
     // Evidence is kept whole and gzipped (lossless; read with `gzip -dc`): raw pages run to hundreds of MB.
-    const saved = evidenceWriter();
-    await saved.write(join(evidence, 'ingest.json.gz'), JSON.stringify(snap));
+    saved = evidenceWriter();
+    void saved.write(join(evidence, 'ingest.json.gz'), JSON.stringify(snap));
     // Every query repeats the build's path and pins its snapshot id.
     const walk = (fields: GraphQueryQuery[]) => {
+      signal?.throwIfAborted();
       const queries = fields.map(row => ({ ...row, path, graph: snap.graph }));
       const file = join(
         evidence,
@@ -698,13 +805,17 @@ export async function buildSection(
       );
       let pages = 0;
       const run = async (tool: string, input: unknown) => {
-        const response = await graphCall(tool, input);
+        await saved!.ready();
+        const response = await graphCall(tool, input, { signal });
         pages++;
-        await saved.append(file, `${JSON.stringify({ input, response })}\n`);
+        // Queue gzip + write in background so the next page starts immediately; saved.flush() awaits and propagates errors.
+        void saved!.append(file, `${JSON.stringify({ input, response })}\n`);
         return response;
       };
       return readGraphs(queries, {
         run,
+        ownedRows: true,
+        signal,
         workspaceRoot,
         snapshotRoot: queryRoot,
         onPage: (page, index) => {
@@ -844,6 +955,7 @@ export async function buildSection(
     frozenCommitted = true;
     return data;
   } finally {
+    if (!frozenCommitted && saved) await saved.flush().catch(() => {});
     if (frozenDir && !frozenCommitted)
       rmSync(frozenDir, { recursive: true, force: true });
   }

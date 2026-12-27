@@ -118,9 +118,16 @@ fn cpp_header_can_use_explicit_cpp_grammar_without_changing_h_default() {
     )
     .expect("explicit C++ tree");
     assert_eq!(tree["isPartial"], false, "{tree}");
+    // Content-aware `grammar_extension` routes C++-only `.h` headers cleanly
+    // while keeping pure C `.h` headers (using C++ keywords like `new`) on C.
     let default_tree =
-        run(&root.0, json!({"operation":"syntaxTree","path":header})).expect(".h defaults to C");
-    assert_eq!(default_tree["isPartial"], true, "{default_tree}");
+        run(&root.0, json!({"operation":"syntaxTree","path":header})).expect("auto C++ .h tree");
+    assert_eq!(default_tree["isPartial"], false, "{default_tree}");
+    let c_header = root.0.join("plain_c.h");
+    std::fs::write(&c_header, "struct Plain { int new; };\n").expect("plain C header");
+    let c_default_tree =
+        run(&root.0, json!({"operation":"syntaxTree","path":c_header})).expect("plain .h stays C");
+    assert_eq!(c_default_tree["isPartial"], false, "{c_default_tree}");
     assert!(
         tree["nodes"].as_array().is_some_and(|nodes| nodes
             .iter()

@@ -171,14 +171,14 @@ impl Handler {
                 };
                 Ok(self.attach_meta(json!({ "contents": [contents] }), with_meta, false))
             }
-            "tools/call" => self.call_tool(&params, peer, cancelled, with_meta).await,
+            "tools/call" => self.call_tool(params, peer, cancelled, with_meta).await,
             other => Err(RpcError::method_not_found(other)),
         }
     }
 
     async fn call_tool(
         &self,
-        params: &Value,
+        params: Value,
         peer: &McpPeer,
         cancelled: CancellationToken,
         with_meta: bool,
@@ -188,38 +188,33 @@ impl Handler {
                 "tools/call takes a tool name and an arguments object: send \"arguments\":{\"queries\":[...]}",
             )
         };
-        let Some(obj) = params.as_object() else {
+        let Value::Object(mut obj) = params else {
             return Err(bad_call());
         };
-        let Some(name) = obj.get("name").and_then(Value::as_str) else {
+        let Some(Value::String(name)) = obj.remove("name") else {
             return Err(bad_call());
         };
-        let input = match obj.get("arguments") {
-            None | Some(Value::Null) => Value::Null,
-            Some(Value::Object(map)) => Value::Object(map.clone()),
-            Some(_) => return Err(bad_call()),
-        };
+        let input = obj.remove("arguments").unwrap_or_default();
+        if !input.is_null() && !input.is_object() {
+            return Err(bad_call());
+        }
         // A name no tool bears is a protocol error. A tool the server knows
         // but does not list (gated by a setting or a tool list) goes to the
         // runtime's admission, which refuses it with an error naming the
         // setting to change: "not found" would read as a connection fault.
-        if !ToolPackage::Research.owns(name) {
+        if !ToolPackage::Research.owns(&name) {
             return Err(RpcError::invalid_params(format!("Tool {name} not found")));
         }
         // A request that names a progress token is told its call's progress.
         let token = obj
-            .get("_meta")
-            .and_then(|meta| meta.get("progressToken"))
-            .and_then(|raw| serde_json::from_value::<ProgressToken>(raw.clone()).ok());
-        let McpResult { text, is_error } =
-            super::progress::relayed(token, peer, self.run(name, input, cancelled))
-                .await
-                .map_err(|error| protocol_error(name, &error))?;
-        let result = json!({
-            "content": [{ "type": "text", "text": text }],
-            "isError": is_error,
-        });
-        Ok(self.attach_meta(result, with_meta, true))
+            .get_mut("_meta")
+            .and_then(|meta| meta.get_mut("progressToken"))
+            .and_then(|raw| serde_json::from_value::<ProgressToken>(raw.take()).ok());
+        drop(obj);
+        let reply = super::progress::relayed(token, peer, self.run(&name, input, cancelled))
+            .await
+            .map_err(|error| protocol_error(&name, &error))?;
+        Ok(self.attach_meta(tool_result(reply), with_meta, true))
     }
 
     /// Attach 2026-07-28 response metadata (and `"resultType": "complete"` where
@@ -236,7 +231,7 @@ impl Handler {
 
     /// Run one call to completion: on the warm server when it runs there,
     /// else in this process. A cancelled call is cancelled where it runs,
-    /// which unwinds its work. Both paths use [`super::reply()`].
+    /// which unwinds its work. Both paths use [`super::reply::reply`].
     async fn run(
         &self,
         tool: &str,
@@ -269,7 +264,7 @@ impl Handler {
             Err(error) => Err(error),
         };
         let tool = tool.to_owned();
-        let reply = super::reply::off_reactor(move || super::reply(&tool, result, &query))
+        let reply = super::reply::off_reactor(move || super::reply::reply(&tool, result, &query))
             .await
             .unwrap_or_else(|| Err(RuntimeError::cancelled()));
         // The last running call that grew the process releases, after its
@@ -281,6 +276,15 @@ impl Handler {
         }
         reply
     }
+}
+
+pub(super) fn tool_result(McpResult { text, is_error }: McpResult) -> Value {
+    let mut result = json!({
+        "content": [{ "type": "text" }],
+        "isError": is_error,
+    });
+    result["content"][0]["text"] = Value::String(text);
+    result
 }
 
 /// A cancelled request or a closing runtime is the only call that fails as

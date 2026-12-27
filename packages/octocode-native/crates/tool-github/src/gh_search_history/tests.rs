@@ -85,6 +85,18 @@ fn a_qualifier_keyword_points_to_its_filter() {
     let hints = super::shape::qualifier_keyword_hints(&["author:sharkdp", "parser", "url:x"]);
     assert_eq!(hints.len(), 1, "{hints:?}");
     assert!(hints[0].contains("filters.author"), "{hints:?}");
+    let counts = super::shape::qualifier_keyword_hints(&["comments:>50", "reactions:3..9"]);
+    let [comments, reactions] = counts.as_slice() else {
+        panic!("{counts:?}");
+    };
+    assert!(
+        comments.contains(r#"`filters.commentsCount` to `{"min":51}`"#),
+        "{comments}"
+    );
+    assert!(
+        reactions.contains(r#"`filters.reactionCount` to `{"min":3,"max":9}`"#),
+        "{reactions}"
+    );
 }
 
 /// Every filter a qualifier hint names is one the contract declares: a hint
@@ -105,6 +117,8 @@ fn every_qualifier_hint_names_a_declared_filter() {
                 .unwrap_or_else(|| panic!("{name}: {hint}"));
             let value = if hint.contains("a list") {
                 json!(["x"])
+            } else if hint.contains("{min, max}") {
+                json!({"min": 1})
             } else {
                 json!("x")
             };

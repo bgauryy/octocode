@@ -1,0 +1,5 @@
+[
+  "**First decision.** Choose direct reading when you can already compare the candidates, see the image or open a known span. Check identity, counts and proof exactly. Scout only when a large unread pool needs semantic ranking to choose the next source. Respect offline, supplied-only and advice-only requests. Without permission or tool access, use permitted reads and leave settings unchanged.",
+  "If the first read fails, verify the strongest unopened lead that fits the constraints. With no supported lead, return to the original candidates and widen retrieval if needed. Keep the full ranking for review. Pass only supported leads to the next reader. Stop scouting when it no longer changes the next read.",
+  "5. For one PNG or JPEG use a whole-file source. For mixed evidence use `assets` with one reference per image in `content`. Apply text exclusions first. Ask which visible features distinguish the options. Check presence before location and verify edges, labels, axes and units on the original. Flag unreadable details."
+]

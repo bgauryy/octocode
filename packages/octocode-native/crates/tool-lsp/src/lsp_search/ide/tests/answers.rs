@@ -60,6 +60,48 @@ async fn definition_and_references_answer_at_level_ide() {
     bridge.assert_authentic();
 }
 
+/// The editor's hover is judged as a server's is: with the file it declares
+/// the symbol in, else a quoted value no judged file shows is hidden.
+#[tokio::test(flavor = "current_thread")]
+async fn a_hover_hides_a_value_of_the_file_that_declares_its_symbol() {
+    // Fake.
+    const SECRET: &str = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYZr0ub4dorX";
+    for declared in [true, false] {
+        let editor = Editor::new();
+        let cfg = editor.root.join("cfg.ts");
+        std::fs::write(
+            &cfg,
+            format!(
+                "export const cfg = {{ mode: \"whole\", aws_secret_access_key: \"{SECRET}\" }};\n"
+            ),
+        )
+        .expect("cfg.ts");
+        let uri = format!("file://{}", cfg.display());
+        let bridge = Bridge::serve(Box::new(move |body| match body["method"].as_str() {
+            Some("hover") => result(json!({"contents": {
+                "kind": "markdown",
+                "value": format!("mode: \"whole\"; key: \"{SECRET}\"")
+            }})),
+            Some("definition") if declared => result(json!([location(&uri, 0, 13, 16)])),
+            _ => result(json!([])),
+        }));
+        editor.open(&bridge);
+        let row = editor
+            .ask(json_fixture(
+                r#"{"operation": "hover", "symbolName": "target", "line": 1}"#,
+            ))
+            .await;
+        assert_ide(&row);
+        let shown = row["hover"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{row}"));
+        assert!(!row.to_string().contains(SECRET), "{row}");
+        assert!(shown.contains("key: \"[REDACTED"), "{row}");
+        assert_eq!(shown.contains("\"whole\""), declared, "{row}");
+        assert_eq!(row["redacted"], true, "{row}");
+    }
+}
+
 /// An outline cut into tiny pages reaches every symbol exactly once. The
 /// outline lists symbols in source order, so each one sits on its own line.
 #[tokio::test(flavor = "current_thread")]
@@ -75,7 +117,11 @@ async fn document_symbols_page_every_row_once() {
         .collect::<Vec<_>>();
     let bridge = Bridge::serve(Box::new(move |_| result(json!(symbols))));
     editor.open(&bridge);
-    let query = json!({"operation": "documentSymbols", "path": editor.file.to_string_lossy()});
+    let query = json!({
+        "operation": "documentSymbols",
+        "path": editor.file.to_string_lossy(),
+        "locals": true
+    });
     let pages = editor.walk(query, Some(600)).await;
     assert!(pages.len() > 1, "{pages:?}");
     let mut names = Vec::new();

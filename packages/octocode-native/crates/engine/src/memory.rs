@@ -45,7 +45,212 @@ pub fn memory_budget_for(host_mb: Option<u64>) -> usize {
 /// whole file in memory (a judge's text, a line longer than the line
 /// buffer): what is admitted never passes the documented memory budget,
 /// however many workers run and however large their files are.
-pub static WHOLE_FILES: ByteAdmission = ByteAdmission::new(whole_files_limit);
+pub static WHOLE_FILES: ByteAdmission =
+    ByteAdmission::new_coordinated(whole_files_limit, &PROCESS_MEMORY);
+
+/// Root process-wide memory admission coordinator spanning retained caches
+/// ([`MEMORY`]), whole-file reads ([`WHOLE_FILES`]), batch file shares
+/// (`LocalFetchBatchShare`), and graph scan/snapshot buffers (`ScanMemory`,
+/// `SnapshotReads`).
+///
+/// Active reservations evict idle [`MEMORY`] entries before refusing admission
+/// so transient working sets reclaim cached data instead of stacking on top of
+/// it.
+pub static PROCESS_MEMORY: ProcessMemoryEnvelope =
+    ProcessMemoryEnvelope::new(process_memory_limit, &MEMORY);
+
+fn process_memory_limit() -> usize {
+    MEMORY.limit().saturating_mul(2).max(1)
+}
+
+/// Point-in-time breakdown of [`ProcessMemoryEnvelope`] accounting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessMemoryAccounting {
+    pub limit_bytes: usize,
+    pub active_bytes: usize,
+    pub whole_files_bytes: usize,
+    pub retained_cache_bytes: usize,
+    pub pinned_or_reserved_bytes: usize,
+}
+
+/// Shared root admission coordinator for in-process memory budgets.
+pub struct ProcessMemoryEnvelope {
+    limit: fn() -> usize,
+    budget: &'static MemoryBudget,
+    state: std::sync::Mutex<ProcessCharges>,
+    freed: std::sync::Condvar,
+}
+
+struct ProcessCharges {
+    active: usize,
+    files: usize,
+    // The part of active + files that borrows memo capacity. Keep the
+    // reservation until release, so a refill or a new pin cannot reclaim it.
+    overlap: octocode_io::memo::CapacityLoan<'static>,
+}
+
+impl ProcessMemoryEnvelope {
+    pub const fn new(limit: fn() -> usize, budget: &'static MemoryBudget) -> Self {
+        Self {
+            limit,
+            budget,
+            state: std::sync::Mutex::new(ProcessCharges {
+                active: 0,
+                files: 0,
+                overlap: budget.capacity_loan(),
+            }),
+            freed: std::sync::Condvar::new(),
+        }
+    }
+
+    fn charges(&self) -> std::sync::MutexGuard<'_, ProcessCharges> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[must_use]
+    pub fn limit(&self) -> usize {
+        (self.limit)().max(1)
+    }
+
+    #[must_use]
+    pub fn active_bytes(&self) -> usize {
+        self.charges().active
+    }
+
+    #[must_use]
+    pub fn accounting(&self) -> ProcessMemoryAccounting {
+        let state = self.charges();
+        let retained = self.budget.accounting();
+        ProcessMemoryAccounting {
+            limit_bytes: self.limit(),
+            active_bytes: state.active,
+            whole_files_bytes: state.files,
+            retained_cache_bytes: retained.retained_cache_bytes,
+            pinned_or_reserved_bytes: retained.pinned_or_reserved_bytes,
+        }
+    }
+
+    #[must_use]
+    pub fn try_reserve(&self, bytes: usize) -> Option<ProcessMemoryGuard<'_>> {
+        self.try_grow(bytes).then(|| ProcessMemoryGuard {
+            envelope: self,
+            bytes,
+        })
+    }
+
+    // Both producers decide under one lock. The budget's atomic reservation
+    // also orders them against pins and reservations made directly on MEMORY.
+    // Reclamation can drop arbitrary values, so it runs after BOTH locks.
+    fn charge(&self, active: usize, files: usize) -> bool {
+        let mut state = self.charges();
+        let limit = self.limit();
+        let Some(total) = (state.active + state.files)
+            .checked_add(active)
+            .and_then(|sum| sum.checked_add(files))
+            .filter(|sum| *sum <= limit)
+        else {
+            return false;
+        };
+        let overlap = self.budget.limit().saturating_sub(limit - total);
+        if !state.overlap.resize(overlap) {
+            return false;
+        }
+        state.active += active;
+        state.files += files;
+        true
+    }
+
+    fn try_grow(&self, more: usize) -> bool {
+        if !self.charge(more, 0) {
+            return false;
+        }
+        self.budget.reclaim();
+        true
+    }
+
+    fn release(&self, active: usize, files: usize) {
+        let mut state = self.charges();
+        state.active -= active;
+        state.files -= files;
+        let overlap = self
+            .budget
+            .limit()
+            .saturating_sub(self.limit() - (state.active + state.files));
+        let shrunk = state.overlap.resize(overlap);
+        debug_assert!(shrunk, "returning capacity always fits");
+        drop(state);
+        self.freed.notify_all();
+    }
+}
+
+/// RAII reservation of bytes against a [`ProcessMemoryEnvelope`].
+/// Automatically releases its reserved bytes on drop (including panic unwind).
+#[must_use = "reserved process memory is released immediately if the guard is dropped"]
+pub struct ProcessMemoryGuard<'a> {
+    envelope: &'a ProcessMemoryEnvelope,
+    bytes: usize,
+}
+
+impl std::fmt::Debug for ProcessMemoryGuard<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProcessMemoryGuard")
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProcessMemoryGuard<'_> {
+    /// Bytes currently reserved by this guard.
+    #[must_use]
+    pub const fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Try to grow this reservation by `more` bytes, evicting retained caches
+    /// before refusing. Leaves the reservation unchanged on failure.
+    #[must_use]
+    pub fn try_grow(&mut self, more: usize) -> bool {
+        if self.envelope.try_grow(more) {
+            self.bytes = self.bytes.saturating_add(more);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Release `bytes` (clamped to [`Self::bytes`]) back to the envelope.
+    pub fn shrink(&mut self, bytes: usize) {
+        let release = bytes.min(self.bytes);
+        if release > 0 {
+            self.bytes -= release;
+            self.envelope.release(release, 0);
+        }
+    }
+
+    /// Shrink this reservation down to `target` bytes (no-op if `target >= self.bytes()`).
+    pub fn shrink_to(&mut self, target: usize) {
+        let release = self.bytes.saturating_sub(target);
+        self.shrink(release);
+    }
+}
+
+impl Drop for ProcessMemoryGuard<'_> {
+    fn drop(&mut self) {
+        if self.bytes > 0 {
+            self.envelope.release(self.bytes, 0);
+            self.bytes = 0;
+        }
+    }
+}
+
+/// Reserve `bytes` against the global [`PROCESS_MEMORY`] envelope, evicting
+/// retained [`MEMORY`] cache entries before refusing.
+#[must_use]
+pub fn try_reserve_process_bytes(bytes: usize) -> Option<ProcessMemoryGuard<'static>> {
+    PROCESS_MEMORY.try_reserve(bytes)
+}
 
 fn whole_files_limit() -> usize {
     #[cfg(test)]
@@ -62,6 +267,7 @@ fn whole_files_limit() -> usize {
 /// starved by small ones that keep arriving.
 pub struct ByteAdmission {
     limit: fn() -> usize,
+    envelope: Option<&'static ProcessMemoryEnvelope>,
     state: std::sync::Mutex<Admitted>,
     freed: std::sync::Condvar,
     #[cfg(test)]
@@ -175,8 +381,23 @@ const WAIT_SLICE: Duration = Duration::from_millis(25);
 
 impl ByteAdmission {
     pub const fn new(limit: fn() -> usize) -> Self {
+        Self::new_with_envelope(limit, None)
+    }
+
+    const fn new_coordinated(
+        limit: fn() -> usize,
+        envelope: &'static ProcessMemoryEnvelope,
+    ) -> Self {
+        Self::new_with_envelope(limit, Some(envelope))
+    }
+
+    const fn new_with_envelope(
+        limit: fn() -> usize,
+        envelope: Option<&'static ProcessMemoryEnvelope>,
+    ) -> Self {
         Self {
             limit,
+            envelope,
             state: std::sync::Mutex::new(Admitted {
                 used: 0,
                 requested_used: 0,
@@ -196,6 +417,15 @@ impl ByteAdmission {
         }
     }
 
+    fn wakeups(&self) -> &std::sync::Condvar {
+        self.envelope.map_or(&self.freed, |root| &root.freed)
+    }
+
+    fn fits(&self, state: &Admitted, bytes: usize, limit: usize) -> bool {
+        bytes <= limit.saturating_sub(state.used)
+            && self.envelope.is_none_or(|root| root.charge(0, bytes))
+    }
+
     /// Wait until `bytes` may be held, then admit them. `None` when
     /// `halted()` turned true while waiting: the search was stopped, so
     /// nothing is read.
@@ -206,8 +436,13 @@ impl ByteAdmission {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let limit = self.limit();
         let effective = bytes.min(limit);
-        if state.queue.is_empty() && state.used.saturating_add(effective) <= limit {
-            return Some(self.admit(&mut state, bytes, effective));
+        if state.queue.is_empty() && self.fits(&state, effective, limit) {
+            let ticket = self.admit(&mut state, bytes, effective);
+            drop(state);
+            if let Some(envelope) = self.envelope {
+                envelope.budget.reclaim();
+            }
+            return Some(ticket);
         }
         let turn = state.next;
         state.next += 1;
@@ -217,20 +452,24 @@ impl ByteAdmission {
         loop {
             let limit = self.limit();
             let effective = bytes.min(limit);
-            if state.queue.front() == Some(&turn) && state.used.saturating_add(effective) <= limit {
+            if state.queue.front() == Some(&turn) && self.fits(&state, effective, limit) {
                 state.queue.pop_front();
                 let ticket = self.admit(&mut state, bytes, effective);
                 // The next in line may fit beside this one.
-                self.freed.notify_all();
+                self.wakeups().notify_all();
+                drop(state);
+                if let Some(envelope) = self.envelope {
+                    envelope.budget.reclaim();
+                }
                 return Some(ticket);
             }
             if halted() {
                 state.queue.retain(|queued| *queued != turn);
-                self.freed.notify_all();
+                self.wakeups().notify_all();
                 return None;
             }
             state = self
-                .freed
+                .wakeups()
                 .wait_timeout(state, WAIT_SLICE)
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
@@ -243,7 +482,7 @@ impl ByteAdmission {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.freed.notify_all();
+        self.wakeups().notify_all();
     }
 
     /// The most bytes admitted at once.
@@ -369,14 +608,18 @@ impl Ticket<'_> {
         state.requested_used = state.requested_used.saturating_sub(released_request);
         let has_waiters = !state.queue.is_empty();
         drop(state);
+        if let Some(envelope) = self.gate.envelope {
+            envelope.release(0, release);
+        }
         if has_waiters {
-            self.gate.freed.notify_all();
+            self.gate.wakeups().notify_all();
         }
     }
 
     /// Note that this admission reused persistent off-heap scratch without
     /// allocating and freeing large heap buffers, so dropping it need not
     /// trigger allocator pressure relief.
+    #[cfg(test)]
     pub(crate) fn cancel_relief(&mut self) {
         self.counts_for_relief = false;
     }
@@ -418,8 +661,11 @@ impl Drop for Ticket<'_> {
         }
         let has_waiters = !state.queue.is_empty();
         drop(state);
+        if let Some(envelope) = self.gate.envelope {
+            envelope.release(0, self.bytes);
+        }
         if has_waiters {
-            self.gate.freed.notify_all();
+            self.gate.wakeups().notify_all();
         }
         if relieve {
             #[cfg(test)]

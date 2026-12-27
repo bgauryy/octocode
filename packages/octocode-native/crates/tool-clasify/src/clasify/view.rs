@@ -89,18 +89,17 @@ pub(super) fn summarize(row: &mut Value, keep_quiet: bool, details_saved: bool) 
     } else if fields.contains_key("answers") {
         evaluation(fields);
     } else if let Some(Value::Object(resources)) = fields.get_mut("resources") {
-        let sectioned = resources
-            .values()
-            .any(|resource| resource.get("sections").is_some());
+        let mut plan = false;
         for resource in resources.values_mut().filter_map(Value::as_object_mut) {
-            if sectioned {
-                resource_sections(resource);
-            } else if resource.contains_key("answers") {
+            if resource.contains_key("answers") {
                 resource.shift_remove("model");
                 evaluation(resource);
+            } else if resource.get("sections").is_some() {
+                plan = true;
+                resource_sections(resource);
             }
         }
-        if sectioned {
+        if plan {
             plan_usage(fields);
         }
     }

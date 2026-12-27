@@ -49,7 +49,9 @@ pub(super) async fn client_with_fake_server_using(
         None,
         client.inner.clock.clone(),
     );
-    *client.inner.connection.lock().await = Some(Arc::new(connection));
+    let connection = Arc::new(connection);
+    connection.bind_alive(Arc::clone(&client.inner.alive));
+    *client.inner.connection.lock().await = Some(connection);
     (client, BufReader::new(server_r), server_w)
 }
 
@@ -294,5 +296,80 @@ fn a_blocked_sync_keeps_the_client_busy_and_cancelling_it_releases() {
         assert!(client.is_busy(), "a stalled sync is activity, not idleness");
         drop(syncing);
         assert!(!client.is_busy(), "cancelling the sync releases its lease");
+    });
+}
+
+/// O6: `sync_watched_files` uses `watched_lock` independently of `sync_lock` so
+/// a blocking watched-file capture never stalls a concurrent `open_document`,
+/// and `is_alive_fast()` tracks connection start/failure lock-free.
+#[test]
+fn watched_files_lock_does_not_block_open_document_and_alive_fast_tracks_connection() {
+    paused(|clock| async move {
+        let (client, mut server, server_w) =
+            client_with_fake_server_using(client_on(&clock, ts_config()), 64 * 1024).await;
+        assert!(client.is_alive_fast());
+        assert!(!client.has_project_config_watch());
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let tmp = TmpDir::new();
+        let watch_root = tmp.0.clone();
+        let watched_client = client.clone();
+        let watched_task = tokio::spawn(async move {
+            watched_client
+                .sync_watched_files(|_prev| async move {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.await;
+                    crate::client::WatchedFileUpdate::new(
+                        &watch_root,
+                        &[],
+                        None,
+                        std::collections::BTreeMap::new(),
+                        |_, _, _| true,
+                    )
+                })
+                .await
+        });
+
+        entered_rx.await.expect("entered watched_files prepare");
+        // While `sync_watched_files` is suspended inside `prepare`, a
+        // concurrent `open_document` must complete immediately without waiting
+        // for `watched_lock`.
+        let doc_path = tmp.0.join("concurrent.ts").to_string_lossy().into_owned();
+        let reader = tokio::spawn(async move {
+            let frame = read_client_frame(&mut server).await;
+            (frame, server)
+        });
+        client
+            .open_document(doc_path.clone(), "export const ok = 1;\n")
+            .await
+            .expect("open_document must not be blocked by sync_watched_files");
+        let (frame, _server) = reader.await.expect("reader");
+        assert_eq!(frame["method"], "textDocument/didOpen");
+
+        // Second sync of unchanged content hits the lock-free fast-path.
+        client
+            .open_document(doc_path, "export const ok = 1;\n")
+            .await
+            .expect("unchanged fast-path");
+
+        let _ = release_tx.send(());
+        watched_task
+            .await
+            .expect("join")
+            .expect("watched sync completes");
+
+        // Closing the server stream drops `is_alive_fast()` to false.
+        drop(server_w);
+        for _ in 0..32 {
+            if !client.is_alive_fast() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !client.is_alive_fast(),
+            "connection EOF must clear is_alive_fast()"
+        );
     });
 }

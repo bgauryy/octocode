@@ -20,6 +20,107 @@ fn files(count: usize) -> Vec<String> {
     (0..count).map(|index| format!("/ws/f{index}.c")).collect()
 }
 
+/// typescript-language-server can publish the syntax pass before the
+/// semantic pass. The first notification alone would call this file clean.
+#[test]
+fn a_typescript_syntax_push_does_not_hide_the_semantic_errors() {
+    paused(|clock| async move {
+        let (client, _reader, mut writer) =
+            client_with_fake_server_using(client_on(&clock, ts_config()), 64 * 1024).await;
+        let file = "/ws/shadow.js";
+        let mut semantic = publish(file);
+        let errors = json!([{"severity":1,"message":"implicit any"}]);
+        semantic["params"]["diagnostics"] = errors.clone();
+        let server = async {
+            send_server_frame(&mut writer, publish(file)).await;
+            let quarter = Duration::from_millis(u64::from(OPEN_SETTLE_MS) / 4);
+            clock.sleep(quarter).await;
+            send_server_frame(&mut writer, publish(file)).await;
+            clock.sleep(quarter).await;
+            send_server_frame(&mut writer, semantic).await;
+        };
+        let read = client.get_push_diagnostics(file.into(), Some(WAIT_MS));
+        let (report, ()) = tokio::join!(read, server);
+        assert_eq!(report.expect("push").expect("report")["items"], errors);
+    });
+}
+
+#[test]
+fn settling_a_clean_typescript_report_spends_only_the_remaining_window_once() {
+    paused(|clock| async move {
+        let (client, _reader, mut writer) =
+            client_with_fake_server_using(client_on(&clock, ts_config()), 64 * 1024).await;
+        let file = "/ws/clean.ts";
+        let budget = OPEN_SETTLE_MS / 2;
+        let start = clock.now();
+        send_server_frame(&mut writer, publish(file)).await;
+        let read = |wait| client.get_push_diagnostics(file.into(), Some(wait));
+        assert_eq!(
+            read(budget).await.expect("push").expect("report")["items"],
+            json!([])
+        );
+        assert_eq!(
+            clock.elapsed(start),
+            Duration::from_millis(u64::from(budget))
+        );
+        let now = clock.now();
+        assert!(read(0).await.expect("push").is_some());
+        assert_eq!(clock.now(), now);
+        clock
+            .sleep(Duration::from_millis(u64::from(OPEN_SETTLE_MS)))
+            .await;
+        let now = clock.now();
+        assert!(read(WAIT_MS).await.expect("push").is_some());
+        assert_eq!(clock.now(), now);
+    });
+}
+
+#[test]
+fn repeated_empty_pushes_never_restart_the_typescript_settle() {
+    paused(|clock| async move {
+        let (client, _reader, mut writer) =
+            client_with_fake_server_using(client_on(&clock, ts_config()), 64 * 1024).await;
+        let file = "/ws/empty.ts";
+        let settle = Duration::from_millis(u64::from(OPEN_SETTLE_MS));
+        let start = clock.now();
+        let server = async {
+            send_server_frame(&mut writer, publish(file)).await;
+            clock.sleep(settle / 2).await;
+            send_server_frame(&mut writer, publish(file)).await;
+        };
+        let read = || client.get_push_diagnostics(file.into(), Some(WAIT_MS));
+        let (report, ()) = tokio::join!(read(), server);
+        assert_eq!(report.expect("push").expect("report")["items"], json!([]));
+        assert_eq!(clock.elapsed(start), settle);
+        assert!(read().await.expect("cached push").is_some());
+        assert_eq!(clock.elapsed(start), settle);
+    });
+}
+
+#[test]
+fn versioned_or_non_typescript_pushes_do_not_wait_for_a_second_pass() {
+    paused(|clock| async move {
+        for language in ["rust", "typescript"] {
+            let mut config = ts_config();
+            config.language_id = Some(language.into());
+            let (client, _reader, mut writer) =
+                client_with_fake_server_using(client_on(&clock, config), 64 * 1024).await;
+            let file = "/ws/clean";
+            let mut report = publish(file);
+            if language == "typescript" {
+                report["params"]["version"] = json!(1);
+            }
+            let now = clock.now();
+            send_server_frame(&mut writer, report).await;
+            let result = client
+                .get_push_diagnostics(file.into(), Some(WAIT_MS))
+                .await;
+            assert!(result.expect("push").is_some());
+            assert_eq!(clock.now(), now);
+        }
+    });
+}
+
 #[test]
 fn a_silent_idle_server_costs_one_wait() {
     paused(|clock| async move {

@@ -570,3 +570,25 @@ fn the_next_run_sweeps_askpass_directories_of_dead_runs_only() {
     assert!(unrelated.exists() && target.exists() && link.exists());
     assert!(created.exists(), "the new helper stays until dropped");
 }
+
+/// A git that cannot start keeps its cause: a spawn failure is not worded as
+/// a missing install alone.
+#[test]
+fn an_unavailable_git_keeps_the_underlying_cause() {
+    let home = octocode_runtime_base::test_support::Fixture::new();
+    let control = GitRunControl {
+        cancellation: &octocode_runtime_base::execution::cancel::NeverCancel,
+        deadline: Instant::now() + Duration::from_secs(30),
+        home: &home.0,
+    };
+    let missing = home.0.join("no-such-git");
+    let error = SystemGit::new(&missing)
+        .assert_available(&control)
+        .expect_err("no git");
+    assert_eq!(error.code, ErrorCode::GitUnavailable);
+    assert!(
+        error.message.contains("git --version failed:"),
+        "{}",
+        error.message
+    );
+}

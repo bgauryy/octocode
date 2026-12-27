@@ -7,6 +7,10 @@ import { isMainModule } from './scripts/lib/entrypoint.mjs';
 const here = dirname(fileURLToPath(import.meta.url));
 const bundles = [
   {
+    trigger: 'scripts/rank-sources.mjs',
+    files: ['scripts/rank-sources.mjs', 'scripts/lib/entrypoint.mjs', 'scripts/lib/fail.mjs'],
+  },
+  {
     trigger: 'scripts/check-model.mjs',
     files: ['scripts/check-model.mjs', 'scripts/lib/entrypoint.mjs', 'scripts/lib/fail.mjs'],
   },

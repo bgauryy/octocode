@@ -10,10 +10,10 @@ use super::*;
 /// [`ANCHOR_DIAGNOSTICS_WAIT_MS`] in all: the answer stands without the
 /// report, and a loaded server's CPU is often other callers' work. Any other
 /// answer reads what the server already sent. A pull provider is asked
-/// whenever no current push report exists. A newly opened Rust file gets
-/// the document diagnostics window for its first pull, extended only while
-/// the server works and at most to twice the window. `None` when
-/// none arrive in time or the request fails; only cancellation is an error.
+/// whenever no current push report exists. A newly opened Rust document
+/// gets the document diagnostic window, other pulls use the anchor window.
+/// Activity can extend either pull within its request and caller budgets.
+/// Only cancellation is an error. A missing report stays unavailable.
 pub(super) async fn anchor_diagnostics(
     client: &NativeLspClient,
     path: &str,
@@ -23,26 +23,20 @@ pub(super) async fn anchor_diagnostics(
     let wait = empty || opened;
     let pulls = client.has_capability("diagnosticProvider".to_owned());
     let pull = async {
-        // rust-analyzer can return a first hover while diagnostics are
-        // still computing. Keep the original pull alive through that work.
-        if opened && client.config().language_id.as_deref() == Some("rust") {
-            return Ok::<_, LspFailure>(
-                cancellable(
-                    cancel,
-                    client.get_opening_diagnostics(path.to_owned(), DOCUMENT_DIAGNOSTICS_WAIT_MS),
-                )
-                .await?
-                .ok()
-                .flatten(),
-            );
-        }
-        Ok(within_window(
-            cancel,
-            ANCHOR_DIAGNOSTICS_WAIT_MS,
-            client.get_diagnostics(path.to_owned()),
+        let base_ms = if opened && client.config().language_id.as_deref() == Some("rust") {
+            DOCUMENT_DIAGNOSTICS_WAIT_MS
+        } else {
+            ANCHOR_DIAGNOSTICS_WAIT_MS
+        };
+        Ok::<_, LspFailure>(
+            cancellable(
+                cancel,
+                client.get_anchor_diagnostics(path.to_owned(), base_ms),
+            )
+            .await?
+            .ok()
+            .flatten(),
         )
-        .await?
-        .and_then(Result::ok))
     };
     let report = if wait && pulls {
         pull.await?

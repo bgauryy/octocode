@@ -14,8 +14,8 @@ mod sampling;
 mod versions;
 mod written;
 
+use super::prescan::overlapping;
 use super::prescan::prescan_candidates;
-use super::prescan::tests::shipped_and_reference;
 use super::regex_forms::{ascii_pattern_regex, pattern_regex};
 use super::*;
 use sampling::{Lcg, sample};
@@ -152,7 +152,11 @@ fn every_pattern_redacts_only_its_sample() {
 /// of every crate, and on mixed-case and non-ASCII text.
 #[test]
 fn dfa_prescan_matches_the_nfa() {
-    let (dfa, nfa) = shipped_and_reference();
+    let nfa = aho_corasick::AhoCorasickBuilder::new()
+        .kind(Some(aho_corasick::AhoCorasickKind::ContiguousNFA))
+        .ascii_case_insensitive(true)
+        .build(gates::GATE_LITERALS.iter().map(|(literal, _)| literal))
+        .expect("independent reference automaton");
     let hits = |automaton: &aho_corasick::AhoCorasick, text: &str| {
         automaton
             .find_overlapping_iter(text)
@@ -182,7 +186,11 @@ fn dfa_prescan_matches_the_nfa() {
     }
     assert!(texts.len() > 500);
     for text in &texts {
-        assert_eq!(hits(dfa, text), hits(&nfa, text));
+        let mut frozen = Vec::new();
+        overlapping(text, |literal, end| {
+            frozen.push((literal, end - gates::GATE_LITERALS[literal].0.len(), end));
+        });
+        assert_eq!(frozen, hits(&nfa, text));
     }
 }
 
@@ -461,28 +469,32 @@ fn an_aws_value_touched_by_a_symbol_is_hidden_and_a_template_stays() {
             "\"aws_secret_access_key\": ",
         ] {
             for key in &keys {
-                lines.push((format!("{label}{open}{key}{close}"), key.clone(), None));
+                lines.push((
+                    format!("{label}{open}{key}{close}"),
+                    key.clone(),
+                    (open, close),
+                ));
             }
         }
         lines.push((
             format!("aws_session_token = {open}{session}{close}"),
             session.clone(),
-            Some((open, close)),
+            (open, close),
         ));
     }
-    for (line, secret, touch) in &lines {
+    for (line, secret, (open, close)) in &lines {
         for form in [ValueForm::Code, ValueForm::Config] {
             let hidden: Vec<&str> = secret_spans_in(line, form)
                 .into_iter()
                 .map(|span| &line[span.range])
                 .collect();
-            // A `token` label is also a labelled value's, whose bare run in a
+            // Both labels are also a labelled value's, whose bare run in a
             // config file may start or end with a symbol of the secret itself:
             // that rule cannot know the value's alphabet, so it may hide the
-            // touching symbols with it, never the label. Only AWS's base64
-            // alphabet proves a touch none of the value.
-            match (form, touch) {
-                (ValueForm::Config, Some((open, close))) => {
+            // touching symbols with it, never the label. In source only the
+            // value is hidden.
+            match form {
+                ValueForm::Config => {
                     let widened = [
                         secret.clone(),
                         format!("{open}{secret}"),
@@ -494,7 +506,7 @@ fn an_aws_value_touched_by_a_symbol_is_hidden_and_a_template_stays() {
                         "{form:?}: {line} -> {hidden:?}"
                     );
                 }
-                _ => assert_eq!(hidden, [secret.as_str()], "{form:?}: {line}"),
+                ValueForm::Code => assert_eq!(hidden, [secret.as_str()], "{form:?}: {line}"),
             }
         }
     }
@@ -511,9 +523,16 @@ fn an_aws_value_touched_by_a_symbol_is_hidden_and_a_template_stays() {
         format!("(${{{name}}})"),
     ] {
         let line = format!("aws_secret_access_key = {template}");
-        for form in [ValueForm::Code, ValueForm::Config] {
-            assert!(secret_spans_in(&line, form).is_empty(), "{form:?}: {line}");
-        }
+        assert!(secret_spans_in(&line, ValueForm::Code).is_empty(), "{line}");
+        // In a config file a bare value may start with these symbols, so the
+        // name's rule hides it, as it does after any secret's name.
+        let bare = template == format!("${name}") || template == format!("%{name}%");
+        let hidden: Vec<&str> = secret_spans_in(&line, ValueForm::Config)
+            .into_iter()
+            .map(|span| &line[span.range])
+            .collect();
+        let expected: &[&str] = if bare { &[&template] } else { &[] };
+        assert_eq!(hidden, expected, "{line}");
     }
 }
 

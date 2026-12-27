@@ -419,7 +419,7 @@ pub(super) async fn reachable_files(
         .filter(|file| **file != anchor)
         .cloned()
         .collect();
-    let (kept, _) = split_reachable(others, Some(module), policy, cancel).await?;
+    let (kept, _) = split_reachable(others, Some(module), policy, None, cancel).await?;
     let own = files.contains(&anchor).then_some(anchor);
     Ok(kept.into_iter().chain(own).collect())
 }

@@ -323,7 +323,19 @@ fn written_signature(node: Node<'_>, content: &str) -> (Option<String>, Option<S
     let mut declarator = node;
     let mut indirection = String::new();
     while declarator.child_by_field_name("parameters").is_none() {
-        let Some(inner) = declarator.child_by_field_name("declarator") else {
+        let inner = declarator.child_by_field_name("declarator").or_else(|| {
+            // C++ `T& f()` parses `reference_declarator` with its inner
+            // `function_declarator` as an unnamed-field child.
+            if declarator.kind() == "reference_declarator" {
+                let mut cursor = declarator.walk();
+                declarator
+                    .named_children(&mut cursor)
+                    .find(|child| child.kind().ends_with("_declarator"))
+            } else {
+                None
+            }
+        });
+        let Some(inner) = inner else {
             return (None, None);
         };
         match declarator.kind() {
@@ -340,18 +352,27 @@ fn written_signature(node: Node<'_>, content: &str) -> (Option<String>, Option<S
         .filter(|list| list.kind() != "type_parameters")
         .map(text)
         .collect::<String>();
-    let returns = ["return_type", "result", "returns", "type"]
-        .into_iter()
-        .find_map(|field| node.child_by_field_name(field))
-        .map(|ty| {
-            // A TypeScript annotation node holds its `:`.
-            let ty = text(ty).trim_start_matches(':').trim_start().to_owned();
-            if indirection.is_empty() {
-                ty
-            } else {
-                format!("{ty} {indirection}")
-            }
-        });
+    let trailing_return = {
+        let mut cursor = declarator.walk();
+        declarator
+            .named_children(&mut cursor)
+            .find(|child| child.kind() == "trailing_return_type")
+            .map(|ty| text(ty).trim_start_matches("->").trim_start().to_owned())
+    };
+    let returns = trailing_return.or_else(|| {
+        ["return_type", "result", "returns", "type"]
+            .into_iter()
+            .find_map(|field| node.child_by_field_name(field))
+            .map(|ty| {
+                // A TypeScript annotation node holds its `:`.
+                let ty = text(ty).trim_start_matches(':').trim_start().to_owned();
+                if indirection.is_empty() {
+                    ty
+                } else {
+                    format!("{ty} {indirection}")
+                }
+            })
+    });
     (Some(params), returns)
 }
 

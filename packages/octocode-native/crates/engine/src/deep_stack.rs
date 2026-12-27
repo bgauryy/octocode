@@ -118,6 +118,13 @@ pub fn caller_stopped() -> bool {
     })
 }
 
+/// `true` when either the calling request ([`caller_stopped`]) or the running
+/// deep-stack job ([`job_cancelled`]) was stopped.
+#[must_use]
+pub fn stopped() -> bool {
+    caller_stopped() || job_cancelled()
+}
+
 /// Run a job on a pool thread, installing `cancel` as its cancel flag and
 /// containing any panic (a panic escaping a rayon `spawn` aborts the process).
 fn run_job<T: Default>(cancel: &Arc<AtomicBool>, f: impl FnOnce() -> T) -> T {

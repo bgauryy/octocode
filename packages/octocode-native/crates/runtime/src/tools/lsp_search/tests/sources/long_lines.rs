@@ -38,8 +38,8 @@ fn walk_local_fetch(
 
 /// A declaration on a line too long for its page is a byte window from the
 /// hit the server located (the reader's text is there, whatever byte the
-/// declaration starts at), cut from the source as written (docs/SECURITY.md
-/// "Source as written"), sized from the page budget. Its readDeclaration
+/// declaration starts at), cut from the source as written (the runtime masks
+/// the row before it is served), sized from the page budget. Its readDeclaration
 /// walk (byte offset plus snapshot into the redacted view localFetch pages)
 /// reaches the rest of the line exactly once, and the related read of the
 /// line reaches the disclosed prefix (`function ` included).

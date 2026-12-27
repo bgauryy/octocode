@@ -18,6 +18,7 @@ pub(super) struct Publish<'a> {
     /// What changed after the build read it, if anything did.
     pub changed: Option<Changed>,
     pub scope_proof: Option<&'a Value>,
+    pub skipped_disclosure: Option<&'a Value>,
     pub build_ms: u64,
     pub registry: RegistryView<'a>,
     pub registry_identity: &'a str,
@@ -81,11 +82,12 @@ pub(super) fn publish_snapshot(
         }
     };
     progress::emit(|| "encoding snapshot".to_owned());
-    let (bytes, digest) = match format::write_for_publish(
+    let (bytes, digest, seeded_topology) = match format::write_for_publish(
         &job.projection.tables,
         &staged.graph(),
         job.limits,
         cancel,
+        job.options.snapshots.is_some(),
     ) {
         Ok(encoded) => encoded,
         Err(error) => {
@@ -124,6 +126,7 @@ pub(super) fn publish_snapshot(
         inputs: job.inputs,
         input_proof: job.input_proof,
         scope_proof: job.scope_proof,
+        skipped_disclosure: job.skipped_disclosure,
         build_ms: job.build_ms,
         registry: job.registry,
         registry_identity: job.registry_identity,
@@ -155,6 +158,9 @@ pub(super) fn publish_snapshot(
             ));
         }
     };
+    if let (Some(reads), Some(topology)) = (job.options.snapshots.as_deref(), seeded_topology) {
+        reads.seed_topology(&dir, &manifest, topology);
+    }
     if let Err(error) = finish_checkpoint(
         job.options,
         job.home,

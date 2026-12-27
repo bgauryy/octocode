@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use rayon::prelude::*;
-
 use super::language::AgLanguage;
 use super::octo::{CompileError, OctoCompiledMatcher, compile_matcher};
 use super::query::{StructuralQuery, invalid_query_diagnostic, invalid_query_explanation};
@@ -188,6 +186,7 @@ pub(crate) fn search_files_with_budget(
         Err(message) => return Ok(invalid_query_result(path, pattern_ref, rule_ref, message)),
     };
 
+    let _coord_scope = octocode_engine::search::trigram_index::enter_coord_scope();
     let root = PathBuf::from(&path);
     if !admit(&root, None) {
         return Err(Error::new(
@@ -258,16 +257,17 @@ pub(crate) fn search_files_with_budget(
     let start = skip - reread;
     // What this window's resume query pinned is what those candidates are now.
     let mut listed = ListedFiles::default();
-    let listed_before = (skip > 0).then(|| {
-        let stamps = candidate_files[..skip]
-            .par_iter()
-            .map(|file_path| stamp_of(file_path))
-            .collect::<Vec<_>>();
+    let listed_before = if skip > 0 {
+        let stamps = par_map_cpu(&candidate_files[..skip], stop, |file_path| {
+            stamp_of(file_path)
+        })?;
         for (file_path, stamp) in candidate_files.iter().zip(stamps) {
             listed.add(file_path, stamp);
         }
-        listed.hex()
-    });
+        Some(listed.hex())
+    } else {
+        None
+    };
     let earlier_files = candidate_files.drain(..start).collect::<Vec<_>>();
     // Compile one matcher per extension up front (cheap, serial), then read,
     // prefilter, parse and match files in parallel. `collect` keeps candidate
@@ -579,15 +579,26 @@ fn compile_matchers(
     query: &StructuralQuery,
 ) -> CompiledMatchers {
     let mut matchers = CompiledMatchers::new();
-    for file_path in candidate_files {
-        let ext = select_extension(file_path);
-        if matchers.contains_key(&ext) {
-            continue;
+    let mut ensure = |ext: &str| {
+        if matchers.contains_key(ext) {
+            return;
         }
-        if let Some(entry) = languages::find_entry(&ext) {
+        if let Some(entry) = languages::find_entry(ext) {
             let lang = AgLanguage::new(entry);
             let compiled = compile_matcher(&lang, query);
-            matchers.insert(ext, compiled);
+            matchers.insert(ext.to_owned(), compiled);
+        }
+    };
+    for file_path in candidate_files {
+        let ext = select_extension(file_path);
+        ensure(&ext);
+        // Content-detected dialects (`grammar_extension`): `.h` may switch to
+        // C++ (`hpp`) or CUDA (`cuh`), and JS files with Flow syntax to `tsx`.
+        if ext == "h" {
+            ensure("hpp");
+            ensure("cuh");
+        } else if octocode_engine::text::JS_EXTENSIONS.contains(&ext.as_str()) {
+            ensure("tsx");
         }
     }
     matchers
@@ -635,7 +646,7 @@ fn scan_chunk_lpt(scan: &FileScan<'_>, chunk: &[PathBuf]) -> Result<Vec<ScannedE
         return super::octo::on_deep_stack(run).unwrap_or_else(run);
     }
 
-    let (order, metadata) = lpt_chunk_order(chunk);
+    let (order, metadata) = lpt_chunk_order(chunk, scan.stop)?;
     let slots: Vec<OnceLock<Result<ScannedEntry>>> =
         (0..chunk.len()).map(|_| OnceLock::new()).collect();
     let first_err = AtomicUsize::new(usize::MAX);
@@ -704,19 +715,80 @@ fn claim_in_order(workers: usize, order: &[usize], each: impl Fn(usize, usize) +
     });
 }
 
+/// Map `items` in parallel on [`octocode_engine::cpu::run_parallel`], bounded by
+/// `cpu::host().share()` and stopping cleanly when `stop` fires.
+fn par_map_cpu<T: Sync, R: Send>(
+    items: &[T],
+    stop: &Stop<'_>,
+    f: impl Fn(&T) -> R + Sync,
+) -> Result<Vec<R>> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workers = octocode_engine::cpu::host().share().min(items.len()).max(1);
+    if workers <= 1 {
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            if stop() {
+                return Err(Error::cancelled());
+            }
+            out.push(f(item));
+        }
+        return Ok(out);
+    }
+    let next = AtomicUsize::new(0);
+    let cancelled = AtomicBool::new(false);
+    let slots: Vec<Mutex<Option<R>>> = (0..items.len()).map(|_| Mutex::new(None)).collect();
+    if let Err(panic) = octocode_engine::cpu::run_parallel(workers, |_| {
+        while !cancelled.load(Ordering::Relaxed) {
+            if stop() {
+                cancelled.store(true, Ordering::Relaxed);
+                return;
+            }
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(at) else {
+                return;
+            };
+            let value = f(item);
+            *slots[at]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(value);
+        }
+    }) {
+        panic.resume_unwind();
+    }
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(Error::cancelled());
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for slot in slots {
+        match slot
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Some(value) => out.push(value),
+            None => return Err(Error::cancelled()),
+        }
+    }
+    Ok(out)
+}
+
 /// The claim order of `chunk`, largest file first, and each candidate's
 /// metadata read for it: the one read each candidate's evaluation judges and
-/// stamps it by ([`FileScan::file_as`]), taken in parallel before any worker
-/// starts and before anything is read.
-fn lpt_chunk_order(chunk: &[PathBuf]) -> (Vec<usize>, Vec<Option<std::fs::Metadata>>) {
-    let metadata: Vec<Option<std::fs::Metadata>> = chunk
-        .par_iter()
-        .map(|path| std::fs::symlink_metadata(path).ok())
-        .collect();
+/// stamps it by ([`FileScan::file_as`]), taken in parallel on the shared CPU
+/// pool before any worker starts and before anything is read.
+fn lpt_chunk_order(
+    chunk: &[PathBuf],
+    stop: &Stop<'_>,
+) -> Result<(Vec<usize>, Vec<Option<std::fs::Metadata>>)> {
+    let metadata = par_map_cpu(chunk, stop, |path| std::fs::symlink_metadata(path).ok())?;
     let size = |at: usize| metadata[at].as_ref().map_or(0, std::fs::Metadata::len);
     let mut order: Vec<usize> = (0..chunk.len()).collect();
     order.sort_unstable_by(|&a, &b| size(b).cmp(&size(a)).then_with(|| a.cmp(&b)));
-    (order, metadata)
+    Ok((order, metadata))
 }
 
 #[cfg(test)]

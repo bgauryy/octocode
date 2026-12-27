@@ -1,16 +1,16 @@
 # Octocode Get Started
 
-This is your first contact with Octocode. Ask your agent to set it up: it installs the CLI, signs you in to GitHub, connects your MCP client, and proves the setup with a real call. Octocode is one package, `octocode-mcp`, that is both the CLI (`octocode-mcp <command>`) and the MCP server (an MCP client runs it bare).
+Use Octocode locally from the command line or connect it to an MCP client. The same package provides both. A local read works without a GitHub account.
 
-The agent works in steps:
+The agent follows the steps that apply to your setup.
 
 1. Identifies your client and project, and asks when the client is unknown.
 2. Tries the CLI with a local read, which works before sign-in.
-3. Signs you in to GitHub with a device login, which you approve in the browser.
-4. Connects your MCP client and checks the entry.
-5. Restarts the client and asks it to read the first line of `README.md`.
+3. For GitHub access, guides you through device login in your browser.
+4. For MCP, connects your client and checks the entry.
+5. After the client restarts, verifies that it can read the first line of `README.md`.
 
-Setup is done when that read returns the line and `auth status --json` shows `verified`. The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, what you get and where it is saved.
+Verify a local setup by comparing the returned line with the file. For GitHub access also check that `auth status --json` shows `verified`. See [SKILL.md](SKILL.md) for the setup procedure.
 
 ## When to use it
 
@@ -55,7 +55,7 @@ The agent walks you through these settings. Full list: [configuration](https://g
 | `WORKSPACE_ROOT` (`local.workspaceRoot`) | Absolute project path for local reads when the client starts the server elsewhere. Workspace settings are still loaded from the server's launch folder. | the working directory |
 | `OCTOCODE_ENABLE_CLONE` (`tools.enableClone`) | Lists `ghCloneRepo` in MCP; needs local tools, Git and persistent storage. | `false` |
 | `OCTOCODE_ENABLE_SECURITY` (`tools.enableSecurity`) | Lists `securityCheck` in MCP. It sends each public package name and version to OSV (api.osv.dev). | `false` |
-| `OCTOCODE_TYPESAFE_KEY` (`classification.api`) | Turns on `clasify` and read-tool classifiers in the CLI and MCP. A classification call sends evidence to the provider and can cost money. | not set |
+| `OCTOCODE_TYPESAFE_KEY` (`classification.api`) | A trusted key enables `clasify` when the session allows it. Live calls share evidence with the provider and may incur charges. The offline exercise needs no key. | not set |
 | `GH_TOKEN`, `GITHUB_TOKEN` | A GitHub token for CI or personal use. `GH_TOKEN` wins within a layer. An environment token beats a device login. | not set |
 | `GITHUB_API_URL` (`github.apiUrl`) | The GitHub REST API root, for GitHub Enterprise (often `/api/v3`). | `https://api.github.com` |
 | `OCTOCODE_GITHUB_CLIENT_ID` | OAuth client for device login on a GitHub Enterprise host. | the built-in GitHub app |
@@ -129,7 +129,7 @@ Use `skill info <name>` to see a skill's requirements before you add keys.
 
 ## Scripts
 
-This skill has no scripts. It uses the `octocode-mcp` commands above. See the [CLI guide](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_CLI.md).
+Run the [offline exercise](references/rank-sources.md#try-it-offline) with [rank-sources.mjs](scripts/rank-sources.mjs) from this skill's directory. It generates a preview request for a synthetic research question. For project work see the [CLI guide](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_CLI.md).
 
 ## Troubleshooting
 

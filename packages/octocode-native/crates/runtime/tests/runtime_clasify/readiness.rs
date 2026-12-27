@@ -45,7 +45,7 @@ async fn clasify_provider_errors_only_on_requested_models_invocation() {
             &[("OCTOCODE_TYPESAFE_KEY", key.clone())],
         ));
         assert!(runtime.is_available("clasify"));
-        let _catalog = runtime.catalog();
+        let _catalog = runtime.catalog().expect("machine catalog");
         assert!(server.received_requests().await.unwrap().is_empty());
         let result = runtime
             .run(
@@ -99,7 +99,7 @@ async fn runtime_and_catalog_construction_never_contact_provider() {
                 crate::support::FIXTURE_LIMITS,
             )
             .expect("runtime");
-            let _catalog = runtime.catalog();
+            let _catalog = runtime.catalog().expect("machine catalog");
             runtime.close().await;
         }
     }

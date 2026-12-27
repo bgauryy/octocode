@@ -197,6 +197,7 @@ mod validity;
 mod adapter_repairs;
 
 mod adapter_visibility;
+mod grammar_parity;
 
 mod namespaces;
 mod nested_callers;

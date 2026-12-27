@@ -5,15 +5,15 @@ import path from 'node:path';
 import { debugArtifacts, stagedNativeArtifacts, staleArtifacts } from '../artifact-freshness.mjs';
 import { OWN_SCRIPTS, ROOT, collectInternalDependencies, getWorkspaceMap, readJson } from './workspaces.mjs';
 
-// The launcher bundles config and loads native at runtime. Config, native and
-// mcp-to-cli have no dependencies on other workspaces.
+// The launcher bundles config and loads native at runtime. Config's contract
+// generator imports mcp-to-cli/presentation only during development.
 const CORE_LAYERING = {
-  '@octocodeai/mcp-to-cli': [],
-  '@octocodeai/config': [],
-  '@octocodeai/octocode-native': [],
+  '@octocodeai/mcp-to-cli': {},
+  '@octocodeai/config': { devOnly: ['@octocodeai/mcp-to-cli'] },
+  '@octocodeai/octocode-native': {},
   // It bundles native's launcher scripts and installs only the binary of its
   // platform (`optionalDependencies` on the per-platform packages).
-  '@octocodeai/octocode-mcp': ['@octocodeai/config', '@octocodeai/octocode-native'],
+  '@octocodeai/octocode-mcp': { allowed: ['@octocodeai/config', '@octocodeai/octocode-native'] },
 };
 // Fields npm installs for a consumer; a private workspace never reaches npm.
 const RUNTIME_DEPENDENCY_FIELDS = ['dependencies', 'peerDependencies', 'optionalDependencies'];
@@ -82,12 +82,20 @@ function checkDeclaredInternalImports(workspaces) {
 function layeringFailures(workspaces) {
   const workspaceMap = getWorkspaceMap(workspaces);
   const failures = [];
-  for (const [name, allowed] of Object.entries(CORE_LAYERING)) {
+  for (const [name, { allowed = [], devOnly = [] }] of Object.entries(CORE_LAYERING)) {
     const workspace = workspaceMap.get(name);
     if (!workspace) continue;
     for (const dependency of collectInternalDependencies(workspace, workspaceMap)) {
       // Native owns its per-platform binary packages.
       if (workspaceMap.get(dependency).kind === 'native-platform') continue;
+      if (devOnly.includes(dependency)) {
+        for (const field of RUNTIME_DEPENDENCY_FIELDS) {
+          if (Object.hasOwn(workspace.packageJson[field] ?? {}, dependency)) {
+            failures.push(`${name} must not depend on ${dependency} in ${field}; use devDependencies only`);
+          }
+        }
+        continue;
+      }
       if (!allowed.includes(dependency)) {
         failures.push(`${name} must not depend on ${dependency}; allowed: ${allowed.join(', ') || 'no workspace package'}`);
       }

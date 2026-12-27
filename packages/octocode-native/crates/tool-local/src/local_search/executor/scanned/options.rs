@@ -125,12 +125,70 @@ pub(crate) fn search_options(
     }
 }
 
+/// Fail-closed pre-NUL prefix judgment for a `> whole_source_bytes` file that
+/// contains a NUL byte at `nul_offset`. Returns `Ok(None)` when the prefix
+/// before the first NUL is clean (so `FileSearcher` can stream raw with
+/// `BinaryDetection::quit(0)`, preserving deferred hits and full-file digest
+/// binding), `Ok(Some(served))` with trailing NUL when secrets in the prefix
+/// were redacted, and `Err` when the text prefix exceeds `limit`.
+fn judge_large_binary_prefix(
+    path: &std::path::Path,
+    file: &std::fs::File,
+    nul_offset: u64,
+    limit: u64,
+    security: &octocode_runtime_base::security::ContentSecurity,
+    halted: &(dyn Fn() -> bool + Sync),
+) -> std::io::Result<Option<octocode_engine::types::ServedText>> {
+    use std::io::{Read, Seek, SeekFrom};
+    if nul_offset == 0 {
+        return Ok(None);
+    }
+    if nul_offset > limit {
+        return Err(std::io::Error::other(
+            "large binary file with text prefix exceeding whole-source redaction limit was skipped to fail closed",
+        ));
+    }
+    let prefix_len = usize::try_from(nul_offset).unwrap_or(usize::MAX);
+    let mut handle = file;
+    handle.seek(SeekFrom::Start(0))?;
+    let mut prefix = Vec::with_capacity(prefix_len.saturating_add(1));
+    let mut chunk = vec![0u8; 64 * 1024].into_boxed_slice();
+    while prefix.len() < prefix_len {
+        if halted() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "the search was stopped",
+            ));
+        }
+        let want = chunk.len().min(prefix_len - prefix.len());
+        let read = handle.read(&mut chunk[..want])?;
+        if read == 0 {
+            break;
+        }
+        prefix.extend_from_slice(&chunk[..read]);
+    }
+    // Check UTF-16 BOM on the prefix before declaring clean: a UTF-16 file
+    // contains NUL bytes at offset 0/1/2/3 and must fail closed past `limit`.
+    if octocode_engine::text::has_utf16_bom(&prefix) {
+        return Err(std::io::Error::other(
+            "large UTF-16 file exceeds whole-source redaction limit; skipped to fail closed",
+        ));
+    }
+    let Some(mut served) = judged_whole(path, &prefix, security) else {
+        return Ok(None);
+    };
+    // Re-attach the terminating NUL so FileSearcher preserves `binaryQuit`
+    // semantics without ever reading unredacted bytes past the prefix.
+    served.text.push(0);
+    Ok(Some(served))
+}
+
 /// The judge of every file a local search reads, at the sizes a read of it
 /// is judged at (`limits`): a file judged whole is
 /// searched as the text its pass serves
 /// ([`octocode_runtime_base::security::searched_text`]); a file past the whole-source size
 /// a read judges whole is searched with each line its streamed read serves
-/// differently replaced by that line ([`crate::large_source::changed_lines`]).
+/// differently replaced by that line ([`crate::large_source::judge_for_search`]).
 /// Either way the judge names the bytes the pass wrote, which no match takes
 /// ([`octocode_engine::types::ServedText`]).
 /// A file whose own bytes prove that text holds no match is not judged
@@ -138,6 +196,17 @@ pub(crate) fn search_options(
 pub(crate) fn judge(
     limits: octocode_runtime_base::security::SourceLimits,
 ) -> octocode_engine::types::SourceJudge {
+    struct Stopped<'a>(&'a (dyn Fn() -> bool + Sync));
+    impl octocode_runtime_base::execution::cancel::CancellationCheck for Stopped<'_> {
+        fn check(&self) -> Result<(), String> {
+            if (self.0)() {
+                Err(String::from("the search was stopped"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
     let serve = std::sync::Arc::new(
         move |path: &std::path::Path, file: &std::fs::File, halted: &(dyn Fn() -> bool + Sync)| {
             use std::io::{Read, Seek, SeekFrom};
@@ -151,45 +220,54 @@ pub(crate) fn judge(
             let meta = file.metadata()?;
             let mut handle = file;
             if meta.len() > limit {
-                // The search's stop (cancelled, or past its bound) ends this
-                // file's judgment between its lines, as it ends the walk.
-                struct Stopped<'a>(&'a (dyn Fn() -> bool + Sync));
-                impl octocode_runtime_base::execution::cancel::CancellationCheck for Stopped<'_> {
-                    fn check(&self) -> Result<(), String> {
-                        if (self.0)() {
-                            Err(String::from("the search was stopped"))
-                        } else {
-                            Ok(())
-                        }
+                let cancel = Stopped(halted);
+                match crate::large_source::judge_for_search(path, file, &meta, &security, &cancel)
+                    .map_err(|message| {
+                    let kind = if halted() {
+                        std::io::ErrorKind::Interrupted
+                    } else {
+                        std::io::ErrorKind::Other
+                    };
+                    std::io::Error::new(kind, message)
+                })? {
+                    crate::large_source::LargeSearchJudge::Clean => return Ok(None),
+                    crate::large_source::LargeSearchJudge::Utf16Refused(reason) => {
+                        return Err(std::io::Error::other(reason));
+                    }
+                    crate::large_source::LargeSearchJudge::BinaryAt(nul_offset) => {
+                        return judge_large_binary_prefix(
+                            path, file, nul_offset, limit, &security, halted,
+                        );
+                    }
+                    crate::large_source::LargeSearchJudge::Changed { changed, .. } => {
+                        handle.seek(SeekFrom::Start(0))?;
+                        let mut text = Vec::new();
+                        let mut patched = crate::large_source::Patched::new(
+                            std::io::BufReader::new(handle),
+                            &changed,
+                        );
+                        patched.read_to_end(&mut text)?;
+                        let written = patched.written().to_vec();
+                        return Ok(Some(octocode_engine::types::ServedText { text, written }));
+                    }
+                    crate::large_source::LargeSearchJudge::ChangedUtf16 {
+                        changed,
+                        little_endian,
+                        ..
+                    } => {
+                        handle.seek(SeekFrom::Start(2))?;
+                        let mut text = Vec::new();
+                        let decoded = crate::large_source::Utf16ToUtf8::new(handle, little_endian);
+                        let mut patched = crate::large_source::Patched::new(
+                            std::io::BufReader::new(decoded),
+                            &changed,
+                        );
+                        patched.read_to_end(&mut text)?;
+                        let written = patched.written().to_vec();
+                        return Ok(Some(octocode_engine::types::ServedText { text, written }));
                     }
                 }
-                let cancel = Stopped(halted);
-                let changed =
-                    crate::large_source::changed_lines(path, file, &meta, &security, &cancel)
-                        .map_err(|message| {
-                            // A stopped search is no failure of the file.
-                            let kind = if halted() {
-                                std::io::ErrorKind::Interrupted
-                            } else {
-                                std::io::ErrorKind::Other
-                            };
-                            std::io::Error::new(kind, message)
-                        })?;
-                let Some((changed, _)) = changed.filter(|(changed, _)| !changed.is_empty()) else {
-                    return Ok(None);
-                };
-                handle.seek(SeekFrom::Start(0))?;
-                let mut text = Vec::new();
-                let mut patched =
-                    crate::large_source::Patched::new(std::io::BufReader::new(handle), &changed);
-                patched.read_to_end(&mut text)?;
-                let written = patched.written().to_vec();
-                return Ok(Some(octocode_engine::types::ServedText { text, written }));
             }
-            // The search hands the file at its start ([`octocode_engine::types::JudgeSource`]),
-            // and holds its bytes admitted while the judge runs: they are read
-            // into one region sized from the file, returned to the system when
-            // the judgment ends.
             let stopped = || {
                 if halted() {
                     Err(std::io::Error::new(
@@ -208,6 +286,120 @@ pub(crate) fn judge(
             )
         },
     );
+
+    // Streaming judge for `> whole_source_bytes` files: feeds `OwnedPatched`
+    // directly into `Searcher::search_reader` without buffering the whole file.
+    let streamed: std::sync::Arc<octocode_engine::types::StreamedPatchedJudge> =
+        std::sync::Arc::new(
+            move |path: &std::path::Path,
+                  file: &std::fs::File,
+                  halted: &(dyn Fn() -> bool + Sync)| {
+                use std::io::{Seek, SeekFrom};
+                let security =
+                    octocode_runtime_base::security::ContentSecurity::with_limits(limits);
+                let limit = security.limits().whole_source_bytes();
+                let meta = file.metadata()?;
+                if meta.len() <= limit {
+                    #[cfg(test)]
+                    JUDGED_PATHS
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(path.to_path_buf());
+                    let stopped = || {
+                        if halted() {
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::Interrupted,
+                                "the search was stopped",
+                            ))
+                        } else {
+                            Ok(())
+                        }
+                    };
+                    return octocode_engine::memory::Region::with_thread_read(
+                        file,
+                        usize::try_from(meta.len()).unwrap_or(usize::MAX),
+                        &stopped,
+                        |slice, _| {
+                            Ok(match judged_whole(path, slice, &security) {
+                                Some(served) => {
+                                    octocode_engine::types::StreamedJudgeOutcome::Whole(served)
+                                }
+                                None => octocode_engine::types::StreamedJudgeOutcome::Clean,
+                            })
+                        },
+                    );
+                }
+                #[cfg(test)]
+                JUDGED_PATHS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(path.to_path_buf());
+                let cancel = Stopped(halted);
+                match crate::large_source::judge_for_search(path, file, &meta, &security, &cancel)
+                    .map_err(|message| {
+                    let kind = if halted() {
+                        std::io::ErrorKind::Interrupted
+                    } else {
+                        std::io::ErrorKind::Other
+                    };
+                    std::io::Error::new(kind, message)
+                })? {
+                    crate::large_source::LargeSearchJudge::Clean => {
+                        Ok(octocode_engine::types::StreamedJudgeOutcome::Clean)
+                    }
+                    crate::large_source::LargeSearchJudge::Utf16Refused(reason) => {
+                        Err(std::io::Error::other(reason))
+                    }
+                    crate::large_source::LargeSearchJudge::BinaryAt(nul_offset) => {
+                        match judge_large_binary_prefix(
+                            path, file, nul_offset, limit, &security, halted,
+                        )? {
+                            Some(served) => {
+                                Ok(octocode_engine::types::StreamedJudgeOutcome::Whole(served))
+                            }
+                            None => Ok(octocode_engine::types::StreamedJudgeOutcome::Clean),
+                        }
+                    }
+                    crate::large_source::LargeSearchJudge::Changed {
+                        changed,
+                        masked_spans,
+                    } => {
+                        let mut cloned = file.try_clone()?;
+                        cloned.seek(SeekFrom::Start(0))?;
+                        let written = octocode_engine::types::StreamedWritten::new(masked_spans);
+                        let reader = crate::large_source::OwnedPatched::new(
+                            std::io::BufReader::new(cloned),
+                            changed,
+                            written.clone(),
+                        );
+                        Ok(octocode_engine::types::StreamedJudgeOutcome::Streamed {
+                            reader: Box::new(reader),
+                            written,
+                        })
+                    }
+                    crate::large_source::LargeSearchJudge::ChangedUtf16 {
+                        changed,
+                        masked_spans,
+                        little_endian,
+                    } => {
+                        let mut cloned = file.try_clone()?;
+                        cloned.seek(SeekFrom::Start(2))?;
+                        let written = octocode_engine::types::StreamedWritten::new(masked_spans);
+                        let decoded = crate::large_source::Utf16ToUtf8::new(cloned, little_endian);
+                        let reader = crate::large_source::OwnedPatched::new(
+                            std::io::BufReader::new(decoded),
+                            changed,
+                            written.clone(),
+                        );
+                        Ok(octocode_engine::types::StreamedJudgeOutcome::Streamed {
+                            reader: Box::new(reader),
+                            written,
+                        })
+                    }
+                }
+            },
+        );
+
     // Bytes held whole, the start of a file that grew while it was searched,
     // are judged as a whole read of a file of those bytes is.
     let held = octocode_engine::types::JudgeHeld {
@@ -244,6 +436,7 @@ pub(crate) fn judge(
         serve,
         writes: std::sync::Arc::new(octocode_runtime_base::security::meets_written),
         held: Some(held),
+        streamed: Some(streamed),
     }
 }
 

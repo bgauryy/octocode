@@ -14,16 +14,20 @@ mod workspace_root;
 pub(crate) use catalog::configuration_section;
 pub use catalog::{
     ROUTED_EXTENSIONS, available_server_languages, default_server_for_file, detect_language_id,
-    typescript_server_fallback,
+    detect_language_id_for_workspace, typescript_server_fallback,
 };
 pub use catalog::{failure_after_launch, install_hint};
-pub use defaults::{allow_build_wrappers, rust_analyzer_headless_options, scip_consent};
+pub use defaults::{
+    allow_build_wrappers, rust_analyzer_headless_options, scip_consent,
+    serves_requests_concurrently,
+};
 pub(crate) use defaults::{
-    apply_server_default_options, project_config_files, serves_requests_concurrently,
-    workspace_symbol_cap_advice, workspace_symbol_limit,
+    apply_server_default_options, project_config_files, workspace_symbol_cap_advice,
+    workspace_symbol_limit,
 };
 pub use directory::{
-    default_server_for_directory, directory_languages, directory_representative,
+    default_server_for_directory, directory_languages, directory_languages_with_options,
+    directory_representative, directory_representative_with_options,
     typescript_server_fallback_for_directory,
 };
 pub(crate) use identity::launch_identity;

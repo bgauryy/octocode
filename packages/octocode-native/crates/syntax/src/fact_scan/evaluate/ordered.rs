@@ -179,7 +179,7 @@ struct StopWatch {
     timeouts: AtomicUsize,
 }
 
-/// Tells the watcher of [`watch_stop`] its work is over when dropped, also
+/// Tells the watcher of [`watch_stop_with`] its work is over when dropped, also
 /// when the work unwinds, so the scope never waits on it.
 struct Done<'a>(&'a StopWatch);
 
@@ -198,14 +198,25 @@ impl Drop for Done<'_> {
 
 pub(super) const STOP_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
-/// Run `work` while a scoped watcher raises `stopped` once `stop` reports the
-/// scan cancelled, so deep-stack jobs of the work stop with the scan.
+/// Run `work` while a scoped watcher raises `stopped` (and runs `on_stop`, e.g.
+/// waking `ScanMemory` condvar waiters) once `stop` reports the scan cancelled,
+/// so deep-stack jobs of the work stop with the scan.
+pub(super) fn watch_stop_with<R>(
+    stop: &octocode_engine::search::walk::Stop<'_>,
+    stopped: &std::sync::Arc<AtomicBool>,
+    on_stop: &(dyn Fn() + Sync),
+    work: impl FnOnce() -> R,
+) -> R {
+    watch_stop_inner(stop, stopped, on_stop, work).0
+}
+
+#[cfg(test)]
 pub(super) fn watch_stop<R>(
     stop: &octocode_engine::search::walk::Stop<'_>,
     stopped: &std::sync::Arc<AtomicBool>,
     work: &dyn Fn() -> R,
 ) -> R {
-    watch_stop_inner(stop, stopped, work).0
+    watch_stop_inner(stop, stopped, &|| {}, work).0
 }
 
 #[cfg(test)]
@@ -214,15 +225,17 @@ pub(super) fn watch_stop_with_timeouts<R>(
     stopped: &std::sync::Arc<AtomicBool>,
     work: &dyn Fn() -> R,
 ) -> (R, usize) {
-    watch_stop_inner(stop, stopped, work)
+    watch_stop_inner(stop, stopped, &|| {}, work)
 }
 
 fn watch_stop_inner<R>(
     stop: &octocode_engine::search::walk::Stop<'_>,
     stopped: &std::sync::Arc<AtomicBool>,
-    work: &dyn Fn() -> R,
+    on_stop: &(dyn Fn() + Sync),
+    work: impl FnOnce() -> R,
 ) -> (R, usize) {
     if stopped.load(Ordering::Relaxed) {
+        on_stop();
         return (work(), 0);
     }
     let watch = StopWatch {
@@ -241,6 +254,7 @@ fn watch_stop_inner<R>(
                 drop(guard);
                 if stop() {
                     stopped.store(true, Ordering::Relaxed);
+                    on_stop();
                     return;
                 }
                 let next = watch

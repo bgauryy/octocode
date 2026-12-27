@@ -406,6 +406,82 @@ pub struct JudgeHeld {
     pub note_judged: Option<std::sync::Arc<NoteJudged>>,
 }
 
+/// Shared monotonic written-span tracker between a streaming judged reader
+/// and the search sink.
+#[derive(Clone, Default)]
+pub struct StreamedWritten {
+    ranges: std::sync::Arc<std::sync::Mutex<Vec<std::ops::Range<usize>>>>,
+    masked_spans: u32,
+}
+
+impl StreamedWritten {
+    /// Create a tracker knowing the total masked spans across the served file.
+    #[must_use]
+    pub fn new(masked_spans: u32) -> Self {
+        Self {
+            ranges: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            masked_spans,
+        }
+    }
+
+    /// Record additional ascending, disjoint written byte ranges emitted by
+    /// the streaming reader.
+    pub fn extend(&self, iter: impl IntoIterator<Item = std::ops::Range<usize>>) {
+        let mut ranges = self
+            .ranges
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ranges.extend(iter);
+    }
+
+    /// The written ranges that intersect `block`, translated to `0..block.len()`.
+    #[must_use]
+    pub fn within(&self, block: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
+        let ranges = self
+            .ranges
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let first = ranges.partition_point(|range| range.end <= block.start);
+        ranges[first..]
+            .iter()
+            .take_while(|range| range.start < block.end)
+            .map(|range| {
+                range.start.max(block.start) - block.start..range.end.min(block.end) - block.start
+            })
+            .collect()
+    }
+
+    /// Total masked secret spans across the served file.
+    #[must_use]
+    pub const fn masked_spans(&self) -> u32 {
+        self.masked_spans
+    }
+}
+
+/// Outcome of a [`StreamedPatchedJudge`] call over one opened file.
+pub enum StreamedJudgeOutcome {
+    /// No bytes changed — the file's raw bytes may be searched as-is.
+    Clean,
+    /// Whole-buffer served text (small files or bounded pre-NUL prefixes).
+    Whole(ServedText),
+    /// Streamed redacted text: feed `reader` directly into `Searcher::search_reader`
+    /// without materializing the full file into a heap `Vec<u8>`.
+    Streamed {
+        reader: Box<dyn std::io::Read + Send>,
+        written: StreamedWritten,
+    },
+}
+
+/// Streaming alternative to [`JudgeSource`] that returns a `Read` stream for
+/// large redacted files instead of buffering the entire file into a `Vec<u8>`.
+pub type StreamedPatchedJudge = dyn Fn(
+        &std::path::Path,
+        &std::fs::File,
+        &(dyn Fn() -> bool + Sync),
+    ) -> std::io::Result<StreamedJudgeOutcome>
+    + Send
+    + Sync;
+
 /// A shared [`JudgeSource`], with what it writes (`JudgeWrites`), and its
 /// judgment of held bytes, when it has one: without it, a file that grew
 /// while it was searched is searched again until a search of it settles.
@@ -414,6 +490,7 @@ pub struct SourceJudge {
     pub serve: std::sync::Arc<JudgeSource>,
     pub writes: std::sync::Arc<JudgeWrites>,
     pub held: Option<JudgeHeld>,
+    pub streamed: Option<std::sync::Arc<StreamedPatchedJudge>>,
 }
 
 impl std::fmt::Debug for SourceJudge {

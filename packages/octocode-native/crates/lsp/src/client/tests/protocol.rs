@@ -214,7 +214,7 @@ fn rust_analyzer_client_starts_headless_unless_the_caller_overrides() {
         Some(&json!(true))
     );
     let mut other = ts_config();
-    other.command = "gopls".into();
+    other.command = "custom-unknown-lsp".into();
     assert!(
         NativeLspClient::new(other)
             .inner

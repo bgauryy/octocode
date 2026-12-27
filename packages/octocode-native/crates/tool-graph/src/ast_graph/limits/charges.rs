@@ -1,7 +1,11 @@
 //! What a graph build holds per kept file, the bound on its peak, and what
 //! a reader charges to admit a source table's origin back.
 
+use octocode_engine::memory::{
+    PROCESS_MEMORY, ProcessMemoryEnvelope, ProcessMemoryGuard, try_reserve_process_bytes,
+};
 use octocode_engine::num::saturating_usize;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The bytes one graph build may hold at its peak: half of the memory this
 /// process may use ([`octocode_engine::host::memory_mb`], the host's physical
@@ -12,6 +16,171 @@ use octocode_engine::num::saturating_usize;
 /// the one place the rule is set.
 pub(crate) fn build_budget() -> usize {
     build_budget_for(octocode_engine::host::memory_mb())
+}
+
+/// Bounds a scan's per-build `ScanMemory` by both the build's own limit and
+/// the process-wide [`PROCESS_MEMORY`] envelope so concurrent `ingestJobs`
+/// under `serve --stdio` cannot oversubscribe the process envelope.
+pub(crate) fn scan_budget(build_bytes: usize) -> usize {
+    build_bytes.min(PROCESS_MEMORY.limit())
+}
+
+/// RAII reservation of a graph build's live working set against a
+/// [`ProcessMemoryEnvelope`] (defaulting to [`PROCESS_MEMORY`]).
+///
+/// Growing the charge evicts idle retained caches in [`octocode_engine::memory::MEMORY`]
+/// before refusing, and dropping (including unwind) releases all reserved bytes.
+pub(crate) struct ProcessBuildCharge {
+    envelope: &'static ProcessMemoryEnvelope,
+    guards: Vec<ProcessMemoryGuard<'static>>,
+    reserved: usize,
+}
+
+impl std::fmt::Debug for ProcessBuildCharge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProcessBuildCharge")
+            .field("limit", &self.envelope.limit())
+            .field("reserved", &self.reserved)
+            .field("guards", &self.guards.len())
+            .finish()
+    }
+}
+
+impl Default for ProcessBuildCharge {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProcessBuildCharge {
+    /// Create a charge backed by the global [`PROCESS_MEMORY`] envelope.
+    pub(crate) fn new() -> Self {
+        Self {
+            envelope: &PROCESS_MEMORY,
+            guards: Vec::new(),
+            reserved: 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_envelope(envelope: &'static ProcessMemoryEnvelope) -> Self {
+        Self {
+            envelope,
+            guards: Vec::new(),
+            reserved: 0,
+        }
+    }
+
+    /// The backing process memory envelope.
+    pub(crate) fn envelope(&self) -> &'static ProcessMemoryEnvelope {
+        self.envelope
+    }
+
+    /// Maximum bytes allowed by the backing process memory envelope.
+    pub(crate) fn limit(&self) -> usize {
+        self.envelope.limit()
+    }
+
+    /// Bytes currently reserved by this build charge.
+    pub(crate) fn reserved_bytes(&self) -> usize {
+        self.reserved
+    }
+
+    /// Reserve `bytes` directly against `envelope` without holding any
+    /// caller-side mutex across eviction.
+    pub(crate) fn reserve_from(
+        envelope: &'static ProcessMemoryEnvelope,
+        bytes: usize,
+    ) -> Option<ProcessMemoryGuard<'static>> {
+        if std::ptr::eq(envelope, &PROCESS_MEMORY) {
+            try_reserve_process_bytes(bytes)
+        } else {
+            envelope.try_reserve(bytes)
+        }
+    }
+
+    /// Transfer an already-acquired reservation into this build charge.
+    pub(crate) fn absorb(&mut self, guard: ProcessMemoryGuard<'static>) {
+        let bytes = guard.bytes();
+        if bytes > 0 {
+            self.reserved = self.reserved.saturating_add(bytes);
+            self.guards.push(guard);
+        }
+    }
+
+    /// Release any reserved bytes above `target` back to the process envelope.
+    pub(crate) fn shrink_to(&mut self, target: usize) {
+        let mut excess = self.reserved.saturating_sub(target);
+        while excess > 0 {
+            let Some(last) = self.guards.last_mut() else {
+                break;
+            };
+            let held = last.bytes();
+            if held <= excess {
+                excess -= held;
+                self.reserved = self.reserved.saturating_sub(held);
+                self.guards.pop();
+            } else {
+                last.shrink(excess);
+                self.reserved = self.reserved.saturating_sub(excess);
+                excess = 0;
+            }
+        }
+    }
+
+    /// Try to reserve `bytes` more against the process memory envelope.
+    /// Returns `false` if the envelope cannot admit `bytes` alongside other
+    /// active ingest jobs, whole-file reads, and pinned `SnapshotReads`.
+    #[cfg(test)]
+    pub(crate) fn try_charge(&mut self, bytes: usize) -> bool {
+        if bytes == 0 {
+            return true;
+        }
+        if let Some(guard) = self.guards.last_mut() {
+            if guard.try_grow(bytes) {
+                self.reserved = self.reserved.saturating_add(bytes);
+                return true;
+            }
+            return false;
+        }
+        if let Some(guard) = Self::reserve_from(self.envelope, bytes) {
+            self.absorb(guard);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Release all reserved bytes back to the process memory envelope.
+    pub(crate) fn release(&mut self) {
+        self.guards.clear();
+        self.reserved = 0;
+    }
+}
+
+/// Shareable handle to a live [`ProcessBuildCharge`] carried by `BuiltGraph`
+/// until projection releases the linked facts or the build drops.
+#[derive(Clone, Default)]
+pub(crate) struct SharedBuildCharge(Arc<Mutex<ProcessBuildCharge>>);
+
+impl std::fmt::Debug for SharedBuildCharge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedBuildCharge")
+    }
+}
+
+impl SharedBuildCharge {
+    pub(crate) fn new(charge: ProcessBuildCharge) -> Self {
+        Self(Arc::new(Mutex::new(charge)))
+    }
+
+    /// Release reserved bytes once the linked facts have been projected and freed.
+    pub(crate) fn release(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .release();
+    }
 }
 
 /// The memory, in MiB, a host whose memory cannot be read is taken to have.

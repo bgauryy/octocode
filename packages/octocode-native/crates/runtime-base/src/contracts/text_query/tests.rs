@@ -1,6 +1,6 @@
 //! The text form at the boundary: decoded on the way in, written on the way
 //! out, and the decoded query is the one the engine's contract checks.
-use super::{Caller, Read, field, read_row, write_calls};
+use super::{Caller, Read, read_row, text_field, write_calls};
 use crate::contracts::{prepare_rows, rg_command, validate, validate_query};
 use crate::id::ToolId;
 use serde_json::{Value, json};
@@ -11,9 +11,9 @@ fn row_path() -> Vec<String> {
 
 #[test]
 fn the_contract_names_the_text_field_native_reads() {
-    assert_eq!(field(ToolId::LocalSearch), Some(rg_command::FIELD));
+    assert_eq!(text_field(ToolId::LocalSearch), Some(rg_command::FIELD));
     for tool in ToolId::ALL {
-        if let Some(text) = field(tool) {
+        if let Some(text) = text_field(tool) {
             assert_eq!(
                 text,
                 rg_command::FIELD,

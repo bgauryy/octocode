@@ -11,6 +11,7 @@
 //! short advisory `.pack.lock` files. A file whose path a reply shows
 //! redacted is indexed in memory only (`shown_as_is`).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
@@ -22,9 +23,10 @@ use crc32fast::Hasher as Crc32Hasher;
 use foldhash::fast::FixedState;
 use octocode_engine::digest::sha256;
 use octocode_engine::search::trigram_index::{
-    IndexPersistence, PackView, PersistedFileIndex, SubtreeDirEntries, encode_subtree_pack,
-    hydrate_subtree_pack,
+    IndexPersistence, PackView, PersistedFileIndex, SubtreeDirEntries, encode_merged_subtree_pack,
+    encode_subtree_pack, hydrate_subtree_pack,
 };
+use octocode_engine::stamp::Proof;
 use octocode_io::atomic::{create_private_dir_all, write_atomic};
 use octocode_io::lock::{
     LOCK_POLL, LockError, LockedFile, lock_path_within, lock_within, open_lock_file,
@@ -189,29 +191,69 @@ impl Drop for FlightLeader<'_> {
     }
 }
 
+/// Number of independent lock stripes for [`LocalIndexStore::dirty`].
+const DIRTY_SHARDS: usize = 32;
+
+/// Unique per-store identifier for thread-local [`LAST_DIR_COORD`] entries so
+/// a freshly constructed store at a reused stack address never hits a stale
+/// thread-local coordinate.
+static NEXT_STORE_ID: AtomicU64 = AtomicU64::new(1);
+
+struct ThreadDirCoord {
+    store_id: u64,
+    epoch: u64,
+    scope: u64,
+    mem_epoch: u64,
+    dir: PathBuf,
+    coord: PackCoord,
+}
+
+thread_local! {
+    static LAST_DIR_COORD: RefCell<Option<ThreadDirCoord>> = const { RefCell::new(None) };
+}
+
 type DirtyPackMap = BTreeMap<PathBuf, BTreeMap<String, PersistedFileIndex>>;
+
+#[derive(Clone, Debug)]
+struct CachedDirCoord {
+    coord: PackCoord,
+    proof: Proof,
+}
+
+impl CachedDirCoord {
+    fn heap_bytes(&self) -> usize {
+        self.coord.heap_bytes() + self.proof.weight()
+    }
+}
 
 /// Persistent subtree `.pack` store rooted at `cache/local-index`.
 pub struct LocalIndexStore {
+    store_id: u64,
+    coord_epoch: AtomicU64,
     root: PathBuf,
     initial_cache_epoch: u64,
     origin: Instant,
     write_backoff_until_ns: AtomicU64,
-    dir_coords: Memo<PathBuf, PackCoord>,
+    dir_coords: Memo<PathBuf, CachedDirCoord>,
     hydrated_packs: Memo<PackCoord, ()>,
     in_flight: Mutex<HashMap<PackCoord, Arc<PackFlight>, FixedState>>,
-    dirty: Mutex<HashMap<PackCoord, DirtyPackMap, FixedState>>,
+    dirty_hasher: FixedState,
+    dirty: [Mutex<HashMap<PackCoord, DirtyPackMap, FixedState>>; DIRTY_SHARDS],
     /// The `.pack` bytes the index may hold: a flush past it evicts the
     /// oldest packs at once ([`Self::hold_budget`]), not only the daily sweep.
     max_bytes: u64,
     /// The `.pack` bytes under `root` as this process counts them: `None`
-    /// until its first write scans them. Another process's writes are seen
-    /// at the next eviction's scan.
+    /// until its first write scans them. Never held across filesystem I/O.
     pack_bytes: Mutex<Option<u64>>,
+    /// Serializes budget scans and pack evictions without blocking `pack_bytes`
+    /// fast-path updates.
+    evict_lock: Mutex<()>,
     #[cfg(test)]
     pack_disk_reads: AtomicUsize,
     #[cfg(test)]
     pack_disk_writes: AtomicUsize,
+    #[cfg(test)]
+    proof_checks: AtomicUsize,
 }
 
 impl std::fmt::Debug for LocalIndexStore {
@@ -235,20 +277,27 @@ impl LocalIndexStore {
             read_cache_epoch_at(&cache_dir.join(CACHE_EPOCH_FILE))
         });
         Self {
+            store_id: NEXT_STORE_ID.fetch_add(1, Ordering::Relaxed),
+            coord_epoch: AtomicU64::new(1),
             root,
             initial_cache_epoch,
             origin: Instant::now(),
             write_backoff_until_ns: AtomicU64::new(0),
-            dir_coords: Memo::new(&octocode_engine::memory::MEMORY),
-            hydrated_packs: Memo::with_cost_tier(&octocode_engine::memory::MEMORY, CostTier::Scan),
+            dir_coords: Memo::new(&octocode_engine::memory::MEMORY).reusable(),
+            hydrated_packs: Memo::with_cost_tier(&octocode_engine::memory::MEMORY, CostTier::Scan)
+                .reusable(),
             in_flight: Mutex::new(HashMap::with_hasher(FixedState::default())),
-            dirty: Mutex::new(HashMap::with_hasher(FixedState::default())),
+            dirty_hasher: FixedState::with_seed(0x517c_c1b7_2722_0a95),
+            dirty: std::array::from_fn(|_| Mutex::new(HashMap::with_hasher(FixedState::default()))),
             max_bytes,
             pack_bytes: Mutex::new(None),
+            evict_lock: Mutex::new(()),
             #[cfg(test)]
             pack_disk_reads: AtomicUsize::new(0),
             #[cfg(test)]
             pack_disk_writes: AtomicUsize::new(0),
+            #[cfg(test)]
+            proof_checks: AtomicUsize::new(0),
         }
     }
 
@@ -282,6 +331,7 @@ impl LocalIndexStore {
     pub fn prune(&self, max_bytes: u64, max_age: Duration, now: SystemTime) {
         if prune_index_dir(&self.root, max_bytes, max_age, now) {
             self.hydrated_packs.clear();
+            self.coord_epoch.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -296,8 +346,20 @@ impl LocalIndexStore {
     pub fn reset(&self) {
         self.dir_coords.clear();
         self.hydrated_packs.clear();
-        self.dirty.lock().clear();
+        for shard in &self.dirty {
+            shard.lock().clear();
+        }
+        self.coord_epoch.fetch_add(1, Ordering::Release);
         self.write_backoff_until_ns.store(0, Ordering::Release);
+    }
+
+    fn dirty_shard(
+        &self,
+        coord: &PackCoord,
+    ) -> &Mutex<HashMap<PackCoord, DirtyPackMap, FixedState>> {
+        let idx = usize::try_from(self.dirty_hasher.hash_one(coord) & ((DIRTY_SHARDS as u64) - 1))
+            .unwrap_or(0);
+        &self.dirty[idx]
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -329,14 +391,72 @@ impl LocalIndexStore {
     }
 
     fn coord_for_dir(&self, parent_dir: &Path) -> PackCoord {
-        if let Some(hit) = self.dir_coords.get(parent_dir) {
-            return (*hit.value).clone();
+        let scope = octocode_engine::search::trigram_index::current_coord_scope();
+        let use_thread_cache = scope != 0 && !octocode_io::memo::is_cache_bypassed();
+        let epoch = self.coord_epoch.load(Ordering::Acquire);
+        let mem_epoch = octocode_engine::memory::MEMORY.clear_epoch();
+        if use_thread_cache {
+            let thread_hit = LAST_DIR_COORD.with(|cell| {
+                let slot = cell.borrow();
+                slot.as_ref().and_then(|entry| {
+                    (entry.store_id == self.store_id
+                        && entry.epoch == epoch
+                        && entry.scope == scope
+                        && entry.mem_epoch == mem_epoch
+                        && entry.dir == parent_dir)
+                        .then(|| entry.coord.clone())
+                })
+            });
+            if let Some(coord) = thread_hit {
+                return coord;
+            }
         }
-        let coord = compute_pack_coord(parent_dir);
-        let weight = size_of::<PathBuf>() + parent_dir.as_os_str().len() + coord.heap_bytes();
-        let _ = self
-            .dir_coords
-            .insert(parent_dir.to_path_buf(), coord.clone(), weight, None);
+
+        let coord = if let Some(hit) = self.dir_coords.get(parent_dir)
+            && {
+                #[cfg(test)]
+                self.proof_checks.fetch_add(1, Ordering::Relaxed);
+                hit.value.proof.holds()
+            } {
+            hit.value.coord.clone()
+        } else {
+            let cached = compute_pack_coord_with_proof(parent_dir);
+            let coord = cached.coord.clone();
+            let weight = size_of::<PathBuf>() + parent_dir.as_os_str().len() + cached.heap_bytes();
+            let _ = self.dir_coords.insert(
+                parent_dir.to_path_buf(),
+                cached,
+                weight,
+                Some(octocode_engine::memory::IDLE),
+            );
+            coord
+        };
+        if use_thread_cache && coord.workspace_root.is_some() {
+            LAST_DIR_COORD.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                match slot.as_mut() {
+                    Some(entry) => {
+                        entry.store_id = self.store_id;
+                        entry.epoch = epoch;
+                        entry.scope = scope;
+                        entry.mem_epoch = mem_epoch;
+                        entry.dir.clear();
+                        entry.dir.push(parent_dir);
+                        entry.coord = coord.clone();
+                    }
+                    None => {
+                        *slot = Some(ThreadDirCoord {
+                            store_id: self.store_id,
+                            epoch,
+                            scope,
+                            mem_epoch,
+                            dir: parent_dir.to_path_buf(),
+                            coord: coord.clone(),
+                        });
+                    }
+                }
+            });
+        }
         coord
     }
 
@@ -353,9 +473,44 @@ impl LocalIndexStore {
     }
 
     fn mark_pack_hydrated(&self, coord: &PackCoord) {
-        let _ = self
-            .hydrated_packs
-            .insert(coord.clone(), (), coord.heap_bytes(), None);
+        let _ = self.hydrated_packs.insert(
+            coord.clone(),
+            (),
+            coord.heap_bytes(),
+            Some(octocode_engine::memory::IDLE),
+        );
+    }
+
+    fn evict_hydrated_paths(&self, evicted_paths: &[PathBuf]) {
+        for path in evicted_paths {
+            if let Some(coord) = pack_coord_from_path(path) {
+                self.hydrated_packs.remove(&coord);
+            }
+        }
+    }
+
+    fn requeue_dirty(&self, coord: PackCoord, updates: DirtyPackMap) {
+        let mut dirty = self.dirty_shard(&coord).lock();
+        let target_pack = dirty.entry(coord).or_default();
+        for (dir_path, entries) in updates {
+            let target_dir = target_pack.entry(dir_path).or_default();
+            for (name, entry) in entries {
+                match target_dir.get_mut(&name) {
+                    Some(newer) if newer.stamp == entry.stamp => {
+                        newer.judged_masked = newer.judged_masked.or(entry.judged_masked);
+                        newer.line_count = newer.line_count.or(entry.line_count);
+                        newer.sha256 = newer.sha256.or(entry.sha256);
+                    }
+                    Some(_) => {
+                        // A newer write arrived for this file while we waited
+                        // for the pack lock; keep the newer record.
+                    }
+                    None => {
+                        target_dir.insert(name, entry);
+                    }
+                }
+            }
+        }
     }
 
     fn load_pack_single_flight(&self, coord: &PackCoord) {
@@ -394,7 +549,9 @@ impl LocalIndexStore {
             Ok(Some(bytes)) => {
                 #[cfg(test)]
                 self.pack_disk_reads.fetch_add(1, Ordering::Relaxed);
-                if !verify_header_crc(&bytes) || !hydrate_subtree_pack(&bytes) {
+                // `hydrate_subtree_pack` validates magic, version, CRC32, and
+                // bounds in one pass via `PackView::parse` (no double CRC32).
+                if !hydrate_subtree_pack(&bytes) {
                     let _ = std::fs::remove_file(&pack_path);
                 }
                 self.mark_pack_hydrated(coord);
@@ -416,7 +573,7 @@ impl LocalIndexStore {
         drop(leader);
     }
 
-    fn flush_one_pack(&self, coord: &PackCoord, mut updates: DirtyPackMap, now: Instant) {
+    fn flush_one_pack(&self, coord: &PackCoord, updates: DirtyPackMap, now: Instant) {
         if self.is_circuit_open_at(now) {
             return;
         }
@@ -446,27 +603,37 @@ impl LocalIndexStore {
                 self.note_write_error(&err, now);
                 return;
             }
-            Err(LockError::Busy) => return,
+            Err(LockError::Busy) => {
+                // Re-queue drained dirty entries so a busy lock never silently
+                // discards freshly indexed metadata.
+                self.requeue_dirty(coord.clone(), updates);
+                return;
+            }
         };
 
         let pack_path = self.pack_path(coord);
-        if let Err(err) = read_existing_pack_into(&pack_path, &mut updates) {
-            self.note_write_error(&err, now);
-            return;
-        }
+        let existing_bytes = match read_existing_pack_bytes(&pack_path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                self.note_write_error(&err, now);
+                return;
+            }
+        };
+        let existing_view = existing_bytes.as_deref().and_then(|bytes| {
+            let parsed = PackView::parse(bytes);
+            if parsed.is_none() {
+                let _ = std::fs::remove_file(&pack_path);
+            }
+            parsed
+        });
 
-        let groups: Vec<SubtreeDirEntries> = updates
-            .into_iter()
-            .filter(|(_, entries)| !entries.is_empty())
-            .map(|(dir, entries)| SubtreeDirEntries {
-                dir,
-                entries: entries.into_values().collect(),
-            })
-            .collect();
-        let Some(encoded) = encode_subtree_pack(&groups) else {
+        let Some(encoded) = encode_merged_subtree_pack(existing_view.as_ref(), &updates) else {
             return;
         };
-        let old_len = std::fs::symlink_metadata(&pack_path).map_or(0, |meta| meta.len());
+        let old_len = existing_bytes.as_ref().map_or_else(
+            || std::fs::symlink_metadata(&pack_path).map_or(0, |meta| meta.len()),
+            |bytes| octocode_engine::num::saturating_u64(bytes.len()),
+        );
         if let Err(err) = write_atomic(&pack_path, &encoded, false) {
             self.note_write_error(&err, now);
             return;
@@ -480,39 +647,56 @@ impl LocalIndexStore {
 
     /// Count a pack write of `new_len` bytes over `old_len` at `written`, and
     /// when the index is then past [`Self::max_bytes`], evict the oldest
-    /// packs (never `written`) until it is within it.
+    /// packs (never `written`) outside the `pack_bytes` lock and selectively
+    /// remove only evicted packs from `hydrated_packs`.
     fn hold_budget(&self, written: &Path, old_len: u64, new_len: u64) {
-        let mut counted = self.pack_bytes.lock();
-        let total = match *counted {
-            Some(total) => total.saturating_sub(old_len).saturating_add(new_len),
-            None => packs_under(&self.root)
-                .iter()
-                .map(|pack| pack.bytes)
-                .fold(0u64, u64::saturating_add),
+        let needs_scan_or_evict = {
+            let mut counted = self.pack_bytes.lock();
+            match *counted {
+                Some(total) => {
+                    let next = total.saturating_sub(old_len).saturating_add(new_len);
+                    if next <= self.max_bytes {
+                        *counted = Some(next);
+                        false
+                    } else {
+                        true
+                    }
+                }
+                None => true,
+            }
         };
-        *counted = Some(if total > self.max_bytes {
-            let (left, evicted) = evict_oldest_packs(&self.root, self.max_bytes, written);
-            if evicted {
-                self.hydrated_packs.clear();
+        if !needs_scan_or_evict {
+            return;
+        }
+        let _evict_guard = self.evict_lock.lock();
+        let total = packs_under(&self.root)
+            .iter()
+            .map(|pack| pack.bytes)
+            .fold(0u64, u64::saturating_add);
+        let final_total = if total > self.max_bytes {
+            let (left, evicted_paths) = evict_oldest_packs(&self.root, self.max_bytes, written);
+            if !evicted_paths.is_empty() {
+                self.evict_hydrated_paths(&evicted_paths);
             }
             left
         } else {
             total
-        });
+        };
+        *self.pack_bytes.lock() = Some(final_total);
     }
 
     fn flush_at(&self, now: Instant) {
-        let pending = {
-            let mut dirty = self.dirty.lock();
-            if dirty.is_empty() {
-                return;
+        self.coord_epoch.fetch_add(1, Ordering::Release);
+        let mut batches: Vec<(PackCoord, DirtyPackMap)> = Vec::new();
+        for shard in &self.dirty {
+            let mut dirty = shard.lock();
+            if !dirty.is_empty() {
+                batches.extend(dirty.drain());
             }
-            std::mem::take(&mut *dirty)
-        };
-        if self.is_circuit_open_at(now) {
+        }
+        if batches.is_empty() || self.is_circuit_open_at(now) {
             return;
         }
-        let batches: Vec<(PackCoord, DirtyPackMap)> = pending.into_iter().collect();
         let workers = octocode_engine::cpu::host()
             .share()
             .min(batches.len())
@@ -550,9 +734,18 @@ impl LocalIndexStore {
     pub(crate) fn pack_disk_writes(&self) -> usize {
         self.pack_disk_writes.load(Ordering::Relaxed)
     }
+
+    #[cfg(test)]
+    pub(crate) fn proof_checks(&self) -> usize {
+        self.proof_checks.load(Ordering::Relaxed)
+    }
 }
 
 impl IndexPersistence for LocalIndexStore {
+    fn store_id(&self) -> u64 {
+        self.store_id
+    }
+
     fn ensure_directory_loaded(&self, parent_dir: &Path) {
         let coord = self.coord_for_dir(parent_dir);
         self.load_pack_single_flight(&coord);
@@ -566,7 +759,7 @@ impl IndexPersistence for LocalIndexStore {
             return;
         }
         let coord = self.coord_for_dir(parent);
-        let mut dirty = self.dirty.lock();
+        let mut dirty = self.dirty_shard(&coord).lock();
         let dir_map = dirty
             .entry(coord)
             .or_default()
@@ -618,49 +811,14 @@ fn shown_as_is(path: &Path) -> bool {
     })
 }
 
-fn read_existing_pack_into(pack_path: &Path, merged: &mut DirtyPackMap) -> std::io::Result<()> {
+fn read_existing_pack_bytes(pack_path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     match read_file_limited(pack_path, PACK_READ_LIMIT_BYTES) {
-        Ok(Some(bytes)) => {
-            let Some(view) = PackView::parse(&bytes) else {
-                let _ = std::fs::remove_file(pack_path);
-                return Ok(());
-            };
-            for rec in view.entries() {
-                let (Some(dir_str), Some(name_str)) =
-                    (view.dir_path(rec.dir_index.get()), view.entry_name(rec))
-                else {
-                    let _ = std::fs::remove_file(pack_path);
-                    return Ok(());
-                };
-                let dir_path = PathBuf::from(dir_str);
-                if let Some(dir_map) = merged.get_mut(&dir_path)
-                    && let Some(updated) = dir_map.get_mut(name_str)
-                {
-                    if let Some(existing) = view.materialize_persisted_entry(rec)
-                        && existing.stamp == updated.stamp
-                    {
-                        updated.judged_masked = updated.judged_masked.or(existing.judged_masked);
-                        updated.line_count = updated.line_count.or(existing.line_count);
-                        updated.sha256 = updated.sha256.or(existing.sha256);
-                    }
-                    continue;
-                }
-                let Some(existing) = view.materialize_persisted_entry(rec) else {
-                    let _ = std::fs::remove_file(pack_path);
-                    return Ok(());
-                };
-                merged
-                    .entry(dir_path)
-                    .or_default()
-                    .insert(existing.file_name.clone(), existing);
-            }
-            Ok(())
-        }
+        Ok(Some(bytes)) => Ok(Some(bytes)),
         Ok(None) => {
             let _ = std::fs::remove_file(pack_path);
-            Ok(())
+            Ok(None)
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err),
     }
 }
@@ -674,27 +832,29 @@ fn is_write_circuit_error(err: &std::io::Error) -> bool {
     )
 }
 
-fn verify_header_crc(bytes: &[u8]) -> bool {
-    let Ok((header, payload)) =
-        <octocode_engine::search::trigram_index::PackHeader as zerocopy::FromBytes>::ref_from_prefix(
-            bytes,
-        )
-    else {
-        return false;
-    };
-    if header.magic != octocode_engine::search::trigram_index::PACK_MAGIC {
-        return false;
+fn find_workspace_root_with_proof(dir: &Path) -> (Option<&Path>, Proof) {
+    let mut proof = Proof::default();
+    for anc in dir.ancestors() {
+        for marker in WORKSPACE_MARKERS {
+            let candidate = anc.join(marker);
+            let present = std::fs::symlink_metadata(&candidate).is_ok();
+            proof.record_presence(candidate, present);
+            if present {
+                return (Some(anc), proof);
+            }
+        }
     }
-    let mut hasher = Crc32Hasher::new();
-    hasher.update(payload);
-    hasher.finalize() == header.payload_crc32.get()
+    (None, proof)
 }
 
-fn find_workspace_root(dir: &Path) -> Option<&Path> {
-    dir.ancestors().find(|anc| {
-        WORKSPACE_MARKERS
-            .iter()
-            .any(|marker| std::fs::symlink_metadata(anc.join(marker)).is_ok())
+fn pack_coord_from_path(pack_path: &Path) -> Option<PackCoord> {
+    let stem = pack_path.file_stem()?.to_str()?;
+    let bucket = u8::from_str_radix(stem, 16).ok()?;
+    let workspace_id = pack_path.parent()?.file_name()?.to_str()?;
+    Some(PackCoord {
+        workspace_id: Arc::from(workspace_id),
+        workspace_root: None,
+        bucket,
     })
 }
 
@@ -707,9 +867,10 @@ fn workspace_id_of(workspace_root: &Path) -> Arc<str> {
     Arc::from(format!("{prefix}{:08x}", crc.finalize()))
 }
 
-fn compute_pack_coord(parent_dir: &Path) -> PackCoord {
+fn compute_pack_coord_with_proof(parent_dir: &Path) -> CachedDirCoord {
     let hasher = FixedState::with_seed(0x4F43_544F_5041_434B);
-    if let Some(ws_root) = find_workspace_root(parent_dir) {
+    let (ws_root, proof) = find_workspace_root_with_proof(parent_dir);
+    let coord = if let Some(ws_root) = ws_root {
         let workspace_id = workspace_id_of(ws_root);
         let rel = parent_dir.strip_prefix(ws_root).unwrap_or(Path::new(""));
         let top = rel.components().find_map(|comp| match comp {
@@ -738,7 +899,8 @@ fn compute_pack_coord(parent_dir: &Path) -> PackCoord {
             workspace_root: None,
             bucket,
         }
-    }
+    };
+    CachedDirCoord { coord, proof }
 }
 
 struct SurvivingPack {
@@ -917,8 +1079,8 @@ fn packs_under(index_root: &Path) -> Vec<SurvivingPack> {
 
 /// Remove the oldest `.pack` shards under `index_root` (each under its own
 /// lock, as the sweep does; one in use stays) until their bytes are within
-/// `max_bytes`, never `keep`. The bytes left, and whether any was removed.
-fn evict_oldest_packs(index_root: &Path, max_bytes: u64, keep: &Path) -> (u64, bool) {
+/// `max_bytes`, never `keep`. Returns the bytes left and the paths removed.
+fn evict_oldest_packs(index_root: &Path, max_bytes: u64, keep: &Path) -> (u64, Vec<PathBuf>) {
     let mut packs = packs_under(index_root);
     let mut total = packs
         .iter()
@@ -929,7 +1091,7 @@ fn evict_oldest_packs(index_root: &Path, max_bytes: u64, keep: &Path) -> (u64, b
             .cmp(&b.modified)
             .then_with(|| a.path.cmp(&b.path))
     });
-    let mut evicted = false;
+    let mut evicted = Vec::new();
     for pack in &packs {
         if total <= max_bytes {
             break;
@@ -944,7 +1106,7 @@ fn evict_oldest_packs(index_root: &Path, max_bytes: u64, keep: &Path) -> (u64, b
         match std::fs::remove_file(&pack.path) {
             Ok(()) => {
                 total = total.saturating_sub(pack.bytes);
-                evicted = true;
+                evicted.push(pack.path.clone());
                 drop(guard);
                 remove_unlocked_pack_lock(&pack.path);
             }

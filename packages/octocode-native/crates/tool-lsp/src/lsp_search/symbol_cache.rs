@@ -15,7 +15,7 @@
 //! The key never names a language, so every server, built in or from
 //! `lsp-servers.json`, is served alike:
 //!
-//! - the server ([`server_identity`]): its pool key
+//! - the server ([`server_identity_with_key`]): its pool key
 //!   ([`canonical_lsp_key`](octocode_lsp::pool::canonical_lsp_key):
 //!   workspace root, arguments, initialization options, the launch it
 //!   resolves to), with the size and modification time of its program and of
@@ -127,6 +127,16 @@ impl SavedSymbols {
         }
     }
 
+    /// Whether this store keeps answers on disk.
+    pub(super) fn enabled(&self) -> bool {
+        self.store.is_some()
+    }
+
+    /// Whether new answers are written after the reply instead of before it.
+    pub(super) fn writes_after_reply(&self) -> bool {
+        self.after_reply
+    }
+
     /// The store's directory; `None` when it keeps nothing.
     #[must_use]
     pub fn directory(&self) -> Option<&Path> {
@@ -166,9 +176,7 @@ impl SavedSymbols {
         )
     }
 
-    /// Saves the answer `saved` builds, built only when the key is not
-    /// already stored.
-    fn save_with(&self, key: &Key, saved: impl FnOnce() -> Saved) -> bool {
+    fn save_parts(&self, key: &Key, answer: &Value, capped_at: Option<&(usize, String)>) -> bool {
         #[cfg(test)]
         if let Some(gate) = &self.gate {
             let opened = gate.opened.lock().unwrap_or_else(PoisonError::into_inner);
@@ -180,14 +188,25 @@ impl SavedSymbols {
         if store.refresh(&key.0) {
             return true;
         }
-        let saved = saved();
-        if !gate_keeps(&saved) {
+        if !gate_keeps_parts(answer, capped_at) {
             return false;
         }
+        let saved = Saved {
+            answer: answer.clone(),
+            capped_at: capped_at.cloned(),
+        };
         let bytes = octocode_engine::json_size::bytes(&saved).unwrap_or(usize::MAX);
         store
             .put_confirmed(key.0.clone(), saved, bytes, UNUSED_RETENTION)
             .1
+    }
+
+    /// Saves the answer `saved` builds, built only when the key is not
+    /// already stored.
+    #[cfg(test)]
+    fn save_with(&self, key: &Key, saved: impl FnOnce() -> Saved) -> bool {
+        let saved = saved();
+        self.save_parts(key, &saved.answer, saved.capped_at.as_ref())
     }
 }
 
@@ -208,7 +227,7 @@ pub(super) struct Saved {
 /// An answer it would change (a constant's initializer holding a secret) is
 /// not kept: no credential a server quotes reaches the disk, and a hit is
 /// the answer as written, as the live answer is shown.
-fn gate_keeps(saved: &Saved) -> bool {
+fn gate_keeps_parts(answer: &Value, capped_at: Option<&(usize, String)>) -> bool {
     fn written(value: &Value, unchanged: &impl Fn(&str) -> bool) -> bool {
         match value {
             Value::String(text) => unchanged(text),
@@ -225,11 +244,7 @@ fn gate_keeps(saved: &Saved) -> bool {
             .sanitize_stored_leaf(text, None)
             .is_none_or(|clean| clean == text)
     };
-    written(&saved.answer, &unchanged)
-        && saved
-            .capped_at
-            .as_ref()
-            .is_none_or(|(_, advice)| unchanged(advice))
+    written(answer, &unchanged) && capped_at.is_none_or(|(_, advice)| unchanged(advice))
 }
 
 /// Whether `row` is a complete answer: not partial, not an error.
@@ -245,15 +260,6 @@ fn complete(row: &Value) -> bool {
 struct Noted {
     answer: Arc<Value>,
     capped_at: Option<(usize, String)>,
-}
-
-impl Noted {
-    fn saved(&self) -> Saved {
-        Saved {
-            answer: Value::clone(&self.answer),
-            capped_at: self.capped_at.clone(),
-        }
-    }
 }
 
 tokio::task_local! {
@@ -313,6 +319,49 @@ impl Drop for Lookup {
 }
 
 impl Lookup {
+    /// Detached post-reply save for warm server replies: computes the key
+    /// (including `workspace_fingerprint`) and persists the answer completely
+    /// off the reply critical path so a 2 ms warm lookup never awaits a full
+    /// workspace walk.
+    pub(super) fn keep_deferred(
+        store: &SavedSymbols,
+        query: &LspSearchQuery,
+        target: &Target,
+        scope: &scope::Scope,
+        document: Option<&Arc<source::Source>>,
+        at: (u32, u32),
+        row: &Value,
+        client: &octocode_lsp::client::NativeLspClient,
+        received: &Received,
+    ) {
+        if !store.enabled() || !complete(row) || client.answer_state().is_none() {
+            return;
+        }
+        let Some(noted) = received.take() else {
+            return;
+        };
+        let Some(key_work) = key_builder(query, target, scope, document, at) else {
+            return;
+        };
+        let saving = store.clone();
+        drop(tokio::task::spawn_blocking(move || {
+            let Some(keyed) = key_work(&|| false) else {
+                return false;
+            };
+            if keyed.covered.is_some() && no_symbols(&noted.answer) {
+                return false;
+            }
+            if keyed
+                .covered
+                .as_ref()
+                .is_some_and(|covered| !names_only(&noted.answer, covered))
+            {
+                return false;
+            }
+            saving.save_parts(&keyed.key, &noted.answer, noted.capped_at.as_ref())
+        }));
+    }
+
     /// The lookup of a request the store serves: `documentSymbols` of a file
     /// that may be saved, or `workspaceSymbol` of a workspace root that may
     /// be, on a store that keeps answers.
@@ -325,80 +374,10 @@ impl Lookup {
         at: (u32, u32),
     ) -> Option<Self> {
         store.store.as_ref()?;
-        let config = target.config.clone();
-        let roots = [
-            PathBuf::from(&scope.root),
-            PathBuf::from(&config.workspace_root),
-        ];
-        let global = scope.global_ignore.clone();
+        let key_work = key_builder(query, target, scope, document, at)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
-        let work: Box<dyn FnOnce() -> Option<Keyed> + Send> = match lsp_search_query::op(query) {
-            Op::DocumentSymbols if !target.root_only => {
-                let document = Arc::clone(document?);
-                let path = target.path.clone();
-                Box::new(move || {
-                    let roots = roots.iter().map(PathBuf::as_path).collect::<Vec<_>>();
-                    if !savable_file(Path::new(&path), &roots, &global) {
-                        return None;
-                    }
-                    let identity = server_identity(&config)?;
-                    Some(Keyed {
-                        key: outline_key(&identity, &config, &path, &document.content),
-                        covered: None,
-                    })
-                })
-            }
-            Op::WorkspaceSymbol => {
-                let name = lsp_search_query::symbol_fuzzy(query)?.to_owned();
-                let include = scope.include.clone();
-                Box::new(move || {
-                    let root = Path::new(&config.workspace_root);
-                    let [scope_root, _] = &roots;
-                    if !savable_dir(root, &[scope_root.as_path(), root], &global) {
-                        return None;
-                    }
-                    let identity = server_identity(&config)?;
-                    let fingerprint = workspace_fingerprint(root, &include, global, &|| {
-                        stopped.load(Ordering::Relaxed)
-                    })?;
-                    Some(Keyed {
-                        key: workspace_key(&identity, &config, &name, &fingerprint.digest),
-                        covered: Some(fingerprint.covered),
-                    })
-                })
-            }
-            Op::Definition
-                if !target.root_only && lsp_search_query::page(query).unwrap_or(1) <= 1 =>
-            {
-                let include = scope.include.clone();
-                let path = target.path.clone();
-                Box::new(move || {
-                    let root = Path::new(&config.workspace_root);
-                    let [scope_root, _] = &roots;
-                    let roots = [scope_root.as_path(), root];
-                    if !savable_dir(root, &roots, &global)
-                        || !savable_file(Path::new(&path), &roots, &global)
-                    {
-                        return None;
-                    }
-                    let identity = server_identity(&config)?;
-                    let fingerprint = workspace_fingerprint(root, &include, global, &|| {
-                        stopped.load(Ordering::Relaxed)
-                    })?;
-                    // The anchor file's stamp is in the digest only when
-                    // the walk covered it.
-                    if !fingerprint.covered.contains(Path::new(&path)) {
-                        return None;
-                    }
-                    Some(Keyed {
-                        key: definition_key(&identity, &config, &path, at, &fingerprint.digest),
-                        covered: Some(fingerprint.covered),
-                    })
-                })
-            }
-            _ => return None,
-        };
+        let work = move || key_work(&|| stopped.load(Ordering::Relaxed));
         Some(Self {
             // The key's walk reads through the request's observation: a path
             // it stats is one stat for the whole request.
@@ -476,7 +455,9 @@ impl Lookup {
             return Ok(None);
         }
         let (saving, key) = (store.clone(), keyed.key.clone());
-        let write = tokio::task::spawn_blocking(move || saving.save_with(&key, || noted.saved()));
+        let write = tokio::task::spawn_blocking(move || {
+            saving.save_parts(&key, &noted.answer, noted.capped_at.as_ref())
+        });
         if store.after_reply {
             return Ok(Some(write));
         }
@@ -490,6 +471,89 @@ fn no_symbols(answer: &Value) -> bool {
     answer.as_array().is_none_or(Vec::is_empty)
 }
 
+/// Build the blocking closure that computes the symbol-cache key for `query`.
+type KeyWork = Box<dyn FnOnce(&(dyn Fn() -> bool + Sync)) -> Option<Keyed> + Send>;
+
+fn key_builder(
+    query: &LspSearchQuery,
+    target: &Target,
+    scope: &scope::Scope,
+    document: Option<&Arc<source::Source>>,
+    at: (u32, u32),
+) -> Option<KeyWork> {
+    let config = target.config.clone();
+    let pool_key = target
+        .pool_key
+        .as_ref()
+        .map(|resolved| resolved.key.clone());
+    let roots = [
+        PathBuf::from(&scope.root),
+        PathBuf::from(&config.workspace_root),
+    ];
+    let global = scope.global_ignore.clone();
+    let work: KeyWork = match lsp_search_query::op(query) {
+        Op::DocumentSymbols if !target.root_only => {
+            let document = Arc::clone(document?);
+            let path = target.path.clone();
+            Box::new(move |_stopped| {
+                let roots = roots.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+                if !savable_file(Path::new(&path), &roots, &global) {
+                    return None;
+                }
+                let identity = server_identity_with_key(&config, pool_key.as_deref())?;
+                Some(Keyed {
+                    key: outline_key(&identity, &config, &path, &document.content),
+                    covered: None,
+                })
+            })
+        }
+        Op::WorkspaceSymbol => {
+            let name = lsp_search_query::symbol_fuzzy(query)?.to_owned();
+            let include = scope.include.clone();
+            Box::new(move |stopped| {
+                let root = Path::new(&config.workspace_root);
+                let [scope_root, _] = &roots;
+                if !savable_dir(root, &[scope_root.as_path(), root], &global) {
+                    return None;
+                }
+                let identity = server_identity_with_key(&config, pool_key.as_deref())?;
+                let fingerprint = workspace_fingerprint(root, &include, global, stopped)?;
+                Some(Keyed {
+                    key: workspace_key(&identity, &config, &name, &fingerprint.digest),
+                    covered: Some(fingerprint.covered),
+                })
+            })
+        }
+        Op::Definition if !target.root_only && lsp_search_query::page(query).unwrap_or(1) <= 1 => {
+            let include = scope.include.clone();
+            let path = target.path.clone();
+            Box::new(move |stopped| {
+                let root = Path::new(&config.workspace_root);
+                let [scope_root, _] = &roots;
+                let roots = [scope_root.as_path(), root];
+                if !savable_dir(root, &roots, &global)
+                    || !savable_file(Path::new(&path), &roots, &global)
+                {
+                    return None;
+                }
+                let identity = server_identity_with_key(&config, pool_key.as_deref())?;
+                let fingerprint = workspace_fingerprint(root, &include, global, stopped)?;
+                // The anchor file's stamp is in the digest only when
+                // the walk covered it.
+                if !fingerprint.covered.contains(Path::new(&path)) {
+                    return None;
+                }
+                Some(Keyed {
+                    key: definition_key(&identity, &config, &path, at, &fingerprint.digest),
+                    covered: Some(fingerprint.covered),
+                })
+            })
+        }
+        _ => return None,
+    };
+    Some(work)
+}
+
 /// Whether `pool` holds a started server for `config` that is ready to
 /// answer a request on `file` (none: a directory): alive, past any readiness
 /// timeout, and owing no load: no work open, or `file` open with the load
@@ -500,7 +564,7 @@ fn no_symbols(answer: &Value) -> bool {
 /// work begins.
 ///
 /// [`NativeLspClient::has_loaded_document`]: octocode_lsp::client::NativeLspClient::has_loaded_document
-async fn server_ready(
+pub(super) async fn server_ready(
     pool: &LspClientPool,
     config: &LspLanguageServerConfig,
     file: Option<&str>,
@@ -630,7 +694,14 @@ mod fingerprint;
 mod key;
 
 use fingerprint::{names_only, savable_dir, savable_file, workspace_fingerprint};
-use key::{Key, definition_key, outline_key, server_identity, workspace_key};
+#[cfg(test)]
+use key::server_identity;
+use key::{Key, definition_key, outline_key, server_identity_with_key, workspace_key};
+
+#[cfg(test)]
+pub(super) fn server_identity_for_test(config: &LspLanguageServerConfig) -> Option<String> {
+    key::server_identity(config)
+}
 
 #[cfg(test)]
 mod tests;

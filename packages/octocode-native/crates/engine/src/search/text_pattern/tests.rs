@@ -86,3 +86,13 @@ fn unpaired_brackets_read_as_text() {
         assert_eq!(with_unpaired_as_text(kept), None, "{kept}");
     }
 }
+
+#[test]
+fn pcre2_matches_line_break_detects_newlines_and_ignores_negated_classes() {
+    assert!(pcre2_matches_line_break(r"(?<=foo)\nbar"));
+    assert!(pcre2_matches_line_break("foo\nbar"));
+    assert!(pcre2_matches_line_break(r"a[\r\n]b"));
+    assert!(!pcre2_matches_line_break(r"(?<=foo)bar"));
+    assert!(!pcre2_matches_line_break(r"[^ \n]+"));
+    assert!(!pcre2_matches_line_break(r"foo\\nbar"));
+}

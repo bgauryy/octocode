@@ -759,14 +759,10 @@ fn every_window_rebuilds_exactly_and_measures_as_published() {
             let source: String = lines.concat();
             for matched in [vec![], vec![2u64]] {
                 let mut data = read_row(&source, &[(1, u64::from(len))], &matched);
-                let measured = measure_read_row(&data);
+                let measured = super::super::read_share::published_chars(&data).text;
                 number_read_row(&mut data);
                 let content = data["content"].as_str().expect("numbered");
-                assert_eq!(
-                    measured.numbered_text_units,
-                    Some(string_body_units(content)),
-                    "{source:?}"
-                );
+                assert_eq!(measured, string_body_units(content), "{source:?}");
                 assert_eq!(
                     rebuild_windows(content),
                     [(1, source.clone())],
@@ -812,14 +808,11 @@ fn a_crlf_read_shows_its_rows_without_the_carriage_return() {
     use octocode_engine::json_size::string_body_units;
     let mut data = read_row("a\r\n\r\nb\r\n\r\n", &[(1, 4)], &[]);
     data[CRLF] = json!(true);
-    let measured = measure_read_row(&data);
+    let measured = super::super::read_share::published_chars(&data).text;
     number_read_row(&mut data);
     let content = data["content"].as_str().expect("numbered");
     assert_eq!(content, fixture_rows("1\ta\n3\tb\n4\t\n"));
-    assert_eq!(
-        measured.numbered_text_units,
-        Some(string_body_units(content))
-    );
+    assert_eq!(measured, string_body_units(content));
     assert!(data.get(CRLF).is_none(), "{data}");
     let mut plain = read_row("a\r\nb\r\n", &[(1, 2)], &[]);
     number_read_row(&mut plain);

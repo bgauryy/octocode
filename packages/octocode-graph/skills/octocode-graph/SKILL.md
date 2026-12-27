@@ -20,7 +20,7 @@ octocode-graph query .octocode/graph-review "impact src/worker.ts depth 2" --ref
 | Question | Run |
 |---|---|
 | Orient in an unfamiliar project | `overview` → `community <id>` → `about <lead-file>`. Read the actual entry point before describing behavior. |
-| Find code by name or by what it does | [`search <words>`](references/query-search.md); filter with `--kind`, `--lang`, `--role`, `--path`, `--exported`, `--param`, `--returns` |
+| Find code by name or by what it does | [`search <words>`](references/query-search.md); filter with `--kind`, `--lang`, `--role`, `--path`, `--exported`, `--param`, `--returns`. For many candidates, [scout source spans](references/query-search.md) with `clasify` if authorized. |
 | What surrounds a file or symbol | `about <file\|symbol>`; `context <file\|symbol...> --tokens N` ranks the neighbourhood with a per-page budget (`more:` continues) |
 | Dependencies and calls | `impact`, `dependents`, `deps`, `callers`, `callees`. For hubs like `cli.rs`, use `callers <file>#<item>` per public item to narrow impact. |
 | Verify calls | Partial zeros are inconclusive. Follow `next.confirm`. Check `importers` and LSP references for registrations. Verify each call site. |

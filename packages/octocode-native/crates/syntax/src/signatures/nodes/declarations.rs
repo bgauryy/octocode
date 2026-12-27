@@ -15,32 +15,28 @@ pub(super) fn declaration_kind(kind: &str) -> Option<&'static str> {
         | "function_declaration"
         | "method_declaration"
         | "method_definition"
-        | "method"
-        | "singleton_method"
-        | "local_function_statement"
-        | "function_clause" => Some("function"),
-        "constructor_declaration" => Some("constructor"),
+        | "local_function_statement" => Some("function"),
+        "constructor_declaration" | "compact_constructor_declaration" => Some("constructor"),
         "class_definition"
         | "class_declaration"
         | "abstract_class_declaration"
-        | "class_specifier"
-        | "class" => Some("class"),
+        | "class_specifier" => Some("class"),
         "struct_item" | "struct_specifier" | "struct_declaration" | "union_item"
         | "union_specifier" => Some("struct"),
         "enum_item" | "enum_declaration" | "enum_specifier" | "enum_definition" => Some("enum"),
         "trait_item" => Some("trait"),
-        "interface_declaration" | "interface_item" | "annotation_type_declaration" => {
+        "interface_declaration" | "annotation_type_declaration" | "concept_definition" => {
             Some("interface")
         }
         "impl_item" => Some("impl"),
-        "mod_item" | "module_definition" => Some("module"),
+        "mod_item" | "module_declaration" => Some("module"),
         // C#: namespaces, records, properties, delegates. TypeScript
         // `namespace N {}` is an `internal_module`.
         "namespace_declaration"
         | "namespace_definition"
         | "file_scoped_namespace_declaration"
         | "internal_module" => Some("namespace"),
-        "record_declaration" | "record_struct_declaration" => Some("class"),
+        "record_declaration" => Some("class"),
         "property_declaration" => Some("property"),
         "delegate_declaration" => Some("type"),
         "const_item" | "const_declaration" | "static_item" => Some("constant"),
@@ -57,6 +53,8 @@ pub(super) fn declaration_kind(kind: &str) -> Option<&'static str> {
         | "type_declaration"
         | "type_alias"
         | "type_alias_declaration"
+        | "type_alias_statement"
+        | "alias_declaration"
         | "type_definition"
         | "type_spec" => Some("type"),
         "macro_definition" => Some("macro"),
@@ -66,6 +64,18 @@ pub(super) fn declaration_kind(kind: &str) -> Option<&'static str> {
         "label" => Some("label"),
         _ => None,
     }
+}
+
+/// Whether a C# `record_declaration` is a `record struct` (in
+/// `tree-sitter-c-sharp` 0.23 both `record` and `record struct` parse as
+/// `record_declaration`, distinguished by an anonymous `"struct"` child).
+pub(in crate::signatures) fn is_csharp_record_struct(node: Node<'_>) -> bool {
+    if kind_of(node) != "record_declaration" {
+        return false;
+    }
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .any(|child| !child.is_named() && kind_of(child) == "struct")
 }
 
 /// The declaration `node` introduces, as its kind and the node holding its
@@ -219,12 +229,20 @@ pub(in crate::signatures) fn function_typed(
 }
 
 /// Whether a declaration under `parent` sits at file or namespace scope: a
-/// preprocessor block (an include guard, `#ifdef __cplusplus`) opens no scope.
+/// preprocessor block (an include guard, `#ifdef __cplusplus`), a C++
+/// `template_declaration`, or a braceless `extern "C"` `linkage_specification`
+/// opens no scope.
 fn at_file_scope(mut parent: Option<Node<'_>>) -> bool {
     while let Some(block) = parent.filter(|block| {
         matches!(
             kind_of(block),
-            "preproc_ifdef" | "preproc_if" | "preproc_else" | "preproc_elif" | "preproc_elifdef"
+            "preproc_ifdef"
+                | "preproc_if"
+                | "preproc_else"
+                | "preproc_elif"
+                | "preproc_elifdef"
+                | "template_declaration"
+                | "linkage_specification"
         )
     }) {
         parent = block.parent();
@@ -315,6 +333,17 @@ fn declaration_given<'t, P: Iterator<Item = Node<'t>> + Clone>(
         })
     {
         return None;
+    }
+    // C# `record struct` parses as `record_declaration` with an anonymous
+    // `struct` token; emit `kind: "struct"` rather than `"class"`.
+    if node_kind == "record_declaration" && is_csharp_record_struct(node) {
+        return name_node(node).map(|name| ("struct", name));
+    }
+    // Python PEP 695 `type Foo[T] = ...` puts the alias name under `left`.
+    if node_kind == "type_alias_statement"
+        && let Some(left) = node.child_by_field_name("left")
+    {
+        return name_node(left).map(|name| ("type", name));
     }
     if let Some(kind) = declaration_kind(node_kind) {
         // C/C++ definitions carry no `name` field: the name sits in the

@@ -2,18 +2,17 @@
 //! it when none answers, send the request and print the reply.
 
 use super::super::pool::ConfigStamps;
-use super::daemon::{MAX_REQUEST_BYTES, remove_if_ours, socket_identity};
 use super::frames::{ALIVE, MCP, MCP_ERROR, PREWARM, PROGRESS};
 use super::identity::{
     call_identity, config_access, config_access_from_stamps, exe_identity, process_identity,
     served_env, server_key, workspace_of,
 };
-use super::sockets::socket_for;
+use super::sockets::{remove_if_ours, socket_for, socket_identity};
 use super::startup::{Unstarted, start};
 use super::surface::Surface;
-use super::{read_line_bounded, same_dir_form};
-use crate::cli::output::Printed;
-use crate::cli::tool_call::Answered;
+use super::{MAX_REQUEST_BYTES, read_line_bounded, same_dir_form};
+use crate::cli::interrupt::{Answered, CANCELLING, Interrupted, drain_after_interrupt};
+use crate::cli::output::{Printed, progress_printer, stderr_is_terminal};
 use octocode_contract_types::ErrorCode;
 use octocode_io::http::READ_STALL;
 use octocode_native::runtime::RuntimeError;
@@ -74,7 +73,7 @@ pub(super) enum Failed {
     /// No reply within the deadline.
     Deadline,
     /// Ctrl-C: the server was told to cancel, then drained or abandoned.
-    Interrupted(crate::cli::tool_call::Interrupted),
+    Interrupted(Interrupted),
 }
 
 /// Run `tool` through the workspace's server when one is reachable or can
@@ -152,19 +151,14 @@ impl Remote {
             bound = socket_identity(&socket);
             let interrupted = || {
                 warn();
-                eprintln!(
-                    "{}",
-                    octocode_io::notice::as_note(crate::cli::tool_call::CANCELLING)
-                );
+                eprintln!("{}", octocode_io::notice::as_note(CANCELLING));
             };
             let first = async {
                 if tokio::signal::ctrl_c().await.is_err() {
                     std::future::pending::<()>().await;
                 }
             };
-            let print = crate::cli::tool_call::progress_printer(
-                crate::cli::tool_call::stderr_is_terminal(),
-            );
+            let print = progress_printer(stderr_is_terminal());
             match exchange_line(
                 &mut stream,
                 &req_line,
@@ -606,11 +600,13 @@ impl Remote {
 /// Fast-path MCP reply line decoder: extracts raw JSON payloads without
 /// `serde_json::Value` tree parsing or re-serialization, falling back to
 /// `Value` parsing for other key orders, `mcpError`, or `fallback`.
-fn mcp_answer_from_line(line: &str) -> Result<Option<Warm>, Failed> {
+pub(super) fn mcp_answer_from_line(line: &str) -> Result<Option<Warm>, Failed> {
     let trimmed = line.trim_end_matches(['\r', '\n']);
     if let Some(rest) = trimmed
         .strip_prefix("{\"mcp\":{\"isError\":false,\"raw\":")
         .and_then(|body| body.strip_suffix("}}"))
+        && !rest.is_empty()
+        && serde_json::from_str::<serde::de::IgnoredAny>(rest).is_ok()
     {
         return Ok(Some(Warm::Answered(McpResult {
             text: rest.to_owned(),
@@ -620,6 +616,8 @@ fn mcp_answer_from_line(line: &str) -> Result<Option<Warm>, Failed> {
     if let Some(rest) = trimmed
         .strip_prefix("{\"mcp\":{\"isError\":true,\"raw\":")
         .and_then(|body| body.strip_suffix("}}"))
+        && !rest.is_empty()
+        && serde_json::from_str::<serde::de::IgnoredAny>(rest).is_ok()
     {
         return Ok(Some(Warm::Answered(McpResult {
             text: rest.to_owned(),
@@ -832,20 +830,22 @@ async fn within<T>(
     }
 }
 
-enum WireFailed {
+pub(super) enum WireFailed {
     /// Socket closed with 0 bytes before any frame arrived (for a normal-sized
     /// request), so a caller may retry `connect_or_start` once.
     ClosedBeforeFrame,
     Failed(Failed),
 }
 
-fn decode_cli_reply(line: &str) -> Result<Reply, Failed> {
+pub(super) fn decode_cli_reply(line: &str) -> Result<Reply, Failed> {
     let trimmed = line.trim_end_matches(['\r', '\n']);
     if let Some(rest) = trimmed.strip_prefix("{\"exit\":")
         && let Some((exit_str, rest)) =
             rest.split_once(",\"json\":true,\"notices\":[],\"rawBody\":")
         && let Ok(exit) = exit_str.parse::<u8>()
         && let Some(raw_body) = rest.strip_suffix('}')
+        && !raw_body.is_empty()
+        && serde_json::from_str::<serde::de::IgnoredAny>(raw_body).is_ok()
     {
         return Ok(Reply {
             printed: Printed {
@@ -919,7 +919,7 @@ pub(super) async fn exchange(
     Ok(Reply { printed, notices })
 }
 
-async fn exchange_line(
+pub(super) async fn exchange_line(
     stream: &mut tokio::net::UnixStream,
     line: &str,
     deadline: Option<std::time::Duration>,
@@ -958,7 +958,12 @@ async fn exchange_line(
             };
             saw_frame = true;
             let trimmed = frame_line.trim_start();
-            if trimmed.starts_with("{\"mcp\":") || trimmed.starts_with("{\"mcpError\":") {
+            // Only `{"progress":...}` and `{"alive":...}` are non-terminal
+            // control frames (`frames.rs`); short-circuit every reply line
+            // (`{"exit":...}`, `{"mcp":...}`, `{"mcpError":...}`, `{"fallback":...}`,
+            // `{"prewarmed":...}`) directly to its decoder without parsing
+            // the full JSON payload into `serde_json::Value` here.
+            if !trimmed.starts_with("{\"progress\":") && !trimmed.starts_with("{\"alive\":") {
                 break Ok::<String, Failed>(frame_line);
             }
             let parsed = serde_json::from_str::<Value>(&frame_line)
@@ -984,7 +989,7 @@ async fn exchange_line(
                 let _ = tokio::io::copy(&mut rest, &mut tokio::io::sink()).await;
             };
             Err(WireFailed::Failed(Failed::Interrupted(
-                crate::cli::tool_call::drain_after_interrupt(finished, second).await,
+                drain_after_interrupt(finished, second).await,
             )))
         }
     }

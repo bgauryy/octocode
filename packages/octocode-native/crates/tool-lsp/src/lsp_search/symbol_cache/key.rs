@@ -9,24 +9,50 @@ use octocode_lsp::pool::canonical_lsp_key;
 pub(in crate::lsp_search) struct Key(pub(super) CacheKey);
 
 /// The identity of `config`'s server: its pool key with the stamp of its
-/// program and of each argument that names a file. `None` when the program
-/// is not found: no answer is read or saved for it.
+/// program and of each argument that names a file (absolute or relative to
+/// `workspace_root`). `None` when the program is not found: no answer is read
+/// or saved for it.
+#[cfg(test)]
 pub(in crate::lsp_search) fn server_identity(config: &LspLanguageServerConfig) -> Option<String> {
-    let pool = canonical_lsp_key(config).ok()?;
+    server_identity_with_key(config, None)
+}
+
+pub(in crate::lsp_search) fn server_identity_with_key(
+    config: &LspLanguageServerConfig,
+    known_pool_key: Option<&str>,
+) -> Option<String> {
+    let pool = match known_pool_key {
+        Some(key) => key.to_owned(),
+        None => canonical_lsp_key(config).ok()?,
+    };
     let program = file_stamp(&program_path(config)?)?;
+    let workspace_root = Path::new(&config.workspace_root);
     let files = config
         .args
         .iter()
         .flatten()
-        .map(Path::new)
-        .filter(|arg| arg.is_absolute())
-        .filter_map(file_stamp)
+        .filter_map(|arg| arg_file_path(arg, workspace_root))
+        .filter_map(|path| file_stamp(&path))
         .collect::<Vec<_>>();
     Some(digest(&json!({
         "pool": pool,
         "program": program,
         "files": files,
     })))
+}
+
+/// Resolve an argument that names a file (absolute, or relative to
+/// `workspace_root` when it is not a flag).
+fn arg_file_path(arg: &str, workspace_root: &Path) -> Option<PathBuf> {
+    if arg.is_empty() || arg.starts_with('-') {
+        return None;
+    }
+    let path = Path::new(arg);
+    if path.is_absolute() {
+        return Some(path.to_path_buf());
+    }
+    let resolved = workspace_root.join(path);
+    resolved.is_file().then_some(resolved)
 }
 
 /// The key of `path`'s outline from the server `identity` names, for `text`,
@@ -99,7 +125,7 @@ fn keyed(identity: &str, resource: &Value) -> Key {
 }
 
 fn digest(value: &Value) -> String {
-    octocode_engine::digest::sha256(value.to_string().as_bytes())
+    octocode_runtime_base::digest::json_sha256(value)
 }
 
 /// A file's path, size and modification time.

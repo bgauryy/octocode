@@ -8,7 +8,7 @@
 //   serve lists exactly the served routes. That file is the guide's first part;
 //   the rest of it and the tool-flow-*.md parts served after it are hand-written.
 // - skills/common/references/research-loop.md, the one research loop every skill
-//   links, from the Intent line and "Think before calling" steps of
+//   links, from the lead and "Think before calling" steps of
 //   `instructions.head`, all shared tips and the "Prove" section of `instructions.body`. Edit the
 //   loop in core; skills add their own steps, never a second loop.
 //
@@ -68,8 +68,9 @@ function servedSection(text, heading, field) {
 
 /** A standalone guide has no session filter. Include each shared tip once. */
 export function researchLoop({ head, tips = [], body }) {
-  const intent = head.split('\n').find(line => line.startsWith('Intent:'));
-  if (!intent) throw new Error('instructions.head has no "Intent:" line');
+  // The lead: what the head says between its title line and its first section.
+  const intent = head.split(/\n(?=## )/)[0].split('\n').slice(1).join('\n').trim();
+  if (!intent) throw new Error('instructions.head has no lead under its title');
   const steps = [servedSection(head, THINK_HEADING, 'head'), ...tips.map(tip => tip.text.trimEnd())].join('\n');
   const prove = servedSection(body, PROVE_HEADING, 'body');
   return [...LOOP_LEAD, '', '# Research loop', '', intent, '', steps, '', prove, ''].join('\n');

@@ -1,74 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isObject, type Json, type JsonObject } from './json.ts';
-
-const schemaMaps = new Set([
-  '$defs',
-  'definitions',
-  'properties',
-  'patternProperties',
-  'dependentSchemas',
-]);
-const schemaArrays = new Set(['allOf', 'anyOf', 'oneOf', 'prefixItems']);
-const schemaValues = new Set([
-  'additionalProperties',
-  'unevaluatedProperties',
-  'propertyNames',
-  'items',
-  'additionalItems',
-  'unevaluatedItems',
-  'contains',
-  'not',
-  'if',
-  'then',
-  'else',
-]);
-
-/** Visit schemas, not JSON values in const/default/enum/examples or property names. */
-function walk(
-  schema: Json,
-  visit: (schema: JsonObject, named: boolean) => Json,
-  named = false
-): Json {
-  if (!isObject(schema)) return schema;
-  const result = Object.fromEntries(
-    Object.entries(schema).map(([key, value]) => {
-      if (schemaMaps.has(key) && isObject(value))
-        return [
-          key,
-          Object.fromEntries(
-            Object.entries(value).map(([name, child]) => [
-              name,
-              walk(child, visit, key === '$defs' || key === 'definitions'),
-            ])
-          ),
-        ];
-      if (schemaArrays.has(key) && Array.isArray(value))
-        return [key, value.map(child => walk(child, visit))];
-      if (schemaValues.has(key))
-        return [
-          key,
-          Array.isArray(value)
-            ? value.map(child => walk(child, visit))
-            : walk(value, visit),
-        ];
-      return [key, value];
-    })
-  );
-  return visit(result, named);
-}
-
-const canonical = (value: Json): Json =>
-  Array.isArray(value)
-    ? value.map(canonical)
-    : isObject(value)
-      ? Object.fromEntries(
-          Object.entries(value)
-            .sort(([left], [right]) =>
-              left < right ? -1 : left > right ? 1 : 0
-            )
-            .map(([key, child]) => [key, canonical(child)])
-        )
-      : value;
+import { canonical, walkSchema, isObject, type JsonObject } from './json.ts';
 
 /**
  * A name read from the constraint itself, so it changes only when the constraint does:
@@ -108,7 +39,7 @@ export function shareStringSchemas(bundle: JsonObject): JsonObject {
       },
     };
   };
-  walk(bundle, (schema, named) => {
+  walkSchema(bundle, (schema, named) => {
     const part = parts(schema, named);
     if (part) {
       const existing = shapes.get(part.key);
@@ -119,7 +50,7 @@ export function shareStringSchemas(bundle: JsonObject): JsonObject {
   });
   const definitions: JsonObject = {};
   const names = new Map<string, string>();
-  const result = walk(bundle, (schema, named) => {
+  const result = walkSchema(bundle, (schema, named) => {
     const part = parts(schema, named);
     if (!part || (shapes.get(part.key)?.uses ?? 0) < 2) return schema;
     const name = constraintName(part.shape, part.key);

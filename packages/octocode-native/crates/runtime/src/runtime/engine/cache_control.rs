@@ -9,7 +9,25 @@ use std::path::{Path, PathBuf};
 #[serde(rename_all = "camelCase")]
 pub struct CacheClearResult {
     pub removed: Vec<PathBuf>,
+    /// The graph extraction jobs left whole because a running build holds
+    /// them.
+    pub in_use: Vec<PathBuf>,
     pub restart_mcp: bool,
+}
+
+impl CacheClearResult {
+    /// The clear in words, saying when running builds kept it incomplete.
+    pub fn summary(&self) -> String {
+        let kept = match self.in_use.len() {
+            0 => String::new(),
+            1 => " The clear is not complete: 1 graph checkpoint is in use by a running build and was kept. Rerun cache clear after it ends.".into(),
+            jobs => format!(" The clear is not complete: {jobs} graph checkpoints are in use by running builds and were kept. Rerun cache clear after they end."),
+        };
+        format!(
+            "Removed {} cache directories.{kept} Clone checkouts and graph snapshots were kept. Restart separate MCP processes to discard their in-memory caches.",
+            self.removed.len()
+        )
+    }
 }
 
 impl ToolRuntime {
@@ -61,28 +79,41 @@ impl ToolRuntime {
         )
         .map_err(|message| RuntimeError::new(ErrorCode::WorkspaceRootInvalid, message))?;
         let home_for_epoch = home.clone();
-        let removed = tokio::task::spawn_blocking(move || clear_disk(&home, &workspace, &graph))
-            .await
-            .map_err(|error| RuntimeError::new(ErrorCode::ExecutionFailed, error.to_string()))?
-            .map_err(|error| RuntimeError::new(ErrorCode::FileAccessFailed, error.to_string()))?;
+        let ClearedDisk { removed, in_use } =
+            tokio::task::spawn_blocking(move || clear_disk(&home, &workspace, &graph))
+                .await
+                .map_err(|error| RuntimeError::new(ErrorCode::ExecutionFailed, error.to_string()))?
+                .map_err(|error| {
+                    RuntimeError::new(ErrorCode::FileAccessFailed, error.to_string())
+                })?;
         self.maintenance
             .record_cache_epoch(octocode_runtime_base::cache::read_cache_epoch(
                 &home_for_epoch,
             ));
         Ok(CacheClearResult {
             removed,
+            in_use,
             restart_mcp: true,
         })
     }
 }
 
+/// What [`clear_disk`] removed, and the graph jobs it left to their builds.
+#[derive(Debug)]
+struct ClearedDisk {
+    removed: Vec<PathBuf>,
+    in_use: Vec<PathBuf>,
+}
+
 /// `graph` is the snapshot home ([`store::graph_home`]); only its
-/// extraction checkpoints and SCIP index cache go, never a published snapshot.
-fn clear_disk(home: &Path, workspace: &Path, graph: &Path) -> std::io::Result<Vec<PathBuf>> {
+/// extraction checkpoints no build holds ([`store::clear_jobs`]) and SCIP
+/// index cache go, never a published snapshot.
+fn clear_disk(home: &Path, workspace: &Path, graph: &Path) -> std::io::Result<ClearedDisk> {
     let clone_tmp = octocode_tool_github::gh_git::stage_root(home);
     let materialize_git = home.join("tmp").join("materialize-git");
     let materialize_parent = home.join("tmp").join("materialize");
     let epoch_file = octocode_runtime_base::cache::cache_epoch_path(home);
+    let checkpoints = graph.join(".facts");
     let directories: Vec<_> = octocode_runtime_base::cache::Directory::ALL
         .into_iter()
         .map(|dir| dir.path(home))
@@ -92,7 +123,8 @@ fn clear_disk(home: &Path, workspace: &Path, graph: &Path) -> std::io::Result<Ve
             home.join("tmp").join("ratelimit"),
             home.join("tmp").join("tree"),
             home.join("tmp").join("tree-staging"),
-            graph.join(".facts"),
+            home.join("lsp-workspaces"),
+            home.join("lsp").join("rustup-which.json"),
             octocode_lsp::scip_run::scip_cache_root(graph),
         ])
         .collect();
@@ -101,6 +133,7 @@ fn clear_disk(home: &Path, workspace: &Path, graph: &Path) -> std::io::Result<Ve
         &materialize_git,
         &materialize_parent,
         &epoch_file,
+        &checkpoints,
     ]) {
         for parent in path
             .ancestors()
@@ -119,7 +152,10 @@ fn clear_disk(home: &Path, workspace: &Path, graph: &Path) -> std::io::Result<Ve
     // while deletion proceeds, then atomically rename each existing cache
     // directory to a sibling staging name before unlinking it recursively.
     let _ = octocode_runtime_base::cache::bump_cache_epoch(home)?;
-    let mut removed = Vec::new();
+    let store::ClearedJobs {
+        mut removed,
+        in_use,
+    } = store::clear_jobs(&checkpoints)?;
     for path in directories {
         let metadata = match std::fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
@@ -149,7 +185,7 @@ fn clear_disk(home: &Path, workspace: &Path, graph: &Path) -> std::io::Result<Ve
         None,
     )?);
     super::super::maintenance::prune_empty_dirs(&materialize_parent);
-    Ok(removed)
+    Ok(ClearedDisk { removed, in_use })
 }
 
 #[cfg(test)]

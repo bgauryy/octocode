@@ -63,19 +63,18 @@ impl<'a, 'p> Fallback<'a, 'p> {
             return Ok(nodes);
         }
         if unresolved {
-            let (resolved, warnings, _) = {
-                let mut sources = self.sources.lock().await;
-                resolve_definition_chain(
-                    self.client,
-                    &mut sources,
-                    self.snippet_policy,
-                    self.cancel,
-                    path,
-                    line,
-                    character,
-                )
-                .await?
-            };
+            let mut local_sources = SourceCache::new(self.sources.policy());
+            local_sources.share_reads_with(self.snippet_policy);
+            let (resolved, warnings, _) = resolve_definition_chain(
+                self.client,
+                &mut local_sources,
+                self.snippet_policy,
+                self.cancel,
+                path,
+                line,
+                character,
+            )
+            .await?;
             found = resolved;
             for warning in warnings {
                 self.fail(warning).await;

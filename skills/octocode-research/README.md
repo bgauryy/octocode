@@ -92,8 +92,26 @@ Each takes `--help`.
 
 | Script | Purpose |
 |---|---|
+| [`plan-reads.mjs`](scripts/plan-reads.mjs) | Plans exact GitHub reads from pinned spans without making network calls. |
+| [`rank-sources.mjs`](scripts/rank-sources.mjs) | [Preview, rank and resume](references/rank-sources.md) across papers and code. Check the strongest support and counterexample separately, even when both point to the same source. |
 | `render-report.mjs` | Renders saved Markdown output as one self-contained HTML report, or lists reports. |
 | `residue-scan.mjs` | Finds leftover AI tool markers, tracking parameters and placeholders in a draft. |
+
+### Plan pinned GitHub reads
+
+Run from the skill directory. Supply inclusive line pairs in `want`. Only include `verified` lines you can still cite from this exact file at this commit. Omit `verified` when uncertain.
+
+```sh
+node scripts/plan-reads.mjs <<'JSON'
+{"files":[{"owner":"BurntSushi","repo":"ripgrep","commitSha":"e50df40a1967708b9781486b1c017e48040bceb0","path":"README.md","want":[[3,8],[15,15]],"verified":[[5,6]]}]}
+JSON
+```
+
+The result is an array of [`ghGetFileContent` inputs](references/tool-flow-carry.md#batch-pinned-reads). Run each separately. Here one call requests lines 3–4, 7–8 and 15. An empty array means your verified lines cover every request.
+
+When several queries in one call share a repository and commit, the call carries the owner, repository and SHA once. Pass the entire call to the tool.
+
+To split a large plan, supply `maxQueries` per call and `maxRanges` per file query alongside `files`, using limits from the running tool. The planner applies only the limits you provide. Check actual replies for missing lines and errors. Follow continuations unchanged.
 
 ## Troubleshooting
 

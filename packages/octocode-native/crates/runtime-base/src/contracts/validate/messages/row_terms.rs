@@ -63,7 +63,7 @@ pub(super) fn in_row_terms(
         // The tool's one text field shows the text the row means where its
         // own does not read (`text_query::meant_text`).
         let meant_text = crate::id::ToolId::from_name(tool_name)
-            .filter(|tool| crate::contracts::text_query::field(*tool) == Some(field.as_str()))
+            .filter(|tool| crate::contracts::text_field(*tool) == Some(field.as_str()))
             .and_then(|tool| crate::contracts::text_query::meant_text(tool, row));
         let candidates = derived
             .into_iter()

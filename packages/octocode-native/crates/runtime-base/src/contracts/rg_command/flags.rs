@@ -266,6 +266,11 @@ fn read_inner(words: &[String], drop_follow: bool) -> Result<(Read, bool), Strin
                         .ok_or(format!("{word} needs a value."))?,
                 })
             } else {
+                if joined.is_some() && !matches!(flag, Flag::Refused(_)) {
+                    return Err(format!(
+                        "--{name} takes no value; remove '=...' (drop --{name} to keep the default)."
+                    ));
+                }
                 None
             };
             read.apply(&format!("--{name}"), flag, value)?;
@@ -287,7 +292,7 @@ fn read_inner(words: &[String], drop_follow: bool) -> Result<(Read, bool), Strin
                         .cloned()
                         .ok_or(format!("{shown} needs a value."))?
                 } else {
-                    rest.strip_prefix('=').unwrap_or(&rest).to_owned()
+                    rest
                 };
                 read.apply(&shown, flag, Some(value))?;
                 break;

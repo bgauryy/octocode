@@ -35,6 +35,7 @@ sha2 = { workspace = true }
 
 # The detector's prescan gate is extracted from the pattern table at build time.
 [build-dependencies]
+aho-corasick = "1"
 regex-syntax = { workspace = true }
 
 [dev-dependencies]

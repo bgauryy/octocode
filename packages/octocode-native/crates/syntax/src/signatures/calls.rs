@@ -332,21 +332,129 @@ fn type_name<'tree>(node: Node<'tree>, content: &str, depth: u8) -> Option<(Stri
 #[cfg(feature = "tree-sitter-asm")]
 const ASM_BRANCHES: &[&str] = &["bl", "b", "call", "callq", "jmp", "jmpq", "jal", "j"];
 
-/// `bl greet`, `call greet@PLT`: a call to the label written as the one
-/// operand. A register, an immediate or an indirect operand names no label.
+/// Whether `name` (case-insensitive) names an x86/x86-64, ARM/AArch64, or
+/// RISC-V architectural register (so indirect jumps/calls like `call rax` or
+/// `jal ra, target` never treat a register as a symbol call).
+#[cfg(feature = "tree-sitter-asm")]
+fn is_asm_register(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "rax"
+            | "rbx"
+            | "rcx"
+            | "rdx"
+            | "rsi"
+            | "rdi"
+            | "rbp"
+            | "rsp"
+            | "rip"
+            | "eax"
+            | "ebx"
+            | "ecx"
+            | "edx"
+            | "esi"
+            | "edi"
+            | "ebp"
+            | "esp"
+            | "eip"
+            | "ax"
+            | "bx"
+            | "cx"
+            | "dx"
+            | "si"
+            | "di"
+            | "bp"
+            | "sp"
+            | "al"
+            | "bl"
+            | "cl"
+            | "dl"
+            | "ah"
+            | "bh"
+            | "ch"
+            | "dh"
+            | "sil"
+            | "dil"
+            | "bpl"
+            | "spl"
+            | "lr"
+            | "pc"
+            | "fp"
+            | "ip"
+            | "xzr"
+            | "wzr"
+            | "zero"
+            | "ra"
+            | "gp"
+            | "tp"
+    ) {
+        return true;
+    }
+    // r0..r15 (+ d/w/b suffixes), x0..x30, w0..w30, t0..t6, s0..s11, a0..a7
+    let check_range = |prefix: &str, max: u8, allow_suffix: bool| -> bool {
+        let Some(rest) = lower.strip_prefix(prefix) else {
+            return false;
+        };
+        let digits = if allow_suffix {
+            rest.trim_end_matches(['d', 'w', 'b'])
+        } else {
+            rest
+        };
+        !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && digits.parse::<u8>().is_ok_and(|n| n <= max)
+    };
+    check_range("r", 15, true)
+        || check_range("x", 30, false)
+        || check_range("w", 30, false)
+        || check_range("t", 6, false)
+        || check_range("s", 11, false)
+        || check_range("a", 7, false)
+}
+
+#[cfg(feature = "tree-sitter-asm")]
+fn text_is_asm_register(text: &str) -> bool {
+    text.starts_with('%') || is_asm_register(text)
+}
+
+/// `bl greet`, `call greet@PLT`, `jal ra, target_fn`, `jmp .loop`: a call to
+/// the label operand. A register (`call rax`, `call %rax`), immediate, or
+/// indirect operand names no symbol label.
 #[cfg(feature = "tree-sitter-asm")]
 fn asm_branch<'tree>(node: Node<'tree>, content: &str) -> Option<SyntaxCall<'tree>> {
-    let mnemonic = node.child_by_field_name("kind")?;
-    let mnemonic = content.get(mnemonic.byte_range())?.to_ascii_lowercase();
+    let mnemonic_node = node.child_by_field_name("kind")?;
+    let mnemonic = content
+        .get(mnemonic_node.byte_range())?
+        .to_ascii_lowercase();
     if !ASM_BRANCHES.contains(&mnemonic.as_str()) {
         return None;
     }
     let mut cursor = node.walk();
-    let mut operands = node
+    let operands: Vec<Node<'tree>> = node
         .named_children(&mut cursor)
-        .filter(|child| kind_of(child) == "ident");
-    let operand = operands.next().filter(|_| operands.next().is_none())?;
+        .filter(|child| {
+            child.id() != mnemonic_node.id()
+                && matches!(kind_of(*child), "ident" | "meta_ident" | "reg")
+        })
+        .collect();
+    let operand = match operands.as_slice() {
+        [single] => *single,
+        // Two-operand RISC-V `jal rd, target_fn`: first is the link register,
+        // second is the target label.
+        [first, second] if mnemonic == "jal" => {
+            let first_text = content.get(first.byte_range())?.trim();
+            if !text_is_asm_register(first_text) {
+                return None;
+            }
+            *second
+        }
+        _ => return None,
+    };
     let text = content.get(operand.byte_range())?.trim();
+    if text_is_asm_register(text) {
+        return None;
+    }
     let name = text
         .strip_suffix("@PLT")
         .or_else(|| text.strip_suffix("@plt"))

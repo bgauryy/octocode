@@ -78,38 +78,104 @@ pub fn process_fetched_content_with<S: ContentScan>(
     cancel: &impl CancellationCheck,
     fallback: &RegexFallback,
 ) -> LocalFetchResult {
-    let sha256 = octocode_engine::digest::sha256(bytes);
+    read_source(
+        &FetchedSource::single(bytes),
+        q,
+        (source_path, provider_path),
+        facts,
+        security,
+        cancel,
+        fallback,
+    )
+}
+
+/// The digest belongs to the exact buffer that was read. A local batch owns
+/// that buffer once; ordinary and streamed reads borrow their input.
+pub struct FetchedSource<'a> {
+    bytes: std::borrow::Cow<'a, [u8]>,
+    sha256: String,
+    batch_scans: Option<Box<super::retained::Scans>>,
+}
+
+impl<'a> FetchedSource<'a> {
+    pub fn single(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes: std::borrow::Cow::Borrowed(bytes),
+            sha256: octocode_engine::digest::sha256(bytes),
+            batch_scans: None,
+        }
+    }
+
+    pub fn grouped(bytes: Vec<u8>) -> FetchedSource<'static> {
+        FetchedSource {
+            sha256: octocode_engine::digest::sha256(&bytes),
+            bytes: std::borrow::Cow::Owned(bytes),
+            // Even with cross-call reuse off, sibling reads can share an
+            // indexed, redacted source. This memo dies with the batch.
+            batch_scans: octocode_io::memo::is_cache_bypassed().then(Box::default),
+        }
+    }
+
+    pub fn byte_len(&self) -> usize {
+        self.bytes.len()
+    }
+}
+
+pub fn read_source<S: ContentScan>(
+    input: &FetchedSource<'_>,
+    q: &LocalFetchQuery,
+    (source_path, provider_path): (&std::path::Path, &str),
+    facts: &SourceFacts,
+    security: &S,
+    cancel: &impl CancellationCheck,
+    fallback: &RegexFallback,
+) -> LocalFetchResult {
+    let bytes = input.bytes.as_ref();
+    let sha256 = &input.sha256;
     // A continuation page of these bytes replays the view its cursor's
     // first page built, and only cuts its own page from it.
     let retention_for = |query, digest: &str| {
         super::retained::Retention::of(query, digest, (source_path, provider_path), facts, security)
     };
     if local_fetch_query::read_progress(q).is_some()
-        && let Some(kept) = retention_for(q, &sha256).and_then(|kept| kept.replay(q))
+        && let Some(kept) = retention_for(q, sha256).and_then(|kept| kept.replay(q))
     {
         let page = Page {
             source: &kept.source,
             ext: &kept.ext,
             view: &kept.view,
+            automatic: false,
+            exact: None,
         };
-        return render(q, page, facts, source_path, cancel);
+        return warn_hidden(render(q, page, facts, source_path, cancel));
     }
     // A range or match read of bytes already scanned at this path reuses that
     // scan; a cancelled row still ends in `prepare_source`.
     let scan = super::retained::ScannedSource::of(
+        input.batch_scans.as_deref(),
         q,
-        &sha256,
+        sha256,
         (source_path, provider_path),
         facts,
         security,
     );
-    let scanned = scan.as_ref().and_then(|scan| scan.get(q));
+    let (scanned, leading) = scan.as_ref().map_or((None, None), |scan| {
+        scan.read(q, &|| cancel.check().is_err())
+    });
     let had_offsets = scanned
         .as_deref()
         .is_some_and(|cached| cached.offsets.is_some());
     let mut source = match scanned.as_deref() {
         Some(scanned) if cancel.check().is_ok() => scanned.shared(),
-        _ => match prepare_source(q, bytes, sha256, facts, source_path, security, cancel) {
+        _ => match prepare_source(
+            q,
+            bytes,
+            sha256.clone(),
+            facts,
+            source_path,
+            security,
+            cancel,
+        ) {
             Ok(source) => source,
             Err(result) => return *result,
         },
@@ -122,6 +188,7 @@ pub fn process_fetched_content_with<S: ContentScan>(
         {
             scan.keep(&source);
         }
+        drop(leading);
         Ok(super::extraction::Extraction::whole(
             std::mem::take(&mut source.text).into_owned(),
         ))
@@ -139,6 +206,7 @@ pub fn process_fetched_content_with<S: ContentScan>(
         {
             scan.keep(&source);
         }
+        drop(leading);
         super::extraction::extract_indexed(q, &source.text, &source.written(), &offsets)
     };
     let mut ext = match extracted {
@@ -161,9 +229,9 @@ pub fn process_fetched_content_with<S: ContentScan>(
         && (ext.count == Some(0) || !ext.unmatched.is_empty())
         && let Some(widened) = widened_read(q, &source.text, &source.written())
     {
-        let mut read = process_fetched_content_with(
+        let mut read = read_source(
+            input,
             &widened.query,
-            bytes,
             (source_path, provider_path),
             facts,
             security,
@@ -179,14 +247,14 @@ pub fn process_fetched_content_with<S: ContentScan>(
         // A misremembered declaration head reads the file's one declaration
         // of its name, as that read of the declaration's own line.
         if let Some((declared, warning)) = declared_read(q, &source.text, &source.written()) {
-            let mut read = process_fetched_content_as(
+            let mut read = read_source(
+                input,
                 &declared,
-                bytes,
-                source_path,
-                provider_path,
+                (source_path, provider_path),
                 facts,
                 security,
                 cancel,
+                &RegexFallback::Off,
             );
             read.warnings.insert(0, warning);
             return read;
@@ -197,6 +265,14 @@ pub fn process_fetched_content_with<S: ContentScan>(
         }
         return missed;
     }
+    // An auto read of a whole file that compacts loses its exact text, and
+    // the outline its first page may lead with is read from that text: keep
+    // it while the file is longer than a page, the only case that leads.
+    let exact_for_lead = (local_fetch_query::automatic(q)
+        && matches!(q, LocalFetchQuery::Auto6(_))
+        && local_fetch_query::line_limit(q) == usize::MAX
+        && ext.text.len() > super::pagination::line_page_bytes(facts.window))
+    .then(|| ext.text.clone());
     let view = match select_view(q, &mut ext, &source.text, facts.window, cancel) {
         Ok(view) => view,
         Err(Refused::Minified(minified)) => {
@@ -204,13 +280,20 @@ pub fn process_fetched_content_with<S: ContentScan>(
         }
     };
     // Both a warm replay and a cold continuation use the resolved view.
-    // A compact range has no exact gutter marks for a widened block.
+    // A compact range has no exact gutter marks for a widened block. An auto
+    // read that compacted stays `auto` in its continuation: the compact view
+    // would drop the comments auto keeps, and a continuation page that
+    // cannot shrink is served exact, as any auto page is.
+    let original = q;
     let resolved;
-    let q = if local_fetch_query::automatic(q) {
-        let applied = view.mode.unwrap_or(ReadView::Content);
-        if applied == ReadView::Compact && !local_fetch_query::has_matches(q) {
-            ext.matched_lines.clear();
-        }
+    let applied = view.mode.unwrap_or(ReadView::Content);
+    if local_fetch_query::automatic(q)
+        && applied == ReadView::Compact
+        && !local_fetch_query::has_matches(q)
+    {
+        ext.matched_lines.clear();
+    }
+    let q = if local_fetch_query::automatic(q) && applied != ReadView::Compact {
         resolved = match local_fetch_query::updated(q, serde_json::json!({"view": applied})) {
             Ok(query) => query,
             Err(error) => {
@@ -229,8 +312,10 @@ pub fn process_fetched_content_with<S: ContentScan>(
         source: &source,
         ext: &ext,
         view: &view,
+        automatic: local_fetch_query::automatic(original),
+        exact: exact_for_lead.as_deref(),
     };
-    let result = render(q, page, facts, source_path, cancel);
+    let result = warn_hidden(render(q, page, facts, source_path, cancel));
     if result
         .next
         .as_ref()
@@ -242,11 +327,53 @@ pub fn process_fetched_content_with<S: ContentScan>(
     result
 }
 
+/// States the one hidden-character warning of the text `result` shows
+/// ([`super::invisible`]); the text itself is left exact.
+fn warn_hidden(mut result: LocalFetchResult) -> LocalFetchResult {
+    let Some(content) = result.content.as_deref() else {
+        return result;
+    };
+    let numbered = matches!(result.view, Some(ReadView::Compact | ReadView::Symbols));
+    let mut windows = result.source_line_ranges.iter();
+    let mut window = 0..0;
+    let mut shown = 0;
+    let rows = content.split_inclusive('\n').filter_map(|row| {
+        use octocode_runtime_base::response::numbered::{is_separator, span_row};
+        if numbered {
+            let (line, _, text) = span_row(row)?;
+            return Some((None, usize::try_from(line).ok()?, text));
+        }
+        if window.is_empty() {
+            // Only where a window ended is this a marker: inside one, the
+            // same text is a source line.
+            if is_separator(row) {
+                return None;
+            }
+            if let Some(next) = windows.next() {
+                window = next.start..next.end + 1;
+            }
+        }
+        // Past the last window, the row is a further piece of its last line.
+        shown = window.next().unwrap_or(shown);
+        Some((None, shown, row))
+    });
+    if let Some(warning) = super::invisible::warning(rows) {
+        result.warnings.push(warning);
+    }
+    result
+}
+
 /// The view a page is cut from.
+#[derive(Clone, Copy)]
 struct Page<'a> {
     source: &'a Source<'a>,
     ext: &'a super::extraction::Extraction,
     view: &'a View,
+    /// The read left its view to the auto choice: its first page may lead
+    /// with the file's outline whatever view the choice made.
+    automatic: bool,
+    /// The exact text of a whole auto read whose view is a compact layout.
+    exact: Option<&'a str>,
 }
 
 /// Cut this page from its view and build its row.
@@ -257,7 +384,9 @@ fn render(
     source_path: &std::path::Path,
     cancel: &impl CancellationCheck,
 ) -> LocalFetchResult {
-    let Page { source, ext, view } = page;
+    let Page {
+        source, ext, view, ..
+    } = page;
     if let Err(e) = cancel.check() {
         return LocalFetchResult::error(
             local_fetch_query::path(q).to_owned(),
@@ -313,7 +442,7 @@ fn render(
             coverage::disclose(q, &mut result, &declarations);
         }
         if lead.is_none() && overflows(&result) {
-            lead = Some(Lead::of(q, view, ext, source, facts, true));
+            lead = Some(Lead::of(q, &page, facts, true));
         }
         if let Some(Some(lead)) = &lead {
             lead.lead(&mut result);
@@ -342,7 +471,7 @@ fn render(
                         .pagination
                         .as_ref()
                         .is_none_or(|page| page.offset == 0 && !page.has_more)
-                    && let Some(one_page) = Lead::of(q, view, ext, source, facts, false)
+                    && let Some(one_page) = Lead::of(q, &page, facts, false)
                 {
                     let mut with_lead = result.clone();
                     one_page.lead(&mut with_lead);
@@ -417,20 +546,43 @@ impl Lead {
     /// streamed window) of the exact text, within half the row's share.
     fn of(
         q: &LocalFetchQuery,
-        view: &View,
-        ext: &super::extraction::Extraction,
-        source: &Source<'_>,
+        page: &Page<'_>,
         facts: &SourceFacts,
         overflowing: bool,
     ) -> Option<Self> {
+        let Page {
+            source,
+            ext,
+            view,
+            automatic,
+            exact,
+        } = *page;
         if local_fetch_query::read_progress(q).is_some()
-            || view.mode.is_some()
+            || (view.mode.is_some() && !automatic)
             || facts.byte_origin.is_some()
             || facts.file_lines.is_some()
         {
             return None;
         }
         let room = octocode_runtime_base::response::page_windows::row_window(facts.window) / 2;
+        // An auto read of a whole file (no `limit`, ranges or matches) leads
+        // like one that left its view out, from its exact text: its view may
+        // be a compact layout of it.
+        if automatic
+            && overflowing
+            && matches!(q, LocalFetchQuery::Content0(_) | LocalFetchQuery::Auto6(_))
+            && local_fetch_query::line_limit(q) == usize::MAX
+        {
+            let text = if view.mode.is_some() {
+                exact?
+            } else {
+                &view.text
+            };
+            return Self::overview(q, text, room);
+        }
+        if view.mode.is_some() {
+            return None;
+        }
         match q {
             LocalFetchQuery::Content0(asked)
                 if overflowing && asked.view.is_none() && asked.limit.is_none() =>

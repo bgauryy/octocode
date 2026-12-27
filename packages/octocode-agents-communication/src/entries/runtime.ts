@@ -36,5 +36,6 @@ export * as vendorWorkers from '../runtime/vendor-workers.js';
 export { VERSION } from '../runtime/version.js';
 export * as view from '../runtime/view.js';
 export * as viewData from '../runtime/view-data.js';
+export * as workerDirectory from '../runtime/worker-directory.js';
 export * as wire from '../runtime/wire.js';
 export * as workspace from '../runtime/workspace.js';

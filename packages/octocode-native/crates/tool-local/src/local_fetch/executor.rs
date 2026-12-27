@@ -1,13 +1,14 @@
 use super::acquire::*;
-use octocode_contract_types::{ErrorCode, LocalFetchQuery, ReadView};
+use octocode_contract_types::{ErrorCode, LocalFetchQuery};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::security::ContentSecurity;
 use octocode_runtime_base::security::scan::ContentScan;
 pub use octocode_tools_shared::source_view::local_fetch_query;
+use octocode_tools_shared::source_view::view::{FetchedSource, read_source};
 use octocode_tools_shared::source_view::*;
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
@@ -22,6 +23,7 @@ type FlightKey = (PathBuf, String);
 /// single-row and standalone `execute_local_fetch` calls run independently.
 #[derive(Default)]
 pub struct LocalFetchBatchShare {
+    repeated: Option<HashSet<PathBuf>>,
     flights: Mutex<HashMap<FlightKey, Arc<PathFlight>>>,
     file_reads: AtomicUsize,
 }
@@ -30,6 +32,24 @@ impl LocalFetchBatchShare {
     /// Creates an empty batch-scoped single-flight share.
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// Retain buffers only for paths another row can reuse. These names are
+    /// hints only. Each worker still validates its own read before sharing.
+    pub fn plan(canonical: impl IntoIterator<Item = PathBuf>) -> Option<Arc<Self>> {
+        let mut seen = HashSet::new();
+        let mut repeated = HashSet::new();
+        for path in canonical {
+            if !seen.insert(path.clone()) {
+                repeated.insert(path);
+            }
+        }
+        (!repeated.is_empty()).then(|| {
+            Arc::new(Self {
+                repeated: Some(repeated),
+                ..Self::default()
+            })
+        })
     }
 
     /// Number of whole-file disk reads performed through this batch share.
@@ -81,7 +101,6 @@ fn active_batch_share() -> Option<Arc<LocalFetchBatchShare>> {
 struct SharedScanMemo {
     key_blocks: OnceLock<Option<Arc<str>>>,
     source_lines: OnceLock<SourceRedactionMemo>,
-    primed: Mutex<bool>,
 }
 
 struct BatchScan<'a, S> {
@@ -133,15 +152,17 @@ impl<S: ContentScan> ContentScan for BatchScan<'_, S> {
     }
 }
 
+#[derive(Clone)]
 enum SharedFile {
-    Binary {
-        is_image: bool,
-    },
-    Text {
-        bytes: Arc<[u8]>,
-        grown: bool,
-        scan_memo: SharedScanMemo,
-    },
+    Binary { is_image: bool },
+    Text(Arc<SharedText>),
+}
+
+struct SharedText {
+    source: FetchedSource<'static>,
+    grown: bool,
+    scan_memo: SharedScanMemo,
+    _memory_guard: octocode_io::memo::Reservation<'static>,
 }
 
 #[derive(Default)]
@@ -149,7 +170,7 @@ enum FlightState {
     #[default]
     Empty,
     Leading,
-    Ready(Arc<SharedFile>),
+    Ready(SharedFile),
     Bypass,
 }
 
@@ -172,7 +193,7 @@ impl<'a> LeadGuard<'a> {
         }
     }
 
-    fn publish(mut self, file: Arc<SharedFile>) {
+    fn publish(mut self, file: SharedFile) {
         let mut state = self
             .flight
             .state
@@ -279,6 +300,13 @@ fn execute_with_batch_share(
     let Ok(validated) = paths.validate_read(Path::new(local_fetch_query::path(q))) else {
         return execute_local_fetch_direct(q, paths, security, cancel, (window, clasify), fallback);
     };
+    if share
+        .repeated
+        .as_ref()
+        .is_some_and(|paths| !paths.contains(&validated.canonical))
+    {
+        return execute_local_fetch_direct(q, paths, security, cancel, (window, clasify), fallback);
+    }
     let flight = share.flight_for(
         validated.canonical.clone(),
         format!("{:?}", security.limits()),
@@ -296,7 +324,7 @@ fn execute_with_batch_share(
                     is_image,
                 } => {
                     share.file_reads.fetch_add(1, Ordering::Relaxed);
-                    lead.publish(Arc::new(SharedFile::Binary { is_image }));
+                    lead.publish(SharedFile::Binary { is_image });
                     return refuse_binary_with_head(
                         q,
                         &leader_validated.display,
@@ -313,19 +341,37 @@ fn execute_with_batch_share(
                         == octocode_engine::text::BinaryVerdict::Binary
                     {
                         let is_image = octocode_engine::text::is_judgeable_image(&bytes);
-                        lead.publish(Arc::new(SharedFile::Binary { is_image }));
+                        lead.publish(SharedFile::Binary { is_image });
                         return refuse_binary_with_head(
                             q,
                             &leader_validated.display,
                             clasify && is_image,
                         );
                     }
-                    let shared = Arc::new(SharedFile::Text {
-                        bytes: Arc::from(bytes),
+                    // Rendering can itself request a full WHOLE_FILES ticket
+                    // for a parse. Pin only memo capacity here so that this
+                    // batch never waits for its own buffer to be released.
+                    let Some(memory_guard) =
+                        octocode_engine::memory::MEMORY.reserve(bytes.capacity())
+                    else {
+                        drop(lead);
+                        return render_whole_text(
+                            q,
+                            &leader_validated,
+                            (&FetchedSource::single(&bytes), grown),
+                            (window, fallback),
+                            security,
+                            cancel,
+                        );
+                    };
+                    let shared = SharedFile::Text(Arc::new(SharedText {
+                        source: FetchedSource::grouped(bytes),
                         grown,
                         scan_memo: SharedScanMemo::default(),
-                    });
-                    let leader_result = render_shared_file(
+                        _memory_guard: memory_guard,
+                    }));
+                    lead.publish(shared.clone());
+                    return render_shared_file(
                         q,
                         &leader_validated,
                         &shared,
@@ -334,12 +380,10 @@ fn execute_with_batch_share(
                         security,
                         cancel,
                     );
-                    lead.publish(shared);
-                    return leader_result;
                 }
             }
         }
-        FlightState::Ready(ready) => Arc::clone(ready),
+        FlightState::Ready(ready) => ready.clone(),
         FlightState::Bypass => {
             drop(state);
             return execute_local_fetch_direct(
@@ -364,7 +408,7 @@ fn execute_with_batch_share(
                 );
             }
             match &*state {
-                FlightState::Ready(ready) => break Arc::clone(ready),
+                FlightState::Ready(ready) => break ready.clone(),
                 FlightState::Bypass | FlightState::Empty => {
                     drop(state);
                     return execute_local_fetch_direct(
@@ -380,6 +424,8 @@ fn execute_with_batch_share(
             }
         },
     };
+    // Followers only need the lock to obtain the shared buffer.
+    drop(state);
     render_shared_file(
         q,
         &validated,
@@ -400,53 +446,20 @@ fn render_shared_file(
     security: &impl ContentScan,
     cancel: &impl CancellationCheck,
 ) -> LocalFetchResult {
-    let (bytes, grown, scan_memo) = match shared {
+    let text = match shared {
         SharedFile::Binary { is_image } => {
             return refuse_binary_with_head(q, &validated.display, clasify && *is_image);
         }
-        SharedFile::Text {
-            bytes,
-            grown,
-            scan_memo,
-        } => (bytes.as_ref(), *grown, scan_memo),
+        SharedFile::Text(text) => text,
     };
     let batch_scan = BatchScan {
         inner: security,
-        memo: scan_memo,
+        memo: &text.scan_memo,
     };
-    if local_fetch_query::view(q) == ReadView::Symbols {
-        return render_whole_text(
-            q,
-            validated,
-            (bytes, grown),
-            (window, fallback),
-            &batch_scan,
-            cancel,
-        );
-    }
-    let mut primed = scan_memo
-        .primed
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if !*primed {
-        let result = render_whole_text(
-            q,
-            validated,
-            (bytes, grown),
-            (window, fallback),
-            &batch_scan,
-            cancel,
-        );
-        if cancel.check().is_ok() {
-            *primed = true;
-        }
-        return result;
-    }
-    drop(primed);
     render_whole_text(
         q,
         validated,
-        (bytes, grown),
+        (&text.source, text.grown),
         (window, fallback),
         &batch_scan,
         cancel,
@@ -491,7 +504,7 @@ fn execute_local_fetch_direct(
             render_whole_text(
                 q,
                 &validated,
-                (&bytes, grown),
+                (&FetchedSource::single(&bytes), grown),
                 (window, fallback),
                 security,
                 cancel,
@@ -641,7 +654,7 @@ fn acquire_source(
 fn render_whole_text(
     q: &LocalFetchQuery,
     validated: &ValidatedRead,
-    (bytes, grown): (&[u8], bool),
+    (source, grown): (&FetchedSource<'_>, bool),
     (window, fallback): (Option<usize>, &RegexFallback),
     security: &impl ContentScan,
     cancel: &impl CancellationCheck,
@@ -658,9 +671,9 @@ fn render_whole_text(
             error.to_string(),
         );
     }
-    let mut result = process_fetched_content_with(
+    let mut result = read_source(
+        source,
         &named_query,
-        bytes,
         (path, display_path),
         &SourceFacts {
             window,
@@ -684,7 +697,7 @@ fn render_whole_text(
         );
     }
     if grown {
-        note_grown(&mut result, bytes.len());
+        note_grown(&mut result, source.byte_len());
     }
     result
 }

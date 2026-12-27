@@ -32,7 +32,7 @@ pub(super) fn available(catalog: &Value) -> Vec<&str> {
 /// One tool's `tools/list` entry from its presentation `mcp` definition.
 fn entry(
     name: &str,
-    mcp: &Value,
+    mcp: &mut Value,
     listed: &[&str],
     lsp_servers: Option<&[&str]>,
     materialize_listed: bool,
@@ -45,10 +45,17 @@ fn entry(
     );
     // Without an operation whose tool is not listed: a session is never
     // offered a call admission refuses.
+    // This presentation belongs to this connection. Move the chosen schema
+    // out before restricting it so discovery never copies its nested tree.
     let mut input_schema =
         super::super::schema::unlisted_gate(mcp, |needs| listed.contains(&needs))
-            .and_then(|key| mcp["gatedViews"].get(&key)?.get("inputSchema").cloned())
-            .unwrap_or_else(|| mcp["inputSchema"].clone());
+            .and_then(|key| {
+                mcp.get_mut("gatedViews")?
+                    .get_mut(&key)?
+                    .get_mut("inputSchema")
+                    .map(Value::take)
+            })
+            .unwrap_or_else(|| mcp["inputSchema"].take());
     if octocode_runtime_base::id::ToolId::from_name(name)
         .is_some_and(octocode_runtime_base::id::ToolId::lists_lsp_servers)
         && let (Some(text), Some(servers)) = (description.as_str(), lsp_servers)
@@ -69,21 +76,21 @@ fn entry(
     if name == "ghStructure" && materialize_listed {
         entry.insert(
             "annotations".into(),
+            // Hints equal to the MCP default (readOnlyHint false, openWorldHint
+            // true) are omitted, as for every other tool.
             serde_json::json!({
-                "readOnlyHint": false,
                 "destructiveHint": false,
                 "idempotentHint": true,
-                "openWorldHint": true,
             }),
         );
-    } else if let Some(annotations) = mcp.get("annotations") {
-        entry.insert("annotations".into(), annotations.clone());
+    } else if let Some(annotations) = mcp.get_mut("annotations") {
+        entry.insert("annotations".into(), annotations.take());
     }
     Value::Object(entry)
 }
 
 /// The listing for this runtime's catalog.
-pub(super) fn build(presentation: &Value, catalog: &Value) -> Result<Listing, String> {
+pub(super) fn build(mut presentation: Value, catalog: &Value) -> Result<Listing, String> {
     let names = available(catalog);
     if names.is_empty() {
         return Err("No tools are available: this server's settings turn every tool off; check TOOLS_TO_RUN and DISABLE_TOOLS, or choose a tool set with OCTOCODE_TOOLS_PRESET (full, local, github, githubcode, githubhistory).".into());
@@ -96,10 +103,16 @@ pub(super) fn build(presentation: &Value, catalog: &Value) -> Result<Listing, St
     let lsp_servers = catalog["lspServers"]
         .as_array()
         .map(|servers| servers.iter().filter_map(Value::as_str).collect::<Vec<_>>());
-    let mut tools = Vec::new();
+    readers::restrict_instructions(&mut presentation, &names);
+    let discovery = octocode_runtime_base::contracts::compose_discovery(&presentation, &names)
+        .ok_or("Missing MCP discovery instructions")?;
+    let instructions = instructions(&presentation, catalog, |name| names.contains(&name));
+    let mut tools = Vec::with_capacity(names.len());
     for name in &names {
-        let mcp = super::super::schema::tool_entry(presentation, name)
-            .map(|tool| &tool["mcp"])
+        let mcp = presentation["tools"]
+            .as_array_mut()
+            .and_then(|tools| tools.iter_mut().find(|tool| tool["name"] == *name))
+            .and_then(|tool| tool.get_mut("mcp"))
             .filter(|mcp| mcp.is_object())
             .ok_or_else(|| format!("Native catalog tool has no contract: {name}"))?;
         tools.push(entry(
@@ -112,9 +125,8 @@ pub(super) fn build(presentation: &Value, catalog: &Value) -> Result<Listing, St
     }
     Ok(Listing {
         tools,
-        discovery: octocode_runtime_base::contracts::compose_discovery(presentation, &names)
-            .ok_or("Missing MCP discovery instructions")?,
-        instructions: instructions(presentation, catalog, |name| names.contains(&name)),
+        discovery,
+        instructions,
     })
 }
 

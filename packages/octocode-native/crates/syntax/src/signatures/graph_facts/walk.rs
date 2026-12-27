@@ -139,14 +139,20 @@ pub(super) fn visit_node(
     #[cfg(feature = "tree-sitter-scala")]
     let mut scala_terms = (!acc.declarations_only && super::scala::is_scala(&acc.ext))
         .then(receiver::ScalaTerms::default);
-    // An outline of a well-formed Rust file skips what a body declares
-    // nothing in ([`super::rust_bodies`]).
-    let marks =
-        (rust && acc.declarations_only && !root.has_error() && skips_bodies()).then(|| {
-            std::sync::Arc::clone(acc.item_marks.get_or_insert_with(|| {
-                std::sync::Arc::new(super::rust_bodies::ItemMarks::of(content))
-            }))
-        });
+    // An outline of a well-formed Rust, Go, C, or Java file skips function
+    // bodies that contain no declaration-opening tokens ([`super::rust_bodies`]).
+    let marks = (acc.declarations_only && !root.has_error() && skips_bodies())
+        .then(|| {
+            if let Some(existing) = acc.item_marks.as_ref() {
+                Some(std::sync::Arc::clone(existing))
+            } else {
+                let built = super::rust_bodies::ItemMarks::for_extension(&acc.ext, content)
+                    .map(std::sync::Arc::new)?;
+                acc.item_marks = Some(std::sync::Arc::clone(&built));
+                Some(built)
+            }
+        })
+        .flatten();
     let mut frames = vec![Frame::Enter(root, RustContext::default(), 0, None)];
     let mut declarations: Vec<(String, String)> = outer_declaration.into_iter().cloned().collect();
     // Names of the enclosing `mod` items, outermost first.
@@ -158,7 +164,9 @@ pub(super) fn visit_node(
     // them so no collector has to climb `Node::parent()`.
     let mut path: Vec<Node<'_>> = Vec::new();
     while let Some(frame) = frames.pop() {
-        if polls_deadline(&mut steps) && std::time::Instant::now() >= deadline {
+        if polls_deadline(&mut steps)
+            && (crate::signatures::extractor::is_stopped() || std::time::Instant::now() >= deadline)
+        {
             return false;
         }
         let (node, mut context) = match frame {
@@ -298,7 +306,14 @@ pub(super) fn visit_node(
         // Preserve preorder and declaration lifetimes without using the call stack.
         retain_graph_children(acc, node, content, &mut children);
         let children_start = frames.len();
-        let contexts = child_contexts(rust, &context, kind, &children, content);
+        let contexts = child_contexts(
+            &acc.ext,
+            &context,
+            kind,
+            &children,
+            content,
+            marks.is_some(),
+        );
         frames.extend(
             children
                 .iter()
@@ -311,7 +326,7 @@ pub(super) fn visit_node(
         );
         frames[children_start..].reverse();
     }
-    std::time::Instant::now() < deadline
+    !crate::signatures::extractor::is_stopped() && std::time::Instant::now() < deadline
 }
 
 /// Whether an outline may skip `child` of a body whole: no item word, `#` or
@@ -342,16 +357,25 @@ fn skips_bodies() -> bool {
 }
 
 /// The carried context of each of `children`: a Rust file's attribute and
-/// test flags, one default for every other language.
+/// test flags, or the body-nesting flag for Go/C/Java outline body-skipping.
 fn child_contexts(
-    rust: bool,
+    ext: &str,
     context: &RustContext,
     kind: &str,
     children: &[Node<'_>],
     content: &str,
+    tracks_body: bool,
 ) -> Vec<RustContext> {
-    if rust {
+    if ext == "rs" {
         rust_child_contexts(children, content, &context.for_children(kind))
+    } else if tracks_body {
+        let next = RustContext {
+            body: super::rust_bodies::body_below_for(ext, context.body, kind),
+            ..RustContext::default()
+        };
+        std::iter::repeat_with(|| next.clone())
+            .take(children.len())
+            .collect()
     } else {
         std::iter::repeat_with(RustContext::default)
             .take(children.len())
@@ -411,7 +435,7 @@ pub(super) fn method_kind(
     }
     if matches!(
         kind_of(node),
-        "method_declaration" | "method_definition" | "singleton_method" | "method_elem"
+        "method_declaration" | "method_definition" | "method_elem"
     ) {
         return "method";
     }

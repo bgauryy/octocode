@@ -142,3 +142,36 @@ fn large_ascii_and_mixed_utf8_blobs_find_exact_hits_without_missing_unicode_line
     assert_eq!(matched, vec![502]);
     assert_eq!(total, 1);
 }
+
+/// A listed line that only repeats a secret the blob names elsewhere hides
+/// it, as a read of the file does.
+#[test]
+fn a_listed_line_hides_a_secret_the_blob_repeats() {
+    const VALUE: &str = "Zk82Lmq9Rt5Xw3Bn";
+    let security = octocode_runtime_base::security::ContentSecurity::new();
+    let text = format!(
+        "const apiKey = \"{VALUE}\";\n{}needle(\"{VALUE}\", \"password\");\n",
+        "pad();\n".repeat(30)
+    );
+    let hits = scan(
+        text.as_bytes(),
+        "src/a.ts",
+        &["needle".to_owned()],
+        "",
+        Window::default(),
+        &security,
+    );
+    let FileHits::Lines {
+        lines, redacted, ..
+    } = hits
+    else {
+        panic!("the blob is read");
+    };
+    let shown = lines.join("\n");
+    assert!(!shown.contains(VALUE), "{shown}");
+    assert!(
+        shown.contains("needle(\"[REDACTED-TOKENASSIGNMENT]\", \"password\")"),
+        "{shown}"
+    );
+    assert_eq!(redacted, 1);
+}

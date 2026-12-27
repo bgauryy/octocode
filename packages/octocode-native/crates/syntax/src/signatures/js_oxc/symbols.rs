@@ -134,6 +134,25 @@ pub(super) fn class_members(class: &Class, li: &SpanPositions) -> Vec<DocumentSy
                         ]),
                     );
                 }
+                // TypeScript constructor parameter properties (`constructor(public x: T)`)
+                // declare class properties on the enclosing class.
+                if m.kind == MethodDefinitionKind::Constructor {
+                    for parameter in m.value.params.items.iter().filter(|parameter| {
+                        parameter.accessibility.is_some()
+                            || parameter.readonly
+                            || parameter.r#override
+                    }) {
+                        if let BindingPattern::BindingIdentifier(identifier) = &parameter.pattern {
+                            children.push(leaf(
+                                identifier.name.as_str(),
+                                symbol_kind::PROPERTY,
+                                parameter.span,
+                                identifier.span,
+                                li,
+                            ));
+                        }
+                    }
+                }
             }
             ClassElement::PropertyDefinition(p) => {
                 if let Some((name, name_span)) = property_key_name(&p.key) {
@@ -199,14 +218,14 @@ pub(super) fn interface_symbol(
             }
             TSSignature::TSMethodSignature(m) => {
                 if let Some((name, name_span)) = property_key_name(&m.key) {
-                    children.push(
-                        leaf(&name, symbol_kind::METHOD, m.span, name_span, li)
-                            .with_signature(li.signature(m.params.span, m.return_type.as_deref()))
-                            .with_modifiers(&[
-                                (m.kind == TSMethodSignatureKind::Get, Getter),
-                                (m.kind == TSMethodSignatureKind::Set, Setter),
-                            ]),
-                    );
+                    let mut symbol = leaf(&name, symbol_kind::METHOD, m.span, name_span, li)
+                        .with_signature(li.signature(m.params.span, m.return_type.as_deref()))
+                        .with_modifiers(&[
+                            (m.kind == TSMethodSignatureKind::Get, Getter),
+                            (m.kind == TSMethodSignatureKind::Set, Setter),
+                        ]);
+                    symbol.arity = super::arity::parameters(&m.params);
+                    children.push(symbol);
                 }
             }
             _ => {}

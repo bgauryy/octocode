@@ -108,12 +108,18 @@ impl WaitBudget {
         Self::under_caller(base_ms, created, true)
     }
 
-    /// An optional report may outlast its base only while work continues.
-    /// Keep the normal background ceiling even under a long or unbounded
-    /// caller, and always honor a shorter caller deadline.
-    pub(crate) fn optional(base_ms: u32, created: Instant) -> Self {
+    /// An active pull may take the caller's remaining time while its
+    /// server makes progress, but never more than a normal request's
+    /// budget. With no deadline keep the background ceiling even for a
+    /// spinning server. Silence still ends the wait at the base window.
+    pub(crate) fn optional(base_ms: u32, request_ms: u32, created: Instant) -> Self {
         let mut budget = Self::new(base_ms, created);
-        budget.ceiling = Some(budget.capped(created + budget.base * CEILING_FACTOR));
+        let limit = if budget.ceiling.is_some() {
+            Self::fixed(request_ms, created).base
+        } else {
+            budget.base * CEILING_FACTOR
+        };
+        budget.ceiling = Some(budget.capped(created + limit));
         budget
     }
 

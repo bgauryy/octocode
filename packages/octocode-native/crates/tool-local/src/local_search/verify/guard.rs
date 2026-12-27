@@ -72,35 +72,19 @@ fn unproven_noting(
     (Verification::Unverified, rewritten)
 }
 
-fn row_fingerprints(
-    shown: &[octocode_engine::types::TextSearchMatch],
-) -> Vec<(usize, crate::local_search::sources::Digest)> {
-    shown
-        .iter()
-        .map(|matched| {
-            (
-                matched.value.len(),
-                octocode_engine::digest::sha256_digest(matched.value.as_bytes()),
-            )
-        })
-        .collect()
+fn row_snapshots(shown: &[octocode_engine::types::TextSearchMatch]) -> Vec<String> {
+    shown.iter().map(|matched| matched.value.clone()).collect()
 }
 
 fn changed_indices(
     shown: &[octocode_engine::types::TextSearchMatch],
-    before: &[(usize, crate::local_search::sources::Digest)],
+    before: &[String],
 ) -> Vec<usize> {
     shown
         .iter()
         .zip(before)
         .enumerate()
-        .filter_map(|(index, (matched, previous))| {
-            let current = (
-                matched.value.len(),
-                octocode_engine::digest::sha256_digest(matched.value.as_bytes()),
-            );
-            (current != *previous).then_some(index)
-        })
+        .filter_map(|(index, (matched, previous))| (matched.value != *previous).then_some(index))
         .collect()
 }
 
@@ -134,7 +118,7 @@ fn settle_judged_noting(
         );
         return (verified, Vec::new());
     }
-    let before = row_fingerprints(shown);
+    let before = row_snapshots(shown);
     let verified = settle::settle_judged(
         shown,
         placed,
@@ -179,7 +163,7 @@ fn settle_rows_noting(
         );
         return (verified, Vec::new());
     }
-    let before = row_fingerprints(shown);
+    let before = row_snapshots(shown);
     let verified = settle::settle_rows(
         shown,
         windows,
@@ -280,7 +264,7 @@ pub(super) fn guard_source_secrets_noting(
     // read serves: one decision for a file of any size.
     let limit = check.security.limits().whole_source_bytes();
     if meta.len() > limit {
-        let before = row_fingerprints(&file.matches[start..end]);
+        let before = row_snapshots(&file.matches[start..end]);
         let verified =
             super::large::guard_large(file, source, (&opened, &meta), expected, shown, check)?;
         let rewritten = changed_indices(&file.matches[start..end], &before);
@@ -306,7 +290,7 @@ pub(super) fn guard_source_secrets_noting(
             ));
         }
         let grown_meta = opened.metadata().unwrap_or(meta);
-        let before = row_fingerprints(&file.matches[start..end]);
+        let before = row_snapshots(&file.matches[start..end]);
         let verified = super::large::guard_large(
             file,
             source,

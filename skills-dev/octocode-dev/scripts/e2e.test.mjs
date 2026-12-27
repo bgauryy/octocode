@@ -12,7 +12,6 @@ import {
   compactJson,
   differences,
   normalized,
-  querySchemaDifferences,
   selectorValues,
   sentSelectors,
   summarize,
@@ -765,32 +764,19 @@ test('pagination counts the tool that replied, separating default calls from lim
   });
 });
 
-test('input parity checks nested field types and shared scope, even when operations agree', () => {
-  const owner = { type: 'string' };
-  const properties = {
-    owner,
-    ranges: { type: 'array', items: { $ref: '#/$defs/range' } },
+test('schema comparison names a missing field, a changed type and a changed bound', () => {
+  const schema = {
+    properties: { owner: { type: 'string', maxLength: 9 } },
+    $defs: { range: { properties: { startLine: { type: 'integer' } } } },
   };
-  const $defs = {
-    range: { type: 'object', properties: { startLine: { type: 'integer' } } },
-  };
-  const cli = { properties, required: ['owner', 'ranges'], $defs };
-  const mcp = {
-    properties: {
-      owner,
-      queries: { items: { properties, required: ['ranges'] } },
-    },
-    $defs,
-  };
-  assert.deepEqual(querySchemaDifferences(cli, mcp), []);
+  assert.deepEqual(differences(schema, structuredClone(schema)), []);
   for (const alter of [
-    schema => delete schema.properties.owner,
-    schema => (schema.properties.owner = { type: 'integer' }),
-    schema => delete schema.properties.queries.items.properties.ranges,
-    schema => (schema.$defs.range.properties.startLine.type = 'string'),
+    changed => delete changed.properties.owner,
+    changed => delete changed.properties.owner.maxLength,
+    changed => (changed.$defs.range.properties.startLine.type = 'string'),
   ]) {
-    const changed = structuredClone(mcp);
+    const changed = structuredClone(schema);
     alter(changed);
-    assert(querySchemaDifferences(cli, changed).length > 0);
+    assert.equal(differences(schema, changed).length, 1);
   }
 });

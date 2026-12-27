@@ -147,34 +147,108 @@ fn declaring_nodes(tree: &Tree) -> std::collections::HashMap<usize, bool> {
     }
 }
 
-/// The longest identifier of 3 or more word bytes that `root`'s subtree spells
-/// outside any metavariable, as a searcher over the candidate text.
+/// The rarest concrete literal of 3+ bytes (or 2+ bytes for identifiers/strings)
+/// that `root`'s subtree spells outside any metavariable, as a searcher over
+/// candidate bytes. Ranks identifiers (tier 3) > escape-free string fragments
+/// (tier 2) > keywords / multi-char operators (tier 1), preferring longer
+/// literals within each tier. Quote tokens and quoted strings are excluded so
+/// `same_quote` (`'` vs `"`) never causes false negatives.
 fn required_literal(
     root: Node<'_>,
     source: &str,
     expando: Expando,
 ) -> Option<memchr::memmem::Finder<'static>> {
-    let mut best: Option<&str> = None;
+    let mut best: Option<(u8, &str)> = None;
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
         if node.child_count() > 0 {
-            pending.extend(children(node));
+            let kids = children(node);
+            let optional = super::metavars::optional_multi_siblings(&kids, source, expando);
+            for (child, is_opt) in kids.into_iter().zip(optional) {
+                if !is_opt {
+                    pending.push(child);
+                }
+            }
             continue;
         }
-        if node.is_extra() || node.is_missing() || !node.kind().contains("identifier") {
+        if node.is_extra() || node.is_missing() || meta_from_node(node, source, expando).is_some() {
             continue;
         }
         let text = node_text(node, source);
-        let spelled = text.len() >= 3
-            && text
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-            && meta_from_node(node, source, expando).is_none();
-        if spelled && best.is_none_or(|held| text.len() > held.len()) {
-            best = Some(text);
+        // Never pick quote characters or backslashes (`same_quote` allows `'` vs `"`).
+        if text.contains(['\'', '"', '`', '\\']) {
+            continue;
+        }
+        let kind = node.kind();
+        let tier = if kind.contains("identifier") {
+            let valid = text.len() >= 3
+                && text
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+            valid.then_some(3u8)
+        } else if matches!(kind, "string_content" | "string_fragment") {
+            let valid = text.len() >= 3 && text.bytes().all(|b| b.is_ascii_graphic() || b == b' ');
+            valid.then_some(2u8)
+        } else if matches!(
+            kind,
+            "primitive_type"
+                | "number"
+                | "number_literal"
+                | "integer"
+                | "integer_literal"
+                | "float"
+                | "float_literal"
+                | "decimal_integer_literal"
+        ) {
+            let valid = text.len() >= 2
+                && text
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.'));
+            valid.then_some(2u8)
+        } else if matches!(
+            kind,
+            "boolean"
+                | "true"
+                | "false"
+                | "null"
+                | "nil"
+                | "none"
+                | "undefined"
+                | "self"
+                | "this"
+                | "super"
+        ) {
+            let valid = text.len() >= 2
+                && text
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+            valid.then_some(1u8)
+        } else if !node.is_named() {
+            // Concrete keyword (e.g. `await`, `return`, `async`, `interface`, `unsafe`)
+            // or multi-char operator (`===`, `!==`, `::`, `->`, `=>`).
+            let is_keyword = text.len() >= 3
+                && text
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+            let is_operator = text.len() >= 2
+                && text.bytes().all(|byte| {
+                    byte.is_ascii_punctuation()
+                        && !matches!(byte, b';' | b',' | b'(' | b')' | b'{' | b'}' | b'[' | b']')
+                });
+            (is_keyword || is_operator).then_some(1u8)
+        } else {
+            None
+        };
+        let Some(tier) = tier else {
+            continue;
+        };
+        let better = best
+            .is_none_or(|(best_tier, best_text)| (tier, text.len()) > (best_tier, best_text.len()));
+        if better {
+            best = Some((tier, text));
         }
     }
-    best.map(|text| memchr::memmem::Finder::new(text.as_bytes()).into_owned())
+    best.map(|(_, text)| memchr::memmem::Finder::new(text.as_bytes()).into_owned())
 }
 
 fn node_key(node: Node<'_>) -> NodeKey {

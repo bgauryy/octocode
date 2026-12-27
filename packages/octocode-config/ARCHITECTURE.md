@@ -45,10 +45,10 @@ known-key lists.
 - The root export exposes generated `CONFIG_FIELDS` and `DEFAULT_CONFIG` for configuration editors.
 - Native management uses the same metadata to validate edits and redact secret values.
 - The CLI transports management requests without adding a second configuration model.
-- `@octocodeai/octocode-core` authors every research-tool contract, Zod schema,
-  description, and capability-gated schema variants. The `./schema` subpath
-  re-exports it so interfaces import contracts from one place; the root `.`
-  entry never imports core.
+- `@octocodeai/octocode-core` supplies research-tool Zod schemas, capability
+  gates and default descriptions. [clasify.ts](src/contracts/clasify.ts) owns
+  the scouting description, preview example and context notes for `clasify`
+  only. It reuses Core's validators. The root `.` entry never imports core.
 - This package owns the generated Rust tool **types** (see below). No surface
   hand-writes a tool wire type in TypeScript or Rust; TypeScript uses core's Zod
   schemas.
@@ -58,6 +58,9 @@ known-key lists.
 This package is the **only** tool-contract generator. `node skills-dev/octocode-dev/scripts/dev.mjs contracts:regen`
 (repo root: refresh the core copy, then `generate:tool-contract`) is the whole
 change for every consumer:
+
+`src/contracts/{schema,mcp}.ts` join core with the graph tools' contract
+(`packages/octocode-graph/contract`), so "core" below means both.
 
 ```text
 core Zod schemas ── buildEnforcementContractIr ──▶ contract/tool-contract.json ─┐
@@ -69,7 +72,7 @@ core Zod schemas ── tool-contract/presentation.ts
       └── compact-schema.ts ─────────────────────▶ contract/cli-presentation.json ┘
 ```
 
-`presentation.ts` preserves core's published input schema for MCP `tools/list`.
+`presentation.ts` uses the published input schema from `./schema` for MCP `tools/list`.
 The generator uses `@octocodeai/mcp-to-cli/presentation` for command summaries,
 query field types and result fields required by at least one response form.
 Native embeds these as static help alongside the examples for each tool.
@@ -77,7 +80,7 @@ At build time, `compact-schema.ts` turns its `queries.items` and local `$defs`
 into text for CLI `schema`. The same renderer handles gated tools and selected
 operation rows, including those exposed as MCP contract resources. The CLI
 needs no server connection. `--json` keeps the original schemas and native
-validates calls with `tool-contract.json`. Tests compare the listing with core
+validates calls with `tool-contract.json`. Tests compare the listing with `./schema`
 and check the fields, bounds, defaults and notes in every signature.
 
 Native keeps no copy, pin, or regeneration script: cargo reruns `build.rs`

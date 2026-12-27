@@ -11,6 +11,7 @@ The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, w
 - "Which workflow fits this migration, and what are its checkpoints?"
 - "Define the stages, handoffs and rollback for this release."
 - "Several agents will edit this repo at once; set up write lanes."
+- "Plan a [reasoning council](references/role-patterns.md#reasoning-council) to challenge a decision. Which checks can run in parallel, and what can one agent do alone?"
 - "How can we [compare two proposals](references/compare-alternatives.md) without confusing cache effects with improvements?"
 - "How do we [resume an import](references/batch-reconciliation.md) after a partial write?"
 - "When can we [retire an old data format](references/staged-migration.md) while jobs are still running?"
@@ -76,6 +77,7 @@ The agent runs these, and you can run them yourself. Each takes `--help`.
 | Script | Purpose |
 |---|---|
 | `ledger.mjs` | Checks a coverage ledger, marks stale rows, de-duplicates and decides whether a full completion claim is allowed. |
+| [`rank-sources.mjs`](scripts/rank-sources.mjs) | [Resume evidence checks](references/rank-sources.md#verify-and-resume) from a saved reply and checked references. Keep independent reviews separate from the shared queue. |
 | `machine-snapshot.mjs` | Prints CPU, load, memory, swap and disk readings, and whether named child processes have exited. |
 | `render-report.mjs` | Renders saved Markdown reports as one self-contained HTML page; `--check` validates a report. |
 | `residue-scan.mjs` | Finds leftover tool markers and tracking parameters in a draft. |

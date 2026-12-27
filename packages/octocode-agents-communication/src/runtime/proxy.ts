@@ -1,10 +1,8 @@
 /** Explicitly launched, isolated vendor workers using the bound communication tools: launch, supervision and the shared loop. */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { Socket } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import * as catalog from './catalog.js';
 import { callerIdentity } from './caller.js';
 import { databasePath } from './config.js';
@@ -19,6 +17,7 @@ import { truncateCodePoints } from './text.js';
 import { deadlineAfter, monotonic, now, running, type Stop } from './timing.js';
 import type { UsageCounter } from './transport.js';
 import { isObject, objectOrEmpty, type JsonObject } from './validation.js';
+import { createWorkerDirectory } from './worker-directory.js';
 import { WORKERS, type LoopWorker, type ProxyArgs, type ProxyRuntime } from './vendor-workers.js';
 import { TERMINATE_GRACE_MS, Wire, refusal } from './wire.js';
 
@@ -61,7 +60,7 @@ async function worker(args: ProxyArgs, store: DeliveryStore, identity: string, v
   const Handler = WORKERS[vendor];
   if (!Handler) throw new ValidationError(`Unknown worker vendor: ${vendor}`);
   const lock = await claimDeliveryOwner(store.database, identity);
-  const directory = mkdtempSync(join(tmpdir(), 'octocode-worker-'));
+  const directory = createWorkerDirectory();
   const stop = stopEvent();
   try {
     store.attach(identity, { transport: 'raw' });

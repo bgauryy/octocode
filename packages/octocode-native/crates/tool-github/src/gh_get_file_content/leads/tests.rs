@@ -104,9 +104,9 @@ fn a_whole_view_lead_keeps_full_content_and_every_row_is_rewritten() {
             ToolId::GhGetFileContent,
             &whole["input"]["queries"][0]
         ),
-        // The read left `view` out: its lead does too, so the default
-        // minify setting's view serves it.
-        octocode_tools_shared::test_support::default_read_view()
+        // The read left `view` out: its lead does too, so the smart default
+        // serves it: a whole-file read is `auto`, whose candidate is compact.
+        octocode_contract_types::ReadView::Compact
     );
     let window = &next["nextPage"]["input"]["queries"][0];
     assert_eq!(window["readProgress"]["offset"], 50);

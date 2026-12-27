@@ -150,6 +150,17 @@ pub fn code_occurrences(
     ))
 }
 
+fn is_hash_comment_file(file_path: &str) -> bool {
+    let ext = std::path::Path::new(file_path)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .map(str::to_ascii_lowercase);
+    !matches!(
+        ext.as_deref(),
+        Some("md" | "markdown" | "mdx" | "mkd" | "rst" | "adoc" | "txt")
+    )
+}
+
 fn resolve_position_before(
     file_path: &str,
     content: &str,
@@ -162,26 +173,29 @@ fn resolve_position_before(
     if let Some(hit) = resolve_position_with_grammar(file_path, content, &lines, fuzzy, deadline)? {
         return Ok(hit);
     }
-    resolve_position_from_lines(&lines, fuzzy, deadline).or_else(|error| {
+    let hash_comments = is_hash_comment_file(file_path);
+    resolve_position_from_lines(&lines, fuzzy, deadline, hash_comments).or_else(|error| {
         // A miss near the line says where the symbol occurs: the agent's next
         // `line`. As code when the grammar can tell; a file no grammar reads
         // has only its text, where one site is the one meant.
         match code_occurrence_lines(file_path, content, &fuzzy.symbol_name) {
             Some(found) => Err(name_lines(error, "as code", &found)),
             None if Instant::now() >= deadline => Err(error),
-            None => only_text_site(&lines, fuzzy)
-                .ok_or_else(|| found_in_text(&lines, fuzzy))
+            None => only_text_site(&lines, fuzzy, hash_comments)
+                .ok_or_else(|| found_in_text(&lines, fuzzy, hash_comments))
                 .map_err(|found| name_lines(error, "in the file's text", &found)),
         }
     })
 }
 
 /// Zero-based lines that spell the name outside a line comment.
-fn found_in_text(lines: &[&str], fuzzy: &LspFuzzyPosition) -> Vec<usize> {
+fn found_in_text(lines: &[&str], fuzzy: &LspFuzzyPosition, hash_comments: bool) -> Vec<usize> {
     lines
         .iter()
         .enumerate()
-        .filter(|(_, line)| line_scan::find_symbol_in_line(line, &fuzzy.symbol_name, 0).is_some())
+        .filter(|(_, line)| {
+            line_scan::find_symbol_in_line(line, &fuzzy.symbol_name, 0, hash_comments).is_some()
+        })
         .map(|(index, _)| index)
         .collect()
 }
@@ -189,15 +203,20 @@ fn found_in_text(lines: &[&str], fuzzy: &LspFuzzyPosition) -> Vec<usize> {
 /// The hit of the only line of the file's text that spells the name, for a
 /// `line` too far from it; an explicit `occurrence` counts on the line it
 /// named, so it means nothing here.
-fn only_text_site(lines: &[&str], fuzzy: &LspFuzzyPosition) -> Option<LspResolvedSymbol> {
+fn only_text_site(
+    lines: &[&str],
+    fuzzy: &LspFuzzyPosition,
+    hash_comments: bool,
+) -> Option<LspResolvedSymbol> {
     let hint = fuzzy.line_hint.filter(|hint| *hint > 0)?;
     if fuzzy.order_hint.unwrap_or(0) > 0 {
         return None;
     }
-    let [only] = found_in_text(lines, fuzzy)[..] else {
+    let [only] = found_in_text(lines, fuzzy, hash_comments)[..] else {
         return None;
     };
-    let character = line_scan::find_symbol_in_line(lines[only], &fuzzy.symbol_name, 0)?;
+    let character =
+        line_scan::find_symbol_in_line(lines[only], &fuzzy.symbol_name, 0, hash_comments)?;
     Some(line_scan::hit_for(
         lines[only],
         only,
@@ -210,20 +229,33 @@ fn resolve_position_from_lines(
     lines: &[&str],
     fuzzy: &LspFuzzyPosition,
     deadline: Instant,
+    hash_comments: bool,
 ) -> Result<LspResolvedSymbol> {
     check_budget(deadline)?;
     let order_hint = fuzzy.order_hint.unwrap_or(0) as usize;
 
     match fuzzy.line_hint {
-        None | Some(0) => scan_whole_file(lines, &fuzzy.symbol_name, order_hint, deadline)?
-            .ok_or_else(|| {
-                Error::new(format!(
-                    "Could not find symbol '{}' anywhere in the file",
-                    fuzzy.symbol_name
-                ))
-            }),
+        None | Some(0) => scan_whole_file(
+            lines,
+            &fuzzy.symbol_name,
+            order_hint,
+            deadline,
+            hash_comments,
+        )?
+        .ok_or_else(|| {
+            Error::new(format!(
+                "Could not find symbol '{}' anywhere in the file",
+                fuzzy.symbol_name
+            ))
+        }),
         Some(line_hint) => {
-            let result = scan_near_line(lines, &fuzzy.symbol_name, line_hint, order_hint);
+            let result = scan_near_line(
+                lines,
+                &fuzzy.symbol_name,
+                line_hint,
+                order_hint,
+                hash_comments,
+            );
             check_budget(deadline)?;
             result
         }

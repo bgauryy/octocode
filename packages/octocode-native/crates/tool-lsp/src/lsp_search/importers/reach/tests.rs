@@ -220,12 +220,12 @@ async fn split_sets_aside_unreached_candidates() {
     let policy = octocode_runtime_base::test_support::workspace_policy(&root);
     let cancel = &octocode_runtime_base::execution::cancel::NeverCancel;
     let candidates = vec![importer.clone(), local.clone()];
-    let (kept, unreached) = split_reachable(candidates.clone(), None, &policy, cancel)
+    let (kept, unreached) = split_reachable(candidates.clone(), None, &policy, None, cancel)
         .await
         .expect("split");
     assert_eq!((kept, unreached), (candidates.clone(), Vec::new()));
     let module = AnchorModule::of(&anchor, ANCHOR, "errorMessage").map(Arc::new);
-    let (kept, unreached) = split_reachable(candidates, module, &policy, cancel)
+    let (kept, unreached) = split_reachable(candidates, module, &policy, None, cancel)
         .await
         .expect("split");
     assert_eq!((kept, unreached), (vec![importer], vec![local]));
@@ -376,7 +376,7 @@ async fn a_bare_specifier_is_placed_by_the_project() {
     };
     let mut sorted = candidates.clone();
     sorted.sort();
-    let (kept, unreached) = split_reachable(sorted, Some(Arc::new(module)), &policy, cancel)
+    let (kept, unreached) = split_reachable(sorted, Some(Arc::new(module)), &policy, None, cancel)
         .await
         .expect("split");
     assert_eq!((kept, unreached), (expected(true), expected(false)));
@@ -597,7 +597,7 @@ async fn split_reachable_filters_beyond_two_thousand_candidates_deterministicall
     }
     let policy = octocode_runtime_base::test_support::workspace_policy(&root);
     let cancel = octocode_runtime_base::execution::cancel::NeverCancel;
-    let (kept, unreached) = split_reachable(candidates, Some(module), &policy, &cancel)
+    let (kept, unreached) = split_reachable(candidates, Some(module), &policy, None, &cancel)
         .await
         .expect("split");
     assert_eq!(kept.len(), 1);

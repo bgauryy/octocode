@@ -673,8 +673,8 @@ async fn every_view_bounds_a_value_as_a_read_does() {
             let query = json!({"rgCommand": format!("rg -i {view} {needle} '{}'", path.display())});
             responses.push(call(&runtime, "localSearch", query).await.expect("search"));
         }
-        // structureSearch code shape serves the source as written: its
-        // strings are the file's, every secret included.
+        // structureSearch code shape matches the source as written and hides
+        // every secret in the strings it shows.
         // Each grammar's string node; shell and plain text have no
         // structural grammar: a scan of that one file is an empty match row
         // that names it as skipped, as a directory scan does, never an
@@ -713,18 +713,23 @@ async fn every_view_bounds_a_value_as_a_read_does() {
                 .into_value();
             let text = output.to_string();
             for secret in &secrets {
-                assert!(text.contains(secret), "{name}: as written: {output}");
+                assert!(!text.contains(secret), "{name}: {output}");
             }
             let rows = match_rows(&output);
             assert!(secrets.is_empty() || !rows.is_empty(), "{name}: {output}");
-            assert!(!text.contains("[REDACTED"), "{name}: {output}");
+            assert_eq!(
+                text.contains("[REDACTED"),
+                !secrets.is_empty(),
+                "{name}: {output}"
+            );
             let written: Vec<&str> = source.lines().collect();
             for (line, value) in rows {
                 for (at, piece) in (line..).zip(value.split('\n')) {
                     assert!(
-                        written
-                            .get(at.wrapping_sub(1))
-                            .is_some_and(|whole| whole.contains(piece)),
+                        piece.contains("[REDACTED")
+                            || written
+                                .get(at.wrapping_sub(1))
+                                .is_some_and(|whole| whole.contains(piece)),
                         "{name} line {at}: structureSearch shows {piece:?}"
                     );
                 }
@@ -1331,8 +1336,7 @@ async fn a_comment_that_quotes_an_armor_reads_whole() {
 /// known secret replaced carries `redacted: true` and at most one note,
 /// naming the line its placeholder sits on (a read's own page states it; no
 /// hint repeats it); a source that only holds literal placeholder text
-/// carries neither. structureSearch code shape serves the source as written:
-/// no flag, no note, the token itself.
+/// carries neither.
 #[tokio::test]
 async fn a_redacted_row_is_flagged_once_and_a_literal_placeholder_is_not() {
     use crate::support::{call, query_path};
@@ -1363,8 +1367,7 @@ async fn a_redacted_row_is_flagged_once_and_a_literal_placeholder_is_not() {
         ),
     ];
     for (tool, extra) in queries {
-        let written = tool == "structureSearch";
-        for (path, flagged) in [(&token_file, !written), (&literal, false)] {
+        for (path, flagged) in [(&token_file, true), (&literal, false)] {
             let row = if tool == "localSearch" {
                 json!({"rgCommand": format!("rg -i 'export const' '{}'", path.display())})
             } else {
@@ -1380,11 +1383,7 @@ async fn a_redacted_row_is_flagged_once_and_a_literal_placeholder_is_not() {
                 flagged,
                 "{tool} {extra} {path:?}: {output}"
             );
-            assert_eq!(
-                output.to_string().contains(token),
-                written && path == &token_file,
-                "{tool}: {output}"
-            );
+            assert!(!output.to_string().contains(token), "{tool}: {output}");
             let notes = [
                 &data["warnings"],
                 &data["hints"],
