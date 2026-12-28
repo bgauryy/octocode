@@ -6,6 +6,7 @@ import {
   DIRECT_TOOL_DEFINITIONS,
   getPublicToolCatalog,
   operationRows,
+  publishedInputSchema,
   publishedRowSchema,
   TOOL_NAMES,
   toolVariants,
@@ -47,18 +48,21 @@ describe('canonical CLI and MCP discovery', () => {
     }
   });
 
-  it('publishes the same request envelope in CLI schema and MCP', () => {
+  it('publishes the full request on demand and the compact request in tools/list', () => {
     for (const definition of DIRECT_TOOL_DEFINITIONS) {
       const entry = tool(definition.name);
       // lean-mcp-schemas.test.ts holds this to core's schema.
       const listed = at(entry, 'mcp', 'inputSchema');
-      expect(at(entry, 'views', 'query').inputSchema).toEqual(listed);
+      const full = at(entry, 'views', 'query', 'inputSchema');
+      expect(full).toEqual(publishedInputSchema(definition, undefined, 'full'));
+      const validateFull = ajv.compile(full);
       const validate = ajv.compile(listed);
       const validateRow = ajv.compile(at(entry, 'views', 'query', 'querySchema'));
       for (const variant of toolVariants(definition)) {
         if (!variant.example) throw new Error(`Missing example for ${definition.name}`);
         const input = { queries: [variant.example] };
         expect(validate(input), JSON.stringify(validate.errors)).toBe(true);
+        expect(validateFull(input), JSON.stringify(validateFull.errors)).toBe(true);
         // The listing is open: admission refuses an unknown field, and the CLI's row view states it.
         for (const rejected of [variant.example, { ...input, responseLength: 1000 }, { queries: [{ ...variant.example, extras: ['hints'] }] }])
           expect(definition.inputSchema.safeParse(rejected).success, JSON.stringify(rejected)).toBe(false);

@@ -177,7 +177,7 @@ function runStep(binary, args, { cwd, env }) {
 const firstLine = text =>
   String(text).trim().split('\n')[0]?.slice(0, 200) ?? '';
 
-/** The four steps: name, arguments, and the check of a run that exited 0 (null: passed, else why not). */
+/** Release steps: name, arguments, and the check of a run that exited 0 (null: passed, else why not). */
 export const STEPS = [
   {
     name: '--version',
@@ -200,10 +200,27 @@ export const STEPS = [
       if (!Array.isArray(schema?.tools) || !schema.tools.some(t => t?.name === 'localSearch'))
         return 'lists no localSearch';
       if (!Array.isArray(schema.grammarCapabilities)) return 'missing grammar inventory';
-      const languages = new Set(schema.grammarCapabilities.map(g => g?.languageId));
+      // Graph-only providers have no structural language ID. Verify their
+      // exact release coverage separately so an optional provider cannot slip in.
+      const graph = schema.grammarCapabilities.filter(g => g?.languageId === null);
+      const [components] = graph;
+      if (graph.length !== 1 ||
+          components.graphFacts !== true ||
+          components.structuralSearch !== false ||
+          components.syntaxTree !== false ||
+          !Array.isArray(components.extensions) ||
+          components.extensions.length !== 2 ||
+          !components.extensions.includes('vue') ||
+          !components.extensions.includes('svelte'))
+        return 'expected only the Vue/Svelte graph provider';
+      const parsers = schema.grammarCapabilities.filter(g => g?.languageId !== null);
+      if (parsers.some(g => typeof g?.languageId !== 'string' ||
+          g.structuralSearch !== true || g.syntaxTree !== true))
+        return 'invalid structural grammar';
+      const languages = new Set(parsers.map(g => g.languageId));
       // Independent release contract. CSS and SCSS only provide compact views.
       const standard = ['typescript', 'typescriptreact', 'javascript', 'python', 'go', 'rust', 'java', 'c', 'asm'];
-      if (languages.size !== schema.grammarCapabilities.length) return 'duplicate grammar';
+      if (languages.size !== parsers.length) return 'duplicate grammar';
       for (const id of standard) {
         if (!languages.has(id)) return `missing standard grammar ${id}`;
       }

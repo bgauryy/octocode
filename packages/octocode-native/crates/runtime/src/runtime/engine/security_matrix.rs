@@ -82,20 +82,29 @@ fn a_credential_is_refused_or_redacted_by_the_tools_input_policy() {
     let home = tempfile::tempdir().expect("home");
     let runtime = runtime(home.path(), &[]);
     for tool in ToolId::ALL {
-        let found = examples(tool)
-            .into_iter()
-            .find_map(|base| free_text_field(tool, &base, TOKEN).map(|field| (base, field)));
+        let found = examples(tool).into_iter().find_map(|mut base| {
+            // Per-item evaluation now shows an array of evidence strings.
+            // Exercise an actual element without dropping the other items.
+            if base["content"][0].is_string() {
+                base["content"][0] = json!(TOKEN);
+                if is_valid(tool, &base) {
+                    return Some((base, "content".to_owned()));
+                }
+                return None;
+            }
+            let field = free_text_field(tool, &base, TOKEN)?;
+            base[&field] = json!(TOKEN);
+            Some((base, field))
+        });
         // A local tool whose only text is a path (graphBuild) holds no
         // field a credential is refused in: its path names a file here.
-        let Some((base, field)) = found else {
+        let Some((row, field)) = found else {
             assert!(
                 tool.is_local(),
                 "{tool:?}: no query text field accepts a token"
             );
             continue;
         };
-        let mut row = base.clone();
-        row[&field] = json!(TOKEN);
         let admitted = runtime.admit_queries(tool, &input(&row), false, false);
         let shown = payload_text(&admitted);
         assert!(
@@ -116,8 +125,11 @@ fn a_credential_is_refused_or_redacted_by_the_tools_input_policy() {
             let [query] = admitted.queries.as_slice() else {
                 panic!("{tool:?}: the evidence row is admitted once");
             };
+            let evidence = &checked[&field];
             assert!(
-                checked[&field]
+                evidence
+                    .get(0)
+                    .unwrap_or(evidence)
                     .as_str()
                     .is_some_and(|content| !content.contains(TOKEN)),
                 "{tool:?}.{field}: the gate must retain redacted text"

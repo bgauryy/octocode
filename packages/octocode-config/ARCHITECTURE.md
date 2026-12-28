@@ -46,9 +46,9 @@ known-key lists.
 - Native management uses the same metadata to validate edits and redact secret values.
 - The CLI transports management requests without adding a second configuration model.
 - `@octocodeai/octocode-core` supplies research-tool Zod schemas, capability
-  gates and default descriptions. [clasify.ts](src/contracts/clasify.ts) owns
-  the scouting description, preview example and context notes for `clasify`
-  only. It reuses Core's validators. The root `.` entry never imports core.
+  gates, descriptions and examples, including the `clasify` previews.
+  [schema.ts](src/contracts/schema.ts) and [mcp.ts](src/contracts/mcp.ts)
+  register the graph tools and re-export Core. The root `.` entry never imports Core.
 - This package owns the generated Rust tool **types** (see below). No surface
   hand-writes a tool wire type in TypeScript or Rust; TypeScript uses core's Zod
   schemas.
@@ -157,6 +157,13 @@ the producer and document why a fixed shape would lose information. A caller
 can supply arbitrary JSON in classification content, instructions and criteria.
 Provider extensions and detector-specific dictionaries can also be open.
 An intersection may constrain a field more than one branch alone suggests.
+
+The `sections` operation accepts the same `noul`, `choice` and `score`
+questions as `evaluate`. Its text-only union excludes `box`, so the schema
+inlines those three branches in the query, resource and related-call types.
+Their open fields preserve the caller's nested instructions and criteria.
+The [selection producer](../octocode-native/crates/tool-clasify/src/selection/judge/units.rs)
+adds the target to those instructions while retaining the original values.
 
 The two `clasify` result-row branches share the same extensible row, metadata,
 diagnostics and evidence fields. Both retain provider extensions when a row

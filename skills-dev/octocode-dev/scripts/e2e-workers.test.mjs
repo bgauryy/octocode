@@ -15,7 +15,7 @@ test(
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const source = path.join(root, 'source pin');
     fs.writeFileSync(source, 'fixture', { mode: 0o755 });
-    const { bin, drain } = fixtureBinary(source, root);
+    const { bin, drain, workerPid } = fixtureBinary(source, root);
     assert.equal(path.basename(bin), path.basename(source));
     assert.notEqual(fs.statSync(bin).ino, fs.statSync(source).ino);
     assert.deepEqual(fs.readFileSync(bin), fs.readFileSync(source));
@@ -41,6 +41,15 @@ test(
     );
     const other = await listen('b', '{"stopped":true}\n');
     const incomplete = await listen('c', '{"draining":1}\n');
+    const processes = [
+      `  10 ${source} serve --socket ${other}`,
+      `  11 sh -c ${bin} serve --socket ${other}`,
+      `  12 ${bin}-other serve --socket ${other}`,
+    ];
+    assert.throws(() => workerPid(processes), /exactly one/);
+    processes.push(`  13 ${bin} serve --socket ${mine}`);
+    assert.equal(workerPid(processes), 13);
+    assert.throws(() => workerPid([...processes, ...processes]), /exactly one/);
     await drain([
       `${source} serve --socket ${other}`,
       `sh -c ${bin} serve --socket ${other}`,

@@ -7,6 +7,11 @@ command. The `@octocodeai/octocode-mcp` launcher pins all eight packages in
 and runs the stdio MCP server when started with `mcp` or with piped input and no arguments.
 The internal Rust crates stay private.
 
+The root Yarn workspace includes `packages/octocode-native/npm/*`. This lets a clean
+`yarn install --immutable` resolve unpublished platform packages at the exact launcher
+version without local resolution overrides. Consumers of the packed launcher use its
+exact npm pins. Verify the packed packages outside the workspace before promotion.
+
 ## Platforms
 
 | Suffix | Rust target |
@@ -72,7 +77,7 @@ node packages/octocode-native/scripts/build-native.cjs --release --no-default-gr
 
 Repeat `--grammar NAME` for each language. Accepted names are `typescript`, `tsx`, `javascript`, `python`, `go`, `rust`, `java`, `c`, `asm`, `css`, `scss`, `cpp`, `c-sharp`, `cuda`, `scala`, `bash`, `php`, `kotlin`, `powershell` and `sql`. The names map to the CLI crate’s `tree-sitter-<name>` [Cargo features](https://doc.rust-lang.org/cargo/reference/features.html). The CLI starts with its defaults disabled when the wrapper passes `--no-default-features`. The all-grammars option is exclusive. Selection works with explicit targets and PGO. Development and test builds enable all parsers.
 
-Use `schema --view full --json` on the staged executable to check `grammarCapabilities`. TSX reports `typescriptreact`, C# reports `csharp`, and compact-only CSS and SCSS are outside this list. Selection happens at build time. Installing an LSP server cannot add structural matching to the executable.
+Use `schema --view full --json` on the staged executable to check `grammarCapabilities`. TSX reports `typescriptreact`, C# reports `csharp`, and compact-only CSS and SCSS are outside this list. The standard inventory also includes one graph-only provider for Vue and Svelte scripts. Its `languageId` is null, and it provides neither structural search nor syntax trees. Selection happens at build time. Installing an LSP server cannot add structural matching to the executable.
 
 Custom builds replace the staged executable in `npm/<platform>`. Keep them separate from public tarballs. Rebuild the standard set in the release checkout before packing. Verify the exact search grammar inventory on each runnable target and exercise compact CSS and SCSS reads separately.
 

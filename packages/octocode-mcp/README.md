@@ -4,6 +4,31 @@ Octocode's GitHub, package and local code research tools, as an MCP server and a
 
 The npm launcher requires Node.js 24.15 or later. Run `npx -y @octocodeai/octocode-mcp` or install it with `npm install -g @octocodeai/octocode-mcp` (uninstall a global v19 `octocode-mcp` first: both install the `octocode-mcp` command). Both start the same Rust MCP server and CLI as the [standalone binary](https://github.com/bgauryy/octocode/tree/main/packages/octocode-native#install). That binary can also run directly without Node.
 
+## Benchmark
+
+Across 30 GitHub questions, the agent used **13.1% less uncached input with Octocode v20 than with GitHub CLI** and 23.2% less than with v19. All three averaged **9.9/10** for answer quality, rounded to one decimal. Each setup ran once.
+
+Excluding Q26, a question about Zustand documentation, v20 used **7.5% more** uncached input than GitHub CLI.
+
+For two reads of the same GitHub file, v20 took **36.9% less elapsed time** and **23.6% less CPU time** than default GitHub CLI. Both comparisons use 12-round medians. Cached GitHub CLI was faster in a separate test.
+
+Across [11 tool workflows](https://github.com/bgauryy/octocode/blob/main/docs/GH_CLI_VS_OCTOCODE_V20.md#workflow-results), v20 returned **58.1% fewer reply tokens** than v19 (19,196 vs 45,851).
+
+[![Octocode v20 returned 19,196 reply tokens versus 45,851 for v19 across 11 workflows. In 30 GitHub questions v20 used 677,607 uncached input tokens, with mean answer quality of 9.9/10 in both comparisons.](https://raw.githubusercontent.com/bgauryy/octocode/main/docs/benchmark-comparison.svg)](https://github.com/bgauryy/octocode/blob/main/docs/GH_CLI_VS_OCTOCODE_V20.md)
+
+[Read the full benchmark, including results by question and test methods](https://github.com/bgauryy/octocode/blob/main/docs/GH_CLI_VS_OCTOCODE_V20.md)
+
+<details>
+<summary>See the charts for local tools, all 11 workflows and GitHub reads</summary>
+
+![First and repeat times for local reads, searches, directory trees and TypeScript references. v20 used 50–75% less memory at first reply.](https://raw.githubusercontent.com/bgauryy/octocode/main/docs/benchmark-local.svg)
+
+![Reply tokens by workflow. Ten workflows returned fewer tokens on v20. The Rust syntax search workflow returned more.](https://raw.githubusercontent.com/bgauryy/octocode/main/docs/benchmark-workflows.svg)
+
+![For two GitHub reads, v20 took 36.9% less elapsed time and 23.6% less CPU time than default GitHub CLI. Cached GitHub CLI was faster.](https://raw.githubusercontent.com/bgauryy/octocode/main/docs/benchmark-reads.svg)
+
+</details>
+
 ## Use the Rust server from Node
 
 With `@octocodeai/octocode-mcp` installed in your project, the public `/native` export gives a stdio client the executable and arguments to launch.

@@ -275,8 +275,21 @@ pub(super) fn list<'a>(tools: impl Iterator<Item = &'a str>) -> Vec<Resource> {
         .collect()
 }
 
-/// Borrow the exact gated definitions used by tools/list. Resolve the whole
-/// request before serializing anything. No second catalog or permission model.
+/// Start with the session listing so names, descriptions and annotations
+/// stay identical even in a signatures-only session. Expand only on demand.
+fn definition(tool: &Tool, listed: &[&str], materialize: bool) -> Option<Value> {
+    let presentation = octocode_runtime_base::contracts::cli_presentation().ok()?;
+    let entry = schema::tool_entry(presentation, &tool.name)?;
+    let enabled = |name: &str| listed.contains(&name);
+    let mut input = schema::full_input(entry, enabled);
+    super::listing::restrict_input(&mut input, &tool.name, listed, materialize);
+    let mut definition = serde_json::to_value(tool).ok()?;
+    definition["inputSchema"] = input;
+    definition["outputSchema"] = schema::result_schema(&tool.name, enabled, materialize)?;
+    Some(definition)
+}
+
+/// Resolve the whole request before expanding any tool.
 fn discovery(uri: &str, suffix: &str, tools: &[Tool]) -> Option<ResourceContents> {
     let text = if suffix.is_empty() {
         let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
@@ -298,7 +311,23 @@ fn discovery(uri: &str, suffix: &str, tools: &[Tool]) -> Option<ResourceContents
             }
             selected.push(tool);
         }
-        serde_json::to_string(&selected).ok()?
+        let listed = tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>();
+        let materialize = tools.iter().any(|tool| {
+            tool.name == "ghStructure"
+                && tool
+                    .input_schema
+                    .get("properties")
+                    .and_then(|p| p.pointer("/queries/items/properties/materialize"))
+                    .is_some()
+        });
+        let definitions = selected
+            .into_iter()
+            .map(|tool| definition(tool, &listed, materialize))
+            .collect::<Option<Vec<_>>>()?;
+        serde_json::to_string(&definitions).ok()?
     };
     Some(ResourceContents::text(text, uri).with_mime_type(JSON))
 }

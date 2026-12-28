@@ -2,9 +2,29 @@
 
 Use the [benchmark skill](SKILL.md) with any host. The commands below are examples for the [bundled launcher](scripts/agent.mjs). It keeps a separate conversation and private output directory for each agent.
 
+## Compare navigation requests
+
+Run this from a built checkout to compare opening zero, one or two search hits on short and nested paths.
+
+```bash
+platform=$(node -p 'require("./packages/octocode-native/bin/platform.cjs").getPlatformSuffix()')
+bin="packages/octocode-native/npm/$platform/octocode-mcp"
+node packages/octocode-benchmark/scripts/navigation.mjs --bin "$bin"
+# On Unix, verify a second pass against the same private worker.
+node packages/octocode-benchmark/scripts/navigation.mjs --bin "$bin" --warm
+```
+
+The [navigation experiment](scripts/navigation.mjs) checks the returned lines against fixture source on the CLI and MCP. It measures compact JSON bytes for the search and reads, with separate and batched calls. Each target declaration fills its file, so a path-only read provides a second control. Larger files may require explicit ranges to retrieve the same evidence.
+
+The simulated choice adds a result ID and labels to every declaration, even when the caller opens nothing. It resolves the selected labels to the same batch and reuses its measured response. Only ordinary tool calls reach the binary. The totals exclude transport framing, schemas and model costs.
+
+The default run uses memory storage and checks CLI provider counters. `--stats` forces in-process execution, so the warm run omits it. Each transport and path layout gets a private executable, workspace and home. Both passes issue the same search and five reads. They must return identical evidence on the same worker. A final read must reflect a same-size source edit. The runner closes the MCP session and drains only its own worker.
+
+`elapsedMs` sums tool calls and excludes MCP initialization, fixture setup, verification and the edit check. CLI calls include process launch. Treat these as individual observations. A warm worker does not prove a cache hit.
+
 ## Refresh the release benchmark
 
-The [benchmark report](../../docs/GH_CLI_VS_OCTOCODE_V20.md) draws its two SVG figures, text charts and local tables from the packaged research sessions and the local workflow and timing records. After replacing those measurements, run `node packages/octocode-benchmark/scripts/overview.mjs --write` from the repository root. Review the surrounding text, build IDs and tables against the new data. Use `--check` to verify both SVG files and the Markdown charts without writing files. Update the figure labels in [the renderer](scripts/benchmark-figures.mjs) if study dates, builds or sample sizes change.
+The [benchmark report](../../docs/GH_CLI_VS_OCTOCODE_V20.md) draws its two SVG figures, text charts and local tables from the packaged research sessions and the local workflow and timing records. After replacing those measurements, run `node packages/octocode-benchmark/scripts/overview.mjs --write` from the repository root. Review the surrounding text, build IDs and tables against the new data. Use `--check` to verify both SVG files and the Markdown charts without writing files. The local panels read the date and native hash from the timing manifest. Check the study date and sample sizes in [the renderer](scripts/benchmark-figures.mjs).
 
 Run the command below on macOS with Python 3.11 or later, the repository’s Node and Yarn setup, a built workspace and authenticated GitHub CLI. It exercises the installed packages and does not call a research model. The [agent comparison](#run-two-persistent-agents) is independent.
 
@@ -29,7 +49,9 @@ bash "$bench/scripts/refresh-release.sh" "$install/v19" "$install/v20"
 
 If an offline check reports missing provider responses, repeat the cache preparation and rerun the suite. A missing recording can produce a retry warning even when the file contents match. Keep the failed ledger.
 
-The refresh command runs the offline and live suites, rates each tool, compares individual and grouped reads, and measures two GitHub reads in 12 rounds. It uses the six possible launch orders twice each, then runs a separate GitHub CLI cache control. It alternates v19 and v20 for local reads and searches on the 100,000-line fixture. Each workload starts a fresh MCP session per version and round. [The release report](../../docs/GH_CLI_VS_OCTOCODE_V20.md#latest-release-check) and its [latest data](results/tool-efficiency/latest/) are updated only after all measurements reconcile. Failed runs keep their private diagnostics. The two npm installs, caches and test ledgers stay outside the public results.
+When an offline page walk reports duplicate or missing rows, compare it with a live run of the affected tool. Check the recording dates of the first page, continuation pages and independent GitHub CLI results in `.octocode/octocode-dev/tape/`. If they span different snapshots, preserve those files together in private scratch storage. Move only that listing's recordings out of the cache, then run the affected tool in default mode to record the full walk together. Repeat the complete offline suite. Keep the original checks for order, uniqueness and completeness.
+
+The refresh command runs the offline and live suites, rates each tool, compares individual and grouped reads, and measures two GitHub reads in 12 rounds. It uses the six possible launch orders twice each, then runs a separate GitHub CLI cache control. It alternates v19 and v20 for local reads and searches on the 100,000-line fixture. Each workload starts a fresh MCP session per version and round. [The release report](../../docs/GH_CLI_VS_OCTOCODE_V20.md#packaged-release-check) and its [latest data](results/tool-efficiency/latest/) are updated only after all measurements reconcile. Failed runs keep their private diagnostics. The two npm installs, caches and test ledgers stay outside the public results.
 
 Run this check offline to detect a stale document, changed measurement scripts, mismatched native bytes or altered measurements. This checks the saved measurements against the supplied package. To test the package against the current workspace contract, run the surface checks too. The version string alone cannot distinguish builds.
 
@@ -69,11 +91,15 @@ node "$bench/scripts/read-tokens.mjs" "$install/counters" "$install/previous" "$
 
 ### Measure a local development build
 
+For the final v20 comparison, use the host release profile on macOS arm64. This builds an optimized executable locally without publishing. Earlier debug runs used `build:dev` and include the cost of the debug profile. Confirm the installed binary matches the host build before starting any timings. Run each performance schedule separately and keep all 12 rounds together.
+
+On macOS the kernel can report a process lifetime peak below the sampled footprint. The sampler reads that process again until it gets a consistent reading or the existing arm deadline aborts the run. It never changes a returned number or repeats a timed action to repair a sample. Keep rejected schedules separate and rerun the complete schedule. The [earlier sampler](results/tool-efficiency/latest/performance.py.txt) remains available for verifying the archived measurements.
+
 Keep the packaged archive intact with `--local`. This runs the same schedules and checks, writes [local-build](results/tool-efficiency/local-build/) and replaces only the local section in the comparison. Save earlier measurements before another refresh. Use a fresh install directory with v19 and the platform variable from the first example. Run on macOS from the repository root.
 
 ```bash
 set -eo pipefail
-node skills-dev/octocode-dev/scripts/dev.mjs build:dev
+node skills-dev/octocode-dev/scripts/dev.mjs build
 node skills-dev/octocode-dev/scripts/dev.mjs check-outputs
 mkdir -p "$install/pkg"
 (cd packages/octocode-mcp && node scripts/check-entrypoints.mjs && node ../../skills-dev/octocode-dev/scripts/package-build.mjs stage dist)
@@ -88,7 +114,19 @@ npm install --prefix "$install/counters" --cache "$install/npm" --ignore-scripts
 python3 -B "$bench/scripts/payload_tokens.py" "$install" "$bench/results/tool-efficiency/local-build/performance.json" > "$install/payloads.csv"
 ```
 
-The last step repeats the fixtures outside the timing loop and measures the arguments and returned text. Review the new CSV before replacing the archived token sample. For a paired run, use the packaged candidate from the first example as `previous` in the paired schedule above. Keep its checksums and the local build's compiler profile with the results. The additional workflow observations are a separate replay of the [eleven scenarios](../../docs/GH_CLI_VS_OCTOCODE_V20.md#6-eleven-workflows-on-real-repositories).
+The last step repeats the fixtures outside the timing loop and measures the arguments and returned text. Review the new CSV before replacing the archived token sample. For a paired run, use the packaged candidate from the first example as `previous` in the paired schedule above. Repeat the schedule in a separate output directory for confirmation. Keep the checksums and the local build's compiler profile with the results. The additional workflow observations are a separate replay of the [eleven scenarios](../../docs/GH_CLI_VS_OCTOCODE_V20.md#6-eleven-workflows-on-real-repositories).
+
+Use the all-tier offline ledger path printed during the run to compare the installed CLI and MCP definitions with the generated schemas. The check validates examples and recorded inputs and outputs locally. Only aggregate counts go into the report.
+
+```bash
+node "$bench/scripts/contract-checks.mjs" --bin "$bin" --ledger "$offline" > "$install/contract-checks.json"
+```
+
+After refreshing the local measurements, compare the installed read planners against the packaged and local manifests. The default comparison above uses the two older packaged builds.
+
+```bash
+node "$bench/scripts/read-tokens.mjs" --local "$install/counters" "$install/previous" "$install/v20" > "$install/arguments.csv"
+```
 
 #### Measure directory trees and TypeScript references
 
@@ -108,7 +146,7 @@ Review the CSV and companion JSON together before replacing the [local measureme
 
 This study uses paid model accounts. It makes 90 research answers and 120 accepted blind reviews. Retries can add usage. Use the authenticated Octocode RPC host with Carbon and Neon configured. Store private rounds outside version control. Never publish answers, credentials, event logs or judge notes.
 
-Use the release installs above. Set `bin` to the same packaged executable used for the performance run. The GitHub bank is pinned to the original revision. For Q13 this round asks for issue and pull request metadata only. A different prompt changes the question fingerprint.
+Use the optimized host installs above. Set `bin` to the installed executable matching [the current measurements](results/tool-efficiency/local-build/run.json). The GitHub bank is pinned to the original revision. For Q13 this round asks for issue and pull request metadata only. A different prompt changes the question fingerprint.
 
 ```bash
 export OCTOCODE_LANE=paid-comparison
@@ -142,7 +180,7 @@ node "$bench/scripts/study-markdown.mjs" --check
 
 The panel presents anonymous answers in opposite orders to two judges. Each baseline receives 15 first positions per judge. Use `--watch` after the research sessions start to judge completed pairs while other questions run. To retry a failed verdict, rerun the panel command in the same round. It keeps every prior attempt and skips valid scores. A failed researcher needs a fresh session. Keep the original files and disclose that attempt separately.
 
-The writer compares the request counters with the event streams and checks the turn records, model settings, question digest, judge results and native hash before updating the [same Markdown report](../../docs/GH_CLI_VS_OCTOCODE_V20.md). The offline check reads only the exported tables and verification records. Run the release checks first so both sections identify the same executable.
+The writer compares the request counters with the event streams and checks the turn records, model settings, question digest, judge results and native hash before updating the [same Markdown report](../../docs/GH_CLI_VS_OCTOCODE_V20.md). The offline check reads only the exported tables and verification records. Run the local checks first so both sections identify the same executable. After writing the study, run `node "$bench/scripts/overview.mjs" --write` and verify with `--check`. Review the headline, captions and narrative against the regenerated tables.
 
 ## Prepare a private round
 

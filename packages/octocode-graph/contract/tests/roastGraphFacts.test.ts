@@ -81,7 +81,7 @@ describe('graphQuery text defines what it names', () => {
     const { tool } = served('graphQuery');
     expect(tool.description.match(/lspSearch references/g)?.length).toBe(1);
     expect(tool.description).toMatch(
-      /Edges are syntax evidence: confirm with lspSearch references/
+      /Edges are syntax evidence: confirm with octocode-mcp lspSearch references/
     );
   });
 
@@ -99,6 +99,7 @@ describe('graphBuild text', () => {
     // keep is unlisted: its unit stays in the tool's schema.
     expect(rowNote('graphBuild', 'keep')).toMatch(/Snapshots kept per scope/);
     expect(tool.description).not.toMatch(/both sides/);
+    expect(tool.description).toContain('octocode-mcp lspSearch');
     expect(tool.description).toMatch(
       /To graph a clone, set OCTOCODE_GRAPH_HOME \(MCP\/CLI env or home \.env\)/
     );

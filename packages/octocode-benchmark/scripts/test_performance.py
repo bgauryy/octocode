@@ -1,5 +1,6 @@
 """Offline checks for the three-way macOS benchmark. Run with unittest discovery."""
 import csv
+import io
 import json
 from pathlib import Path
 from statistics import median
@@ -65,7 +66,22 @@ class BenchmarkTests(unittest.TestCase):
         checks = json.loads((base / "checks.json").read_text())
         self.assertTrue(checks["repeatedSecret"])
         self.assertEqual(checks["pin"]["sha256"], run["native"][:12])
+        self.assertEqual(checks["pin"]["fullSha256"], run["native"])
         self.assertEqual(len(checks["passed"]), 11)
+        for sample in ("navigation", "warm"):
+            self.assertEqual(json.loads((base / (sample + ".json")).read_text())["hash"], run["native"])
+        contract = json.loads((base / "contract-checks.json").read_text())
+        self.assertEqual(contract["native"], run["native"])
+        self.assertEqual(contract["errors"], [])
+        with (base / "tools.csv").open() as stream:
+            tools = list(csv.DictReader(stream))
+        self.assertCountEqual([r["tool"] for r in tools], [r["name"] for r in contract["summary"]])
+        for key, total in contract["totals"].items():
+            self.assertEqual(total, sum(r[key] for r in contract["summary"]))
+        with (base / "arguments.csv").open() as stream:
+            arguments = list(csv.DictReader(stream))
+        self.assertEqual([r["plan"] for r in arguments], ["separate", "previous", "current"])
+        self.assertEqual(arguments[-1]["plannerSha256"], run["sha256"]["plan-reads.mjs"])
         with (base / "payloads.csv").open() as stream:
             samples = list(csv.DictReader(stream))
         expected = [(arm, fixture, phase)
@@ -127,13 +143,16 @@ class BenchmarkTests(unittest.TestCase):
                                             zip(*runs["previous"]), zip(*runs["v20"]), strict=True):
                     before, after = median(old), median(new)
                     lower = sum(a < b for a, b in zip(new, old, strict=True))
-                    line = (f"| {workload} | {metric} | {before:.2f} | {after:.2f} | "
-                            f"{(after / before - 1):+.1%} | {lower}/{len(orders)} |")
+                    pct = f"{(after / before - 1):+.1%}"
+                    if pct in ("-0.0%", "+0.0%"):
+                        pct = "<0.1% lower" if after < before else "<0.1% higher" if after > before else "0.0%"
+                    line = (f"| {workload} | {metric} | {before:.1f} | {after:.1f} | "
+                            f"{pct} | {lower}/{len(orders)} |")
                     self.assertIn(line, report)
             self.assertIsNone(next(rows, None))
             prior, current = footprints["previous"], footprints["v20"]
             lower = sum(new < old for old, new in zip(prior, current, strict=True))
-            self.assertIn(f"| {measurements.parent.name} | {median(prior):.3f} | {median(current):.3f} | "
+            self.assertIn(f"| {measurements.parent.name} | {median(prior):.1f} | {median(current):.1f} | "
                           f"{lower}/{len(prior)} |", report)
         self.assertEqual(meta["rounds"], len(bench.ORDERS))
         self.assertEqual(meta["validatedReads"], len(bench.ORDERS) * 4)
@@ -209,6 +228,15 @@ class BenchmarkTests(unittest.TestCase):
         files[0] = files[1]
         with self.assertRaises(ValueError):
             bench.validate_local("v20", "search", v20(files=files, matchCount=len(files)))
+
+    def test_inconsistent_memory_counters_repeat_the_sample_only(self):
+        samples = [bench.Usage(user=5, phys=12, peak=10), bench.Usage(user=7, phys=11, peak=13)]
+        with patch("sys.stdout", new_callable=io.StringIO) as output, \
+             patch.object(bench, "read_usage", side_effect=samples) as read, \
+             patch.object(bench.LIB, "proc_listchildpids", return_value=0):
+            self.assertEqual(bench.snapshot(42, 1), (7, 11, 13, 1))
+            self.assertEqual(read.call_count, len(samples))
+            self.assertEqual(output.getvalue(), "")  # stdout can carry payload CSV
 
     def test_workers_reaped_children_and_peaks(self):
         parent = bench.Usage(user=10, system=2, child_user=5, child_system=1, phys=20, peak=30)

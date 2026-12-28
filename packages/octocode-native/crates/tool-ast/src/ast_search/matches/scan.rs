@@ -133,8 +133,13 @@ pub(super) fn scan_file(
     let mut test_code_unread = Vec::new();
     let mut verdict_inputs = Vec::new();
     if let Some(scoped) = octocode_tools_shared::test_code::Scoped::of(q.test_code(), paths) {
-        r.matches
-            .retain(|matched| scoped.keeps(canonical, matched.start_line));
+        if scope.inline.is_some() {
+            let keep = scoped.inline_filter(scope.language.as_deref(), source);
+            r.matches.retain(|matched| keep(matched.start_line));
+        } else {
+            r.matches
+                .retain(|matched| scoped.keeps(canonical, matched.start_line));
+        }
         test_code_excluded = scoped.excluded();
         test_code_unread = scoped.unread();
         verdict_inputs = scoped.watched();

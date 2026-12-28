@@ -37,7 +37,7 @@ Check each row for errors, revision and returned lines. Follow required continua
 - **`ghSearchCode` requires `owner`.** With no owner, start from `artifactSearch` or `ghSearchRepo`; never guess.
 - **Match search scope to the claim.** LSP references can reach workspace importers beyond the anchor package; graph, AST and text stay within their requested paths.
 - **AST and graph edges are candidates.** Check grammar capabilities, parse assessment and scan coverage, then confirm with LSP. Empty LSP while `analysisContext` reports errors is not absence.
-- **Graph needs the workspace.** When listed, `graphBuild` rejects a materialized or cloned path outside it; use AST and text there.
+- **Graph scope.** By default `graphBuild` requires a path in the workspace. A readable clone or materialized tree outside it needs `OCTOCODE_GRAPH_HOME` set to a writable directory outside the scan. Otherwise use AST and text there.
 - **Materialize until `location.coverage.state` is `complete`.** A large selection returns `partial`; follow `next.continueMaterialize`.
 - **Fetched code has no LSP by default.** Text and AST work on materialized and cloned trees. `lspSearch` refuses them (`errorCode:"policy"`), and any root holding them, because a server can run repository code; only the user's `lsp.trustFetchedCode` opts in. With it on, LSP reports `inferredProject` without a tsconfig and `documentAnalysisErrors` when imported files were left out, so include project config and the source tree, then read `coverage`. A whole-repo claim needs `ghCloneRepo` (CLI, or MCP with `OCTOCODE_ENABLE_CLONE` and the local tools on); sparse paths limit what it proves.
 - **Discussion lives only on GitHub.** Prefer a local checkout for code; use `ghGetHistoryItem` for PR intent.

@@ -104,10 +104,39 @@ test('visual comparisons stay in sync with the results and the Markdown report',
   const docs = new URL('../../../docs/', import.meta.url);
   const md = readFileSync(new URL('GH_CLI_VS_OCTOCODE_V20.md', docs), 'utf8');
   const figures = renderFigures();
-  assert.equal(Object.keys(figures).length, 2);
+  // Preserve version identifiers and SVG coordinates, round visible measurements only.
+  const extraDigits = /(?<![\w.])\d[\d,]*\.\d{2,}(?!\d|\.\d)/;
+  assert.doesNotMatch(md, extraDigits);
+  const overview = figures['benchmark-comparison.svg'];
+  const reads = figures['benchmark-reads.svg'];
+  const measures = [
+    overview.match(/([\d.]+%) (?:less|more) uncached input vs GitHub CLI/)[1],
+    overview.match(/v20 used ([\d.]+% (?:less|more)) uncached input/)[1],
+    reads.match(/([\d.]+% (?:less|more)) time/)[1],
+    reads.match(/([\d.]+% (?:less|more)) CPU time/)[1],
+  ];
+  const checkSummary = content => {
+    assert.doesNotMatch(content, extraDigits);
+    for (const metric of measures) assert(content.includes(metric), metric);
+  };
+  assert.doesNotMatch(md, extraDigits);
+  checkSummary(md.split('## Evidence and methods')[0]);
+  assert.deepEqual(Object.keys(figures).sort(), [
+    'benchmark-comparison.svg',
+    'benchmark-local.svg',
+    'benchmark-reads.svg',
+    'benchmark-workflows.svg',
+  ]);
+  for (const file of ['README.md', 'packages/octocode-mcp/README.md']) {
+    const page = readFileSync(new URL('../' + file, docs), 'utf8');
+    checkSummary(page.split('## Benchmark')[1].split('\n## ')[0]);
+    assert.match(page, /!\[.+?\]\([^)]*docs\/benchmark-comparison\.svg\)/);
+    assert.match(page, /docs\/GH_CLI_VS_OCTOCODE_V20\.md/);
+  }
   for (const [name, svg] of Object.entries(figures)) {
     assert.equal(readFileSync(new URL(name, docs), 'utf8'), svg);
     assert(md.includes('](' + name + ')'));
+    assert.doesNotMatch(svg.replace(/<[^>]*>/g, ''), extraDigits);
     assert.match(svg, /<title>[^<]+<\/title>/);
     assert.match(svg, /<desc>[^<]+<\/desc>/);
     assert.doesNotMatch(
@@ -115,4 +144,35 @@ test('visual comparisons stay in sync with the results and the Markdown report',
       /NaN|undefined|<script|<foreignObject|href=|peak memory/i
     );
   }
+});
+
+test('the comparison preserves distinct v20 quality scores on the two panels', async () => {
+  const { comparisonFigure } =
+    await import('../../../packages/octocode-benchmark/scripts/benchmark-figures.mjs');
+  const svg = comparisonFigure({
+    build: 'test',
+    calls: [
+      { arm: 'v19', workflow: 'read', replyTokens: '100' },
+      { arm: 'v20', workflow: 'read', replyTokens: '65' },
+    ],
+    questions: [
+      { question: 'Q1', v20Uncached: 3, ghUncached: 5 },
+      { question: 'Q2', v20Uncached: 7, ghUncached: 2 },
+    ],
+    clock: String,
+    timing: () => ({ v20: 2, v19: 3, gh: 1, cached: 1 }),
+    session: key => ({
+      v20:
+        key === 'uncachedInput' ? 10 : key === 'ghPanelQuality' ? 9.125 : 9.875,
+      v19: 8,
+      gh: 7,
+    }),
+  });
+  assert.match(svg, /9\.1 \/ 10/);
+  assert.match(svg, /9\.9 \/ 10/);
+  assert.equal(svg.match(/ \/ 10</g).length, 4);
+  assert.match(svg, /35\.0%/);
+  assert.match(svg, /42\.9% more uncached input vs GitHub CLI/);
+  assert.match(svg, /Excluding Q1/);
+  assert.match(svg, /250\.0% more uncached input/);
 });

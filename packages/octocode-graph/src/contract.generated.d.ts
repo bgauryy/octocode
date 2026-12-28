@@ -1470,7 +1470,6 @@ background?: ClassificationContext
 model?: string
 longContext?: boolean
 view?: ClasifyViewContinuationInput
-questions?: ClasifyQuestions
 assets?: {
 [k: string]: {
 source: ({
@@ -1493,6 +1492,7 @@ url: string
 }
 operation: "evaluate"
 preview?: boolean
+questions?: ClasifyQuestions
 /**
  * @minItems 1
  * @maxItems 100
@@ -1508,7 +1508,6 @@ background?: ClassificationContext
 model?: string
 longContext?: boolean
 view?: ClasifyViewContinuationInput
-questions?: ClasifyQuestions
 assets?: {
 [k: string]: {
 source: ({
@@ -1531,6 +1530,7 @@ url: string
 }
 operation: "evaluate"
 preview?: boolean
+questions?: ClasifyQuestions
 /**
  * @minItems 1
  * @maxItems 100
@@ -1575,7 +1575,6 @@ background?: ClassificationContext
 model?: string
 longContext?: boolean
 view?: ClasifyViewContinuationInput
-questions?: ClasifyQuestions
 assets?: {
 [k: string]: {
 source: ({
@@ -1598,6 +1597,7 @@ url: string
 }
 operation: "evaluate"
 preview?: boolean
+questions?: ClasifyQuestions
 /**
  * @minItems 1
  * @maxItems 100
@@ -1668,7 +1668,44 @@ url: string
 }
 maxRequests?: number
 background?: ClassificationContext
-questions: ClasifyQuestions
+questions: {
+[k: string]: {
+type: "noul"
+instructions?: ((string | {
+[k: string]: unknown
+} | unknown[]) | null)
+criteria?: ({
+true?: ((string | {
+[k: string]: unknown
+} | unknown[]) | null)
+false?: ((string | {
+[k: string]: unknown
+} | unknown[]) | null)
+} | null)
+} | {
+type: "choice"
+instructions?: ((string | {
+[k: string]: unknown
+} | unknown[]) | null)
+criteria: {
+[k: string]: string | {
+[k: string]: unknown
+} | unknown[] | null
+}
+} | {
+type: "score"
+instructions?: ((string | {
+[k: string]: unknown
+} | unknown[]) | null)
+/**
+ * @minItems 2
+ * @maxItems 10
+ */
+criteria: (string | {
+[k: string]: unknown
+} | unknown[])[]
+}
+}
 model?: string
 longContext?: boolean
 view?: ClasifyViewContinuationInput

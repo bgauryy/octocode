@@ -490,6 +490,8 @@ fn run_match_under_with_index(
     };
     let qualified = qualified_miss(q, &scope, &scan, (paths, row_paths), cancel);
     let exact_miss_scope = grouped.total_matches == 0
+        // A filtered match proves the pattern did run against this construct.
+        && scan.test_code_excluded.lines == 0
         && grouped.scanned_files > 0
         && !scan.truncated
         && q.scan_offset() == 0;

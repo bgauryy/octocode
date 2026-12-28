@@ -1,6 +1,12 @@
 // Only chart fences and marked tables are generated. Keep the interpretation in GH_CLI_VS_OCTOCODE_V20.md.
 import assert from 'node:assert/strict';
-import { comparisonFigure, localFigure } from './benchmark-figures.mjs';
+import {
+  comparisonFigure,
+  localFigure,
+  readFigure,
+  workflowFigure,
+  workflowTotals,
+} from './benchmark-figures.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import {
   rows,
@@ -40,10 +46,16 @@ function bars(values, format) {
 
 function measurements() {
   const sessions = rows(read('paid/octo-carbon-3way-summary.csv'));
+  const questions = rows(read('paid/octo-carbon-3way-questions.csv'));
   const calls = rows(read('local-build/workflows.csv'));
   const csv = read('local-build/performance.csv');
   const manifest = read('local-build/performance.json');
   const meta = JSON.parse(manifest);
+  assert.equal(
+    JSON.parse(read('paid/study.json')).nativeSha256,
+    meta.sha256.native,
+    'Agent sessions and timed tools must use the same executable'
+  );
   const { v19, v20, gh } = summarizePerformance(csv, meta);
   const { cached, ...local } = summarizeControls(csv, meta);
   const extra = summarizeAdditional(
@@ -74,18 +86,63 @@ function measurements() {
     const s = Math.round(seconds);
     return Math.floor(s / 60) + 'm ' + String(s % 60).padStart(2, '0') + 's';
   };
-  return { session, timing, clock, calls, tasks };
+  const date = new Date(meta.started).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  });
+  const build = `${date}   /   v20 ${meta.sha256.native.slice(0, 12)}`;
+  return { session, timing, clock, calls, tasks, build, questions };
 }
 
 export function renderFigures(source = measurements()) {
   return {
     'benchmark-comparison.svg': comparisonFigure(source),
-    'benchmark-local.svg': localFigure(source.tasks),
+    'benchmark-workflows.svg': workflowFigure(source),
+    'benchmark-reads.svg': readFigure(source),
+    'benchmark-local.svg': localFigure(source.tasks, source.build),
   };
 }
 
 export function renderOverview(text, source = measurements()) {
   const { session, timing, clock, calls, tasks } = source;
+  const comparison = [
+    '| Measure | GitHub CLI | Octocode v20 | Change vs GitHub CLI |',
+    '|---|---:|---:|---:|',
+  ];
+  function compare(
+    label,
+    { gh, v20 },
+    format,
+    lower = 'less',
+    higher = 'more'
+  ) {
+    const delta = 100 * (v20 / gh - 1);
+    const change = `${Math.abs(delta).toFixed(1)}% ${delta < 0 ? lower : higher}`;
+    comparison.push(
+      `| ${label} | ${format(gh)} | ${format(v20)} | ${change} |`
+    );
+  }
+  const count = n => n.toLocaleString('en-US');
+  const decimal = n => n.toFixed(1);
+  compare('Uncached input tokens', session('uncachedInput'), count, 'fewer');
+  compare(
+    'Tool text delivered, bytes',
+    session('deliveredBytes'),
+    count,
+    'fewer'
+  );
+  compare('Tool calls', session('toolCalls'), count, 'fewer');
+  compare('Session time', session('sessionWallS'), clock);
+  compare('Two reads · elapsed ms', timing('wall'), decimal);
+  compare('Two reads · CPU ms', timing('cpu'), decimal);
+  compare(
+    'Two reads · memory peak MB',
+    timing('peak'),
+    decimal,
+    'lower',
+    'higher'
+  );
   const footprint = {};
   const timingRows = [
     '| v20 tool and task | First call | Repeat |',
@@ -100,7 +157,7 @@ export function renderOverview(text, source = measurements()) {
     for (const arm of versions)
       footprint[label + ' ' + arm] = results[arm].first.footprint;
     const pair = (phase, key) =>
-      versions.map(a => results[a][phase][key].toFixed(2)).join(' → ');
+      versions.map(a => results[a][phase][key].toFixed(1)).join(' → ');
     timingRows.push(
       `| \`${tool}\` · ${task} | ${pair('first', 'wall')} | ${pair('repeat', 'wall')} |`
     );
@@ -109,6 +166,7 @@ export function renderOverview(text, source = measurements()) {
     );
   }
   for (const [key, lines] of Object.entries({
+    comparison,
     timing: timingRows,
     resources,
   })) {
@@ -128,24 +186,19 @@ export function renderOverview(text, source = measurements()) {
     text =
       parts[0] + marker + '\n\n' + lines.join('\n') + '\n\n' + end + tail[1];
   }
-  const replies = arm =>
-    calls
-      .filter(c => c.arm === arm)
-      .reduce((n, c) => n + Number(c.replyTokens), 0);
-  const number = n => n.toLocaleString('en-US');
   const charts = {
-    uncached: bars(session('uncachedInput'), number),
+    uncached: bars(session('uncachedInput'), count),
     session: bars(session('sessionWallS'), clock),
-    workflow: bars({ v20: replies('v20'), v19: replies('v19') }, number),
+    workflow: bars(workflowTotals(calls), count),
     reads: bars(
       timing('wall'),
       n =>
         n.toLocaleString('en-US', {
-          minimumFractionDigits: 2,
-          maximumFractionDigits: 2,
+          minimumFractionDigits: 1,
+          maximumFractionDigits: 1,
         }) + ' ms'
     ),
-    footprint: bars(footprint, n => n.toFixed(2) + ' MB'),
+    footprint: bars(footprint, n => n.toFixed(1) + ' MB'),
   };
   for (const [key, chart] of Object.entries(charts)) {
     const marker = '<!-- chart:' + key + ' -->';

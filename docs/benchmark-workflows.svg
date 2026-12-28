@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 926" width="900" height="926" role="img" font-family="Arial, Helvetica, sans-serif">
+<title>Reply tokens by workflow</title><desc>Each pair shows v20 above v19. All bars use the same scale. Change is relative to v19.</desc>
+<defs>
+<linearGradient id="v20"><stop stop-color="#12cbbf"/><stop offset="1" stop-color="#67f6c4"/></linearGradient>
+<linearGradient id="v19"><stop stop-color="#8778ff"/><stop offset="1" stop-color="#c0a9ff"/></linearGradient>
+<linearGradient id="gh"><stop stop-color="#ff9553"/><stop offset="1" stop-color="#ffca63"/></linearGradient>
+<linearGradient id="cached"><stop stop-color="#3488fe"/><stop offset="1" stop-color="#70ceff"/></linearGradient>
+<linearGradient id="night" x2="1" y2="1"><stop stop-color="#112640"/><stop offset=".5" stop-color="#0c172e"/><stop offset="1" stop-color="#191638"/></linearGradient>
+</defs>
+<rect x="0" y="0" width="900" height="926" rx="24" fill="url(#night)"/>
+<rect x="37" y="45" width="9" height="14" rx="3" fill="#67f6c4"/>
+<rect x="50" y="35" width="9" height="24" rx="3" fill="#67f6c4"/>
+<rect x="63" y="25" width="9" height="34" rx="3" fill="#67f6c4"/>
+<text x="90" y="54" font-size="30" fill="#f6f8ff" font-weight="700" text-anchor="start">Reply tokens by workflow</text>
+<text x="864" y="52" font-size="19" fill="#bdcbe2" font-weight="500" text-anchor="end">28 Dec   /   v20 e9d981b1d2e2</text>
+<rect x="36" y="82" width="828" height="1" rx="0" fill="#31415e"/>
+<text x="36" y="132" font-size="22" fill="#bdcbe2" font-weight="600" text-anchor="start">Workflow</text>
+<text x="607" y="132" font-size="23" fill="#67f6c4" font-weight="600" text-anchor="end">v20</text>
+<text x="730" y="132" font-size="23" fill="#c0a9ff" font-weight="600" text-anchor="end">v19</text>
+<text x="864" y="132" font-size="22" fill="#bdcbe2" font-weight="600" text-anchor="end">Change</text>
+<text x="36" y="187" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="start">ghStructure</text>
+<rect x="261" y="162" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="162" width="20.15" height="13" rx="4.333333333333333" fill="url(#v20)"/>
+<rect x="261" y="181" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="181" width="232" height="13" rx="4.333333333333333" fill="url(#v19)"/>
+<text x="607" y="187" font-size="23" fill="#67f6c4" font-weight="600" text-anchor="end">970</text>
+<text x="730" y="187" font-size="23" fill="#c0a9ff" font-weight="600" text-anchor="end">11,170</text>
+<text x="864" y="187" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="end">-91.3%</text>
+<text x="36" y="249" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="start">localSearch</text>
+<rect x="261" y="224" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="224" width="85.16" height="13" rx="4.333333333333333" fill="url(#v20)"/>
+<rect x="261" y="243" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="243" width="211.02" height="13" rx="4.333333333333333" fill="url(#v19)"/>
+<text x="607" y="249" font-size="23" fill="#67f6c4" font-weight="600" text-anchor="end">4,100</text>
+<text x="730" y="249" font-size="23" fill="#c0a9ff" font-weight="600" text-anchor="end">10,160</text>
+<text x="864" y="249" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="end">-59.6%</text>
+<text x="36" y="311" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="start">ghGetFileContent</text>
+<rect x="261" y="286" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="286" width="73.03" height="13" rx="4.333333333333333" fill="url(#v20)"/>
+<rect x="261" y="305" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="305" width="97.08" height="13" rx="4.333333333333333" fill="url(#v19)"/>
+<text x="607" y="311" font-size="23" fill="#67f6c4" font-weight="600" text-anchor="end">3,516</text>
+<text x="730" y="311" font-size="23" fill="#c0a9ff" font-weight="600" text-anchor="end">4,674</text>
+<text x="864" y="311" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="end">-24.8%</text>
+<text x="36" y="373" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="start">ghCloneRepo</text>
+<rect x="261" y="348" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="348" width="41.42" height="13" rx="4.333333333333333" fill="url(#v20)"/>
+<rect x="261" y="367" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="367" width="96.04" height="13" rx="4.333333333333333" fill="url(#v19)"/>
+<text x="607" y="373" font-size="23" fill="#67f6c4" font-weight="600" text-anchor="end">1,994</text>
+<text x="730" y="373" font-size="23" fill="#c0a9ff" font-weight="600" text-anchor="end">4,624</text>
+<text x="864" y="373" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="end">-56.9%</text>
+<text x="36" y="435" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="start">ghGetHistoryItem</text>
+<rect x="261" y="410" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="410" width="18.38" height="13" rx="4.333333333333333" fill="url(#v20)"/>
+<rect x="261" y="429" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="429" width="62.81" height="13" rx="4.333333333333333" fill="url(#v19)"/>
+<text x="607" y="435" font-size="23" fill="#67f6c4" font-weight="600" text-anchor="end">885</text>
+<text x="730" y="435" font-size="23" fill="#c0a9ff" font-weight="600" text-anchor="end">3,024</text>
+<text x="864" y="435" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="end">-70.7%</text>
+<text x="36" y="497" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="start">ghSearchHistory</text>
+<rect x="261" y="472" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="472" width="14.75" height="13" rx="4.333333333333333" fill="url(#v20)"/>
+<rect x="261" y="491" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="491" width="56.31" height="13" rx="4.333333333333333" fill="url(#v19)"/>
+<text x="607" y="497" font-size="23" fill="#67f6c4" font-weight="600" text-anchor="end">710</text>
+<text x="730" y="497" font-size="23" fill="#c0a9ff" font-weight="600" text-anchor="end">2,711</text>
+<text x="864" y="497" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="end">-73.8%</text>
+<text x="36" y="559" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="start">ghSearchRepo</text>
+<rect x="261" y="534" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="534" width="13.33" height="13" rx="4.333333333333333" fill="url(#v20)"/>
+<rect x="261" y="553" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="553" width="55.27" height="13" rx="4.333333333333333" fill="url(#v19)"/>
+<text x="607" y="559" font-size="23" fill="#67f6c4" font-weight="600" text-anchor="end">642</text>
+<text x="730" y="559" font-size="23" fill="#c0a9ff" font-weight="600" text-anchor="end">2,661</text>
+<text x="864" y="559" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="end">-75.9%</text>
+<text x="36" y="621" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="start">lspSearch</text>
+<rect x="261" y="596" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="596" width="15.54" height="13" rx="4.333333333333333" fill="url(#v20)"/>
+<rect x="261" y="615" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="615" width="46.4" height="13" rx="4.333333333333333" fill="url(#v19)"/>
+<text x="607" y="621" font-size="23" fill="#67f6c4" font-weight="600" text-anchor="end">748</text>
+<text x="730" y="621" font-size="23" fill="#c0a9ff" font-weight="600" text-anchor="end">2,234</text>
+<text x="864" y="621" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="end">-66.5%</text>
+<text x="36" y="683" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="start">structureSearch</text>
+<rect x="261" y="658" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="658" width="78.93" height="13" rx="4.333333333333333" fill="url(#v20)"/>
+<rect x="261" y="677" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="677" width="39.28" height="13" rx="4.333333333333333" fill="url(#v19)"/>
+<text x="607" y="683" font-size="23" fill="#67f6c4" font-weight="600" text-anchor="end">3,800</text>
+<text x="730" y="683" font-size="23" fill="#c0a9ff" font-weight="600" text-anchor="end">1,891</text>
+<text x="864" y="683" font-size="23" fill="#ffca63" font-weight="600" text-anchor="end">+101.0%</text>
+<text x="36" y="745" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="start">localFetch</text>
+<rect x="261" y="720" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="720" width="29.33" height="13" rx="4.333333333333333" fill="url(#v20)"/>
+<rect x="261" y="739" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="739" width="30.01" height="13" rx="4.333333333333333" fill="url(#v19)"/>
+<text x="607" y="745" font-size="23" fill="#67f6c4" font-weight="600" text-anchor="end">1,412</text>
+<text x="730" y="745" font-size="23" fill="#c0a9ff" font-weight="600" text-anchor="end">1,445</text>
+<text x="864" y="745" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="end">-2.3%</text>
+<text x="36" y="807" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="start">ghSearchCode</text>
+<rect x="261" y="782" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="782" width="8.7" height="13" rx="4.333333333333333" fill="url(#v20)"/>
+<rect x="261" y="801" width="232" height="13" rx="4.333333333333333" fill="#263755"/><rect x="261" y="801" width="26.11" height="13" rx="4.333333333333333" fill="url(#v19)"/>
+<text x="607" y="807" font-size="23" fill="#67f6c4" font-weight="600" text-anchor="end">419</text>
+<text x="730" y="807" font-size="23" fill="#c0a9ff" font-weight="600" text-anchor="end">1,257</text>
+<text x="864" y="807" font-size="23" fill="#f6f8ff" font-weight="600" text-anchor="end">-66.7%</text>
+<rect x="36" y="853" width="828" height="1" rx="0" fill="#31415e"/>
+<text x="36" y="895" font-size="22" fill="#bdcbe2" font-weight="500" text-anchor="start">Tool replies only. The two versions can return different evidence.</text>
+</svg>

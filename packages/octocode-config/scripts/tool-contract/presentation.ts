@@ -290,8 +290,10 @@ function rendered(definition: Definition, used: Set<SignatureNotation>) {
     },
     views: {
       query: view(definition, cliDescription, row, {
-        inputSchema,
-        ...gatedViewsOf,
+        inputSchema: publishedInputSchema(definition, undefined, 'full'),
+        ...(Object.keys(gated).length && {
+          gatedViews: gatedViews(definition, 'full'),
+        }),
       }),
       variants: {
         name,

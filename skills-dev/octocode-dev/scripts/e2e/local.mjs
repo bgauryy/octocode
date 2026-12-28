@@ -1231,6 +1231,25 @@ export const localCases = [
     'structureSearch',
     'match, rules and views',
     async run => {
+      const snippet = await run.call('structureSearch', {
+        queries: ['only', 'exclude'].map(testCode => ({
+          operation: 'match',
+          parser: 'rust',
+          content: '#[cfg(test)]\nfn tests(){}\nfn prod(){}',
+          rule: { kind: 'function_item' },
+          testCode,
+        })),
+      });
+      run.check(
+        'inline Rust separates test and production functions',
+        ['tests', 'prod'].every((name, index) => {
+          const row = rows(snippet)[index];
+          return (
+            row?.matchCount === 1 && text(row.files).includes(`fn ${name}()`)
+          );
+        }),
+        snippet
+      );
       const lineSet = reply => hitRowsOf(reply).map(row => row.line);
       const free = await run.call('structureSearch', {
         queries: [

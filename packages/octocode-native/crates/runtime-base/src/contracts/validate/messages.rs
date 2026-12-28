@@ -118,7 +118,7 @@ pub fn format_input_error(tool_name: &str, error: &ContractValidationError, sent
             {
                 return format!("{path}: {}; {forms}.", issue.message);
             }
-            let message = match required_guidance(tool_name, issue) {
+            let message = match required_guidance(issue) {
                 Some(guidance) => format!("{} ({guidance})", issue.message),
                 None => match picked_by(tool_name, issue, sent) {
                     Some(fields) => format!("{} ({} needs it)", issue.message, fields.join(", ")),
@@ -785,20 +785,9 @@ fn issues_error(mut details: Vec<String>, reference: Vec<String>) -> Value {
 /// field: <name>` as MCP renders the core message, and after a value outside
 /// the field's range (`Number is outside the allowed range`), where the
 /// writer needs the same help finding the value.
-fn required_guidance<'a>(tool_name: &str, issue: &'a ValidationIssue) -> Option<&'a str> {
+fn required_guidance(issue: &ValidationIssue) -> Option<&str> {
     if !matches!(issue.rule_id.as_str(), "schema.required" | "schema.range") {
         return None;
     }
-    let core = issue
-        .schema
-        .as_ref()
-        .and_then(|schema| schema.get("x-requiredMessage")?.as_str());
-    // An item number cannot be shown in an example (any number reads as a
-    // real one): the message says where to find it.
-    core.or_else(|| {
-        (tool_name == "ghGetHistoryItem"
-            && issue.rule_id == "schema.required"
-            && issue.path.last().is_some_and(|field| field == "number"))
-        .then_some("PR or issue number; find one with ghSearchHistory")
-    })
+    issue.schema.as_ref()?.get("x-requiredMessage")?.as_str()
 }

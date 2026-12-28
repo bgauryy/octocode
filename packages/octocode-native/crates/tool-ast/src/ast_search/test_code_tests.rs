@@ -88,6 +88,32 @@ fn a_single_file_match_keeps_its_side() {
     );
 }
 
+#[test]
+fn inline_match_keeps_its_test_code_scope_like_a_file() {
+    let root = Fixture::new();
+    let content = "#[cfg(test)]\nfn tests() {}\nfn production() {}\n";
+    root.write("src/lib.rs", content);
+    for (scope, expected) in [("only", "tests"), ("exclude", "production")] {
+        let row = json!({"operation":"match","parser":"rust","rule":{"kind":"function_item"},"testCode":scope});
+        let mut file = row.clone();
+        file["path"] = json!(root.0.join("src/lib.rs"));
+        let mut inline = row;
+        inline["content"] = json!(content);
+        let file = run(&root.0, file).expect("file");
+        let inline = run(&root.0, inline).expect("snippet");
+        let matches = &inline["files"][0]["matches"];
+        assert_eq!(matches, &file["files"][0]["matches"], "{scope}");
+        assert_eq!(inline["matchCount"], 1, "{inline}");
+        assert!(
+            matches[0]["value"]
+                .as_str()
+                .expect("function")
+                .contains(expected)
+        );
+        assert_eq!(inline["testCodeExcluded"], file["testCodeExcluded"]);
+    }
+}
+
 /// Declaration names an outline lists, sorted.
 fn declared(out: &Value) -> Vec<String> {
     let mut names = out["files"]

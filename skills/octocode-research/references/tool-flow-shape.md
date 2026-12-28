@@ -9,7 +9,7 @@ Load to ask for the least that answers, or to judge unread material with `clasif
 | Counts or distinct values | `localSearch` `{"rgCommand":"rg -c …"}` (lines per file) or `rg --count-matches …` (whole scope, exact totals; a content page's total is a floor until its scan covered the scope); distinct values: `rg -o …`, counted over every page |
 | Outline | `localFetch view:symbols`; large code: filtered `structureSearch` symbols |
 | One declaration | Unique `matchString` + `block:true`, or AST span → `ranges` |
-| Conditions or neighboring lines | `matchString` + `contextLines`; reuse search case, whole-word and regex options |
+| Conditions or neighboring lines | `matchString` + `contextLines` with the same case and regex settings. For whole-word hits (`rg -w`), read the observed lines with `ranges` or pass an explicit word-boundary regex. |
 | Several known spans | One `ranges:[{startLine,endLine},…]` read |
 | Who uses a symbol | `lspSearch references view:files`; `callers` for calls only |
 | Inferred type | `lspSearch hover`; definition alone only locates source |

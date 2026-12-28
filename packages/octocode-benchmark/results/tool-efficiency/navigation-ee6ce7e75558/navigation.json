@@ -1,0 +1,75 @@
+{
+  "hash": "ee6ce7e7555886bce5d185615b9ff7f2e19820a0b27a9cfbba6f1c032e2c5a45",
+  "short": {
+    "cli": {
+      "searchOnly": {
+        "direct": 417,
+        "simulated": 481
+      },
+      "one": {
+        "direct": 601,
+        "simulated": 678,
+        "pathOnly": 562
+      },
+      "two": {
+        "separate": 784,
+        "grouped": 806,
+        "pathOnly": 728,
+        "simulated": 826
+      }
+    },
+    "mcp": {
+      "searchOnly": {
+        "direct": 417,
+        "simulated": 481
+      },
+      "one": {
+        "direct": 601,
+        "simulated": 678,
+        "pathOnly": 562
+      },
+      "two": {
+        "separate": 784,
+        "grouped": 806,
+        "pathOnly": 728,
+        "simulated": 826
+      }
+    }
+  },
+  "deep": {
+    "cli": {
+      "searchOnly": {
+        "direct": 534,
+        "simulated": 598
+      },
+      "one": {
+        "direct": 757,
+        "simulated": 795,
+        "pathOnly": 718
+      },
+      "two": {
+        "separate": 979,
+        "grouped": 1001,
+        "pathOnly": 923,
+        "simulated": 943
+      }
+    },
+    "mcp": {
+      "searchOnly": {
+        "direct": 534,
+        "simulated": 598
+      },
+      "one": {
+        "direct": 757,
+        "simulated": 795,
+        "pathOnly": 718
+      },
+      "two": {
+        "separate": 979,
+        "grouped": 1001,
+        "pathOnly": 923,
+        "simulated": 943
+      }
+    }
+  }
+}

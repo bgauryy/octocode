@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 
-function commands() {
-  return execFileSync('/bin/ps', ['-axww', '-o', 'command='], {
+function commands(columns = 'command=') {
+  return execFileSync('/bin/ps', ['-axww', '-o', columns], {
     encoding: 'utf8',
     maxBuffer: 16 << 20,
   }).split('\n');
@@ -17,6 +17,14 @@ export function fixtureBinary(source, tmp) {
   const bin = path.join(fs.realpathSync(dir), path.basename(source));
   fs.copyFileSync(source, bin, fs.constants.COPYFILE_FICLONE);
   const prefix = `${bin} serve --socket `;
+  function workerPid(list = commands('pid=,command=')) {
+    const matches = list
+      .map(line => /^\s*(\d+)\s+(.+)$/.exec(line))
+      .filter(row => row?.[2].startsWith(prefix));
+    if (matches.length !== 1)
+      throw Error('Expected exactly one private warm server');
+    return Number(matches[0][1]);
+  }
   async function drain(list) {
     if (process.platform === 'win32') return;
     for (const command of list ?? commands()) {
@@ -43,7 +51,7 @@ export function fixtureBinary(source, tmp) {
       await stop(socket);
     }
   }
-  return { bin, drain };
+  return { bin, drain, workerPid };
 }
 
 // Mirror serve/unix/sockets.rs. Heartbeats renew the native read-stall

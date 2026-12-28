@@ -452,8 +452,8 @@ const QuerySchema = z.union(
 export const graphQuery: ToolDefinition = {
   name: 'graphQuery',
   title: 'Query Code Graph',
-  description: `<when>Query a graphBuild snapshot: map → pick file → deps (imports) or dependents (importers). Trace callers, callees, impact.</when>${workedExample({ operation: 'deps', target: 'src/a.ts' })}
-path needs target + to; drift needs baseline. Stale or narrow snapshot: rerun related graphBuild before excluding edges.
-Edges are syntax evidence: confirm with lspSearch references. impact misses dynamic dispatch and string loads. issues: ranked hypotheses.`,
+  description: `<when>Query a graphBuild snapshot: map → file → deps (imports) or dependents (importers). Trace callers, callees, impact.</when>${workedExample({ operation: 'deps', target: 'src/a.ts' })}
+path: target + to. drift: baseline. Stale or narrow snapshot: rerun related graphBuild before excluding edges.
+Edges are syntax evidence: confirm with octocode-mcp lspSearch references. impact misses dynamic dispatch and string loads. issues: ranked hypotheses.`,
   schema: QuerySchema,
 };

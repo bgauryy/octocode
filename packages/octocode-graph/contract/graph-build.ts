@@ -35,8 +35,8 @@ const QuerySchema = z
 export const graphBuild: ToolDefinition = {
   name: 'graphBuild',
   title: 'Build Code Graph',
-  description: `<when>Build or refresh a path's import and call graph for graphQuery. One symbol's users: lspSearch.</when>${workedExample({ path: '.' })}
-Writes .octocode/graph in workspace. path: directory, or one file (no importers). To graph a clone, set OCTOCODE_GRAPH_HOME (MCP/CLI env or home .env).`,
+  description: `<when>Build or refresh the import and call graph for graphQuery. Symbol users: octocode-mcp lspSearch.</when>${workedExample({ path: '.' })}
+Writes .octocode/graph in workspace. path: directory or file (no importers). To graph a clone, set OCTOCODE_GRAPH_HOME (MCP/CLI env or home .env).`,
   schema: QuerySchema,
   input: createBulkQuerySchema(QuerySchema, {
     maxQueries: GRAPH_BUILD_QUERIES,

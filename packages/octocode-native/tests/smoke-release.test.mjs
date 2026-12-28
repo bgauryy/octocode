@@ -35,6 +35,19 @@ const skip =
 const stem = platform =>
   platformPackageName(platform).replace(/^@/, '').replace('/', '-');
 
+const standard = ['typescript', 'typescriptreact', 'javascript', 'python', 'go', 'rust', 'java', 'c', 'asm'];
+const components = {
+  languageId: null,
+  extensions: ['vue', 'svelte'],
+  graphFacts: true,
+  structuralSearch: false,
+  syntaxTree: false,
+};
+const inventory = languages => [
+  ...languages.map(languageId => ({ languageId, structuralSearch: true, syntaxTree: true })),
+  components,
+];
+
 /** A stand-in for the native binary: the smoke steps, plus the warm server a CLI call leaves. */
 const fakeBinary = (version, failStep) => `#!/usr/bin/env node
 const { spawn } = require('node:child_process');
@@ -50,7 +63,7 @@ switch (command) {
     console.log('octocode-mcp ${version}+0123abcd');
     break;
   case 'schema':
-    console.log(JSON.stringify({ tools: [{ name: 'localSearch' }], grammarCapabilities: ['typescript', 'typescriptreact', 'javascript', 'python', 'go', 'rust', 'java', 'c', 'asm'].map(languageId => ({ languageId })) }));
+    console.log(JSON.stringify({ tools: [{ name: 'localSearch' }], grammarCapabilities: ${JSON.stringify(inventory(standard))} }));
     break;
   case 'config':
     console.log(JSON.stringify({ home: path.join(process.env.HOME, '.octocode') }));
@@ -296,14 +309,23 @@ test('the OS refusing to load a binary is why it is not runnable; any other star
 
 test('release smoke rejects custom parser builds and missing standard optional dependencies', () => {
   const schema = STEPS.find(step => step.name === 'schema');
-  const check = languages => schema.check({
+  const checkRows = grammarCapabilities => schema.check({
     stdout: JSON.stringify({
       tools: [{ name: 'localSearch' }],
-      grammarCapabilities: languages.map(languageId => ({ languageId })),
+      grammarCapabilities,
     }),
   });
-  const standard = ['typescript', 'typescriptreact', 'javascript', 'python', 'go', 'rust', 'java', 'c', 'asm'];
+  const check = languages => checkRows(inventory(languages));
   assert.equal(check(standard), null);
+  const parsers = inventory(standard).slice(0, -1);
+  assert.match(checkRows(parsers), /graph/);
+  assert.match(checkRows([...parsers, components, components]), /graph/);
+  for (const change of [
+    { extensions: ['sql'] }, { extensions: ['vue', 'vue'] },
+    { graphFacts: false }, { structuralSearch: true }, { syntaxTree: true },
+  ]) assert.match(checkRows([...parsers, { ...components, ...change }]), /graph/);
+  assert.match(checkRows([...inventory(standard), {}]), /grammar/);
+  assert.match(checkRows([{ ...parsers[0], structuralSearch: false }, ...parsers.slice(1), components]), /grammar/);
   assert.match(check([...standard, standard[0]]), /duplicate/);
   for (const name of ['cpp', 'csharp', 'cuda', 'scala', 'unexpected']) assert.match(check([...standard, name]), /optional/);
   for (const name of standard) assert.match(check(standard.filter(id => id !== name)), /missing/);

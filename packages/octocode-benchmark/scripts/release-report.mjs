@@ -220,7 +220,7 @@ const files = [
   'reads.json',
 ];
 const scripts = ['performance.py', 'read-benchmark.mjs', 'tool-ratings.mjs'];
-function hashes(raw) {
+function hashes(raw, archived = false) {
   return Object.fromEntries([
     ...files.map(name => [name, digest(raw[name])]),
     [
@@ -233,7 +233,13 @@ function hashes(raw) {
     ],
     ...scripts.map(name => [
       name,
-      digest(readFileSync(join(import.meta.dirname, name))),
+      digest(
+        readFileSync(
+          archived && name === 'performance.py'
+            ? join(root, results(false), 'performance.py.txt')
+            : join(import.meta.dirname, name)
+        )
+      ),
     ]),
   ]);
 }
@@ -277,12 +283,12 @@ function collect(offline, live, raw, native) {
 }
 
 export function render(raw, run, pin, localBuild = false) {
+  const meta = JSON.parse(raw['performance.json']);
   assert.deepEqual(
-    hashes(raw),
+    hashes(raw, !localBuild && !meta.sampler),
     run.sha256,
     'Stale benchmark data or measurement scripts'
   );
-  const meta = JSON.parse(raw['performance.json']);
   const reads = JSON.parse(raw['reads.json']);
   const tools = rows(raw['tools.csv']);
   assert.equal(run.native, pin, 'Native build changed');
@@ -320,13 +326,14 @@ export function render(raw, run, pin, localBuild = false) {
       ['first', 'repeat'].map(phase => {
         const pair = k =>
           ['v19', 'v20']
-            .map(arm => controls[key][arm][phase][k].toFixed(2))
+            .map(arm => controls[key][arm][phase][k].toFixed(1))
             .join(' → ');
         return `| ${name} | ${phase} | ${pair('wall')} | ${pair('cpu')} | ${pair('footprint')} |`;
       })
     )
     .join('\n');
-  const f = value => value.toLocaleString('en-US');
+  const f = value =>
+    value.toLocaleString('en-US', { maximumFractionDigits: 1 });
   const labels = {
     v19: 'v19.1.0',
     v20: `v${reads.version.split('+')[0]}`,
@@ -343,7 +350,7 @@ export function render(raw, run, pin, localBuild = false) {
         'cpu',
         'peak',
       ]
-        .map(k => row[k]?.toFixed(2) ?? 'Included')
+        .map(k => row[k]?.toFixed(1) ?? 'Included')
         .join(' | ')} |`;
     })
     .join('\n');
@@ -394,13 +401,16 @@ export function render(raw, run, pin, localBuild = false) {
   const rerun = localBuild
     ? 'measure-a-local-development-build'
     : 'refresh-the-release-benchmark';
-  const heading = localBuild ? 'Local build check' : 'Latest release check';
+  const study = localBuild
+    ? '#latest-paid-comparison'
+    : '#paid-results-compared-with-the-last-v20-build';
+  const heading = localBuild ? 'Local build check' : 'Packaged release check';
   const suite = localBuild
-    ? `local development suite (${reads.version}, SHA-256 ${pin.slice(0, 12)})`
+    ? `local suite (${reads.version}, SHA-256 ${pin.slice(0, 12)})`
     : 'packaged suite';
   return `## ${heading}
 
-**${meta.started.slice(0, 10)} · ${tools.length}/${tools.length} tools passed the ${suite}** on ${host}. For two GitHub reads, v20 used ${cpu('v19')} CPU time than v19 and ${cpu('gh')} than GitHub CLI. These measurements cover tool execution. See [the model study](#latest-paid-comparison) for research costs and [production readiness](${readiness}) for platform coverage.
+**${meta.started.slice(0, 10)} · ${tools.length}/${tools.length} tools passed the ${suite}** on ${host}. For two GitHub reads, v20 used ${cpu('v19')} CPU time than v19 and ${cpu('gh')} than GitHub CLI. These measurements cover tool execution. See [the model study](${study}) for research costs and [production readiness](${readiness}) for platform coverage.
 
 | Setup | Startup ms | One read ms | Repeat ms | Two reads ms | CPU ms | Peak MB |
 |---|---:|---:|---:|---:|---:|---:|
@@ -410,7 +420,7 @@ Medians cover ${meta.rounds} rounds per setup, with each launch order used twice
 
 Against the v20 performance goals, ${targets[0]}, ${targets[1]} and ${targets[2]}. These are engineering targets for this fixture.
 
-The separate GitHub CLI cache control used a fresh cache and environment authentication for each pair. All ${meta.cachedControlReads} reads matched. Its two-read medians were ${cached.wall.toFixed(2)} ms elapsed, ${cached.cpu.toFixed(2)} ms CPU and ${cached.peak.toFixed(2)} MB peak memory.
+The separate GitHub CLI cache control used a fresh cache and environment authentication for each pair. All ${meta.cachedControlReads} reads matched. Its two-read medians were ${cached.wall.toFixed(1)} ms elapsed, ${cached.cpu.toFixed(1)} ms CPU and ${cached.peak.toFixed(1)} MB peak memory.
 
 | Local fixture | Call | Elapsed ms, v19 → v20 | CPU ms, v19 → v20 | Footprint MB, v19 → v20 |
 |---|---|---:|---:|---:|
@@ -426,9 +436,9 @@ Both methods returned all nine missing lines. Two lines verified before timing c
 
 The offline run passed ${f(run.full.checks)} checks in ${run.full.calls} calls using ${run.recorded} recorded responses. The live subset repeated ${run.live.checks} checks in ${run.live.calls} calls. All ${invalid} extra malformed requests were rejected.
 
-### ${localBuild ? 'Local build' : 'Latest'} tool ratings
+### ${localBuild ? 'Local build' : 'Packaged'} tool ratings
 
-A pass requires every check in the tool’s group and rejection of all malformed requests. Both graph tools share one check group. The overall total also includes cross-tool checks. Calls count valid and invalid scenarios from the behavior suite. The last column counts separate probes.
+A pass requires every check in the tool's group and rejection of all malformed requests. Both graph tools share one check group. The overall total also includes cross-tool checks. Calls count valid and invalid scenarios from the behavior suite. The last column counts separate probes.
 
 | Tool | Rating | Calls | Group checks passed | Invalid requests rejected |
 |---|---|---:|---:|---:|

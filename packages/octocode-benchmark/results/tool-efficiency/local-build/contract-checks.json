@@ -1,0 +1,173 @@
+{
+  "native": "e9d981b1d2e2ec96af7d7335fb3aa9a12532844ab1f873a90f1e6e09ffae3bb3",
+  "summary": [
+    {
+      "name": "graphBuild",
+      "interface": "Graph CLI",
+      "variants": 1,
+      "selectors": 0,
+      "validInputs": 8,
+      "results": 8,
+      "paired": 0,
+      "fullDefinitionBytes": null
+    },
+    {
+      "name": "graphQuery",
+      "interface": "Graph CLI",
+      "variants": 21,
+      "selectors": 22,
+      "validInputs": 38,
+      "results": 38,
+      "paired": 0,
+      "fullDefinitionBytes": null
+    },
+    {
+      "name": "clasify",
+      "interface": "CLI and MCP",
+      "variants": 5,
+      "selectors": 3,
+      "validInputs": 29,
+      "results": 10,
+      "paired": 10,
+      "fullDefinitionBytes": 109026
+    },
+    {
+      "name": "ghSearchRepo",
+      "interface": "CLI and MCP",
+      "variants": 3,
+      "selectors": 3,
+      "validInputs": 11,
+      "results": 10,
+      "paired": 10,
+      "fullDefinitionBytes": 83172
+    },
+    {
+      "name": "ghSearchCode",
+      "interface": "CLI and MCP",
+      "variants": 1,
+      "selectors": 0,
+      "validInputs": 18,
+      "results": 16,
+      "paired": 17,
+      "fullDefinitionBytes": 88375
+    },
+    {
+      "name": "ghStructure",
+      "interface": "CLI and MCP",
+      "variants": 3,
+      "selectors": 3,
+      "validInputs": 15,
+      "results": 13,
+      "paired": 13,
+      "fullDefinitionBytes": 90347
+    },
+    {
+      "name": "ghGetFileContent",
+      "interface": "CLI and MCP",
+      "variants": 10,
+      "selectors": 0,
+      "validInputs": 48,
+      "results": 51,
+      "paired": 53,
+      "fullDefinitionBytes": 94379
+    },
+    {
+      "name": "ghSearchHistory",
+      "interface": "CLI and MCP",
+      "variants": 8,
+      "selectors": 7,
+      "validInputs": 22,
+      "results": 21,
+      "paired": 23,
+      "fullDefinitionBytes": 94825
+    },
+    {
+      "name": "ghGetHistoryItem",
+      "interface": "CLI and MCP",
+      "variants": 9,
+      "selectors": 5,
+      "validInputs": 38,
+      "results": 36,
+      "paired": 37,
+      "fullDefinitionBytes": 105076
+    },
+    {
+      "name": "artifactSearch",
+      "interface": "CLI and MCP",
+      "variants": 6,
+      "selectors": 17,
+      "validInputs": 26,
+      "results": 24,
+      "paired": 24,
+      "fullDefinitionBytes": 83798
+    },
+    {
+      "name": "ghCloneRepo",
+      "interface": "CLI and MCP",
+      "variants": 1,
+      "selectors": 0,
+      "validInputs": 3,
+      "results": 2,
+      "paired": 2,
+      "fullDefinitionBytes": 77195
+    },
+    {
+      "name": "localSearch",
+      "interface": "CLI and MCP",
+      "variants": 1,
+      "selectors": 0,
+      "validInputs": 54,
+      "results": 27,
+      "paired": 30,
+      "fullDefinitionBytes": 83304
+    },
+    {
+      "name": "structureSearch",
+      "interface": "CLI and MCP",
+      "variants": 7,
+      "selectors": 8,
+      "validInputs": 105,
+      "results": 36,
+      "paired": 40,
+      "fullDefinitionBytes": 121109
+    },
+    {
+      "name": "localFetch",
+      "interface": "CLI and MCP",
+      "variants": 10,
+      "selectors": 0,
+      "validInputs": 114,
+      "results": 93,
+      "paired": 98,
+      "fullDefinitionBytes": 85530
+    },
+    {
+      "name": "lspSearch",
+      "interface": "CLI and MCP",
+      "variants": 10,
+      "selectors": 20,
+      "validInputs": 68,
+      "results": 43,
+      "paired": 46,
+      "fullDefinitionBytes": 117642
+    },
+    {
+      "name": "securityCheck",
+      "interface": "CLI and MCP",
+      "variants": 5,
+      "selectors": 5,
+      "validInputs": 33,
+      "results": 31,
+      "paired": 47,
+      "fullDefinitionBytes": 95976
+    }
+  ],
+  "errors": [],
+  "totals": {
+    "variants": 101,
+    "selectors": 93,
+    "validInputs": 630,
+    "results": 459,
+    "paired": 450
+  }
+}

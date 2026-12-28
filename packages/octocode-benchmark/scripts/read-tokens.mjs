@@ -4,10 +4,15 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
 import { files, separate } from './read-benchmark.mjs';
 
-const [tokenizer, previous, current] = process.argv.slice(2);
-if (process.argv.length !== 5 || !current)
+const { values, positionals } = parseArgs({
+  options: { local: { type: 'boolean' } },
+  allowPositionals: true,
+});
+const [tokenizer, previous, current] = positionals;
+if (positionals.length !== 3 || !current)
   throw Error(
     'Expected tokenizer, previous and current npm install directories'
   );
@@ -33,7 +38,7 @@ function measure(label, calls, planner = '') {
   ]);
 }
 
-async function planned(label, dir) {
+async function planned(label, dir, archive) {
   const path = resolve(
     dir,
     'node_modules/@octocodeai/octocode-mcp/skills/octocode-research/scripts/plan-reads.mjs'
@@ -43,7 +48,7 @@ async function planned(label, dir) {
       join(
         import.meta.dirname,
         '../results/tool-efficiency',
-        dir === previous ? 'swarm-54e41f1b498e/latest' : 'latest',
+        archive,
         'run.json'
       )
     )
@@ -63,8 +68,11 @@ async function planned(label, dir) {
 }
 
 measure('separate', separate);
-assert.deepEqual(await planned('previous', previous), separate);
-assert.deepEqual(await planned('current', current), separate);
+const [before, after] = values.local
+  ? ['latest', 'local-build']
+  : ['swarm-54e41f1b498e/latest', 'latest'];
+assert.deepEqual(await planned('previous', previous, before), separate);
+assert.deepEqual(await planned('current', current, after), separate);
 console.log(
   'plan,calls,bytes,o200kBaseTokens,gptTokenizerVersion,inputsSha256,plannerSha256'
 );

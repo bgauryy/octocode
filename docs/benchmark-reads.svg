@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 552" width="900" height="552" role="img" font-family="Arial, Helvetica, sans-serif">
+<title>Two GitHub file reads</title><desc>Elapsed and CPU milliseconds. Each bar shows elapsed time, starting at zero. The cached CLI control uses a separate setup.</desc>
+<defs>
+<linearGradient id="v20"><stop stop-color="#12cbbf"/><stop offset="1" stop-color="#67f6c4"/></linearGradient>
+<linearGradient id="v19"><stop stop-color="#8778ff"/><stop offset="1" stop-color="#c0a9ff"/></linearGradient>
+<linearGradient id="gh"><stop stop-color="#ff9553"/><stop offset="1" stop-color="#ffca63"/></linearGradient>
+<linearGradient id="cached"><stop stop-color="#3488fe"/><stop offset="1" stop-color="#70ceff"/></linearGradient>
+<linearGradient id="night" x2="1" y2="1"><stop stop-color="#112640"/><stop offset=".5" stop-color="#0c172e"/><stop offset="1" stop-color="#191638"/></linearGradient>
+</defs>
+<rect x="0" y="0" width="900" height="552" rx="24" fill="url(#night)"/>
+<rect x="37" y="45" width="9" height="14" rx="3" fill="#67f6c4"/>
+<rect x="50" y="35" width="9" height="24" rx="3" fill="#67f6c4"/>
+<rect x="63" y="25" width="9" height="34" rx="3" fill="#67f6c4"/>
+<text x="90" y="54" font-size="30" fill="#f6f8ff" font-weight="700" text-anchor="start">Two GitHub file reads</text>
+<text x="864" y="52" font-size="19" fill="#bdcbe2" font-weight="500" text-anchor="end">28 Dec   /   v20 e9d981b1d2e2</text>
+<rect x="36" y="82" width="828" height="1" rx="0" fill="#31415e"/>
+<text x="36" y="132" font-size="22" fill="#bdcbe2" font-weight="600" text-anchor="start">12-round medians</text>
+<text x="701" y="132" font-size="22" fill="#bdcbe2" font-weight="600" text-anchor="end">Elapsed ms</text>
+<text x="864" y="132" font-size="22" fill="#bdcbe2" font-weight="600" text-anchor="end">CPU ms</text>
+<text x="36" y="188" font-size="25" fill="#67f6c4" font-weight="700" text-anchor="start">Octocode v20</text>
+<rect x="217" y="168" width="340" height="23" rx="7.666666666666667" fill="#263755"/><rect x="217" y="168" width="127.79" height="23" rx="7.666666666666667" fill="url(#v20)"/>
+<text x="701" y="188" font-size="26" fill="#f6f8ff" font-weight="600" text-anchor="end">462.2</text>
+<text x="864" y="188" font-size="24" fill="#bdcbe2" font-weight="600" text-anchor="end">101.2</text>
+<text x="36" y="247" font-size="25" fill="#c0a9ff" font-weight="700" text-anchor="start">Octocode v19</text>
+<rect x="217" y="227" width="340" height="23" rx="7.666666666666667" fill="#263755"/><rect x="217" y="227" width="340" height="23" rx="7.666666666666667" fill="url(#v19)"/>
+<text x="701" y="247" font-size="26" fill="#f6f8ff" font-weight="600" text-anchor="end">1,229.7</text>
+<text x="864" y="247" font-size="24" fill="#bdcbe2" font-weight="600" text-anchor="end">709.3</text>
+<text x="36" y="306" font-size="25" fill="#ffca63" font-weight="700" text-anchor="start">GitHub CLI</text>
+<rect x="217" y="286" width="340" height="23" rx="7.666666666666667" fill="#263755"/><rect x="217" y="286" width="202.48" height="23" rx="7.666666666666667" fill="url(#gh)"/>
+<text x="701" y="306" font-size="26" fill="#f6f8ff" font-weight="600" text-anchor="end">732.3</text>
+<text x="864" y="306" font-size="24" fill="#bdcbe2" font-weight="600" text-anchor="end">132.5</text>
+<text x="36" y="365" font-size="25" fill="#70ceff" font-weight="700" text-anchor="start">CLI + cache</text>
+<rect x="217" y="345" width="340" height="23" rx="7.666666666666667" fill="#263755"/><rect x="217" y="345" width="96.78" height="23" rx="7.666666666666667" fill="url(#cached)"/>
+<text x="701" y="365" font-size="26" fill="#f6f8ff" font-weight="600" text-anchor="end">350.0</text>
+<text x="864" y="365" font-size="24" fill="#bdcbe2" font-weight="600" text-anchor="end">88.1</text>
+<rect x="36" y="391" width="828" height="1" rx="0" fill="#31415e"/>
+<text x="36" y="437" font-size="26" fill="#67f6c4" font-weight="600" text-anchor="start">36.9% less time  ·  23.6% less CPU time vs GitHub CLI</text>
+<text x="36" y="493" font-size="22" fill="#bdcbe2" font-weight="500" text-anchor="start">Octocode includes one startup per pair. The cached CLI run used</text>
+<text x="36" y="523" font-size="22" fill="#bdcbe2" font-weight="500" text-anchor="start">a separate home, authentication setup and schedule.</text>
+</svg>

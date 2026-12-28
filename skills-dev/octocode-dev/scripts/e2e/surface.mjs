@@ -117,7 +117,73 @@ async function checkDiscovery(run, session, listed, fullEnv) {
       issues.push({ uri, error: reply.error ?? 'empty resource' });
       continue;
     }
-    const peers = unlistedNames(names, parts.map(part => part.text).join('\n'));
+    const body = parts.map(part => part.text).join('\n');
+    const peers = unlistedNames(names, body);
+    if (uri.startsWith('octocode://contract/tools/')) {
+      const full = JSON.parse(body);
+      if (
+        !isDeepStrictEqual(
+          full.map(t => t.name),
+          listed.map(t => t.name)
+        )
+      )
+        issues.push({ uri, error: 'tool order or availability changed' });
+      for (const tool of full) {
+        const name = tool.name;
+        const input = tool.inputSchema;
+        const row = input.properties.queries.items.properties;
+        const brief = listed.find(t => t.name === name)?.inputSchema.properties
+          .queries.items.properties;
+        if (
+          !brief ||
+          !Object.keys(brief).every(key => Object.hasOwn(row, key)) ||
+          !isDeepStrictEqual(row.operation?.enum, brief.operation?.enum) ||
+          Boolean(row.materialize) !== Boolean(brief.materialize) ||
+          !isDeepStrictEqual(
+            row.source?.properties?.tool?.enum,
+            brief.source?.properties?.tool?.enum
+          )
+        )
+          issues.push({
+            name,
+            error: 'full input disagrees with session gates',
+          });
+        if (!tool.outputSchema?.$defs || !tool.outputSchema?.anyOf)
+          issues.push({ name, error: 'missing standalone result schema' });
+        if (fullEnv) {
+          const cli = spawnSync(
+            run.bin,
+            ['schema', name, '--view', 'full', '--json'],
+            {
+              cwd: run.cwd,
+              env: fullEnv,
+              encoding: 'utf8',
+            }
+          );
+          const views = JSON.parse(cli.stdout);
+          run.check(
+            `${name}: full CLI and MCP contracts match core and each other`,
+            isDeepStrictEqual(
+              input,
+              publishedInputSchema(CATALOG.get(name), undefined, 'full')
+            ) &&
+              isDeepStrictEqual(views.inputSchema, input) &&
+              isDeepStrictEqual(views.outputSchema, tool.outputSchema),
+            { name, status: cli.status }
+          );
+        }
+      }
+    }
+    if (uri === 'octocode://research/tool-flow') {
+      const localExample = ['localSearch', 'lspSearch', 'localFetch'].every(
+        tool => names.includes(tool)
+      );
+      if (body.includes('attachDiskQueryReplay') !== localExample)
+        issues.push({
+          uri,
+          error: 'local example does not match enabled tools',
+        });
+    }
     if (peers.length) issues.push({ uri, peers });
     if (fullEnv && uri.startsWith(prefix)) {
       const name = uri.slice(prefix.length);
@@ -162,6 +228,23 @@ async function listing(run, extra, checkContracts = false) {
       listed,
       checkContracts ? env : undefined
     );
+    if (extra.TOOLS_TO_RUN === 'ghGetHistoryItem') {
+      const { result } = await session.request('tools/call', {
+        name: 'ghGetHistoryItem',
+        arguments: {
+          queries: [
+            { operation: 'issue', owner: 'octocat', repo: 'Hello-World' },
+          ],
+        },
+      });
+      run.check(
+        'missing item number gives a usable repair without history search',
+        result.isError &&
+          !text(result).includes('ghSearchHistory') &&
+          text(result).includes('URL'),
+        result
+      );
+    }
     if (extra.TOOLS_TO_RUN === 'localFetch') {
       const { result } = await session.request('tools/call', {
         name: 'localFetch',
@@ -264,8 +347,20 @@ function known(run, extra = {}) {
   });
   if (result.status !== 0)
     throw new Error(result.stderr || 'CLI schema failed');
-  const names = JSON.parse(result.stdout).tools.map(tool => tool.name);
+  const { tools } = JSON.parse(result.stdout);
+  const names = tools.map(tool => tool.name);
   if (!names.length) throw new Error('No tool names in CLI catalog');
+  for (const [name, routes] of Object.entries({
+    structureSearch: [/paths/i, /symbols|declarations/i, /syntax/i],
+    artifactSearch: [/\bsearch\b/i, /\bresolve\b/i, /\becosystem\b/],
+  })) {
+    const summary = tools.find(tool => tool.name === name)?.when ?? '';
+    run.check(
+      `${name}: the short CLI catalog exposes the primary routes`,
+      routes.every(route => route.test(summary)),
+      { summary }
+    );
+  }
   return names.sort();
 }
 
@@ -591,6 +686,24 @@ export const surfaceCases = [
             const normal = await inspect('summary');
             const inspected = await inspect('details');
             const sections = await inspect('summary', 'sections');
+            // A text-only operation must never price an unsupported image
+            // question, including when another question is valid.
+            const box = { region: { type: 'box' } };
+            const mixed = await keyed.call('clasify', {
+              queries: [box, { ...row.questions, ...box }, row.questions].map(
+                questions => ({ ...row, operation: 'sections', questions })
+              ),
+            });
+            const answers = mixed.results.map(result => result.data);
+            run.check(
+              'sections refuses box before planning and prices its valid sibling',
+              answers.length === 3 &&
+                answers.slice(0, 2).every(
+                  item => item.errorCode === 'invalidInput' && !item.preview
+                ) &&
+                answers[2].preview?.requestsPlanned === sections.requestsPlanned,
+              mixed
+            );
             const scope = normal?.selection?.scope;
             const captured = inspected?.selection?.captured;
             run.check(

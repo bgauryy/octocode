@@ -608,14 +608,26 @@ fn schema_resources_share_the_session_catalog_and_reject_mixed_access() {
             .unwrap_or_else(|| panic!("{name} in the listing"))
             .clone()
     };
-    assert_eq!(
-        group,
-        json!([tool_named("localFetch"), tool_named("localSearch")])
-    );
-    assert_eq!(
-        read(&mut server, &format!("{root}/localSearch")),
-        json!([tool_named("localSearch")])
-    );
+    for (index, name) in ["localFetch", "localSearch"].iter().enumerate() {
+        let listed = tool_named(name);
+        let full = &group[index];
+        for field in ["name", "description", "annotations"] {
+            assert_eq!(full[field], listed[field]);
+        }
+        assert_eq!(read(&mut server, &format!("{root}/{name}")), json!([full]));
+        let fields = |value: &Value| {
+            value["inputSchema"]["properties"]["queries"]["items"]["properties"]
+                .as_object()
+                .expect("row properties")
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let all = fields(full);
+        assert!(fields(&listed).iter().all(|key| all.contains(key)));
+        assert!(all.len() > fields(&listed).len());
+        assert!(full["outputSchema"]["$defs"].is_object());
+    }
     for bad in [
         "",
         "localSearch,",

@@ -145,3 +145,23 @@ test('publishOutputs refuses an output outside its folder before it changes a fi
   assert.equal(read('native.js'), 'old');
   assert.deepEqual(readdirSync(root), ['dist']);
 });
+
+test('a failed config compile leaves the previous runtime and schema available', async () => {
+  const { buildConfig } = await import('../../../packages/octocode-config/build.mjs');
+  const { root, pkg } = repo();
+  try {
+    const entry = join(pkg, 'dist', 'index.js');
+    const schema = join(pkg, 'dist', 'contracts', 'schema.js');
+    mkdirSync(join(pkg, 'dist', 'contracts'));
+    mkdirSync(join(pkg, 'src'));
+    writeFileSync(entry, 'previous runtime');
+    writeFileSync(schema, 'previous schema');
+    writeFileSync(join(pkg, 'src', 'index.ts'), 'export const value = 1;');
+    writeFileSync(join(pkg, 'tsconfig.build.json'), '{ "compilerOptions": { "invalidFlag": true } }');
+    await assert.rejects(buildConfig(pkg), /invalidFlag/);
+    assert.equal(readFileSync(entry, 'utf8'), 'previous runtime');
+    assert.equal(readFileSync(schema, 'utf8'), 'previous schema');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

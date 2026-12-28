@@ -241,7 +241,7 @@ test('the confirmation uses the same builds, balanced orders and measured median
   ).split('\n');
   for (const [arm, row] of Object.entries(totals)) {
     const values = ['startup', 'first', 'repeat', 'wall', 'cpu', 'peak'].map(
-      key => row[key]?.toFixed(2) ?? 'Included'
+      key => row[key]?.toFixed(1) ?? 'Included'
     );
     assert(lines.includes(`| ${arm} | ${values.join(' | ')} |`));
   }

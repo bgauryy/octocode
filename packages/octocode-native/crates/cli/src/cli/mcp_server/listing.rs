@@ -62,12 +62,7 @@ fn entry(
     {
         description = Value::String(with_lsp_servers(text, servers));
     }
-    if name == "clasify" {
-        readers::restrict(&mut input_schema, listed);
-    }
-    if !materialize_listed && name == "ghStructure" {
-        super::super::schema::strip_materialize_mode(&mut input_schema);
-    }
+    restrict_input(&mut input_schema, name, listed, materialize_listed);
     let mut entry = serde_json::Map::new();
     entry.insert("name".into(), name.into());
     // No `title`: the tool name is the label, and a title is catalog tokens every request re-reads.
@@ -87,6 +82,21 @@ fn entry(
         entry.insert("annotations".into(), annotations.take());
     }
     Value::Object(entry)
+}
+
+/// Both discovery forms honor the session's reader and storage permissions.
+pub(super) fn restrict_input(
+    input_schema: &mut Value,
+    name: &str,
+    listed: &[&str],
+    materialize_listed: bool,
+) {
+    if name == "clasify" {
+        readers::restrict(input_schema, listed);
+    }
+    if !materialize_listed && name == "ghStructure" {
+        super::super::schema::strip_materialize_mode(input_schema);
+    }
 }
 
 /// The listing for this runtime's catalog.

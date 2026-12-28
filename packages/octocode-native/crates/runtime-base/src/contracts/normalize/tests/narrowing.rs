@@ -602,7 +602,10 @@ fn a_snippet_keeps_only_the_filters_that_read_its_code() {
             }
         }
     }
-    assert_eq!(kept, BTreeSet::from(["content", "parser", "rule", "scope"]));
+    assert_eq!(
+        kept,
+        BTreeSet::from(["content", "parser", "rule", "scope", "testCode"])
+    );
 }
 
 /// An extension in each shape it is written in is the one suffix.

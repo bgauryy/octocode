@@ -26,6 +26,25 @@ fn message(result: Result<Value, super::SchemaError>) -> String {
 }
 
 #[test]
+fn graph_output_keeps_cross_launcher_verification_calls() {
+    let graph = ToolPackage::Graph.select(machine(&[]));
+    for (tool, peer) in [
+        ("graphQuery", "lspSearch"),
+        ("graphBuild", "structureSearch"),
+    ] {
+        let full = tool_view(&graph, tool, Some("full"), None).expect("graph schema");
+        assert!(
+            full["outputSchema"]["$defs"]
+                .as_object()
+                .expect("definitions")
+                .values()
+                .any(|v| v["properties"]["tool"]["const"] == peer),
+            "{tool} -> {peer}"
+        );
+    }
+}
+
+#[test]
 fn every_catalog_view_names_one_query_command() {
     let machine = machine(&[]);
     let compact = catalog(&machine, None).expect("catalog");
@@ -578,4 +597,31 @@ fn a_tools_full_view_holds_its_three_views_and_catalog_views_refuse_a_tool() {
             error.message
         );
     }
+}
+
+#[test]
+fn gated_operations_do_not_return_in_selections_examples_or_related_requests() {
+    let mut m = machine(&["ghCloneRepo"]);
+    m["persistentStorage"] = json!(false);
+    let name = "ghSearchHistory";
+    let full = tool_view(&m, name, Some("full"), None).expect("full");
+    assert!(tool_view(&m, name, None, Some("operation=diff")).is_err());
+    assert!(
+        !full["views"]["variants"]["variants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["example"]["operation"] == "diff")
+    );
+    let defs = &full["outputSchema"]["$defs"];
+    assert!(
+        !defs["ghSearchHistoryRelatedCall"]
+            .to_string()
+            .contains(r#""const":"diff""#)
+    );
+    assert!(
+        !defs["ghStructureRelatedCall"]
+            .to_string()
+            .contains("materialize")
+    );
 }

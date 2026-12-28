@@ -155,12 +155,6 @@ pub(super) const IGNORED: &[Ignored] = &[
     ),
     (
         ToolId::StructureSearch,
-        "testCode",
-        IS_SNIPPET,
-        is_match_snippet,
-    ),
-    (
-        ToolId::StructureSearch,
         "parserGlobs",
         IS_SNIPPET,
         is_match_snippet,

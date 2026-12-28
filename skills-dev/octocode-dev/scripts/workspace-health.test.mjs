@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { PLATFORMS, executableName, getPlatformSuffix } from '../../../packages/octocode-native/bin/platform.cjs';
+import { PLATFORMS, executableName, getPlatformSuffix, platformPackageName } from '../../../packages/octocode-native/bin/platform.cjs';
+import { discoverWorkspaces } from './lib/workspaces.mjs';
 import { DEBUG_BUILD_MARKER } from '../../../packages/octocode-native/scripts/stage-binary.cjs';
 
 const WORKSPACE_HEALTH_LIB = ['lib/workspaces.mjs', 'lib/workspace-checks.mjs', 'lib/workspace-run.mjs'];
@@ -180,4 +181,17 @@ test('check-outputs --all refuses a staged debug build; the host check keeps the
   stage(host, false);
   const rebuilt = checkOutputs('--all');
   assert.equal(rebuilt.status, 0, rebuilt.stderr);
+});
+
+test('unpublished native packages resolve in Yarn while the launcher keeps exact npm pins', () => {
+  const workspaces = discoverWorkspaces();
+  const launcher = workspaces.find(w => w.name === '@octocodeai/octocode-mcp').packageJson;
+  const packages = workspaces.filter(w => w.kind === 'native-platform');
+  assert.equal(packages.length, Object.keys(PLATFORMS).length);
+  for (const suffix of Object.keys(PLATFORMS)) {
+    const name = platformPackageName(suffix);
+    const platform = packages.find(w => w.name === name);
+    assert.equal(platform?.packageJson.version, launcher.version, name);
+    assert.equal(launcher.optionalDependencies[name], launcher.version, name);
+  }
 });

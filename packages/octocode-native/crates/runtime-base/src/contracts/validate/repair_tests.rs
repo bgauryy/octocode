@@ -1810,21 +1810,21 @@ fn a_refused_permissions_mode_requires_an_explicit_octal_value() {
         .expect("octal accepted");
 }
 
-/// A pull request read without its number says where to find one, and shows
-/// no example: any number would read as a real one.
+/// A repair must work even when history search is disabled. An invented
+/// example number might point at a real issue.
 #[test]
 fn a_missing_history_number_says_where_to_find_it() {
-    let sent =
-        json_fixture(r#"{"queries": [{"operation": "pullRequest", "owner": "o", "repo": "r"}]}"#);
-    let (_, lines) = answered("ghGetHistoryItem", &sent);
-    assert!(
-        lines.iter().any(|line| line.contains("ghSearchHistory")),
-        "{lines:?}"
-    );
-    assert!(
-        lines.iter().all(|line| !line.starts_with("Example: ")),
-        "{lines:?}"
-    );
+    for operation in ["pullRequest", "issue"] {
+        let sent = json!({"queries": [{"operation": operation, "owner": "o", "repo": "r"}]});
+        let (_, lines) = answered("ghGetHistoryItem", &sent);
+        assert!(lines.iter().any(|line| line.contains("URL")), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.starts_with("Example: ") && !line.contains("ghSearchHistory")),
+            "{lines:?}"
+        );
+    }
 }
 
 /// A command sent beside `path` is refused naming `path` as the command's

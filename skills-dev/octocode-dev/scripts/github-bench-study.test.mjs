@@ -100,7 +100,10 @@ test('audit a full panel, propagate missing usage and refuse stale exports', () 
   const { raw, meta } = study();
   const section = renderStudy(raw, meta, meta.nativeSha256);
   assert.match(section, /121 attempts/);
-  assert.match(section, /unknown uncached input tokens/);
+  assert.match(section, /1 unaccepted attempt\./);
+  assert.match(section, /120 attempts with recorded usage/);
+  assert.match(section, /120 uncached input tokens and 120 output tokens/);
+  assert.match(section, /total judge usage is unknown/);
   assert.match(section, /octo-carbon-request-usage\.csv/);
   assert.match(section, /Beyond growth/);
   assert.doesNotMatch(section, /NaN|undefined/);
@@ -167,11 +170,11 @@ test('reject missing, stale and rehashed but inconsistent request ledgers', () =
   }
 });
 
-test('the published paid study uses the binary measured by the release suite', () => {
+test('the latest agent study uses the exact binary measured by the local suite', () => {
   const run = JSON.parse(
     readFileSync(
       new URL(
-        '../../../packages/octocode-benchmark/results/tool-efficiency/latest/run.json',
+        '../../../packages/octocode-benchmark/results/tool-efficiency/local-build/run.json',
         import.meta.url
       ),
       'utf8'

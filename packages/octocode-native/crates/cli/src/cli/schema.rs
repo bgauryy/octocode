@@ -10,8 +10,8 @@ mod output;
 pub(super) mod text;
 use super::ToolPackage;
 use grammar::grammar_instruction;
-pub(super) use output::output_of;
 use output::output_view;
+pub(super) use output::{output_of, result_schema};
 use serde_json::{Value, json};
 
 /// A usage error (exit 2) or an execution error (exit 5).
@@ -105,6 +105,7 @@ pub(super) fn catalog(machine: &Value, view: Option<&str>) -> Result<Value, Sche
                     .and_then(octocode_runtime_base::contracts::batch_limit)
             {
                 row["maxQueries"] = json!(limit);
+                row["inputSchema"] = cli_input(machine, tool);
             }
             row["when"] = without_unlisted_clauses(
                 &row["when"],
@@ -371,7 +372,9 @@ pub(super) fn tool_view(
         // sends the reader back to the view it is reading.
         _ if view == "query" => {
             let description = match select {
-                Some(selection) => &tool["selections"][selected(tool, selection)?]["description"],
+                Some(selection) => {
+                    &tool["selections"][selected(tool, machine, selection)?]["description"]
+                }
                 None => &tool["views"]["query"]["description"],
             };
             json!({
@@ -380,7 +383,25 @@ pub(super) fn tool_view(
                 "querySchema": query_row(tool, machine, select)?.schema,
             })
         }
-        None => tool["views"][view].clone(),
+        None => {
+            let mut variants = tool["views"][view].clone();
+            let hidden = hidden_operations(tool, |name| enabled(machine, name));
+            if !hidden.is_empty()
+                && let Some(forms) = variants.get_mut("variants").and_then(Value::as_array_mut)
+            {
+                forms.retain_mut(|form| {
+                    let Some(ops) = form["operations"].as_array_mut() else {
+                        return true;
+                    };
+                    if ops.is_empty() {
+                        return true;
+                    }
+                    ops.retain(|op| op.as_str().is_none_or(|name| !hidden.contains(&name)));
+                    !ops.is_empty()
+                });
+            }
+            variants
+        }
         Some(_) => {
             return Err(usage("--select requires the query view and a tool name"));
         }
@@ -418,13 +439,48 @@ pub(super) fn tool_view(
     Ok(value)
 }
 
+/// The full request envelope retains every public field, including those
+/// omitted from the compact listing. Select the same operation gates as the row.
+pub(super) fn full_input(tool: &Value, enabled: impl Fn(&str) -> bool) -> Value {
+    let view = &tool["views"]["query"];
+    match unlisted_gate(&tool["mcp"], enabled) {
+        Some(key) => view["gatedViews"][key]["inputSchema"].clone(),
+        None => view["inputSchema"].clone(),
+    }
+}
+
+fn cli_input(machine: &Value, tool: &Value) -> Value {
+    let mut input = full_input(tool, |name| enabled(machine, name));
+    if tool["name"] == "ghStructure" && !materialize_enabled(machine) {
+        strip_materialize_mode(&mut input);
+    }
+    input
+}
+
 /// `--view full` of one tool: its query, variants and output views together.
 fn full_view(machine: &Value, name: &str, tool: &Value) -> Result<Value, SchemaError> {
     let views = ["query", "variants", "output"]
         .into_iter()
         .map(|view| Ok((view.to_owned(), tool_view(machine, name, Some(view), None)?)))
         .collect::<Result<serde_json::Map<String, Value>, SchemaError>>()?;
+    // Graph answers can hand verification to the research launcher. Its
+    // tools are absent from the graph catalog even when a lead is valid.
+    let graph = ToolPackage::for_name(name) == ToolPackage::Graph;
+    let output = result_schema(
+        name,
+        |peer| {
+            enabled(machine, peer)
+                || (graph && ToolPackage::for_name(peer) == ToolPackage::Research)
+        },
+        materialize_enabled(machine),
+    )
+    .ok_or_else(|| SchemaError {
+        message: format!("Missing embedded output schema for {name}"),
+        exit: 5,
+    })?;
     Ok(json!({
+        "inputSchema": cli_input(machine, tool),
+        "outputSchema": output,
         "tool": name,
         "title": tool["title"],
         "summary": tool["summary"],
@@ -480,6 +536,16 @@ pub(super) fn without_unlisted_clauses(
             text.replacen(clause, otherwise, 1)
         });
     Value::String(kept)
+}
+
+fn hidden_operations(tool: &Value, enabled: impl Fn(&str) -> bool) -> Vec<&str> {
+    tool["mcp"]["gatedOperations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|gate| gate["needs"].as_str().is_some_and(|peer| !enabled(peer)))
+        .filter_map(|gate| gate["operation"].as_str())
+        .collect()
 }
 
 /// The key of the gated view a runtime serves (presentation
@@ -625,7 +691,7 @@ pub(super) fn query_row<'a>(
 ) -> Result<QueryRow<'a>, SchemaError> {
     let lean = &tool["lean"];
     if let Some(selection) = select {
-        let key = selected(tool, selection)?;
+        let key = selected(tool, machine, selection)?;
         return Ok(QueryRow {
             schema: &tool["selections"][&key]["querySchema"],
             lean: &lean["selections"][&key],
@@ -651,7 +717,7 @@ pub(super) fn query_row<'a>(
 /// to it (`operation=match,view=content`). Where the presentation tells the
 /// operation's forms apart by no such pair, a pair one of the forms admits
 /// selects the operation's row: nothing narrower exists.
-fn selected(tool: &Value, selection: &str) -> Result<String, SchemaError> {
+fn selected(tool: &Value, machine: &Value, selection: &str) -> Result<String, SchemaError> {
     let expects = || {
         usage("--select expects operation=VALUE[,FIELD=VALUE], e.g. operation=match,view=content")
     };
@@ -664,20 +730,25 @@ fn selected(tool: &Value, selection: &str) -> Result<String, SchemaError> {
         return Err(expects());
     }
     let key = format!("operation={operation}");
-    let row = tool["selections"].get(&key).ok_or_else(|| {
-        let known = tool["variantNames"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-        usage(if known.is_empty() {
-            "This tool has no operations to select.".to_owned()
-        } else {
-            format!("Unknown operation: {operation}. Operations: {known}")
-        })
-    })?;
+    let hidden = hidden_operations(tool, |name| enabled(machine, name));
+    let row = tool["selections"]
+        .get(&key)
+        .filter(|_| !hidden.contains(&operation.as_str()))
+        .ok_or_else(|| {
+            let known = tool["variantNames"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|name| !hidden.contains(name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            usage(if known.is_empty() {
+                "This tool has no operations to select.".to_owned()
+            } else {
+                format!("Unknown operation: {operation}. Operations: {known}")
+            })
+        })?;
     let Some(second) = second else {
         return Ok(key);
     };

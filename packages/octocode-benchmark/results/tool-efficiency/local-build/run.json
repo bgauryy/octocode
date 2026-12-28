@@ -1,24 +1,24 @@
 {
-  "native": "43a275a0a8c0c28884f663684cd6cda0c814b328a944eb169c85a171eada7065",
+  "native": "e9d981b1d2e2ec96af7d7335fb3aa9a12532844ab1f873a90f1e6e09ffae3bb3",
   "sha256": {
-    "performance.csv": "07acaf807fc915f208c48883b0677eed0d79c309de113834dafb90b075205dd7",
-    "performance.json": "333644e72cd9d02e2a249d3421b2fb01b65919e05bb1aae6d56c83f75e2765bc",
-    "tools.csv": "d0390e5ad5181e918d461af5b4e64c0475540ce85523305b1faee9967bace188",
-    "reads.json": "51c5c9e6f3a3a77c36f51cd18a7aba27e26c16d9f1c1657b3ac08c46bda0dad1",
+    "performance.csv": "a5a97a835b15c1fb76d68c6d6ffad12ea08021caac6193281d7c3b859adb3c87",
+    "performance.json": "1a452f57ffdbe905749aa44a123a2215fdff3dff2feb3491a1b74b0d921f495f",
+    "tools.csv": "d083b8f4f8b45690ccf10c7411816fd358953d1d58c993af92973140682c5fad",
+    "reads.json": "35cf0e9e8127c65f0b61d5e2bae1d344b9d765d75d6aaf957abecbcd3903864a",
     "plan-reads.mjs": "2365322153c4545a196e36d58d59757da790a03f6f3a2e85aa88ac91473d72b5",
-    "performance.py": "bb423635ca404edfc09caf28b29470c2069b978f48d23eb31420c32096377bba",
+    "performance.py": "937a4a4f873c3549cc866065abb60c90e42488f419b2da1f70b6ced4ef1c3a6d",
     "read-benchmark.mjs": "5ec2fd14fa3863301646f37706d72fec79fa365dae98a2098c3d9d9004ee1f1a",
     "tool-ratings.mjs": "20add772a5c4cb71b5811ccc0a9034427db14f3dd1b232e21906b71cea26e17b"
   },
-  "recorded": 373,
+  "recorded": 328,
   "full": {
-    "cases": 61,
-    "checks": 1375,
-    "calls": 652
+    "cases": 62,
+    "checks": 1440,
+    "calls": 682
   },
   "live": {
-    "cases": 32,
-    "checks": 434,
-    "calls": 207
+    "cases": 33,
+    "checks": 478,
+    "calls": 235
   }
 }

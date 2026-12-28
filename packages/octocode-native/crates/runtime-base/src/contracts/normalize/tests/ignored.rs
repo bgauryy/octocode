@@ -11,6 +11,17 @@ fn run(tool: &str, sent: Value) -> (Value, Vec<String>, Option<String>) {
 }
 
 #[test]
+fn inline_match_keeps_its_test_code_scope() {
+    for scope in ["only", "exclude"] {
+        let row = json!({"operation":"match", "parser":"rust",
+            "rule":{"kind":"function_item"}, "content":"fn run() {}", "testCode":scope});
+        let (input, notes, refused) = run("structureSearch", json!({"queries":[row]}));
+        assert_eq!(refused, None);
+        assert_eq!(input["queries"][0]["testCode"], scope, "{notes:?}");
+    }
+}
+
+#[test]
 fn empty_optional_refs_are_absent() {
     for (kind, target) in [
         ("commit", json!({"ref": "abc"})),

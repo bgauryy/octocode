@@ -94,12 +94,51 @@ pub(super) fn restrict(input: &mut Value, listed: &[&str]) {
             row.remove("description");
         }
     }
-    // Resources and assets share one file origin, which core hoists.
-    if !captures && let Some(shared) = input.get_mut("$defs").and_then(Value::as_object_mut) {
-        for origin in shared.values_mut() {
-            if let Some(origin) = origin.get_mut("properties").and_then(Value::as_object_mut) {
-                origin.remove("url");
+    // On-demand definitions carry the strict union and its shared origins in
+    // addition to the index above. A disabled alternative must not turn into
+    // an empty object that would admit a request without a source.
+    for key in ["allOf", "$defs"] {
+        if let Some(forms) = input.get_mut(key) {
+            restrict_forms(forms, listed, files, captures);
+        }
+    }
+}
+
+fn restrict_forms(value: &mut Value, listed: &[&str], files: bool, captures: bool) {
+    if let Some(fields) = value.get_mut("properties").and_then(Value::as_object_mut) {
+        if (!captures && fields.contains_key("url"))
+            || (!files
+                && fields
+                    .get("operation")
+                    .is_some_and(|op| op["const"] == "sections"))
+        {
+            *value = Value::Bool(false);
+            return;
+        }
+        if let Some(tool) = fields.get_mut("tool") {
+            if let Some(choices) = tool.get_mut("enum").and_then(Value::as_array_mut) {
+                choices.retain(|v| v.as_str().is_some_and(|name| listed.contains(&name)));
+                if choices.is_empty() {
+                    *value = Value::Bool(false);
+                    return;
+                }
+            }
+            if tool["const"]
+                .as_str()
+                .is_some_and(|name| !listed.contains(&name))
+            {
+                *value = Value::Bool(false);
+                return;
             }
         }
+    }
+    match value {
+        Value::Object(map) => map
+            .values_mut()
+            .for_each(|v| restrict_forms(v, listed, files, captures)),
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|v| restrict_forms(v, listed, files, captures)),
+        _ => {}
     }
 }

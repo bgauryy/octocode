@@ -5912,13 +5912,13 @@
     "normalized": {
       "queries": [
         {
+          "operation": "evaluate",
           "questions": {
             "relevant": {
               "type": "noul",
               "instructions": "Does the text require a restart?"
             }
           },
-          "operation": "evaluate",
           "content": "Restart after rotating the credential."
         }
       ]
@@ -5977,6 +5977,7 @@
       "queries": [
         {
           "background": "Credential rotation",
+          "operation": "evaluate",
           "questions": {
             "required": {
               "type": "noul",
@@ -6011,7 +6012,6 @@
               ]
             }
           },
-          "operation": "evaluate",
           "content": {
             "instruction": "Restart the service after replacing credentials."
           }
@@ -6051,13 +6051,13 @@
     "normalized": {
       "queries": [
         {
+          "operation": "evaluate",
           "questions": {
             "relevant": {
               "type": "noul",
               "instructions": "Does the text require a restart?"
             }
           },
-          "operation": "evaluate",
           "source": {
             "tool": "localFetch",
             "query": {
@@ -6103,13 +6103,13 @@
     "normalized": {
       "queries": [
         {
+          "operation": "evaluate",
           "questions": {
             "relevant": {
               "type": "noul",
               "instructions": "Does the text require a restart?"
             }
           },
-          "operation": "evaluate",
           "source": {
             "tool": "ghGetFileContent",
             "query": {
@@ -6146,13 +6146,13 @@
     "normalized": {
       "queries": [
         {
+          "operation": "evaluate",
           "questions": {
             "relevant": {
               "type": "noul",
               "instructions": "Does the text require a restart?"
             }
           },
-          "operation": "evaluate",
           "source": {
             "url": "https://docs.example.org/guide#rotation"
           }
@@ -6191,12 +6191,6 @@
     "normalized": {
       "queries": [
         {
-          "questions": {
-            "button": {
-              "type": "box",
-              "instructions": "Locate the Save button in frame."
-            }
-          },
           "assets": {
             "frame": {
               "source": {
@@ -6208,6 +6202,12 @@
             }
           },
           "operation": "evaluate",
+          "questions": {
+            "button": {
+              "type": "box",
+              "instructions": "Locate the Save button in frame."
+            }
+          },
           "content": "frame"
         }
       ]
@@ -6247,12 +6247,6 @@
     "normalized": {
       "queries": [
         {
-          "questions": {
-            "button": {
-              "type": "box",
-              "instructions": "Locate the Save button in frame."
-            }
-          },
           "assets": {
             "frame": {
               "source": {
@@ -6267,6 +6261,12 @@
             }
           },
           "operation": "evaluate",
+          "questions": {
+            "button": {
+              "type": "box",
+              "instructions": "Locate the Save button in frame."
+            }
+          },
           "content": "frame"
         }
       ]
@@ -6300,12 +6300,6 @@
     "normalized": {
       "queries": [
         {
-          "questions": {
-            "button": {
-              "type": "box",
-              "instructions": "Locate the Save button in frame."
-            }
-          },
           "assets": {
             "frame": {
               "source": {
@@ -6314,6 +6308,12 @@
             }
           },
           "operation": "evaluate",
+          "questions": {
+            "button": {
+              "type": "box",
+              "instructions": "Locate the Save button in frame."
+            }
+          },
           "content": "frame"
         }
       ]
@@ -6428,6 +6428,7 @@
       "queries": [
         {
           "longContext": true,
+          "operation": "evaluate",
           "questions": {
             "relevant": {
               "type": "noul",
@@ -6437,7 +6438,6 @@
               }
             }
           },
-          "operation": "evaluate",
           "content": []
         }
       ]
@@ -6509,13 +6509,13 @@
     "normalized": {
       "queries": [
         {
+          "operation": "evaluate",
           "questions": {
             "relevant": {
               "type": "noul",
               "instructions": "Does the text require a restart?"
             }
           },
-          "operation": "evaluate",
           "source": {
             "tool": "localSearch",
             "query": {
@@ -6662,13 +6662,13 @@
     "normalized": {
       "queries": [
         {
+          "operation": "evaluate",
           "questions": {
             "relevant": {
               "type": "noul",
               "instructions": "Does the text require a restart?"
             }
           },
-          "operation": "evaluate",
           "content": [
             "first",
             "second"
@@ -6781,13 +6781,13 @@
     "normalized": {
       "queries": [
         {
+          "operation": "evaluate",
           "questions": {
             "relevant": {
               "type": "noul",
               "instructions": "Does the text require a restart?"
             }
           },
-          "operation": "evaluate",
           "source": {
             "tool": "ghGetFileContent",
             "query": {
@@ -6939,13 +6939,13 @@
     "normalized": {
       "queries": [
         {
+          "operation": "evaluate",
           "questions": {
             "relevant": {
               "type": "noul",
               "instructions": "Does the text require a restart?"
             }
           },
-          "operation": "evaluate",
           "each": false,
           "source": {
             "url": "https://docs.example.org/guide#rotation"
@@ -6982,13 +6982,13 @@
     "normalized": {
       "queries": [
         {
+          "operation": "evaluate",
           "questions": {
             "relevant": {
               "type": "noul",
               "instructions": "Does the text require a restart?"
             }
           },
-          "operation": "evaluate",
           "each": true,
           "source": {
             "tool": "localSearch",
@@ -7215,13 +7215,13 @@
     "normalized": {
       "queries": [
         {
+          "operation": "evaluate",
           "questions": {
             "relevant": {
               "type": "noul",
               "instructions": "Does the text require a restart?"
             }
           },
-          "operation": "evaluate",
           "content": "Restart after rotating the credential."
         }
       ],

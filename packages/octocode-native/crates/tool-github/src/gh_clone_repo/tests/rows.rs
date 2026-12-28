@@ -85,7 +85,23 @@ fn clone_rows_name_their_checkout_scope_and_time() {
         }
         count
     };
-    assert!(files_in(&fresh) > 1, "{fresh}");
+    // A consistently incomplete checkout would still match its own file
+    // count. Compare the served path and revision with the fixture origin.
+    let checkout = Path::new(fresh["path"].as_str().expect("full checkout"));
+    assert_eq!(fresh["commitSha"], fixture.first_commit);
+    let tree = git_output(
+        &fixture.work,
+        &["ls-tree", "-r", "-z", "--name-only", &fixture.first_commit],
+    );
+    let paths = tree.split_terminator('\0');
+    assert_eq!(fresh["fileCount"], paths.clone().count(), "{fresh}");
+    for path in paths {
+        assert_eq!(
+            fs::read(checkout.join(path)).expect("checkout file"),
+            fs::read(fixture.work.join(path)).expect("fixture file"),
+            "{path}"
+        );
+    }
     assert_eq!(fresh["fileCount"], files_in(&fresh), "{fresh}");
     for absent in ["owner", "repo"] {
         assert!(fresh.get(absent).is_none(), "{fresh}");

@@ -1,10 +1,14 @@
 # Read tool results
 
-The `octocode-mcp` server always returns lean JSON in one MCP text block. The CLI defaults to text. Use `--lean` for the same JSON as MCP or `--json` for the full result schema shown by `octocode-mcp schema <tool> --view output`.
+The `octocode-mcp` server always returns lean JSON in one MCP text block. The CLI defaults to text. Use `--lean` for the same JSON as MCP or `--json` for the canonical result. Run `octocode-mcp schema <tool> --view full --json` for its request and result schemas or `--view output` for the field glossary and page assembly rules.
 
 ## Load schemas on demand
 
-MCP hosts can read `octocode://contract/tools` via `resources/read` for the sorted list of enabled tool names. Choose tools for the current step and read `octocode://contract/tools/ghSearchCode,ghGetFileContent` for their full definitions in that order. A single name also returns an array. Parse the resource text as JSON and keep the definitions in the current session only. Use the original names and inputs with `tools/call`. Unknown, disabled, duplicate or empty names reject the entire request. Standard `tools/list` remains available.
+MCP hosts can read `octocode://contract/tools` via `resources/read` for the sorted list of enabled tool names. Choose tools for the current step and read `octocode://contract/tools/ghSearchCode,ghGetFileContent` for their full definitions in that order. A single name also returns an array. Parse the resource text as JSON and keep the definitions in the current session only. Use the original names and inputs with `tools/call`. Unknown, disabled, duplicate or empty names reject the entire request. Standard `tools/list` offers a compact first look and leaves out infrequently used fields.
+
+Each full definition includes the session’s `inputSchema` with all public query fields, call-level fields and batch bounds. Read `properties` for the field index. Validate the entire document, including `allOf`, to check operation-specific forms and cursor replay. Runtime validation also checks individual entries and execution context. Operations, readers and writes follow session permissions.
+
+The standalone `outputSchema` describes the canonical result before the lean projection below. Validate CLI `--json` directly. For MCP, restore compact rows and shared fields first. The resource supplies schema metadata without asking the server to duplicate each reply in `structuredContent`. For graph tools, use `octocode-graph schema <tool> --view full --json`. Follow verification calls to research tools with `octocode-mcp`.
 
 Start with `ghSearchCode` for a known repository. Request paths for candidate files and add `ghStructure` for neighboring files. Pass the returned revision to `ghGetFileContent` for a targeted match or range. Locally, use `localSearch` for candidate paths, `structureSearch` for syntax and `lspSearch` for semantic links. Confirm the relevant lines with `localFetch`. Load only the tools the question needs.
 

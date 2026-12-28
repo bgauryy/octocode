@@ -1,0 +1,419 @@
+{
+  "version": "octocode-mcp 20.4.0+9bcd0599",
+  "sha256": "414f7baa5efd7fbbb06cc56bdf7592e691a2971929166e1a112165fe2f70e5f8",
+  "tier": "all",
+  "providers": {
+    "recorded": 328,
+    "projected": 0,
+    "live": 0,
+    "missing": [],
+    "denied": []
+  },
+  "cleanup": {
+    "mcpExitedOnClose": true,
+    "warmServerDrained": true
+  },
+  "summary": {
+    "rows": [
+      {
+        "tool": "localSearch",
+        "cases": 3,
+        "checks": 41,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 22
+      },
+      {
+        "tool": "localFetch",
+        "cases": 6,
+        "checks": 172,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 101
+      },
+      {
+        "tool": "structureSearch",
+        "cases": 5,
+        "checks": 74,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 39
+      },
+      {
+        "tool": "lspSearch",
+        "cases": 4,
+        "checks": 97,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 49
+      },
+      {
+        "tool": "surface",
+        "cases": 3,
+        "checks": 259,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 0
+      },
+      {
+        "tool": "clasify",
+        "cases": 1,
+        "checks": 31,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 10
+      },
+      {
+        "tool": "graph",
+        "cases": 6,
+        "checks": 85,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 46
+      },
+      {
+        "tool": "security",
+        "cases": 1,
+        "checks": 211,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 186
+      },
+      {
+        "tool": "ghSearchRepo",
+        "cases": 3,
+        "checks": 33,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 12
+      },
+      {
+        "tool": "artifactSearch",
+        "cases": 3,
+        "checks": 40,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 13
+      },
+      {
+        "tool": "ghSearchCode",
+        "cases": 3,
+        "checks": 36,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 18
+      },
+      {
+        "tool": "ghStructure",
+        "cases": 2,
+        "checks": 21,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 11
+      },
+      {
+        "tool": "ghGetFileContent",
+        "cases": 2,
+        "checks": 88,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 51
+      },
+      {
+        "tool": "ghSearchHistory",
+        "cases": 4,
+        "checks": 50,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 23
+      },
+      {
+        "tool": "ghGetHistoryItem",
+        "cases": 3,
+        "checks": 70,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 36
+      },
+      {
+        "tool": "securityCheck",
+        "cases": 5,
+        "checks": 84,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 47
+      },
+      {
+        "tool": "ghCloneRepo",
+        "cases": 1,
+        "checks": 15,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 5
+      },
+      {
+        "tool": "releases",
+        "cases": 7,
+        "checks": 33,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 13
+      }
+    ],
+    "pagination": {
+      "localSearch": {
+        "defaultStarts": 16,
+        "defaultPaged": 2,
+        "explicitStarts": 2,
+        "cursorCalls": 8,
+        "maxDefaultStartChars": 7231
+      },
+      "localFetch": {
+        "defaultStarts": 31,
+        "defaultPaged": 6,
+        "explicitStarts": 5,
+        "cursorCalls": 55,
+        "maxDefaultStartChars": 7947
+      },
+      "structureSearch": {
+        "defaultStarts": 25,
+        "defaultPaged": 2,
+        "explicitStarts": 3,
+        "cursorCalls": 6,
+        "maxDefaultStartChars": 7911
+      },
+      "lspSearch": {
+        "defaultStarts": 32,
+        "defaultPaged": 1,
+        "explicitStarts": 1,
+        "cursorCalls": 8,
+        "maxDefaultStartChars": 5404
+      },
+      "clasify": {
+        "defaultStarts": 9,
+        "defaultPaged": 1,
+        "explicitStarts": 0,
+        "cursorCalls": 1,
+        "maxDefaultStartChars": 14149
+      },
+      "graphBuild": {
+        "defaultStarts": 7,
+        "defaultPaged": 0,
+        "explicitStarts": 0,
+        "cursorCalls": 0,
+        "maxDefaultStartChars": 634
+      },
+      "graphQuery": {
+        "defaultStarts": 33,
+        "defaultPaged": 1,
+        "explicitStarts": 1,
+        "cursorCalls": 4,
+        "maxDefaultStartChars": 7800
+      },
+      "ghSearchRepo": {
+        "defaultStarts": 5,
+        "defaultPaged": 2,
+        "explicitStarts": 1,
+        "cursorCalls": 4,
+        "maxDefaultStartChars": 7758
+      },
+      "artifactSearch": {
+        "defaultStarts": 19,
+        "defaultPaged": 8,
+        "explicitStarts": 1,
+        "cursorCalls": 4,
+        "maxDefaultStartChars": 1031
+      },
+      "ghSearchCode": {
+        "defaultStarts": 7,
+        "defaultPaged": 4,
+        "explicitStarts": 0,
+        "cursorCalls": 9,
+        "maxDefaultStartChars": 7812
+      },
+      "ghStructure": {
+        "defaultStarts": 9,
+        "defaultPaged": 2,
+        "explicitStarts": 0,
+        "cursorCalls": 4,
+        "maxDefaultStartChars": 1013
+      },
+      "ghGetHistoryItem": {
+        "defaultStarts": 12,
+        "defaultPaged": 2,
+        "explicitStarts": 4,
+        "cursorCalls": 20,
+        "maxDefaultStartChars": 7892
+      },
+      "ghGetFileContent": {
+        "defaultStarts": 18,
+        "defaultPaged": 1,
+        "explicitStarts": 5,
+        "cursorCalls": 28,
+        "maxDefaultStartChars": 7817
+      },
+      "ghSearchHistory": {
+        "defaultStarts": 13,
+        "defaultPaged": 9,
+        "explicitStarts": 0,
+        "cursorCalls": 6,
+        "maxDefaultStartChars": 1548
+      },
+      "securityCheck": {
+        "defaultStarts": 24,
+        "defaultPaged": 1,
+        "explicitStarts": 0,
+        "cursorCalls": 6,
+        "maxDefaultStartChars": 7344
+      },
+      "ghCloneRepo": {
+        "defaultStarts": 2,
+        "defaultPaged": 0,
+        "explicitStarts": 0,
+        "cursorCalls": 0,
+        "maxDefaultStartChars": 597
+      }
+    },
+    "failed": 0,
+    "unverified": 0
+  },
+  "warm": {
+    "hash": "414f7baa5efd7fbbb06cc56bdf7592e691a2971929166e1a112165fe2f70e5f8",
+    "short": {
+      "cli": {
+        "costs": {
+          "searchOnly": {
+            "direct": 417,
+            "simulated": 481
+          },
+          "one": {
+            "direct": 601,
+            "simulated": 678,
+            "pathOnly": 562
+          },
+          "two": {
+            "separate": 784,
+            "grouped": 806,
+            "pathOnly": 728,
+            "simulated": 826
+          }
+        },
+        "first": {
+          "calls": 6,
+          "requestBytes": 394,
+          "replyBytes": 1235,
+          "replyChars": 1235,
+          "elapsedMs": 6283.921418
+        },
+        "warm": {
+          "calls": 6,
+          "requestBytes": 394,
+          "replyBytes": 1235,
+          "replyChars": 1235,
+          "elapsedMs": 99.27162399999906
+        }
+      },
+      "mcp": {
+        "costs": {
+          "searchOnly": {
+            "direct": 417,
+            "simulated": 481
+          },
+          "one": {
+            "direct": 601,
+            "simulated": 678,
+            "pathOnly": 562
+          },
+          "two": {
+            "separate": 784,
+            "grouped": 806,
+            "pathOnly": 728,
+            "simulated": 826
+          }
+        },
+        "first": {
+          "calls": 6,
+          "requestBytes": 394,
+          "replyBytes": 1235,
+          "replyChars": 1235,
+          "elapsedMs": 63.49058399999922
+        },
+        "warm": {
+          "calls": 6,
+          "requestBytes": 394,
+          "replyBytes": 1235,
+          "replyChars": 1235,
+          "elapsedMs": 12.581874999998035
+        }
+      }
+    },
+    "deep": {
+      "cli": {
+        "costs": {
+          "searchOnly": {
+            "direct": 534,
+            "simulated": 598
+          },
+          "one": {
+            "direct": 757,
+            "simulated": 795,
+            "pathOnly": 718
+          },
+          "two": {
+            "separate": 979,
+            "grouped": 1001,
+            "pathOnly": 923,
+            "simulated": 943
+          }
+        },
+        "first": {
+          "calls": 6,
+          "requestBytes": 667,
+          "replyBytes": 1352,
+          "replyChars": 1352,
+          "elapsedMs": 5752.339959000003
+        },
+        "warm": {
+          "calls": 6,
+          "requestBytes": 667,
+          "replyBytes": 1352,
+          "replyChars": 1352,
+          "elapsedMs": 170.09620899999572
+        }
+      },
+      "mcp": {
+        "costs": {
+          "searchOnly": {
+            "direct": 534,
+            "simulated": 598
+          },
+          "one": {
+            "direct": 757,
+            "simulated": 795,
+            "pathOnly": 718
+          },
+          "two": {
+            "separate": 979,
+            "grouped": 1001,
+            "pathOnly": 923,
+            "simulated": 943
+          }
+        },
+        "first": {
+          "calls": 6,
+          "requestBytes": 667,
+          "replyBytes": 1352,
+          "replyChars": 1352,
+          "elapsedMs": 64.07870800000455
+        },
+        "warm": {
+          "calls": 6,
+          "requestBytes": 667,
+          "replyBytes": 1352,
+          "replyChars": 1352,
+          "elapsedMs": 12.724208999996335
+        }
+      }
+    }
+  }
+}

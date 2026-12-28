@@ -1,9 +1,9 @@
 {
-  "started": "2026-12-28T13:26:37+00:00",
+  "started": "2026-12-28T15:42:24+00:00",
   "host": "macOS-26.5.2-arm64-arm-64bit-Mach-O",
   "versions": {
     "v19": "19.1.0",
-    "v20": "20.4.0+7b217d33",
+    "v20": "20.4.0+9bcd0599",
     "gh": "gh version 2.96.0 (2026-07-02)",
     "node": "v26.4.0"
   },
@@ -21,8 +21,8 @@
     "v20": "138cbb9623ba2bebf1c94679d9eae6c83aae797055c334df3031830abc1ddc3f",
     "gh": "02d2d4a85241c6a8c0b77ebb1ec76fc723caf7fb128e00915b306b968847cba1",
     "node": "59cd4fb59cf5bc239f43d5db8c0cd8c23c22db79419612b92da3b7cf34de8553",
-    "native": "43a275a0a8c0c28884f663684cd6cda0c814b328a944eb169c85a171eada7065",
+    "native": "e9d981b1d2e2ec96af7d7335fb3aa9a12532844ab1f873a90f1e6e09ffae3bb3",
     "raw": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
-    "csv": "78fb60ff19fa8f650150722caf4eeae080fd288f9bf6980925a083923795f188"
+    "csv": "309ec9c38b66637578a936fb3cabc670b86c7a7074cae929e3edf7b36689eb49"
   }
 }

@@ -1,5 +1,6 @@
 // GitHub tier: the GitHub readers, artifactSearch, securityCheck and ghCloneRepo against the provider's own answer
 // (`gh api`, the npm registry, OSV), at pinned tags and commits wherever the target can move.
+import { securityCheck } from '@octocodeai/config/schema';
 import { checkFetchBatch } from './fetch-batch.mjs';
 import { checkMatchPages } from './match-pages.mjs';
 import { tapedCommand, tapedFetch } from '../providers/tape.mjs';
@@ -1364,6 +1365,13 @@ export const githubCases = [
         ),
         data(resolve)
       );
+      const release = data(resolve).artifacts?.[0];
+      run.check(
+        'resolve summary identifies source and leaves out search downloads',
+        Boolean(release?.commitSha ?? release?.ref) &&
+          release.downloadsMonthly === undefined,
+        release
+      );
       const details = await run.call('artifactSearch', {
         queries: [
           {
@@ -1462,6 +1470,40 @@ export const githubCases = [
           Boolean(next) === Boolean(search.next),
         { split, hits, hasMore: Boolean(next) }
       );
+    },
+  ],
+  [
+    'securityCheck',
+    'release admission agrees with core for every ecosystem',
+    async run => {
+      const listed = run.tools.find(tool => tool.name === 'securityCheck');
+      const row = listed.inputSchema.properties.queries.items;
+      for (const ecosystem of row.properties.ecosystem.enum) {
+        const query = {
+          operation: 'package',
+          ecosystem,
+          packageName: 'openssl',
+          release: '12',
+          preview: true,
+        };
+        const accepted = securityCheck.schema.safeParse(query).success;
+        const result = data(
+          await run.call('securityCheck', { queries: [query] })
+        );
+        run.check(
+          `${ecosystem}: release admission matches Zod`,
+          accepted
+            ? result.preview?.destinations?.some(destination =>
+                destination.sends.includes(
+                  `ecosystem=${ecosystem}:${query.release}`
+                )
+              )
+            : result.errorCode === 'invalidInput' &&
+                /release/i.test(result.error) &&
+                !result.preview,
+          result
+        );
+      }
     },
   ],
   [

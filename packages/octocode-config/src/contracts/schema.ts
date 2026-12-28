@@ -8,13 +8,3 @@
 import '../../../octocode-graph/contract/index.ts';
 export * from '@octocodeai/octocode-core/schema';
 export { toolPackage } from './tool-package.ts';
-export {
-  clasify,
-  TOOL_DEFINITIONS,
-  DIRECT_TOOL_DEFINITIONS,
-  getPublicToolCatalog,
-  toolVariants,
-  publishedInputSchema,
-  publishedRowSchema,
-  selectedRowSchemas,
-} from './clasify.ts';

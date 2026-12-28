@@ -81,11 +81,18 @@ const npm = {
   // npm checks the boundary of each later window with an overlapping
   // two-row probe. Those rows must never be emitted twice.
   requests: offset => (offset ? [offset, offset - 1] : [offset]),
-  answer(_url, _offset, names) {
+  answer(_url, offset, names) {
     return {
       body: {
         total: NAMES.length,
-        objects: names.map(name => ({ package: { name, version: '1.0.0' } })),
+        objects: names.map((name, index) => ({
+          package: {
+            name,
+            version: '1.0.0',
+            links: { repository: `https://github.com/${OWNER}/${name}` },
+          },
+          downloads: { monthly: offset + index },
+        })),
       },
     };
   },
@@ -178,6 +185,21 @@ async function exercise(run, fixture, root, proxy, requests) {
           !row.terminalLimit,
         reply
       );
+      if (fixture === npm) {
+        run.check(
+          `${label}: search summary preserves downloads and leaves source to resolve`,
+          row.artifacts?.every((hit, index) =>
+            typeof hit === 'string'
+              ? hit.split(' ').includes(`downloadsMonthly=${offset + index}`) &&
+                !/ (owner|repo|publishedAt)=/.test(hit)
+              : hit.downloadsMonthly === offset + index &&
+                !hit.owner &&
+                !hit.repo &&
+                !hit.publishedAt
+          ),
+          row.artifacts
+        );
+      }
       listed.push(...(names ?? []));
       input = resume(reply, input);
       if (

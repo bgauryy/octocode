@@ -174,7 +174,6 @@ async fn a_snippet_row_that_cannot_run_is_refused_naming_its_fix() {
         ("defaultExcludes", json!(false)),
         ("includeIgnored", json!(true)),
         ("includeHidden", json!(true)),
-        ("testCode", json!("exclude")),
         ("parserGlobs", json!({"typescript": ["*.x"]})),
         ("maxDepth", json!(1)),
         ("sort", json!({"by":"matchCount","order":"desc"})),
@@ -193,6 +192,27 @@ async fn a_snippet_row_that_cannot_run_is_refused_naming_its_fix() {
             });
         assert!(said, "{field}: {}", ran.structured_content);
     }
+
+    // Test scope filters actual matches, including on sources without a path.
+    let mut scoped = row();
+    scoped["testCode"] = json!("exclude");
+    let production = support::run(&runtime, "structureSearch", scoped.clone()).await;
+    assert_eq!(production.data(), plain.data());
+    assert!(
+        !production
+            .structured_content
+            .to_string()
+            .contains("testCode dropped")
+    );
+    scoped["testCode"] = json!("only");
+    let filtered = data(&runtime, scoped).await;
+    assert_eq!(filtered["testCodeExcluded"]["lines"], 1);
+    assert_eq!(filtered["files"], json!([]));
+    assert!(
+        !filtered
+            .to_string()
+            .contains("structural.pattern.construct")
+    );
 
     // The operation named is the one the row runs with as it stands: a match
     // takes content too, but needs a rule.

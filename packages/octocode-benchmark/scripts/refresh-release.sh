@@ -47,6 +47,7 @@ offline=$(<"$work/offline.path")
 live=$(<"$work/live.path")
 node "$bench/tool-ratings.mjs" --bin "$bin" --ledger "$offline" > "$work/tools.csv"
 node "$bench/read-benchmark.mjs" --bin "$bin" > "$work/reads.json"
+node "$bench/contract-checks.mjs" --bin "$bin" --ledger "$offline" > "$work/contract-checks.json"
 python3 -B "$bench/performance.py" --v19 "$v19" --v20 "$entry" --out "$work/performance.csv"
 node "$bench/release-report.mjs" ${mode:+"$mode"} --bin "$bin" --from "$work" --offline "$offline" --live "$live" --write
 node "$bench/release-report.mjs" ${mode:+"$mode"} --bin "$bin" --check

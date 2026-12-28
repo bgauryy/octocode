@@ -55,7 +55,7 @@ fn on_each_tool<T: Send, R: Send>(
 
 fn examples() -> Vec<(ToolId, Value)> {
     let presentation = crate::contracts::cli_presentation().expect("presentation");
-    let rows: Vec<(ToolId, Value)> = presentation["tools"]
+    let mut rows: Vec<(ToolId, Value)> = presentation["tools"]
         .as_array()
         .expect("tools")
         .iter()
@@ -74,6 +74,14 @@ fn examples() -> Vec<(ToolId, Value)> {
             "{tool:?} has examples"
         );
     }
+    // The registry example cannot exercise release, which is valid only
+    // for versioned distributions. Cover both shapes in the same matrices.
+    rows.push((
+        ToolId::SecurityCheck,
+        json!({
+            "operation":"package", "ecosystem":"Debian", "packageName":"zlib", "release":"12"
+        }),
+    ));
     rows
 }
 

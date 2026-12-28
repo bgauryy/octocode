@@ -95,11 +95,10 @@ Tool wire types are generated, never hand-written:
 `@octocodeai/octocode-native` embeds `contract/` (enforcement contract,
 fixtures, and Rust types) directly at build time, and TypeScript consumers use
 the Zod schemas from `@octocodeai/config/schema` and the instructions from
-`@octocodeai/config/mcp`. Edit only the `clasify` scouting description, preview
-example and field guidance in [clasify.ts](src/contracts/clasify.ts). The
-validators and shared instructions still come from Core. Both interfaces join
-`@octocodeai/octocode-core` and
-`packages/octocode-graph/contract` for `graphBuild` and `graphQuery`. Change the Zod
+`@octocodeai/config/mcp`. Edit the `clasify` description, preview examples and
+field guidance in `@octocodeai/octocode-core` alongside its validators.
+Both interfaces register `graphBuild` and `graphQuery` from
+`packages/octocode-graph/contract`. Change the Zod
 schema in its source (for core, pin its published release in this package), then run `node skills-dev/octocode-dev/scripts/dev.mjs contracts:regen` — that one step
 updates every consumer. See [ARCHITECTURE.md](./ARCHITECTURE.md#tool-types).
 

@@ -659,6 +659,12 @@ fn materialize_route_requires_storage_and_the_reader() {
 
 #[test]
 fn clasify_lists_only_the_readers_this_session_can_run() {
+    let definition = presentation()["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|t| t["name"] == "clasify")
+        .expect("clasify");
     for enabled in [
         vec!["clasify"],
         vec!["clasify", "localSearch"],
@@ -703,6 +709,12 @@ fn clasify_lists_only_the_readers_this_session_can_run() {
         );
         assert!(fields.get("content").is_some());
         assert!(!input.to_string().contains("\"anyOf\":[]"), "{enabled:?}");
+        // Check the strict alternatives and shared definitions too, including
+        // the exclusion of URL sources when only the GitHub reader is on.
+        let mut full = definition["views"]["query"]["inputSchema"].clone();
+        super::readers::restrict(&mut full, &enabled);
+        let forms = full.to_string();
+        assert_eq!(forms.contains("\"url\""), local, "{enabled:?}");
         for reader in [
             "localFetch",
             "ghGetFileContent",
@@ -712,6 +724,11 @@ fn clasify_lists_only_the_readers_this_session_can_run() {
         ] {
             assert_eq!(
                 input.to_string().contains(reader),
+                enabled.contains(&reader),
+                "{enabled:?} {reader}"
+            );
+            assert_eq!(
+                forms.contains(reader),
                 enabled.contains(&reader),
                 "{enabled:?} {reader}"
             );

@@ -13,6 +13,7 @@ import shutil
 import signal
 import socket
 import subprocess as sp
+import sys
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -44,14 +45,29 @@ def counters(tree, ms_per_tick):
     return ticks * ms_per_tick, sum(p.phys for p in tree), sum(p.peak for p in tree), len(tree)
 
 
+def read_usage(pid):
+    usage = Usage()
+    if LIB.proc_pid_rusage(pid, 4, ct.byref(usage)):
+        return None
+    return usage
+
+
 def snapshot(root, ms_per_tick):
     # Never poll/wait the root before measuring. Even an exited gh has counters
     # until it is reaped. Child CPU transfers to its parent when reaped.
     tree, pending = [], [root]
     while pending:
         pid = pending.pop()
-        usage = Usage()
-        if LIB.proc_pid_rusage(pid, 4, ct.byref(usage)):
+        usage = read_usage(pid)
+        # A macOS reading can report less lifetime peak than current usage.
+        # Resample the same PID, never clamp the peak or rerun a timed action.
+        # The existing per-arm alarm aborts the run if the counters stay invalid.
+        if usage is not None and usage.peak < usage.phys:
+            print(f"Resampling memory counters: peak={usage.peak}, footprint={usage.phys}", file=sys.stderr, flush=True)
+            while usage is not None and usage.peak < usage.phys:
+                sleep(0.001)
+                usage = read_usage(pid)
+        if usage is None:
             if pid == root:
                 raise OSError(ct.get_errno(), "Cannot measure process")
             continue  # a transient helper exited between enumeration and sampling
@@ -371,7 +387,7 @@ def main():
                 for w, _, _, arm, phase, *_ in rows)
     cached = sum(arm == "gh-cache" for _, _, _, arm, *_ in rows)
     local = sum(w != "github" and phase != "startup" for w, _, _, _, phase, *_ in rows)
-    metadata = dict(started=started, host=platform.platform(), versions=versions, rounds=len(orders),
+    metadata = dict(started=started, sampler="consistent-rusage", host=platform.platform(), versions=versions, rounds=len(orders),
                     validatedReads=reads, cachedControlReads=cached,
                     validatedLocalCalls=local, commit=COMMIT, machTimebase=list(ratio),
                     sha256=dict(hashes, raw=RAW_SHA256, csv=digest(args.out)))

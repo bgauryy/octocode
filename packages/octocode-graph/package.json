@@ -1,6 +1,6 @@
 {
   "name": "@octocodeai/octocode-graph",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "author": "Guy Bary <bgauryy@octocodeai.com>",
   "license": "MIT",
   "description": "Build, query and serve repository graphs using Octocode.",
@@ -96,7 +96,7 @@
     "3d-force-graph": "1.80.1",
     "@octocodeai/config": "workspace:*",
     "@octocodeai/mcp-to-cli": "workspace:*",
-    "@octocodeai/octocode-core": "22.0.0",
+    "@octocodeai/octocode-core": "22.1.0",
     "@types/d3": "^7.4.3",
     "@types/node": "^24.19.2",
     "@typescript/native-preview": "7.0.0-dev.20260707.2",

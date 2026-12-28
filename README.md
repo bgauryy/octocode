@@ -17,9 +17,28 @@ Octocode helps you answer questions about code and show where the answer came fr
 
 ## Benchmark
 
-[Octocode v20 vs v19 and GitHub CLI](docs/GH_CLI_VS_OCTOCODE_V20.md) compares answer quality, token use, time and memory. The report separates the packaged research study from the local development benchmarks.
+Across 30 GitHub questions, the agent used **13.1% less uncached input with Octocode v20 than with GitHub CLI** and 23.2% less than with v19. All three averaged **9.9/10** for answer quality, rounded to one decimal. Each setup ran once.
 
-[![Octocode v20 used the fewest uncached input tokens. GitHub CLI matched its average quality and finished the study fastest.](docs/benchmark-comparison.svg)](docs/GH_CLI_VS_OCTOCODE_V20.md)
+Excluding Q26, a question about Zustand documentation, v20 used **7.5% more** uncached input than GitHub CLI.
+
+For two reads of the same GitHub file, v20 took **36.9% less elapsed time** and **23.6% less CPU time** than default GitHub CLI. Both comparisons use 12-round medians. Cached GitHub CLI was faster in a separate test.
+
+**Octocode v20 returned 58.1% fewer reply tokens than v19 across 11 code research workflows.** It made 39 calls versus 42.
+
+[![Octocode v20 returned 19,196 reply tokens versus 45,851 for v19 across 11 workflows. In 30 GitHub questions v20 used 677,607 uncached input tokens, with mean answer quality of 9.9/10 in both comparisons.](docs/benchmark-comparison.svg)](docs/GH_CLI_VS_OCTOCODE_V20.md)
+
+[Full benchmark and methods](docs/GH_CLI_VS_OCTOCODE_V20.md) · [Scores by question](docs/GH_CLI_VS_OCTOCODE_V20.md#new-results-by-question) · [Local tool timings](docs/GH_CLI_VS_OCTOCODE_V20.md#local-tools-by-task) · [Workflow results](docs/GH_CLI_VS_OCTOCODE_V20.md#workflow-results)
+
+<details>
+<summary>See the charts for local tools, all 11 workflows and GitHub reads</summary>
+
+![First and repeat times for local reads, searches, directory trees and TypeScript references. v20 used 50–75% less memory at first reply.](docs/benchmark-local.svg)
+
+![Reply tokens by workflow. Ten workflows returned fewer tokens on v20. The Rust syntax search workflow returned more.](docs/benchmark-workflows.svg)
+
+![For two GitHub reads, v20 took 36.9% less elapsed time and 23.6% less CPU time than default GitHub CLI. Cached GitHub CLI was faster.](docs/benchmark-reads.svg)
+
+</details>
 
 ## Install
 

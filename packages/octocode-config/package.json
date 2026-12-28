@@ -6,7 +6,7 @@
   "author": "Guy Bary <bgauryy@octocodeai.com>",
   "bugs": "https://github.com/bgauryy/octocode/issues",
   "dependencies": {
-    "@octocodeai/octocode-core": "22.0.0"
+    "@octocodeai/octocode-core": "22.1.0"
   },
   "devDependencies": {
     "@octocodeai/mcp-to-cli": "workspace:*",
