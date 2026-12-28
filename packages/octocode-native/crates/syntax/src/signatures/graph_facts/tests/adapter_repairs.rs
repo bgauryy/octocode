@@ -296,6 +296,10 @@ fn every_installed_call_adapter_has_a_positive_and_declaration_only_control() {
         ("cs", "class C { void run(){ work(); } }"),
         ("scala", "object C { def run() = work() }"),
         ("asm", "start:\n bl work\n"),
+        ("sh", "run() { work; }\n"),
+        ("ps1", "function run { work }\n"),
+        ("kt", "fun run() = work()\n"),
+        ("php", "<?php function run() { work(); }\n"),
     ];
     for entry in languages::all_entries() {
         let (ext, source) = cases

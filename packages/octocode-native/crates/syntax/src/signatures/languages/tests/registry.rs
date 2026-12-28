@@ -92,6 +92,26 @@ fn optional_grammar_hints_only_name_disabled_parsers() {
     use crate::signatures::languages::missing_optional_grammar;
     for (name, enabled, selectors) in [
         (
+            "cpp",
+            cfg!(feature = "tree-sitter-cpp"),
+            &["C++", ".ixx", "hpp"],
+        ),
+        (
+            "c-sharp",
+            cfg!(feature = "tree-sitter-c-sharp"),
+            &["C#", ".cs", "csharp"],
+        ),
+        (
+            "typescript",
+            cfg!(feature = "tree-sitter-typescript"),
+            &["TypeScript", ".ts", "cts"],
+        ),
+        (
+            "tsx",
+            cfg!(feature = "tree-sitter-tsx"),
+            &["TSX", ".tsx", "typescriptreact"],
+        ),
+        (
             "cuda",
             cfg!(feature = "tree-sitter-cuda"),
             &["CUDA", ".cu", "cuh"],
@@ -109,15 +129,55 @@ fn optional_grammar_hints_only_name_disabled_parsers() {
             );
         }
     }
-    for selector in ["cpp", "cs", "txt", ""] {
+    for selector in ["txt", "", "css", "scss"] {
         assert_eq!(missing_optional_grammar(selector), None);
     }
+}
+
+#[test]
+fn optional_grammar_family_requires_the_files_own_parser() {
+    for (extension, grammar, enabled) in [
+        ("tsx", "tsx", cfg!(feature = "tree-sitter-tsx")),
+        (
+            "mts",
+            "typescript",
+            cfg!(feature = "tree-sitter-typescript"),
+        ),
+    ] {
+        assert_eq!(
+            missing_family_grammar("typescript", extension),
+            (!enabled).then_some(grammar),
+        );
+    }
+    assert_eq!(missing_family_grammar("cpp", "h"), None);
+    assert_eq!(missing_family_grammar("typescript", "txt"), None);
 }
 
 #[test]
 fn optional_grammar_features_control_admission_and_absence_explicitly() {
     let capabilities = grammar_capabilities();
     for (enabled, extensions) in [
+        (
+            cfg!(feature = "tree-sitter-typescript"),
+            &["ts", "mts", "cts"][..],
+        ),
+        (cfg!(feature = "tree-sitter-tsx"), &["tsx"][..]),
+        (cfg!(feature = "tree-sitter-bash"), &["sh", "bash"][..]),
+        (cfg!(feature = "tree-sitter-php"), &["php"][..]),
+        (cfg!(feature = "tree-sitter-kotlin"), &["kt", "kts"][..]),
+        (
+            cfg!(feature = "tree-sitter-powershell"),
+            &["ps1", "psm1"][..],
+        ),
+        (
+            cfg!(feature = "tree-sitter-javascript"),
+            octocode_engine::text::JS_EXTENSIONS,
+        ),
+        (cfg!(feature = "tree-sitter-rust"), &["rs"][..]),
+        (cfg!(feature = "tree-sitter-python"), &["py", "pyi"][..]),
+        (cfg!(feature = "tree-sitter-java"), &["java"][..]),
+        (cfg!(feature = "tree-sitter-go"), &["go"][..]),
+        (cfg!(feature = "tree-sitter-c"), &["c", "h"][..]),
         (
             cfg!(feature = "tree-sitter-asm"),
             &["asm", "assembly", "s"][..],
@@ -201,12 +261,18 @@ fn each_capability_set_is_the_registry_extension_set() {
     };
     assert_eq!(serving(|c| c.structural_search), owned, "structural");
     assert_eq!(serving(|c| c.signature_outline), owned, "signature");
-    assert_eq!(serving(|c| c.graph_facts), owned, "graph");
+    // Graph-only providers do not advertise search or outline support.
+    let graph = RegistryView::installed()
+        .extensions(octocode_engine::text::analysis::AnalysisOperation::GraphFacts)
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    assert!(owned.is_subset(&graph));
+    assert_eq!(serving(|c| c.graph_facts), graph, "graph");
     assert_eq!(
         crate::signatures::graph_facts::graph_fact_extensions()
             .into_iter()
             .collect::<BTreeSet<_>>(),
-        owned,
+        graph,
         "graph fact extensions"
     );
 }
@@ -319,7 +385,7 @@ fn c_family_extensions_are_the_enabled_c_cpp_and_cuda_grammars() {
 fn script_bearing_markup_is_the_registrys_complement() {
     for ext in SCRIPT_BEARING_MARKUP {
         assert!(
-            find_entry(ext).is_none(),
+            RegistryView::installed().find(ext).is_none(),
             ".{ext} has a grammar: drop it from SCRIPT_BEARING_MARKUP"
         );
         assert!(may_reference_code(ext), ".{ext}");

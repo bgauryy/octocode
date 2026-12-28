@@ -6,6 +6,8 @@ The catalog has 16 tools. Run `octocode-mcp schema` to list the ones your CLI ca
 
 ## Choose the evidence you need
 
+Run `octocode-mcp schema --view flow` for the agent guide to tool choice and recovery. Add `--json` to read the same guide from the `flow` field. For structured capabilities, use `octocode-mcp schema --view full --json`.
+
 | I want to… | Start with |
 |---|---|
 | Find a file, phrase, code pattern or caller | [Local code tools](#local-code-tools-reference) |
@@ -45,6 +47,8 @@ One tool for a workspace's layout and its code shape; `operation` picks the form
 ```
 
 Every entry is a path every local tool takes unchanged: a string entry is its own row path, then its fields, and a folder with several entries on the page is a folder group `{"<folder>/": [entries]}` whose entry path is folder + name. A page holds as many entries as `responseChars` allows; `limit` sizes page 1 only. A folder states its entry count, `src/ (6)`, only where the walk already read it.
+
+For syntax queries, match the file extension to `grammarCapabilities` in `octocode-mcp schema --view full --json` on the installed build. Check `structuralSearch` for matches, `syntaxTree` for nodes and `signatureOutline` for symbols. A provider can report graph declarations without supporting outlines. For inline snippets, check the `parser` enum in `octocode-mcp schema structureSearch --json` as well. For example, Bash uses `parser:"bash"` and language ID `shellscript`. On a file, omit `parser` to let the extension select the grammar. Language servers have independent routes that you can check with `octocode-mcp lsp-server status <file>`.
 
 Find calls or declarations by syntax with `"match"` and a `rule`; a rule can use `$X` to match a single node. `"syntaxTree"` shows the nodes at a line, and `"symbols"` outlines declarations with their modifiers and base types: `1-3: class Walker (exported, abstract, extends Base, implements Runs|Stops)`. On a directory, `match` and `symbols` read a file only when it passes every filter sent: `extensions` as on `files`, `include`, `exclude`, `testCode` and, on `match`, `parser`; an extension they cannot parse (`md`) is named in `diagnostics`, since no file of it was searched. To try a rule on a snippet, pass `content` and `parser` together. A match page fills the caller's `responseChars` and continues at the row it stopped at; `limit` sizes page 1 only. Page 1 reads only the files its page needs: `matchCount` arrives once the scan has read the whole scope, and until then `filesScanned` says how far it got and a related `countMatches` call counts every match. `view: "paths"` lists each matching file instead. Each match row names the declaration it sits in (`enclosing`, an index into its file's `declarations`, whose line and end line read it), and `includeCaptures` adds each capture's text and line.
 
@@ -104,7 +108,7 @@ Find a symbol's definition, references or callers. Start with its file and name.
 
 #### TypeScript and JavaScript servers
 
-`octocode-mcp` bundles `tsgo` (`@typescript/native-preview`) and resolves TypeScript 7 native LSP (`@typescript/native-<platform>` or `tsc --lsp` when trusted) for TypeScript (`.ts`, `.tsx`). JavaScript (`.js`, `.jsx`) uses `typescript-language-server` when installed, and TypeScript falls back to `typescript-language-server` if the native TypeScript server cannot start. A language-server result resolves symbol identity; when no server runs, a supported file returns partial syntax candidates (`lsp.level: "syntax"`) to check in source. [Language servers and custom configuration](OCTOCODE_CLI.md#language-servers)
+A default npm install includes the optional `tsgo` package (`@typescript/native-preview`) on supported platforms. Octocode also resolves TypeScript 7 native LSP (`@typescript/native-<platform>` or `tsc --lsp` when trusted) for TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`). JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`) uses `typescript-language-server` when installed, and TypeScript falls back to `typescript-language-server` if the native TypeScript server cannot start. A language-server result resolves symbol identity; when no server runs, a supported file returns partial syntax candidates (`lsp.level: "syntax"`) to check in source. [Language servers and custom configuration](OCTOCODE_CLI.md#language-servers)
 
 <a id="subtypes-and-implementations-without-an-answer-in-time"></a>
 
@@ -114,7 +118,11 @@ On a type declaration, `subtypes` and `implementation` race the language server 
 
 #### First call on a cold workspace
 
-A language server loads the whole project before it answers, which can take most of a minute on a large or freshly cloned workspace. An MCP call returns by its reply budget: when the server is still loading, the row is `languageServerIndexing` and a warning names its open work, such as `Indexing (42%)`. Retry the same call: the server keeps loading in the background. Meanwhile, an outline (`documentSymbols`) of an unchanged file, or a `workspaceSymbol` search or a `definition` in an unchanged workspace, answers from the copy saved by an earlier call, with a warning that says so; any edit the workspace fingerprint covers misses. With `lsp.prewarm` `targeted` (the default), once a session has called `lspSearch`, a local tool row that names a source file or a project manifest such as `Cargo.toml` or `package.json` starts that server early; a session that never calls `lspSearch` starts none, and a one-shot CLI call never prewarms.
+Project indexing and dependency downloads can outlast an MCP call. If the response reports `languageServerIndexing` or a timeout while the server was still working, keep the session open. Inspect the source while loading continues, then retry once after progress. A syntax fallback cannot confirm a type. If the server was idle, check diagnostics and the [server and cache settings](CONFIGURATION.md#language-servers-lsp-serversjson).
+
+A saved outline can answer for an unchanged file. Saved workspace symbols and definitions require an unchanged workspace fingerprint. Each saved answer carries a warning.
+
+With the default `targeted` prewarm setting, the first `lspSearch` enables later file and manifest reads to warm eligible servers. Heavy servers such as rust-analyzer need an explicit request. An empty, explicitly configured Go module cache can also defer startup until a request can load dependencies. One-shot CLI calls do not prewarm.
 
 #### Fetched code
 

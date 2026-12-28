@@ -40,6 +40,8 @@ Start with a local file from your terminal or coding agent: [install Octocode an
 
 ## Languages, editor plugins, and benchmarks
 
+- [Cold hover with 64 MCP clients](../packages/octocode-benchmark/results/lsp-latency/fleet.md) · [Shared servers and dependency caches](CONFIGURATION.md#language-servers-lsp-serversjson)
+
 - **Language support:** [Supported grammars and features](../packages/octocode-native/docs/engine/SUPPORTED_LANGUAGES_AND_FEATURES.md) · [Language server setup](OCTOCODE_CLI.md#language-servers)
 - **Editor and agent plugins:** [VS Code extension](../packages/octocode-vscode/README.md) · [Claude Code plugin](../packages/octocode-claude-plugin/README.md) · [Codex plugin](../packages/octocode-codex-plugin/README.md)
-- [Octocode v19, v20 and GitHub CLI benchmark](GH_CLI_VS_OCTOCODE_V20.md) · [Run the benchmark](../packages/octocode-benchmark/SKILL.md) · [Separate 20-question study](../packages/octocode-benchmark/results/README.md)
+- [Octocode v20 benchmark](GH_CLI_VS_OCTOCODE_V20.md) · [Run the benchmark](../packages/octocode-benchmark/SKILL.md) · [Separate 20-question study](../packages/octocode-benchmark/results/README.md)

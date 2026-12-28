@@ -145,7 +145,9 @@ use octocode_tools_shared::import_resolution::{aliases, js_paths, paths};
 /// Python's `json`) states `builtin` as its ecosystem, not a registry.
 /// 59: Rust `mod a;` links the submodule without recording a `uses` edge to an
 /// item in `a.rs` of the same name (`use a::a;` still does).
-const ANALYSIS_VERSION: u32 = 59;
+/// 60: package-qualified Kotlin imports, literal script loads and graph
+/// coverage for Vue, Svelte and SQL change the linked snapshot.
+const ANALYSIS_VERSION: u32 = 60;
 
 /// graphBuild's and graphQuery's recovery for the shared response stages.
 pub struct Output;

@@ -294,11 +294,14 @@ pub(crate) struct FileBindings<'a> {
 
 impl<'a> FileBindings<'a> {
     pub(crate) fn new(facts: &'a FileFacts, language: &str) -> Self {
+        let script = matches!(language, "shellscript" | "powershell" | "php");
         let mut bindings = Self {
             named: HashMap::default(),
             modules: HashMap::default(),
             wildcards: Vec::new(),
-            unknown_wildcard: false,
+            // The executing directory and prior script loads are unknown.
+            // A literal relative load is evidence, but only medium confidence.
+            unknown_wildcard: script,
             unknown: HashSet::default(),
             star_public_only: language == "python",
             strict_names: HashSet::default(),
@@ -349,7 +352,8 @@ impl<'a> FileBindings<'a> {
         for import in &facts.imports {
             // Rust globs and Java static globs bind the target's names
             // directly, unlike JS namespace imports.
-            if (matches!(language, "rust" | "java" | "go") && import.imported_name == "*")
+            if ((script || matches!(language, "rust" | "java" | "go"))
+                && import.imported_name == "*")
                 || (language == "python" && python_star(import))
             {
                 if let Some(target) = import.target.as_deref() {
@@ -517,5 +521,9 @@ pub(crate) struct ScopedRequire<'a> {
 /// Whether the graph links `language`'s imports to files, so an unlinked one is
 /// a gap; Scala and C# imports are not linked at all.
 fn links_imports(language: &str) -> bool {
-    matches!(ecosystem(language), "npm" | "pypi" | "cargo" | "go") || language == "java"
+    matches!(ecosystem(language), "npm" | "pypi" | "cargo" | "go")
+        || matches!(
+            language,
+            "java" | "kotlin" | "php" | "shellscript" | "powershell"
+        )
 }

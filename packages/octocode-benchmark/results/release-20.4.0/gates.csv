@@ -1,0 +1,19 @@
+gate,result,elapsed_seconds
+build:dev,pass,33
+core tests,pass,36
+core typecheck,pass,2
+deny,pass,4
+shear,pass,3
+native scripts,pass,55
+dev scripts,pass,28
+docs:rust,pass,70
+check:cross,pass,5
+check:tool-contract,pass,28
+config tests,pass,66
+mcp tests,pass,23
+graph tests,pass,83
+docs:verify,pass,3
+skills:check,pass,115
+check,pass,62
+e2e local,pass,67
+test:rust,pass,259

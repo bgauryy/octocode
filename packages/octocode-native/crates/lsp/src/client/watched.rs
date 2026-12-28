@@ -312,7 +312,21 @@ impl WatchedSnapshot {
     }
 }
 
+/// A pre-read sync must prove freshness. A late registration only needs
+/// the initial snapshot that a future read will compare against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchSync {
+    BeforeRead,
+    InitialOnly,
+}
+
 impl NativeLspClient {
+    /// Pending readers share a queue only for this server instance.
+    #[must_use]
+    pub fn watch_queue(&self) -> &Arc<super::WatchQueue> {
+        &self.inner.watch_queue
+    }
+
     /// Whether the server registered for `workspace/didChangeWatchedFiles`.
     pub async fn watches_files(&self) -> bool {
         match self.inner.connection.lock().await.as_ref() {
@@ -336,8 +350,13 @@ impl NativeLspClient {
     /// a snapshot prepared while another request could still advance the server.
     /// Failed capture or notification leaves the previous proof intact. The
     /// first snapshot records the disk the fresh server indexed and owes no events.
-    /// Failure or cancellation before that baseline retires the unproved session.
-    pub async fn sync_watched_files<E, F, Fut>(&self, prepare: F) -> std::result::Result<(), E>
+    /// Failure or cancellation before that baseline or after enqueueing
+    /// an uncommitted event retires the unproved session.
+    pub async fn sync_watched_files<E, F, Fut>(
+        &self,
+        mode: WatchSync,
+        prepare: F,
+    ) -> std::result::Result<(), E>
     where
         E: From<octocode_engine::error::Error>,
         F: FnOnce(Option<std::sync::Arc<WatchedSnapshot>>) -> Fut,
@@ -351,16 +370,25 @@ impl NativeLspClient {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        // Another query may have installed the baseline while this caller
+        // waited for the lock. A pre-read sync still owes a fresh proof.
+        if mode == WatchSync::InitialOnly && previous.is_some() {
+            return Ok(());
+        }
         // Without an initial proof, a failed or dropped capture leaves no way
         // to discover files deleted before retry. A fresh server must reindex.
-        let mut initial = InitialSnapshot(previous.is_none().then_some(connection.as_ref()));
+        let mut pending = UncommittedWatch(previous.is_none().then_some(connection.as_ref()));
         let update = prepare(previous).await?;
         if !update.changes.is_empty() {
             connection.supersede_all_push_diagnostics();
+            // Once queued, the writer owns the event even if this future
+            // drops before flush. The prior snapshot can no longer prove
+            // what the server saw, even if the files revert before retry.
             connection
-                .notify(
+                .notify_with_enqueue_hook(
                     "workspace/didChangeWatchedFiles",
                     json!({ "changes": update.changes }),
+                    || pending.0 = Some(connection.as_ref()),
                 )
                 .await
                 .map_err(E::from)?;
@@ -378,18 +406,18 @@ impl NativeLspClient {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 Some(std::sync::Arc::new(current));
         }
-        initial.0 = None;
+        pending.0 = None;
         Ok(())
     }
 }
 
-struct InitialSnapshot<'a>(Option<&'a crate::transport::JsonRpcConnection>);
+struct UncommittedWatch<'a>(Option<&'a crate::transport::JsonRpcConnection>);
 
-impl Drop for InitialSnapshot<'_> {
+impl Drop for UncommittedWatch<'_> {
     fn drop(&mut self) {
         if let Some(connection) = self.0 {
             connection.retire(
-                "Initial watched-file snapshot did not complete; retry with a fresh LSP session",
+                "Watched-file synchronization did not complete; retry with a fresh LSP session",
             );
         }
     }

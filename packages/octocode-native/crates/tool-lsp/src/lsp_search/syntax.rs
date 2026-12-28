@@ -434,7 +434,16 @@ fn label(mut row: Value, failed: &Value) -> Value {
             }
         }
     }
-    warnings.extend(install_hint(receipt, reason));
+    if failed.get("errorCode") == Some(&json!(ErrorCode::ServerUnavailable))
+        && !matches!(
+            partial_reason,
+            octocode_runtime_base::response::paging::PartialReason::LanguageServerIndexing
+        )
+        && let Some(hint) = install_hint(receipt, reason)
+        && !warnings.contains(&hint)
+    {
+        warnings.push(hint);
+    }
     octocode_runtime_base::response::paging::mark_partial(&mut row, partial_reason, &warnings);
     for lead in failed
         .get("related")

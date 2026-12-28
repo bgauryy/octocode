@@ -194,3 +194,33 @@ fn scala_imports_record_their_enclosing_declaration() {
         "{facts}"
     );
 }
+
+#[test]
+fn scala_cast_receiver_requires_the_complete_value_and_preserves_shadowing() {
+    let source = r#"
+class Holder[F](input: Any) {
+  private[this] val cast = input.asInstanceOf[Monad[Option]]
+  val declared: Base = input.asInstanceOf[Derived]
+  val abstractType = input.asInstanceOf[F]
+  val wrapped = input.asInstanceOf[Derived].field
+  val other = input.convert[Monad[Option]]
+  def use = cast.first()
+  def shadow(cast: Any) = cast.second()
+  def wider = declared.third()
+  def unknown = abstractType.fourth()
+  def nested = wrapped.fifth()
+  def notACast = other.sixth()
+}
+"#;
+    assert_eq!(
+        scala_calls(source),
+        [
+            call("cast.first", Some("Monad"), false),
+            call("cast.second", Some("Any"), false),
+            call("declared.third", Some("Base"), false),
+            call("abstractType.fourth", None, true),
+            call("wrapped.fifth", None, true),
+            call("other.sixth", None, true),
+        ]
+    );
+}

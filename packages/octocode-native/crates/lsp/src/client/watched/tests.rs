@@ -113,7 +113,7 @@ async fn failed_notifications_keep_the_previous_snapshot() {
     let next = BTreeMap::from([("a.rs".to_owned(), "after".to_owned())]);
     assert!(
         client
-            .sync_watched_files(|previous| async move {
+            .sync_watched_files(WatchSync::BeforeRead, |previous| async move {
                 WatchedFileUpdate::new(
                     &root,
                     &[root.to_path_buf()],

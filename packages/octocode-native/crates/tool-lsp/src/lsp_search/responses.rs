@@ -7,6 +7,8 @@
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use octocode_lsp::client::WatchBatch;
+
 /// Flag a non-error row partial when the open wait that preceded it timed
 /// out: the server was still loading the project. The note reads the same on
 /// every row so flagged: a notice, said once per response, while each such
@@ -309,6 +311,8 @@ pub(super) fn annotate_target(
 /// index. The first request records the disk the server initially indexed.
 /// Capture and comparison run on blocking workers after taking the client's
 /// synchronization lock; a continuation's older observation is not reused.
+/// Readers queued for the exact same scope before capture starts may
+/// share that proof once the server has been notified successfully.
 /// The returned observation proves a page only if captured before its reads;
 /// the caller owns that phase. A late registration still synchronizes the server,
 /// but its post-read observation cannot bypass the seal's change checks.
@@ -317,14 +321,41 @@ pub(super) async fn sync_watched_files(
     scope: &scope::Scope,
     client: &octocode_lsp::client::NativeLspClient,
     cancel: &dyn CancellationCheck,
+    mode: octocode_lsp::client::WatchSync,
 ) -> Result<Option<scope::Walked>, LspFailure> {
     if !client.watches_files().await {
         return Ok(None);
     }
+    // Every waiter leaves behind any earlier proof. Only the leader
+    // checks the disk, and only after it has acquired the watch lock.
+    observation::begin_capture();
+    let batch = (mode == octocode_lsp::client::WatchSync::BeforeRead)
+        .then(|| client.watch_queue().join(scope.walk_inputs()));
+    cancellable(cancel, async {
+        let sync = capture_watched_files(scope, client, cancel, mode, batch.as_deref());
+        match &batch {
+            // A dropped or failed leader leaves the cell uninitialized.
+            // Each remaining waiter can retry with its own cancellation.
+            Some(batch) => batch.committed.get_or_try_init(|| sync).await.cloned(),
+            None => sync.await,
+        }
+    })
+    .await?
+}
+
+async fn capture_watched_files(
+    scope: &scope::Scope,
+    client: &octocode_lsp::client::NativeLspClient,
+    cancel: &dyn CancellationCheck,
+    mode: octocode_lsp::client::WatchSync,
+    batch: Option<&WatchBatch>,
+) -> Result<Option<scope::Walked>, LspFailure> {
     let mut captured = None;
-    cancellable(
-        cancel,
-        client.sync_watched_files(|previous| {
+    client
+        .sync_watched_files(mode, |previous| {
+            if let Some(batch) = batch {
+                batch.close();
+            }
             let captured = &mut captured;
             async move {
                 // Always capture after acquiring the client's sync lock, never
@@ -361,9 +392,8 @@ pub(super) async fn sync_watched_files(
                 });
                 Ok::<_, LspFailure>(update)
             }
-        }),
-    )
-    .await??;
+        })
+        .await?;
     cancel.check().map_err(LspFailure::cancelled)?;
     Ok(captured)
 }

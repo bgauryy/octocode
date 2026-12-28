@@ -133,11 +133,11 @@ fn capped_incompatible_grammar_preserves_partial_coverage_and_reaches_later_gram
         "{last}"
     );
     assert!(last["next"].get("expandScan").is_none(), "{last}");
-    // A pattern no grammar reads is an error in a capped window too: no later
-    // file can make it match.
+    // A capped window must reject a pattern no later grammar can read.
+    // Without the opening tag, PHP accepts "target(" as literal text.
     let error = run(
         &root.0,
-        json!({"operation":"match","path":root.0,"rule":{"pattern":"target("}}),
+        json!({"operation":"match","path":root.0,"rule":{"pattern":"<?php target("}}),
     )
     .expect_err("capped invalid pattern");
     assert_eq!(error.code, ErrorCode::InvalidPattern, "{error:?}");

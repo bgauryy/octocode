@@ -247,6 +247,9 @@ impl NativeLspClient {
     /// Keep what the server's `initialize` answer says about it: its
     /// capabilities and `serverInfo`.
     fn record_server(&self, initialize_result: &Value) {
+        if let Some(start) = &self.inner.rust_start {
+            start.negotiated(initialize_result);
+        }
         {
             let mut capabilities = self
                 .inner
@@ -500,6 +503,14 @@ pub(super) fn initialize_params(config: &LspLanguageServerConfig) -> Result<Valu
     // readiness (see `ProgressTracker::on_server_status`).
     if crate::config::is_rust_analyzer_command(&config.command) {
         params["capabilities"]["experimental"] = json!({ "serverStatusNotification": true });
+        if cfg!(target_os = "macos") && config.language_id.as_deref() == Some("rust") {
+            params["capabilities"]["textDocument"]["semanticTokens"] = json!({
+                "requests": {"range": true},
+                "tokenTypes": ["function", "variable"],
+                "tokenModifiers": [],
+                "formats": ["relative"]
+            });
+        }
     }
     Ok(params)
 }

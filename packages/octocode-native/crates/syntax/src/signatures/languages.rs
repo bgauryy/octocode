@@ -84,36 +84,18 @@ fn grammar_capability(entry: &LanguageEntry) -> octocode_engine::types::GrammarC
 use tree_sitter::Language;
 
 mod admission;
+#[cfg(any(
+    feature = "tree-sitter-javascript",
+    feature = "tree-sitter-typescript",
+    feature = "tree-sitter-tsx"
+))]
+mod components;
 mod registry;
 pub use admission::{FactExtractor, FactProvider, RegistryEntry, RegistryView};
 
 use registry::LANGUAGE_TABLE;
 
-const CUDA_EXTENSIONS: &[&str] = &["cu", "cuh"];
-const SCALA_EXTENSIONS: &[&str] = &["scala", "sc", "sbt"];
-
-/// Identify an omitted parser without registering it as an available capability.
-pub fn missing_optional_grammar(selector: &str) -> Option<&'static str> {
-    let selector = selector.strip_prefix('.').unwrap_or(selector);
-    for (name, extensions, enabled) in [
-        ("cuda", CUDA_EXTENSIONS, cfg!(feature = "tree-sitter-cuda")),
-        (
-            "scala",
-            SCALA_EXTENSIONS,
-            cfg!(feature = "tree-sitter-scala"),
-        ),
-    ] {
-        if !enabled
-            && (name.eq_ignore_ascii_case(selector)
-                || extensions
-                    .iter()
-                    .any(|ext| ext.eq_ignore_ascii_case(selector)))
-        {
-            return Some(name);
-        }
-    }
-    None
-}
+pub use registry::{missing_family_grammar, missing_optional_grammar};
 
 /// How a grammar rewrites `$` metavariable sigils into valid source tokens.
 #[derive(Clone, Copy)]
@@ -187,6 +169,9 @@ pub struct LanguageEntry {
     /// Pre-built `Language` handle. `Language` is `Clone + Send + Sync` but
     /// NOT `Copy` in tree-sitter 0.27 — always use `.clone()` at call sites.
     pub language: Language,
+    /// Compact reads require a separate proof that reducing whitespace and
+    /// removing comments preserves every non-trivia token and literal.
+    pub(crate) compact_operation: bool,
     pub structural_operation: bool,
     pub syntax_tree_operation: bool,
     pub outline_operation: bool,
@@ -285,19 +270,41 @@ pub(crate) fn also_parsing(ext: &str) -> impl Iterator<Item = &'static LanguageE
         .filter(move |entry| entry.also_parses.contains(&ext.as_str()))
 }
 
-/// Markup and single-file components whose script blocks hold JavaScript
-/// (`<script>import { run } from './cmd'</script>`, an MDX `import`): no
-/// registry grammar parses them, so no [`LanguageEntry`] can list them, yet
-/// a name in them may load an export as one in source code does. The one
-/// list of them: a grammar added for one of these extensions makes its entry
-/// here redundant (a test fails until it is removed).
+/// JavaScript hosts without a graph provider. The graph scans these files
+/// for references even though it cannot extract graph facts from them.
+#[cfg(any(
+    feature = "tree-sitter-javascript",
+    feature = "tree-sitter-typescript",
+    feature = "tree-sitter-tsx"
+))]
+pub const SCRIPT_BEARING_MARKUP: &[&str] = &["astro", "mdx", "html", "htm"];
+/// Without a component provider the graph scans those hosts as markup too.
+#[cfg(not(any(
+    feature = "tree-sitter-javascript",
+    feature = "tree-sitter-typescript",
+    feature = "tree-sitter-tsx"
+)))]
 pub const SCRIPT_BEARING_MARKUP: &[&str] = &["vue", "svelte", "astro", "mdx", "html", "htm"];
+
+/// Every markup host that can contain JavaScript. A graph facts provider
+/// can read component scripts without teaching a TypeScript server to do so.
+pub fn script_hosts() -> impl Iterator<Item = &'static str> {
+    let hosts = SCRIPT_BEARING_MARKUP.iter().copied();
+    #[cfg(any(
+        feature = "tree-sitter-javascript",
+        feature = "tree-sitter-typescript",
+        feature = "tree-sitter-tsx"
+    ))]
+    let hosts = hosts.chain(components::PROVIDER.extensions.iter().copied());
+    hosts
+}
 
 /// Whether a file with `extension` (lowercase, no dot) can reference code:
 /// a registry grammar parses it, or it is [`SCRIPT_BEARING_MARKUP`].
 #[must_use]
 pub fn may_reference_code(extension: &str) -> bool {
-    find_entry(extension).is_some() || SCRIPT_BEARING_MARKUP.contains(&extension)
+    RegistryView::installed().find(extension).is_some()
+        || SCRIPT_BEARING_MARKUP.contains(&extension)
 }
 
 /// Whether `entry` is the grammar `selector` names: its name, language id,

@@ -28,7 +28,7 @@ fn public_structural_errors_retain_native_codes() {
             .expect("invalid query");
         assert!(error.starts_with(&format!("[{expected}] ")), "{error}");
     }
-    let unsupported = search("echo hi", "sh", Some("$$$"), None)
+    let unsupported = search("echo hi", "unknown", Some("$$$"), None)
         .err()
         .expect("unsupported language");
     assert!(unsupported.starts_with("[structural.language.unsupported] "));
@@ -112,11 +112,11 @@ fn directory_patterns_and_composed_rules_share_fragment_context() {
 #[test]
 fn ast_audit_unanchored_directory_reports_unsupported_files() {
     let root = TmpDir::new();
-    fs::write(root.join("unsupported.sh"), "echo hello\n").expect("shell fixture");
+    fs::write(root.join("unsupported.unknown"), "echo hello\n").expect("shell fixture");
     let mut options = review_file_options(&root, json!({"kind":"call_expression"}), 10);
     options.pattern = Some("$$$".to_owned());
     options.rule = None;
-    options.include = Some(vec!["*.sh".to_owned()]);
+    options.include = Some(vec!["*.unknown".to_owned()]);
     let result = search_files_detailed(options).expect("directory search");
     assert_eq!(result.status, "unsupported");
     assert_eq!(result.skipped_unsupported, 1);

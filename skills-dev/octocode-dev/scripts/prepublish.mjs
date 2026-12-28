@@ -103,18 +103,31 @@ function workspaceManifests() {
   return manifests;
 }
 
-/** The published version npm serves for `spec`, or null. */
-function npmView(spec) {
+// Only npm's structured not-found result can clear the version check.
+// A timeout, authentication failure or unexpected response must stop it.
+export function npmView(spec, run = execFileSync) {
+  let output;
   try {
-    const version = execFileSync('npm', ['view', spec, 'version'], {
+    output = run('npm', ['view', spec, 'version', '--json'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 30_000,
-    }).trim();
-    return version || null;
-  } catch {
-    return null;
+    });
+  } catch (error) {
+    if (error.status === 1 && error.stdout) {
+      try {
+        if (JSON.parse(error.stdout)?.error?.code === 'E404') return null;
+      } catch {
+        // Keep the same safe error for malformed provider responses.
+      }
+    }
+    throw new Error(`Cannot verify ${spec} with the npm registry`);
   }
+  const version = JSON.parse(output);
+  if (version !== spec.slice(spec.lastIndexOf('@') + 1)) {
+    throw new Error(`Unexpected registry response for ${spec}`);
+  }
+  return version;
 }
 
 /**

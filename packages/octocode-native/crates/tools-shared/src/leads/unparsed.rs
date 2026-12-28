@@ -323,6 +323,21 @@ pub(crate) fn unparsed_notice(reader: &Reader, files: &NamedFiles, named: bool) 
         grammar,
         unread: [one, several],
     } = reader;
+    if files.count > 0
+        && let Some(hint) = crate::empty_registry_hint(
+            octocode_syntax::signatures::languages::RegistryView::installed(),
+        )
+    {
+        let (unit, effect) = if files.count == 1 {
+            ("file", one)
+        } else {
+            ("files", several)
+        };
+        return Some(format!(
+            "{} {unit} skipped{names}, so {effect}. {hint}",
+            files.count
+        ));
+    }
     match files.count {
         0 => None,
         1 => Some(format!(

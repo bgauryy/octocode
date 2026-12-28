@@ -2,8 +2,13 @@
 # Reproduce the release table on macOS, without launching a model session.
 set -euo pipefail
 umask 077
+mode=
+if [[ ${1:-} == --local ]]; then
+  mode=--local
+  shift
+fi
 if [[ $# != 2 ]]; then
-  echo 'Usage: bash packages/octocode-benchmark/scripts/refresh-release.sh V19_INSTALL V20_INSTALL' >&2
+  echo 'Usage: bash packages/octocode-benchmark/scripts/refresh-release.sh [--local] V19_INSTALL V20_INSTALL' >&2
   exit 2
 fi
 v19=$(cd "$1" && pwd)/node_modules/octocode-mcp/dist/index.js
@@ -18,6 +23,16 @@ if [[ ! -f "$v19" || ! -f "$entry" || ! -x "$bin" || "$platform" != darwin-* ]];
   echo 'Expected separate macOS package installs of v19 and v20 with its native package' >&2
   exit 2
 fi
+if [[ -n $mode ]]; then
+  cmp "packages/octocode-native/npm/$platform/octocode-mcp" "$bin" || {
+    echo 'The installed executable differs from the current local build. Repack and reinstall the host package.' >&2
+    exit 1
+  }
+fi
+cmp skills/octocode-research/scripts/plan-reads.mjs "$v20/node_modules/@octocodeai/octocode-mcp/skills/octocode-research/scripts/plan-reads.mjs" || {
+  echo 'The installed planner differs from the benchmark source. Run the matching package prepack step.' >&2
+  exit 1
+}
 mkdir -p .octocode/tmp/release-benchmark
 work=$(mktemp -d "$PWD/.octocode/tmp/release-benchmark/run.XXXXXXXX")
 echo "Private results in $work"
@@ -33,5 +48,5 @@ live=$(<"$work/live.path")
 node "$bench/tool-ratings.mjs" --bin "$bin" --ledger "$offline" > "$work/tools.csv"
 node "$bench/read-benchmark.mjs" --bin "$bin" > "$work/reads.json"
 python3 -B "$bench/performance.py" --v19 "$v19" --v20 "$entry" --out "$work/performance.csv"
-node "$bench/release-report.mjs" --bin "$bin" --from "$work" --offline "$offline" --live "$live" --write
-node "$bench/release-report.mjs" --bin "$bin" --check
+node "$bench/release-report.mjs" ${mode:+"$mode"} --bin "$bin" --from "$work" --offline "$offline" --live "$live" --write
+node "$bench/release-report.mjs" ${mode:+"$mode"} --bin "$bin" --check

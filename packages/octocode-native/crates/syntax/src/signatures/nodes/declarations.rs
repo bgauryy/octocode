@@ -257,6 +257,20 @@ fn declaration_given<'t, P: Iterator<Item = Node<'t>> + Clone>(
 ) -> Option<(&'static str, Node<'t>)> {
     let parent = || parents().next();
     let node_kind = kind_of(node);
+    // Shell functions have grammar-specific name tokens. Select the
+    // declaration directly so a parameter or command in the body cannot win.
+    if node_kind == "function_statement" {
+        return node
+            .named_child(0)
+            .filter(|name| kind_of(*name) == "function_name")
+            .map(|name| ("function", name));
+    }
+    if node_kind == "function_definition"
+        && let Some(name) = node.child_by_field_name("name")
+        && kind_of(name) == "word"
+    {
+        return Some(("function", name));
+    }
     if let Some(field) = member_field(node, parents()) {
         let name = if is_declarator_leaf(kind_of(node)) {
             Some(node)

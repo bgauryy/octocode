@@ -285,43 +285,45 @@ impl ServerActivity {
         // the first decision needs no extra wait: a hung server is still cut
         // at exactly the base, and a request that ends sooner is never
         // sampled.
-        let mut last_cpu = match self
+        let mut sample = match self
             .clock
             .timeout_at(deadline.checked_sub(step).unwrap_or(started), &mut response)
             .await
         {
             Ok(output) => return Ok(output),
-            Err(_) => self.cpu_time(),
+            Err(_) => self.mark(),
         };
         // Progress is what changed over the step: new CPU time, a new
         // work-done notice or any other message. A token left open with
         // nothing new said (leaked) is not progress, so it cannot hold a
         // request without a ceiling.
-        let mut last_signals = self.signals();
-        let mut sampled = deadline.checked_sub(step).unwrap_or(started);
         loop {
             if let Ok(output) = self.clock.timeout_at(deadline, &mut response).await {
                 return Ok(output);
             }
-            if budget.ceiling.is_some_and(|ceiling| deadline >= ceiling) {
+            let now = self.clock.now();
+            if budget.is_spent(now) {
                 return Err(Unanswered {
-                    waited: deadline - budget.created,
+                    waited: now - budget.created,
                     idle: None,
                 });
             }
-            let cpu = self.cpu_time();
-            let signals = self.signals();
-            let progressed = cpu_progressed(last_cpu, cpu, step) || signals != last_signals;
-            if !progressed {
+            // A busy executor may poll either timer late. Compare only the
+            // interval actually observed and never replay missed steps.
+            let current = self.mark();
+            if !current.progressed_since(&sample) {
                 return Err(Unanswered {
-                    waited: deadline - budget.created,
-                    idle: Some(deadline - sampled),
+                    waited: current.at - budget.created,
+                    idle: Some(current.at - sample.at),
                 });
             }
-            last_cpu = cpu.or(last_cpu);
-            last_signals = signals;
-            sampled = deadline;
-            deadline = budget.capped(deadline + step);
+            deadline = budget.capped(current.at + step);
+            // A message can keep us waiting across a missed CPU read.
+            // Keep the last readable counter paired with its original time.
+            sample = ActivityMark {
+                cpu: current.cpu.or(sample.cpu),
+                ..current
+            };
         }
     }
 
@@ -337,10 +339,12 @@ impl ServerActivity {
 
     /// What the server has shown so far, for [`Self::worked_since`].
     pub(super) fn mark(&self) -> ActivityMark {
+        let cpu = self.cpu_time();
+        let at = self.clock.now();
         ActivityMark {
-            cpu: self.cpu_time(),
+            cpu: cpu.map(|value| (value, at)),
             signals: self.signals(),
-            at: self.clock.now(),
+            at,
         }
     }
 
@@ -348,23 +352,25 @@ impl ServerActivity {
     /// extends on (CPU time, a new work-done notice, any message). A token
     /// left open with nothing new said is none.
     pub(super) fn worked_since(&self, mark: &ActivityMark) -> bool {
-        cpu_progressed(mark.cpu, self.cpu_time(), self.clock.elapsed(mark.at))
-            || self.signals() != mark.signals
+        self.mark().progressed_since(mark)
     }
 }
 
 /// The server's activity at one instant ([`ServerActivity::mark`]).
 pub(crate) struct ActivityMark {
-    cpu: Option<Duration>,
+    cpu: Option<(Duration, Instant)>,
     signals: (u64, u64),
     at: Instant,
 }
 
-/// `true` when CPU time grew by at least `step / CPU_PROGRESS_DIVISOR`
-/// between two readable samples.
-fn cpu_progressed(before: Option<Duration>, after: Option<Duration>, step: Duration) -> bool {
-    match before.zip(after) {
-        Some((before, after)) => after.saturating_sub(before) >= step / CPU_PROGRESS_DIVISOR,
-        None => false,
+impl ActivityMark {
+    fn progressed_since(&self, before: &Self) -> bool {
+        self.signals != before.signals
+            || before
+                .cpu
+                .zip(self.cpu)
+                .is_some_and(|((prior, then), (now, at))| {
+                    now > prior && now - prior >= at.duration_since(then) / CPU_PROGRESS_DIVISOR
+                })
     }
 }

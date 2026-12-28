@@ -184,16 +184,15 @@ pub(super) async fn try_saved_outline(
     let Ok(anchor) = anchor::resolve_anchor(query, &target.path, &target.uri, text) else {
         return Ok(None);
     };
-    let Some(mut lookup) = symbol_cache::Lookup::start(
-        saved_symbols,
+    let Some(request) = saved_symbols.request(
         query,
-        target,
-        &scope,
+        target.root_only,
         document.as_ref(),
         (anchor.line, anchor.character),
     ) else {
         return Ok(None);
     };
+    let mut lookup = symbol_cache::Lookup::start(request, target, &scope);
     let Some(answer) = lookup
         .saved(saved_symbols, pool, &target.config, cancel)
         .await?

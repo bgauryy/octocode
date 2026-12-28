@@ -90,6 +90,67 @@ impl Staged {
         self.path.join(GRAPH_FILE)
     }
 
+    /// Reverts keep their own chronological id, manifest and reader lease.
+    /// Only the immutable payload may share storage. Check the link itself
+    /// before replacing the staged file, under the same publication lock.
+    pub(super) fn share_payload(
+        &self,
+        home: &Path,
+        manifest: &mut Value,
+        byte_limit: usize,
+        cancel: &dyn CancellationCheck,
+    ) -> bool {
+        let Some(key) = manifest["sourceSet"].as_str() else {
+            return false;
+        };
+        let candidates = snapshot_index(home);
+        let Some((id, _)) = candidates.iter().rev().find(|(_, candidate)| {
+            candidate.source_set.as_deref() == Some(key)
+                && candidate.root.as_deref() == manifest["root"].as_str()
+        }) else {
+            return false;
+        };
+        let dir = home.join(id);
+        let Some(prior) = shared_manifest(&dir) else {
+            return false;
+        };
+        if prior["buildIdentity"] != manifest["buildIdentity"]
+            || prior["inputs"] != manifest["inputs"]
+        {
+            return false;
+        }
+        let link = self.path.join(".retained");
+        if std::fs::hard_link(dir.join(GRAPH_FILE), &link).is_err() {
+            return false;
+        }
+        let verify = || {
+            let metadata = std::fs::symlink_metadata(&link).ok()?;
+            if !metadata.is_file()
+                || metadata.len() > byte_limit as u64
+                || prior["graph"]["bytes"].as_u64()? != metadata.len()
+            {
+                return None;
+            }
+            let mut retained =
+                format::SnapshotReader::open(&link, prior["graph"]["sha256"].as_str()?, cancel)
+                    .ok()?;
+            let mut fresh = format::SnapshotReader::open(
+                &self.graph(),
+                manifest["graph"]["sha256"].as_str()?,
+                cancel,
+            )
+            .ok()?;
+            retained.same_evidence(&mut fresh, cancel).ok()
+        };
+        if verify() != Some(true) || std::fs::rename(&link, self.graph()).is_err() {
+            let _ = std::fs::remove_file(link);
+            return false;
+        }
+        manifest["graph"]["sha256"] = prior["graph"]["sha256"].clone();
+        manifest["graph"]["bytes"] = prior["graph"]["bytes"].clone();
+        true
+    }
+
     pub(super) fn publish(
         &self,
         home: &Path,

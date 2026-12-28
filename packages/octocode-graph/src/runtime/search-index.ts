@@ -10,7 +10,8 @@
 // field but doc, over its call-graph symbols.
 import type { QueryData } from './query-index.ts';
 import { fileOf } from '../ids.ts';
-import { invalidateQueryReplay } from './query-replay.ts';
+import { invalidateQueryReplay, queryReplayStore } from './query-replay.ts';
+import { sha256 } from './paging/hash.ts';
 
 /** A declaration as the index reads it: a data.json symbol, or a declaration the sidecar adds. */
 export interface SearchSymbol {
@@ -283,6 +284,8 @@ interface Postings {
 /** The BM25F index of one saved graph and its sidecar. */
 export interface SearchIndex {
   docs: SearchDoc[];
+  /** Exact file and declaration ids for direct detail reads. */
+  byId: Map<string, SearchDoc>;
   files: string[];
   /** file index → its documents (the file's own and its symbols'). */
   fileDocs: number[][];
@@ -303,6 +306,8 @@ export interface SearchIndex {
   /** How the doc text was found: read from a sidecar, none attached, or the sidecar failed to load. */
   sidecar: 'attached' | 'none' | 'failed';
   sidecarError?: string;
+  /** Discovery follow-ups include the sidecar identity even for in-memory graphs. */
+  sidecarDigest: string;
   /** Documents with doc text, and files whose source was not read for it. */
   documented: number;
   unread: SearchSidecar['unread'];
@@ -340,11 +345,8 @@ export function extraDeclaration(
     if (sidecar) sources.set(D, sidecar);
     return sidecar?.symbols.find(s => s.id === id && s.file === file);
   }
-  for (const i of index.fileDocs[index.files.indexOf(file)] ?? []) {
-    const d = index.docs[i];
-    if (d.id === id && d.symbol && !d.called) return d;
-  }
-  return undefined;
+  const d = index.byId.get(id);
+  return d?.file === file && d.symbol && !d.called ? d : undefined;
 }
 
 // Every symbol data.json knows (declared rows, plus call endpoints it does not declare), then the sidecar's
@@ -477,6 +479,7 @@ function buildIndex(D: QueryData): SearchIndex {
   const fileAt = new Map(files.map((id, i) => [id, i]));
   const table = new TermTable();
   const docs: SearchDoc[] = [];
+  const byId = new Map<string, SearchDoc>();
   const fileDocs: number[][] = files.map(() => []);
   const collect = Object.fromEntries(
     FIELDS.map(f => [f, new Collector()])
@@ -508,6 +511,7 @@ function buildIndex(D: QueryData): SearchIndex {
   const addDoc = (doc: SearchDoc, fieldText: Record<string, number[]>) => {
     const d = docs.length;
     docs.push(doc);
+    byId.set(doc.id, doc);
     fileDocs[doc.at].push(d);
     scratchContent.length = 0;
     for (const f of FIELDS) {
@@ -607,6 +611,7 @@ function buildIndex(D: QueryData): SearchIndex {
   const docTerms = Int32Array.from(docTermsFlat);
   return {
     docs,
+    byId,
     files,
     fileDocs,
     terms: table.list,
@@ -618,6 +623,9 @@ function buildIndex(D: QueryData): SearchIndex {
     docTerms,
     sidecar: sidecar ? 'attached' : error ? 'failed' : 'none',
     ...(error && { sidecarError: error }),
+    sidecarDigest:
+      queryReplayStore(D)?.dependency?.(['search']) ??
+      (sidecar ? sha256(JSON.stringify(sidecar)) : ''),
     documented,
     unread: sidecar?.unread ?? [],
     signatures,
@@ -626,6 +634,8 @@ function buildIndex(D: QueryData): SearchIndex {
 
 /** The search index of `D`, built on first use (with its sidecar when one is attached). */
 export function searchIndexOf(D: QueryData): SearchIndex {
+  // Reading the dependency invalidates an attached index when its on-disk evidence changed.
+  if (indexes.has(D)) queryReplayStore(D)?.dependency?.(['search']);
   let index = indexes.get(D);
   if (!index) {
     index = buildIndex(D);

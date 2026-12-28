@@ -18,7 +18,7 @@ doctest = false
 
 [dependencies]
 octocode-engine = { path = "../engine" }
-octocode-syntax = { path = "../syntax" }
+octocode-syntax = { path = "../syntax", default-features = false }
 base64 = { workspace = true }
 hex = { workspace = true }
 serde = { workspace = true }

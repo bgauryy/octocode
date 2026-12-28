@@ -11,13 +11,13 @@ import type { QueryData, QueryResult } from './query-api.ts';
 
 export interface QueryReplayStore {
   read(key: string): unknown;
-  write(key: string, value: unknown): void;
+  write(key: string, value: Kept<unknown>): void;
   /** Inputs outside data.json (for example a search sidecar), checked before every replay. */
   dependency?(tokens: string[]): string;
 }
-interface Kept {
+interface Kept<T = QueryResult> {
   key: string;
-  full: QueryResult;
+  full: T;
   digest: string;
 }
 const stores = new WeakMap<QueryData, QueryReplayStore>();
@@ -84,7 +84,13 @@ export function replayQuery(
   if (!full) {
     const computed = compute();
     if (!request.cursor && estimatedTokens(computed) <= request.tokens) {
-      const small = deliver(computed, { graph: D, request, tokens });
+      const small = deliver(computed, {
+        graph: D,
+        request: request.explicit
+          ? { ...request, graphIdentity: graphId() }
+          : request,
+        tokens,
+      });
       if (!(small.next as { query?: string } | undefined)?.query) return small;
     }
     full = freezeReplay(structuredClone(computed));

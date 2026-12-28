@@ -693,7 +693,8 @@ fn a_block_with_no_outline_and_no_edge_leads_to_the_rest_of_the_file() {
 /// The block a no-outline file's hit widens to: its window's end line.
 fn indented_block_end(source: &str, path: &str, hit: usize) -> usize {
     let mut warnings = vec![];
-    let windows = widen_matches(
+    // Exercise the fallback even in builds that have a parser for this file.
+    let windows = no_outline(
         source,
         path,
         &[hit],
@@ -702,7 +703,6 @@ fn indented_block_end(source: &str, path: &str, hit: usize) -> usize {
             end: hit,
         }],
         &mut warnings,
-        &mut vec![],
         &mut NextCalls::default(),
     );
     assert!(warnings[0].contains("estimate"), "{warnings:?}");
@@ -714,8 +714,25 @@ fn indented_block_end(source: &str, path: &str, hit: usize) -> usize {
 #[test]
 fn an_allman_brace_block_runs_to_its_closing_brace() {
     let php = "<?php\nclass Str\n{\n    public static function slug($title)\n    {\n        $title = trim($title);\n\n        return $title;\n    }\n\n    public static function other()\n    {\n        return 1;\n    }\n}\n";
-    assert_eq!(indented_block_end(php, "src/Str.php", 4), 9);
-    assert_eq!(indented_block_end(php, "src/Str.php", 2), 15);
+    for (start, end) in [(4, 9), (2, 15)] {
+        let path = "src/Str.php";
+        assert_eq!(indented_block_end(php, path, start), end);
+        let mut warnings = vec![];
+        let windows = widen_matches(
+            php,
+            path,
+            &[start],
+            vec![LineRange { start, end: start }],
+            &mut warnings,
+            &mut vec![],
+            &mut NextCalls::default(),
+        );
+        assert_eq!(windows, [LineRange { start, end }]);
+        assert_eq!(
+            warnings.iter().any(|w| w.contains("estimate")),
+            Blocks::of(php, path).is_none()
+        );
+    }
     let cs = "namespace A\n{\n    class B\n    {\n        void M()\n        {\n            Go();\n        }\n    }\n}\n";
     assert_eq!(indented_block_end(cs, "src/B.zig", 5), 8);
 }

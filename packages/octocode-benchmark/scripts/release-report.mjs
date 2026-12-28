@@ -9,13 +9,15 @@ import { summarize } from '../../../skills-dev/octocode-dev/scripts/e2e/harness.
 import { validateLedger } from './tool-ratings.mjs';
 
 const root = resolve(import.meta.dirname, '../../..');
-const results = 'packages/octocode-benchmark/results/tool-efficiency/latest';
+const results = localBuild =>
+  'packages/octocode-benchmark/results/tool-efficiency/' +
+  (localBuild ? 'local-build' : 'latest');
 const document = join(root, 'docs/GH_CLI_VS_OCTOCODE_V20.md');
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const read = path => readFileSync(path, 'utf8');
 const arms = ['v19', 'v20', 'gh'];
 const sum = values => values.reduce((a, b) => a + b, 0);
-function median(values) {
+export function median(values) {
   const sorted = values.toSorted((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return (sorted[mid] + sorted[Math.floor((sorted.length - 1) / 2)]) / 2;
@@ -108,49 +110,36 @@ export function summarizePerformance(csv, meta) {
   );
 }
 
-export function summarizeControls(csv, meta) {
-  assert.equal(digest(csv), meta.sha256.csv);
-  assert.equal(meta.rounds, 12);
-  assert.equal(meta.cachedControlReads, meta.rounds * 2);
-  assert.equal(meta.validatedLocalCalls, meta.rounds * 8);
-  const samples = rows(csv);
-  assert.equal(samples.length, meta.rounds * 22);
-  function phases(workload, arm, round, position) {
-    const found = samples.filter(
-      r => r.workload === workload && r.arm === arm && +r.round === round
-    );
-    const cached = arm === 'gh-cache';
-    assert.deepEqual(
-      found.map(r => r.phase),
-      cached ? ['first', 'repeat'] : ['startup', 'first', 'repeat']
-    );
-    for (const r of found) {
-      assert.equal(+r.position, position);
-      for (const key of [
-        'wallMs',
-        'cpuMs',
-        'processCount',
-        'sumPeakBytes',
-        ...(cached ? [] : ['footprintBytes']),
-      ])
-        assert(Number.isFinite(+r[key]) && +r[key] > 0, `Invalid ${key}`);
-    }
-    return found;
+function phases(samples, workload, arm, round, position) {
+  const found = samples.filter(
+    r => r.workload === workload && r.arm === arm && +r.round === round
+  );
+  const cached = arm === 'gh-cache';
+  assert.deepEqual(
+    found.map(r => r.phase),
+    cached ? ['first', 'repeat'] : ['startup', 'first', 'repeat']
+  );
+  for (const r of found) {
+    assert.equal(+r.position, position);
+    for (const key of [
+      'wallMs',
+      'cpuMs',
+      'processCount',
+      'sumPeakBytes',
+      ...(cached ? [] : ['footprintBytes']),
+    ])
+      assert(Number.isFinite(+r[key]) && +r[key] > 0, `Invalid ${key}`);
   }
-  const rounds = Array.from({ length: meta.rounds }, (_, i) => i + 1);
-  const pairs = rounds.map(n => phases('github', 'gh-cache', n, 1));
-  const cached = {
-    wall: median(pairs.map(pair => sum(pair.map(r => +r.wallMs)))),
-    cpu: median(pairs.map(pair => sum(pair.map(r => +r.cpuMs)))),
-    peak:
-      median(pairs.map(pair => Math.max(...pair.map(r => +r.sumPeakBytes)))) /
-      1e6,
-  };
-  const out = { cached, read: {}, search: {} };
-  for (const workload of ['read', 'search']) {
+  return found;
+}
+
+function localResults(samples, rounds, workloads) {
+  const out = {};
+  for (const workload of workloads) {
+    out[workload] = {};
     for (const [i, arm] of ['v19', 'v20'].entries()) {
       const runs = rounds.map(n =>
-        phases(workload, arm, n, n % 2 === 1 ? i + 1 : 2 - i)
+        phases(samples, workload, arm, n, n % 2 === 1 ? i + 1 : 2 - i)
       );
       const summary = {};
       for (const [j, phase] of ['first', 'repeat'].entries()) {
@@ -167,9 +156,50 @@ export function summarizeControls(csv, meta) {
   return out;
 }
 
-export function updateReport(text, section) {
-  const start = '<!-- release-benchmark -->',
-    end = '<!-- /release-benchmark -->';
+export function summarizeControls(csv, meta) {
+  assert.equal(digest(csv), meta.sha256.csv);
+  assert.equal(meta.rounds, 12);
+  assert.equal(meta.cachedControlReads, meta.rounds * 2);
+  assert.equal(meta.validatedLocalCalls, meta.rounds * 8);
+  const samples = rows(csv);
+  assert.equal(samples.length, meta.rounds * 22);
+  const rounds = Array.from({ length: meta.rounds }, (_, i) => i + 1);
+  const pairs = rounds.map(n => phases(samples, 'github', 'gh-cache', n, 1));
+  const cached = {
+    wall: median(pairs.map(pair => sum(pair.map(r => +r.wallMs)))),
+    cpu: median(pairs.map(pair => sum(pair.map(r => +r.cpuMs)))),
+    peak:
+      median(pairs.map(pair => Math.max(...pair.map(r => +r.sumPeakBytes)))) /
+      1e6,
+  };
+  return { cached, ...localResults(samples, rounds, ['read', 'search']) };
+}
+
+export function summarizeAdditional(csv, meta, manifest) {
+  assert.equal(
+    meta.sha256.manifest,
+    digest(manifest),
+    'Local build manifest mismatch'
+  );
+  assert.equal(meta.sha256.csv, digest(csv), 'Additional timing CSV mismatch');
+  const original = JSON.parse(manifest);
+  assert.equal(meta.rounds, original.rounds);
+  assert.equal(meta.host, original.host);
+  assert.equal(meta.node, original.versions.node);
+  const samples = rows(csv);
+  const workloads = ['tree', 'refs'];
+  assert.equal(samples.length, meta.rounds * workloads.length * 2 * 3);
+  return localResults(
+    samples,
+    Array.from({ length: meta.rounds }, (_, i) => i + 1),
+    workloads
+  );
+}
+
+export function updateReport(text, section, localBuild = false) {
+  const tag = localBuild ? 'local-benchmark' : 'release-benchmark';
+  const start = `<!-- ${tag} -->`,
+    end = `<!-- /${tag} -->`;
   const [prefix, rest, ...extra] = text.split(start);
   assert(
     rest && !extra.length && !prefix.includes(end),
@@ -246,7 +276,7 @@ function collect(offline, live, raw, native) {
   };
 }
 
-export function render(raw, run, pin) {
+export function render(raw, run, pin, localBuild = false) {
   assert.deepEqual(
     hashes(raw),
     run.sha256,
@@ -340,7 +370,7 @@ export function render(raw, run, pin) {
         .join(' | ')} |`;
     })
     .join('\n');
-  const link = `../${results}`;
+  const link = `../${results(localBuild)}`;
   function cpu(base) {
     const pct = 100 * (perf.v20.cpu / perf[base].cpu - 1);
     return `${Math.abs(pct).toFixed(1)}% ${pct < 0 ? 'less' : 'more'}`;
@@ -358,9 +388,19 @@ export function render(raw, run, pin) {
     const actual = perf.v20[key];
     return `${key === 'cpu' ? 'CPU' : key} ${actual <= limit ? 'met' : 'exceeded'} the ${limit} ${unit} target`;
   });
-  return `## Latest release check
+  const readiness = localBuild
+    ? `../packages/octocode-benchmark/results/release-${reads.version.split('+')[0]}/README.md`
+    : '#production-readiness';
+  const rerun = localBuild
+    ? 'measure-a-local-development-build'
+    : 'refresh-the-release-benchmark';
+  const heading = localBuild ? 'Local build check' : 'Latest release check';
+  const suite = localBuild
+    ? `local development suite (${reads.version}, SHA-256 ${pin.slice(0, 12)})`
+    : 'packaged suite';
+  return `## ${heading}
 
-**${meta.started.slice(0, 10)} · ${tools.length}/${tools.length} tools passed the packaged suite** on ${host}. For two GitHub reads, v20 used ${cpu('v19')} CPU time than v19 and ${cpu('gh')} than GitHub CLI. These measurements cover tool execution. See [the model study](#latest-paid-comparison) for research costs and [production readiness](#production-readiness) for platform coverage.
+**${meta.started.slice(0, 10)} · ${tools.length}/${tools.length} tools passed the ${suite}** on ${host}. For two GitHub reads, v20 used ${cpu('v19')} CPU time than v19 and ${cpu('gh')} than GitHub CLI. These measurements cover tool execution. See [the model study](#latest-paid-comparison) for research costs and [production readiness](${readiness}) for platform coverage.
 
 | Setup | Startup ms | One read ms | Repeat ms | Two reads ms | CPU ms | Peak MB |
 |---|---:|---:|---:|---:|---:|---:|
@@ -386,7 +426,7 @@ Both methods returned all nine missing lines. Two lines verified before timing c
 
 The offline run passed ${f(run.full.checks)} checks in ${run.full.calls} calls using ${run.recorded} recorded responses. The live subset repeated ${run.live.checks} checks in ${run.live.calls} calls. All ${invalid} extra malformed requests were rejected.
 
-### Latest tool ratings
+### ${localBuild ? 'Local build' : 'Latest'} tool ratings
 
 A pass requires every check in the tool’s group and rejection of all malformed requests. Both graph tools share one check group. The overall total also includes cross-tool checks. Calls count valid and invalid scenarios from the behavior suite. The last column counts separate probes.
 
@@ -394,13 +434,14 @@ A pass requires every check in the tool’s group and rejection of all malformed
 |---|---|---:|---:|---:|
 ${tools.map(t => `| ${t.tool} | ${t.rating} | ${t.calls} | ${t.checksPassed}/${t.checksTotal} | ${t.rejectedInvalid}/${t.invalidTotal} |`).join('\n')}
 
-[Raw times](${link}/performance.csv) · [Build hashes](${link}/performance.json) · [Tool ratings](${link}/tools.csv) · [Read grouping](${link}/reads.json) · [Verification](${link}/run.json) · [Rerun](../packages/octocode-benchmark/HARNESS.md#refresh-the-release-benchmark)`;
+[Raw times](${link}/performance.csv) · [Build hashes](${link}/performance.json) · [Tool ratings](${link}/tools.csv) · [Read grouping](${link}/reads.json) · [Verification](${link}/run.json) · [Rerun](../packages/octocode-benchmark/HARNESS.md#${rerun})`;
 }
 
 if (import.meta.main) {
   const { values: opts } = parseArgs({
     options: {
       bin: { type: 'string' },
+      local: { type: 'boolean' },
       from: { type: 'string' },
       offline: { type: 'string' },
       live: { type: 'string' },
@@ -412,7 +453,7 @@ if (import.meta.main) {
     opts.bin && !!opts.write !== !!opts.check,
     'Supply --bin and one of --check or --write'
   );
-  const output = join(root, results);
+  const output = join(root, results(opts.local));
   const directory = opts.write ? resolve(opts.from) : output;
   const raw = Object.fromEntries(
     files.map(name => [name, read(join(directory, name))])
@@ -427,7 +468,7 @@ if (import.meta.main) {
       )
     : JSON.parse(read(join(output, 'run.json')));
   const doc = read(document);
-  const next = updateReport(doc, render(raw, run, bin));
+  const next = updateReport(doc, render(raw, run, bin, opts.local), opts.local);
   if (opts.write) {
     mkdirSync(output, { recursive: true });
     for (const key of files) writeFileSync(join(output, key), raw[key]);
@@ -437,5 +478,7 @@ if (import.meta.main) {
     );
     writeFileSync(document, next);
   } else if (doc !== next) throw Error('Benchmark document is stale');
-  console.log(`Release benchmark verified for ${bin}`);
+  console.log(
+    `${opts.local ? 'Local' : 'Release'} benchmark verified for ${bin}`
+  );
 }

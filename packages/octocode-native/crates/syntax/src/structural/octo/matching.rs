@@ -126,6 +126,8 @@ pub(in crate::structural) struct Found<'a> {
     /// The share this source's tree is parsed through, the source's path
     /// and the scan's stop ([`Self::parse`]).
     trees: Option<SharedTrees<'a>>,
+    /// The file scan already hashed and priced this exact parser input.
+    prepared: Option<(&'a str, [u8; 32], usize)>,
     /// Every match pushed, kept or not: what the prefilter audit reads.
     #[cfg(test)]
     pushed: u32,
@@ -135,7 +137,6 @@ pub(in crate::structural) struct Found<'a> {
 type SharedTrees<'a> = (
     &'a crate::structural::files::TreeShare,
     &'a std::path::Path,
-    Option<octocode_engine::stamp::SourceStamp>,
     &'a octocode_engine::search::walk::Stop<'a>,
 );
 
@@ -186,6 +187,7 @@ impl<'a> Found<'a> {
             recovered_bodies: Vec::new(),
             keep_line: None,
             trees: None,
+            prepared: None,
             #[cfg(test)]
             pushed: 0,
         }
@@ -193,16 +195,13 @@ impl<'a> Found<'a> {
 
     /// Parse the source at `path` through `trees`: once for every scan
     /// beside this one that matches the same text ([`Self::parse`]).
-    /// `regular_settled_stamp` must be captured BEFORE reading source bytes
-    /// and only for regular files (`meta.is_file()`).
     pub(in crate::structural) fn share_trees(
         &mut self,
         trees: &'a crate::structural::files::TreeShare,
         path: &'a std::path::Path,
-        regular_settled_stamp: Option<octocode_engine::stamp::SourceStamp>,
         stop: &'a octocode_engine::search::walk::Stop<'a>,
     ) {
-        self.trees = Some((trees, path, regular_settled_stamp, stop));
+        self.trees = Some((trees, path, stop));
     }
 
     /// The tree of `content` by `language`, as
@@ -215,22 +214,27 @@ impl<'a> Found<'a> {
         content: &str,
         deadline: super::Deadline,
     ) -> Result<tree_sitter::Tree, ExecutionError> {
+        use crate::grammar::hot_trees::{TreeCacheMode, parse_tree_cached_with};
+        let parse = |stop: &dyn Fn() -> bool| {
+            let prepared = self
+                .prepared
+                .filter(|(text, _, _)| std::ptr::eq(*text, content));
+            parse_tree_cached_with(
+                content,
+                prepared.map(|(_, digest, _)| digest),
+                prepared.map(|(_, _, cost)| cost),
+                language,
+                deadline.0,
+                stop,
+                TreeCacheMode::Populate,
+            )
+            .map_err(walk::map_parse_failure)
+        };
         match self.trees {
-            Some((trees, path, regular_settled_stamp, stop)) => {
-                trees.tree((path, language, content), stop, || {
-                    crate::grammar::hot_trees::parse_with_hot_memo(
-                        regular_settled_stamp.map(|stamp| (path, stamp)),
-                        language,
-                        content,
-                        deadline.0,
-                    )
-                    .map_err(walk::map_parse_failure)
-                })
+            Some((trees, path, stop)) => {
+                trees.tree((path, language, content), stop, || parse(stop))
             }
-            None => {
-                crate::grammar::hot_trees::parse_with_hot_memo(None, language, content, deadline.0)
-                    .map_err(walk::map_parse_failure)
-            }
+            None => parse(&|| false),
         }
     }
 
@@ -248,8 +252,10 @@ impl<'a> Found<'a> {
     pub(in crate::structural) fn bind_source(
         &mut self,
         source: crate::structural::SourceBinder<'a>,
+        prepared: Option<(&'a str, [u8; 32], usize)>,
     ) {
         self.source = Some(source);
+        self.prepared = prepared;
     }
     pub(in crate::structural) fn source_error(
         &self,

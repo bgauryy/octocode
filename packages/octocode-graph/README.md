@@ -89,6 +89,7 @@ A plain query runs offline on `data.json`. Add `--refresh` (MCP `refresh: true`)
 |---|---|---|
 | Orient in an unfamiliar repository | `overview 5` → `community <id>` | Ranked file clusters and leading hubs |
 | Find files or symbols | `search billing --symbols` | `--files`, `--kind`, `--lang`, `--role`, `--exported`, `--param`, `--returns` |
+| Pick a target before fetching signatures | `search billing --discovery` | Follow a row's `detail` for that match or use `--discovery --all` to page all candidates |
 | Inspect one target | `about src/billing.ts#charge` | Metrics, community, direct deps/callers |
 | Agent context pack | `context src/billing.ts --tokens 1024` | Personalized PageRank neighborhood within token budget |
 | Trace forward / routes | `callees <sym>` · `region <a> <b>` · `path <a> <b>` | `region` marks `mustPass` bottlenecks; `--all`, `--hops` |
@@ -105,7 +106,7 @@ printf '%s\n' 'overview 3' 'critical points 5' 'cycle' |
 
 ## Languages and grammars
 
-All **13 native grammars** ship in `@octocodeai/octocode-mcp` (verified on fixtures and real repositories in `packages/octocode-benchmark/local/repos`).
+Graph coverage depends on the installed binary. The standard configuration includes 9 native search grammars and component scripts. The all-grammar build includes 17 search grammars and graph-only providers for Vue, Svelte and SQL. Check `grammarCapabilities` in `octocode-mcp schema --view full --json` and the [build matrix](../octocode-native/docs/engine/SUPPORTED_LANGUAGES_AND_FEATURES.md).
 
 | Grammar | Symbols, Imports, Calls | Re-exports | Inherits | Overloads | Dynamic load | LSP server (`--lsp smart`) |
 |---|---|---|---|---|---|---|
@@ -119,8 +120,12 @@ All **13 native grammars** ship in `@octocodeai/octocode-mcp` (verified on fixtu
 | C# | ✅ | – | ✅ | ✅ | ✅ | `csharp-ls` |
 | Scala | ✅ | – | ✅ | ✅ | – | `metals` |
 | Assembly (`.s`/`.S`/`.asm`) | ✅ | – | – | – | – | – *(syntax only)* |
+| Bash, PHP, PowerShell (optional) | Direct calls and literal relative loads | – | – | – | – | – |
+| Kotlin (optional) | Direct calls and explicit qualified imports | – | – | – | – | – |
+| Vue and Svelte | One inline JS/TS script, original file locations | – | – | – | – | – |
+| SQL (optional) | Table and view declarations | – | – | – | – | – |
 
-Unparsed extensions (listed under `skippedPaths: unparsed`): Kotlin, Swift, PHP, Ruby, Dart, Shell, Terraform/HCL (`.tf`/`.hcl`), SQL, Lua, R, Objective-C, CSS/SCSS.
+Dynamic loads, component templates and SQL execution are outside these static checks. The SQL extractor records unambiguous local view reads as syntax facts. They are not caller links. Unsupported graph inputs include Swift, Ruby, Dart, Terraform/HCL, Lua, R, Objective-C and CSS/SCSS.
 
 ## Connect an MCP client
 
@@ -164,25 +169,13 @@ const changes = (await openFreshGraph(out)).diffFrom(`${out}/previous.json`);
 
 ## Benchmark against Graphify
 
-**Octocode answered 54/54 questions correctly** versus [Graphify 0.9.129](https://pypi.org/project/graphifyy/0.9.129/)'s 46/54 across six languages (TypeScript, Python, Go, Rust, Java, C++), with **31% faster median CLI queries** (134.2 vs 195.4 ms; 8.00 ms over warm MCP) while Graphify built faster (4.25 vs 7.87 s).
+On 1,228 directed calls identified from TypeScript, Go and Python source, the local all-grammar build recovered **1,228**, up from **1,224**. Graphify 0.9.137 recovered **1,217**. Octocode Graph answered 54 of 54 selected CLI questions and Graphify answered 46.
 
-[![Octocode vs Graphify — correct answers 54/54 vs 46/54, complete chains 6/6 vs 4/6, median CLI query 134.2 vs 195.4 ms, median clean build 7.87 vs 4.25 s](docs/graphify-comparison.svg)](docs/benchmarks.md)
+Graphify finished 34 of 36 clean builds faster. Median build times were 11.54 s for Octocode and 3.84 s for Graphify on a busy development machine. Median fresh CLI queries took 135 ms and 127 ms respectively. Both tools ran without language servers or model calls.
 
-<details>
-<summary>Six-project comparison table & notes</summary>
+On five FastAPI questions, warm MCP search took a median 13.36 ms. Opt-in `search <question> --discovery` took 2.37 ms and returned a compact lead or exact choices. Use `rows[].detail` for one declaration or `next.full` for the complete search.
 
-| Project | Grammar | Files | Octocode build | Graphify build | Octocode query | Graphify query | Complete chains |
-|---|---|---:|---:|---:|---:|---:|---:|
-| Excalidraw math | TypeScript | 16 | 7.55 s | 1.90 s | 107 ms | 174 ms | 3/3 vs 3/3 |
-| Django utils | Python | 48 | 6.26 s | 3.23 s | 136 ms | 194 ms | 3/3 vs 3/3 |
-| Prometheus model | Go | 52 | 9.80 s | 9.18 s | 139 ms | 212 ms | 3/3 vs 3/3 |
-| Tokio sync | Rust | 41 | 6.69 s | 5.69 s | 145 ms | 215 ms | 3/3 vs 2/3 |
-| Guava base | Java | 53 | 8.78 s | 4.25 s | 122 ms | 186 ms | 3/3 vs 2/3 |
-| nlohmann/json | C++ | 50 | 9.30 s | 7.39 s | 130 ms | 177 ms | 3/3 vs 3/3 |
-
-Measured 13 December 2026 on macOS arm64 (`--lsp off`, no model calls). [Full inputs and reproduction steps](docs/benchmarks.md).
-
-</details>
+[Before and after, data and limits](../octocode-benchmark/results/graphify/rfc/README.md) · [Original benchmark](docs/benchmarks.md)
 
 ## References & develop
 

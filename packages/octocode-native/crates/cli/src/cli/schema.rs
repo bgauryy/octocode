@@ -165,6 +165,27 @@ pub(super) fn catalog(machine: &Value, view: Option<&str>) -> Result<Value, Sche
     Ok(value)
 }
 
+/// Private bootstrap for the graph launcher. Reuse the exact five schema
+/// views it requests separately on older engines, including each package's
+/// own availability filter and each operation's target constraint.
+pub(super) fn graph_run(machine: Value) -> Result<Value, SchemaError> {
+    let graph = ToolPackage::Graph.select(machine.clone());
+    let research = ToolPackage::Research.select(machine);
+    let mut views = vec![
+        package_catalog(&research, Some("full"), ToolPackage::Research)?,
+        package_catalog(&graph, Some("full"), ToolPackage::Graph)?,
+    ];
+    for operation in ["unresolved", "witnesses", "symbols"] {
+        views.push(tool_view(
+            &graph,
+            "graphQuery",
+            None,
+            Some(&format!("operation={operation}")),
+        )?);
+    }
+    Ok(Value::Array(views))
+}
+
 pub(super) fn package_catalog(
     machine: &Value,
     view: Option<&str>,

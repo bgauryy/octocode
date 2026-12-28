@@ -38,7 +38,7 @@ ignore = { workspace = true }
 # File-type lead globs (`leads/unparsed.rs`; already in the tree via `ignore`).
 globset = { workspace = true }
 octocode-engine = { path = "../engine" }
-octocode-syntax = { path = "../syntax" }
+octocode-syntax = { path = "../syntax", default-features = false }
 octocode-security = { path = "../security" }
 
 [dev-dependencies]

@@ -27,7 +27,7 @@ Every import records its kind (`static-import`, `type-import`, `dynamic-import`,
 
 An import whose load the graph cannot establish (a parser fallback, a value import used only as a type, an import between chunks from an engine that did not record its kind) counts as loading; `reach` lists each as `unsettled`.
 
-`overview` selects five multi-file communities by default. Other ranked answers (`top`, `hubs`, `critical`, `hot`) select the best 20 rows unless given a count or `all`; the summary names the form that selects every row. This selection is independent of delivery pages. `search` selects every matched row and continues through them automatically; `--all` is still accepted but is not needed to reach the remaining matches.
+`overview` selects five multi-file communities by default. Other ranked answers (`top`, `hubs`, `critical`, `hot`) select the best 20 rows unless given a count or `all`; the summary names the form that selects every row. This selection is independent of delivery pages. By default `search` selects every matched row. Use [discovery](query-search.md#find-code) for a compact lead and `next.full` to request the complete search. Add `--all` to discovery to select every compact row.
 
 ## Delivery pages
 

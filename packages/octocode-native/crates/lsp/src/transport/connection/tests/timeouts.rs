@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn a_full_writer_skips_the_hint_without_registering_or_cancelling_it() {
+    paused(|clock| async move {
+        let (connection, mut server) = connect(&clock);
+        let full = connection
+            .shared
+            .outbound
+            .try_reserve_many(WRITER_QUEUE_FRAMES)
+            .unwrap();
+        let budget = WaitBudget::new(1000, clock.now());
+        assert!(connection.try_hint("hint", Value::Null, budget).is_none());
+        assert_eq!(pending_len(&connection), Some(0));
+        drop(full);
+        connection.notify("next", Value::Null).await.unwrap();
+        assert_eq!(server.read_message().await["method"], "next");
+    });
+}
+
+#[test]
 fn request_timeout_bounds_a_blocked_write() {
     paused(|clock| async move {
         let (client_w, _server_r) = duplex(1);

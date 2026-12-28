@@ -54,9 +54,9 @@ pub(super) fn binding_fields(
         (A::Go, "short_var_declaration" | "range_clause" | "receive_statement") => {
             (&["left"], false)
         }
-        (A::Python, "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause") => {
-            (&["left"], false)
-        }
+        // Comprehension targets (for_in_clause) are private to their own
+        // unknown_scope. Only a statement's loop target binds in the function.
+        (A::Python, "assignment" | "augmented_assignment" | "for_statement") => (&["left"], false),
         (A::Python, "named_expression") => (&["name"], false),
         (A::Python, "function_definition" | "lambda") => (&["parameters"], true),
         (adapter, "parameter_declaration" | "optional_parameter_declaration")

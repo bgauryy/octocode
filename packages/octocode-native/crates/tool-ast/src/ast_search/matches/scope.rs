@@ -292,6 +292,9 @@ pub(super) fn resolve_scope(
         .as_deref()
         .map(|language| {
             family_extensions(language).ok_or_else(|| {
+                if let Some(name) = languages::missing_optional_grammar(language) {
+                    return super::super::language::omitted_parser(name);
+                }
                 ToolError::new(
                     ErrorCode::LanguageUnsupported,
                     octocode_tools_shared::ast_rule::unsupported_language_message(language),
@@ -322,6 +325,9 @@ pub(super) fn resolve_scope(
         .map_err(super::super::errors::policy_error)?;
     let meta = std::fs::metadata(&p.canonical)
         .map_err(|error| super::super::errors::io_error(&path, error))?;
+    if meta.is_dir() {
+        super::super::language::require_installed_parser()?;
+    }
     if q.scope().is_some() && !meta.is_file() {
         return Err(ToolError::new(
             ErrorCode::InvalidInput,
@@ -431,7 +437,7 @@ impl UnreadExtensions {
                     "files: none was searched.",
                 ),
                 &self.ungrammared,
-                "Search the text or map file names to a grammar with parserGlobs.",
+                extension_filter::UNREAD_RECOVERY,
             ),
             extension_filter::unread_diagnostic(
                 "structural.language.mismatch",

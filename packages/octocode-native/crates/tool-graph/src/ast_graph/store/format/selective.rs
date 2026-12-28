@@ -264,6 +264,51 @@ impl SnapshotReader {
         Ok(reader)
     }
 
+    /// Compare the complete newly encoded graph with a retained payload.
+    /// Only FSTM, the optional final file-stamp optimization, may differ.
+    /// A different stamp causes readers to check the identical FDIG digest.
+    /// Compare bodies too: authenticated directories alone cannot rule out
+    /// damage inside a retained block that a selective read never visited.
+    pub(in crate::ast_graph::store) fn same_evidence(
+        &mut self,
+        fresh: &mut Self,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<bool, String> {
+        // Settling may change the size of FSTM or omit its directory
+        // entry entirely, moving every other section in the file.
+        let retained_sections = std::sync::Arc::clone(&self.sections);
+        let fresh_sections = std::sync::Arc::clone(&fresh.sections);
+        let evidence_count = |sections: &SectionDirectory| {
+            sections.len() - usize::from(sections.contains_key(b"FSTM"))
+        };
+        if evidence_count(&retained_sections) != evidence_count(&fresh_sections) {
+            return Ok(false);
+        }
+        for (tag, section) in retained_sections.iter() {
+            if tag == b"FSTM" {
+                self.section(*tag, cancel)?;
+                continue;
+            }
+            let Some(other) = fresh_sections.get(tag) else {
+                return Ok(false);
+            };
+            if section.len != other.len || section.digest != other.digest {
+                return Ok(false);
+            }
+            let mut at = 0;
+            while at < section.len {
+                let count = (section.len - at).min(64 * 1024);
+                if self.read_at(section.offset + at, count, cancel)?
+                    != fresh.read_at(other.offset + at, count, cancel)?
+                {
+                    return Ok(false);
+                }
+                at += count;
+            }
+        }
+        Ok(true)
+    }
+
     /// Whether `self` and `other` read one verified layout, not copies.
     #[cfg(test)]
     pub(crate) fn shares_layout(&self, other: &Self) -> bool {

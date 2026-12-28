@@ -9,6 +9,26 @@ use std::path::Path;
 mod import_anchor;
 mod raw_identifiers;
 
+#[test]
+fn a_running_server_never_gets_an_install_hint() {
+    let hint = octocode_lsp::config::install_hint("gopls").expect("Go install hint");
+    for (cause, missing) in [
+        (json!({"category":"languageServerIndexing"}), false),
+        (json!({"partialReasons":["languageServerIndexing"]}), false),
+        (json!({"errorCode":"timeout"}), false),
+        (json!({"errorCode":"serverUnavailable"}), true),
+    ] {
+        let mut failed = cause;
+        failed["lsp"] = json!({"receipt":{"command":"gopls"}});
+        let row = super::label(json!({"lsp":{}}), &failed);
+        assert_eq!(
+            row["warnings"].to_string().contains(&hint),
+            missing,
+            "{row}"
+        );
+    }
+}
+
 const JAVA: &str = "package demo;\n\ninterface Shape { double area(); }\n\nclass Square implements Shape {\n    public double area() { return side(); }\n    double side() { return 2; }\n}\n\nclass Main {\n    void run() { new Square().area(); }\n}\n";
 
 /// A workspace with `name` holding `content`, and a home whose user config

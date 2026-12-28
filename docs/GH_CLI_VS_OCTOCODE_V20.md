@@ -1,34 +1,228 @@
-# GitHub CLI vs Octocode v19 and v20
+# Octocode v20 vs v19 and GitHub CLI
 
-**27 December 2026 · v20 was fastest in the paid study. GitHub CLI used the fewest uncached tokens.** All three completed 30 questions. v20 finished 65 seconds ahead of GitHub CLI in this run. The two judges agreed on a winner in only 5 of the 30 comparisons between v20 and GitHub CLI. The [release decision](#production-readiness) is on hold.
+**Octocode v20 matched GitHub CLI's mean answer quality at 9.917/10 while using 30.4% fewer uncached input tokens.** Against v19, v20 used 45.1% fewer uncached input tokens. GitHub CLI finished the research session fastest, 3 minutes 42 seconds ahead of v20.
 
-[Paid sessions](#latest-paid-comparison) · [Speed and memory](#latest-release-check) · [16 tools](#latest-tool-ratings) · [Changes within v20](#what-changed-in-this-build) · [Platforms](#production-readiness) · [Historical baseline](#at-a-glance)
+[Quality](#answer-quality) · [Tokens](#model-tokens) · [Time](#session-time) · [Local tools](#local-tools-by-task) · [Workflows](#tool-workflows) · [GitHub reads](#github-read-times) · [Evidence](#evidence-and-methods)
+
+![v20 used the fewest uncached tokens. GitHub CLI finished the research session fastest, and cached GitHub CLI completed two reads fastest.](benchmark-comparison.svg)
+
+## Research sessions
+
+**27 December 2026 · Packaged v20.4.0 `906bf451b25a`.** Gemini 4 Carbon ran at low reasoning effort. It answered the same 30 GitHub questions in order, once per setup. Each session kept its own conversation history. The baselines were Octocode 19.1.0 and GitHub CLI 2.96.0.
+
+### Answer quality
+
+Carbon and Neon reviewed anonymous answers in opposite orders. Across [120 paired reviews](#blind-judgments-for-the-new-sessions), v20 scored higher for depth than v19 and slightly lower than GitHub CLI.
+
+| Baseline → v20 | Quality /10 | Depth /5 | Fully supported /30 |
+|---|---:|---:|---:|
+| v19 → v20 | 9.900 → 9.917 | 4.767 → 4.917 | 25 → 26 |
+| GitHub CLI → v20 | 9.917 → 9.917 | 4.900 → 4.858 | 25 → 25 |
+
+Both judges had to agree that the answer supported every required claim. Each panel scored the same v20 answers against a different baseline.
+
+### Model tokens
+
+**Uncached input** is total input minus cache hits. The totals cover all 30 questions.
+
+<details>
+<summary>Uncached input by setup</summary>
+
+<!-- chart:uncached -->
+
+```text
+Octocode v20      603,446  ███████████
+Octocode v19    1,098,809  ████████████████████
+GitHub CLI        866,920  ███████████████▊
+```
+
+</details>
+
+v20 used fewer uncached tokens with equal or higher quality on **19 of 30 questions against GitHub CLI** and **17 of 30 against v19**.
+
+**One question drove most of the saving against GitHub CLI.** On Q22, the judges scored GitHub CLI higher (9.5 vs 8.5). It used 212,942 uncached input tokens to v20's 8,363. Subtracting Q22 from both totals leaves a 9.0% saving for v20. Later turns still include the earlier conversation. [Compare all questions](#new-results-by-question)
+
+<details>
+<summary>Input, cache hits and output tokens</summary>
+
+| Tokens | v19 | v20 | GitHub CLI |
+|---|---:|---:|---:|
+| Total input | 17,037,852 | 17,253,198 | 25,250,223 |
+| Cached input | 15,939,043 | 16,649,752 | 24,383,303 |
+| Output | 68,129 | 64,200 | 69,207 |
+
+Median uncached input per question was 14,361 tokens for v20, 17,575.5 for v19 and 16,548 for GitHub CLI. Including cached tokens, v20 processed 1.3% more total input than v19. Provider charges were unavailable. [Session totals](#latest-paid-comparison)
+
+</details>
+
+### Session time
+
+Elapsed minutes and seconds include model and network waits on a shared host.
+
+<details>
+<summary>Session time by setup</summary>
+
+<!-- chart:session -->
+
+```text
+Octocode v20      46m 11s  ██████████████████
+Octocode v19      51m 20s  ████████████████████
+GitHub CLI        42m 29s  ████████████████▌
+```
+
+</details>
+
+All 90 answers completed. Errors occurred on 1 of 153 tool calls for v20, 3 of 145 for v19 and 8 of 151 for GitHub CLI.
+
+## Tool performance
+
+**28 December 2026 · Local debug build v20.4.0 `43a275a0a8c0`.** All [14 MCP tools and two graph commands](#local-build-tool-ratings) passed their behavior checks on macOS arm64. The answer scores above apply only to the packaged build.
+
+### Local tools by task
+
+**v20 used 44–80% less memory at the first tool reply.** Reads, text searches and directory listings finished sooner on the first call. TypeScript references took 74% longer on the first call and 38% less time on the repeat. Repeating the directory listing took 0.32 ms longer (4.18 → 4.50 ms).
+
+![v20 used less memory on all four tasks. The first TypeScript reference call was slower and the repeat was faster.](benchmark-local.svg)
+
+<details>
+<summary>Local timings and memory in text</summary>
+
+**Elapsed time in milliseconds · v19 → v20**
+
+Medians cover 12 rounds per task, alternating which version ran first. Timings exclude MCP startup.
+
+<!-- local:timing -->
+
+| v20 tool and task | First call | Repeat |
+|---|---:|---:|
+| `localFetch` · 120 lines | 99.13 → 38.45 | 20.20 → 3.56 |
+| `localSearch` · 100 files | 257.66 → 125.39 | 17.68 → 9.72 |
+| `structureSearch` · directory tree | 241.47 → 67.24 | 4.18 → 4.50 |
+| `lspSearch` · TypeScript references | 346.50 → 602.35 | 21.80 → 13.49 |
+
+<!-- /local:timing -->
+
+**Memory at the first reply** includes the server and its live child processes. All eight measurements use the same scale.
+
+<!-- chart:footprint -->
+
+```text
+Read v19         87.76 MB  ████████████
+Read v20         36.64 MB  █████
+Search v19      101.80 MB  █████████████▉
+Search v20       32.07 MB  ████▍
+Tree v19        100.81 MB  █████████████▊
+Tree v20         19.92 MB  ██▊
+Refs v19        146.34 MB  ████████████████████
+Refs v20         82.53 MB  ███████████▎
+```
+
+</details>
+
+<details>
+<summary>CPU time and repeat memory by tool, plus local workflow tokens</summary>
+
+**v19 → v20.** The first text search finished 51% sooner but consumed 2.49 times as much CPU. CPU time adds work across cores. Repeat calls used less CPU on all four tasks.
+
+<!-- local:resources -->
+
+| Tool | First CPU ms | Repeat CPU ms | Repeat MB |
+|---|---:|---:|---:|
+| `localFetch` | 100.39 → 62.53 | 26.57 → 3.26 | 88.71 → 36.78 |
+| `localSearch` | 289.84 → 721.86 | 49.41 → 21.43 | 102.78 → 33.63 |
+| `structureSearch` | 242.66 → 108.06 | 4.80 → 3.30 | 101.28 → 19.93 |
+| `lspSearch` | 415.30 → 352.86 | 27.28 → 10.28 | 149.75 → 83.99 |
+
+<!-- /local:resources -->
+
+Across the four local workflows in the 11-workflow replay below, each version made 16 calls. v20 returned **35.8% fewer reply tokens** (15,555 → 9,994). The syntax workflow returned more evidence on v20. [Per-tool token counts](#workflow-results)
+
+</details>
+
+Both versions returned the same 120 lines, five text hits, 11 files and two directories, and 21 TypeScript reference locations including the declaration. [Fixtures and raw measurements](#local-tools)
+
+### Tool workflows
+
+v20 returned **58.2% fewer reply tokens** across [11 workflows](#workflow-results). These counts measure tool text alone, using `o200k_base`.
+
+<!-- chart:workflow -->
+
+```text
+Octocode v20       19,103  ████████▍
+Octocode v19       45,677  ████████████████████
+```
+
+Ten workflows returned fewer tokens. Rust syntax search returned more because v20 found 206 matches where v19 found none.
+
+**Batch related reads.** Grouping five ranges into one request cut argument tokens from 327 to 119 and returned all nine missing lines, completing the 11-line request. [Read measurements](#tool-payload-tokens)
+
+### GitHub read times
+
+**Reading the same file twice took 477.94 ms on v20**, 60.8% less time than v19 and 20.7% less than default GitHub CLI. Default GitHub CLI used less CPU. Medians cover 12 rounds on Apple Silicon and include one startup per Octocode pair.
+
+The separate `gh api --cache 1h` run was fastest at 390.96 ms. It also changed the home directory, authentication and schedule, so the test cannot isolate the effect of caching. [Full timing results](#local-build-check)
+
+<details>
+<summary>Elapsed time by setup</summary>
+
+<!-- chart:reads -->
+
+```text
+Octocode v20    477.94 ms  ███████▉
+Octocode v19  1,218.26 ms  ████████████████████
+GitHub CLI      602.91 ms  █████████▉
+gh (cached)     390.96 ms  ██████▍
+```
+
+</details>
+
+[Reproduce the research study](../packages/octocode-benchmark/HARNESS.md#run-the-paid-comparison) · [Run local checks](../packages/octocode-benchmark/HARNESS.md#measure-a-local-development-build) · [Release readiness](../packages/octocode-benchmark/results/release-20.4.0/README.md)
+
+## Evidence and methods
+
+Open a section for individual measurements, checks and links to the data. The two v20 builds have different source revisions and compiler profiles. Comparing their timings cannot isolate the effect of a code change.
+
+<details>
+<summary>27 December · Research sessions, all 30 questions and judge scores</summary>
 
 <!-- paid-study -->
 ## Latest paid comparison
 
-**90 answers and 120 blind reviews.** Gemini 4 Carbon at low reasoning effort ran one continuous 30-question session per setup. For uncached input, v20 used 38.8% less than v19 and 25.7% more than GitHub CLI. v20 finished fastest at 36m 53.45s. Each setup ran once. The sessions started at different times and overlapped with builds and reviews on the shared machine. Network and model wait time count toward elapsed time.
+**90 answers and 120 blind reviews.** Gemini 4 Carbon at low reasoning effort ran one continuous 30-question session per setup. For uncached input, v20 used 45.1% less than v19 and 30.4% less than GitHub CLI. GitHub CLI finished fastest at 42m 28.98s. Each setup ran once. The sessions started at different times and overlapped with builds and reviews on the shared machine. Network and model wait time count toward elapsed time.
 
 | Session metric | Octocode 19.1.0 | Octocode 20.4.0 | GitHub CLI 2.96.0 |
 |---|---:|---:|---:|
-| Uncached input | 1,249,104 | 764,073 | 607,949 |
-| Uncached on the first request of each turn | 314,146 | 216,851 | 83,623 |
-| Uncached on later requests | 934,958 | 547,222 | 524,326 |
-| Cached input | 17,961,167 | 16,249,627 | 20,779,924 |
-| Output tokens | 78,467 | 64,292 | 75,577 |
-| Model requests | 163 | 163 | 163 |
-| Tool calls | 166 | 146 | 133 |
-| Tool text delivered, bytes | 1,526,098 | 742,091 | 895,226 |
-| Calls with errors | 3 | 1 | 3 |
-| Trimmed calls | 39 | 0 | 0 |
+| Total input including cache | 17,037,852 | 17,253,198 | 25,250,223 |
+| Uncached input | 1,098,809 | 603,446 | 866,920 |
+| Uncached on the first request of each turn | 281,313 | 125,891 | 139,641 |
+| Uncached on later requests | 817,496 | 477,555 | 727,279 |
+| Cached input | 15,939,043 | 16,649,752 | 24,383,303 |
+| Output tokens | 68,129 | 64,200 | 69,207 |
+| Model requests | 139 | 162 | 181 |
+| Tool calls | 145 | 153 | 151 |
+| Tool text delivered, bytes | 1,275,380 | 802,952 | 1,030,960 |
+| Calls with errors | 3 | 1 | 8 |
+| Trimmed calls | 35 | 0 | 1 |
 | Conversation compactions | 2 | 1 | 1 |
-| Session time | 46m 36.93s | 36m 53.45s | 37m 58.21s |
-| Median turn, s | 81.57 | 55.18 | 67.41 |
-| 95th percentile turn, s | 160.19 | 136.6 | 137.43 |
+| Session time | 51m 19.96s | 46m 10.76s | 42m 28.98s |
+| Median turn, s | 79.07 | 79.29 | 61.46 |
+| 95th percentile turn, s | 197.04 | 227.08 | 347.92 |
+| Median uncached input per question | 17,575.5 | 14,361 | 16,548 |
 
 The two uncached subtotals split each turn at its first model request. The first request can include earlier conversation history. A call with an error can be followed by a successful retry. All 90 turns completed.
 
 The v20 goals were at most 500,000 uncached input tokens, 28 minutes and 120 tool calls, with mean quality of at least 9.90 against GitHub CLI. v20 met 1 of these four goals.
+
+### Quality and token savings by question
+
+Each comparison covers all 30 questions. “Both” counts questions where v20 used strictly fewer uncached input tokens and earned an equal or higher mean quality score from the two judges. Scores measure correctness and completeness. Judges also recorded a separate preference.
+
+| Baseline | Uncached tokens saved | Fewer tokens | Both | Largest saving (tokens) | Saving without that question |
+|---|---:|---:|---:|---:|---:|
+| v19 | 495,363 | 18 | 17 | Q16 (184,742) | 34.4% |
+| GitHub CLI | 263,474 | 20 | 19 | Q22 (204,579) | 9.0% |
+
+The final column removes the same question from both totals and recalculates the percentage. It shows how much the largest saving affected this run. Later turns still include earlier conversation history. The percentages describe token use, and provider charges are unavailable.
 
 ### Uncached input and conversation growth
 
@@ -36,9 +230,9 @@ The [request ledger](../packages/octocode-benchmark/results/tool-efficiency/paid
 
 | Session | Within growth | Beyond growth | Total uncached tokens |
 |---|---:|---:|---:|
-| v19 | 513,433 | 735,671 | 1,249,104 |
-| v20 | 350,998 | 413,075 | 764,073 |
-| GitHub CLI | 393,135 | 214,814 | 607,949 |
+| v19 | 432,853 | 665,956 | 1,098,809 |
+| v20 | 368,540 | 234,906 | 603,446 |
+| GitHub CLI | 438,791 | 428,129 | 866,920 |
 
 For example, if input grows by 200 tokens and 500 tokens are uncached, 200 count within growth and 300 beyond it. This splits the same uncached total shown above. A conversation can change or be compacted without growing. The counts alone cannot explain why tokens were uncached.
 
@@ -48,50 +242,255 @@ Gemini 4 Carbon and Gemini 4 Neon independently compared the same v20 answers ag
 
 | Baseline | Baseline score | v20 score | Baseline wins | v20 wins | Ties | Splits |
 |---|---:|---:|---:|---:|---:|---:|
-| v19 | 9.867 | 9.900 | 3 | 4 | 10 | 13 |
-| gh | 9.867 | 9.900 | 2 | 3 | 17 | 8 |
+| v19 | 9.900 | 9.917 | 2 | 6 | 13 | 9 |
+| GitHub CLI | 9.917 | 9.917 | 5 | 3 | 13 | 9 |
 
-The [review log](../packages/octocode-benchmark/results/tool-efficiency/paid/octo-carbon-panel-costs.csv) counts 120 attempts, including 0 unaccepted attempts. Recorded judge usage was 707,351 uncached input tokens and 243,813 output tokens. Judge usage is separate from the research totals. Provider charges are unavailable.
+The [judging rubric](../packages/octocode-benchmark/instructions/judge.md) scores depth out of five for reasoning and evidence. “Supported” requires both judges to confirm that every required material claim was present and supported. Each panel reviewed the same v20 answers against a different baseline.
+
+| Baseline | Baseline depth | v20 depth | Baseline supported | v20 supported |
+|---|---:|---:|---:|---:|
+| v19 | 4.767 | 4.917 | 25/30 | 26/30 |
+| GitHub CLI | 4.900 | 4.858 | 25/30 | 25/30 |
+
+The [review log](../packages/octocode-benchmark/results/tool-efficiency/paid/octo-carbon-panel-costs.csv) counts 120 attempts, including 0 unaccepted attempts. Recorded judge usage was 687,111 uncached input tokens and 238,483 output tokens. Judge usage is separate from the research totals.
 
 ### New results by question
 
-All three sessions used the same ordered prompts from [the GitHub bank](https://github.com/bgauryy/octocode/tree/684c17db9cf8479e36c4b26095fb8b74ac34ac1e/packages/octocode-benchmark/questions/github), with [Q13 restricted to patch metadata](../packages/octocode-benchmark/results/tool-efficiency/paid/Q13.md). Compare the three arms within this run. The [issue](https://github.com/redis/redis/issues/15389) and [merged pull request](https://github.com/redis/redis/pull/15433) are the references for Q13. The changed prompt and different builds make the historical comparison approximate. Each row shows uncached input with the lowest value in bold. Verdicts name the preferred answer or the panel outcome.
+All three sessions used the same ordered prompts from [the GitHub bank](https://github.com/bgauryy/octocode/tree/684c17db9cf8479e36c4b26095fb8b74ac34ac1e/packages/octocode-benchmark/questions/github), with [Q13 restricted to patch metadata](../packages/octocode-benchmark/results/tool-efficiency/paid/Q13.md). Compare the three arms within this run. The [issue](https://github.com/redis/redis/issues/15389) and [merged pull request](https://github.com/redis/redis/pull/15433) are the references for Q13. The changed prompt and different builds make the historical comparison approximate. Each row shows uncached input with the lowest value in bold. Each arrow compares the baseline’s mean quality score with v20’s score on that panel. The last two columns give the judges’ preference.
 
-| ID | v19 | v20 | gh | v19 vs v20 | gh vs v20 |
-|---|---:|---:|---:|---|---|
-| Q1 | 28,067 | **11,955** | 13,530 | tie | tie |
-| Q2 | 25,782 | **15,296** | 25,550 | split | tie |
-| Q3 | 10,226 | **8,332** | 14,396 | tie | gh |
-| Q4 | 30,438 | **17,448** | 22,878 | v20 | tie |
-| Q5 | 30,058 | 23,424 | **19,682** | tie | tie |
-| Q6 | **21,722** | 29,321 | 24,634 | split | tie |
-| Q7 | 10,245 | **9,132** | 9,261 | tie | tie |
-| Q8 | **12,621** | 13,558 | 16,460 | v19 | gh |
-| Q9 | 7,692 | 10,057 | **7,479** | tie | tie |
-| Q10 | 13,437 | 9,668 | **8,765** | split | tie |
-| Q11 | 18,118 | **14,653** | 17,532 | tie | split |
-| Q12 | 156,353 | **9,988** | 10,004 | split | tie |
-| Q13 | 11,878 | 8,899 | **7,392** | tie | tie |
-| Q14 | 9,382 | **6,141** | 6,321 | split | tie |
-| Q15 | 14,062 | **11,222** | 15,489 | tie | tie |
-| Q16 | 14,720 | **14,270** | 18,625 | v20 | v20 |
-| Q17 | 12,195 | **11,204** | 13,097 | split | tie |
-| Q18 | 10,505 | **6,838** | 7,110 | tie | tie |
-| Q19 | 318,259 | **26,205** | 29,778 | split | tie |
-| Q20 | 52,486 | **15,588** | 16,086 | split | tie |
-| Q21 | 37,911 | **28,471** | 34,999 | split | split |
-| Q22 | 15,723 | **11,205** | 14,232 | split | split |
-| Q23 | 16,190 | 99,986 | **11,829** | split | tie |
-| Q24 | 20,823 | **11,761** | 11,848 | v20 | split |
-| Q25 | 21,905 | **13,523** | 18,784 | split | split |
-| Q26 | **35,739** | 98,345 | 88,228 | tie | v20 |
-| Q27 | 20,941 | 14,568 | **9,717** | v20 | split |
-| Q28 | 179,263 | **38,264** | 73,234 | v19 | v20 |
-| Q29 | 66,558 | 22,590 | **21,490** | v19 | split |
-| Q30 | 25,805 | 152,161 | **19,519** | split | split |
+| ID | v19 | v20 | gh | Quality v19 → v20 | Quality gh → v20 | Pick vs v19 | Pick vs gh |
+|---|---:|---:|---:|---:|---:|---|---|
+| Q1 | 22,886 | **12,548** | 13,456 | 10 → 10 | 10 → 10 | v20 | tie |
+| Q2 | 22,856 | **13,993** | 16,946 | 10 → 10 | 10 → 10 | v20 | split |
+| Q3 | **7,300** | 8,500 | 9,478 | 10 → 10 | 10 → 10 | tie | tie |
+| Q4 | 27,426 | 25,198 | **22,225** | 10 → 10 | 10 → 10 | v20 | split |
+| Q5 | 30,724 | 25,123 | **23,373** | 10 → 10 | 10 → 10 | split | split |
+| Q6 | **19,220** | 24,261 | 26,268 | 9.5 → 10 | 10 → 10 | v20 | split |
+| Q7 | 10,224 | **9,865** | 10,108 | 10 → 10 | 10 → 10 | split | tie |
+| Q8 | 13,852 | 19,342 | **10,235** | 10 → 10 | 10 → 10 | tie | gh |
+| Q9 | 10,154 | 9,748 | **9,332** | 10 → 10 | 10 → 10 | split | tie |
+| Q10 | 11,759 | **8,267** | 9,511 | 10 → 10 | 10 → 10 | tie | v20 |
+| Q11 | 24,963 | **18,399** | 25,838 | 9 → 10 | 10 → 10 | v20 | gh |
+| Q12 | 10,532 | **8,875** | 11,503 | 10 → 10 | 10 → 10 | tie | tie |
+| Q13 | 12,266 | 8,748 | **7,173** | 10 → 10 | 10 → 10 | tie | split |
+| Q14 | **5,789** | 6,133 | 6,199 | 10 → 10 | 10 → 10 | split | tie |
+| Q15 | **10,614** | 11,576 | 17,144 | 10 → 10 | 10 → 10 | tie | tie |
+| Q16 | 197,000 | 12,258 | **8,051** | 10 → 10 | 10 → 10 | v20 | tie |
+| Q17 | 12,153 | 13,599 | **12,132** | 10 → 10 | 10 → 10 | tie | tie |
+| Q18 | **5,424** | 6,793 | 6,827 | 10 → 10 | 10 → 10 | split | tie |
+| Q19 | 25,177 | **19,988** | 25,131 | 10 → 10 | 10 → 10 | split | split |
+| Q20 | 97,989 | **14,729** | 16,150 | 10 → 10 | 10 → 10 | tie | tie |
+| Q21 | 67,189 | 115,397 | **35,157** | 10 → 10 | 10 → 10 | split | split |
+| Q22 | 18,850 | **8,363** | 212,942 | 8.5 → 8 | 9.5 → 8.5 | v19 | gh |
+| Q23 | **12,590** | 15,064 | 20,522 | 10 → 10 | 10 → 10 | tie | tie |
+| Q24 | **10,744** | 11,955 | 21,296 | 10 → 9.5 | 10 → 10 | split | split |
+| Q25 | 16,301 | 46,023 | **15,803** | 10 → 10 | 10 → 10 | v19 | split |
+| Q26 | 154,447 | **22,690** | 40,664 | 10 → 10 | 10 → 10 | tie | tie |
+| Q27 | 14,192 | 16,655 | **14,052** | 10 → 10 | 10 → 9 | tie | gh |
+| Q28 | 55,106 | **50,352** | 168,202 | 10 → 10 | 9 → 10 | split | v20 |
+| Q29 | 114,808 | **19,104** | 27,590 | 10 → 10 | 9 → 10 | tie | v20 |
+| Q30 | 56,274 | **19,900** | 23,612 | 10 → 10 | 10 → 10 | tie | gh |
 
 [Session totals](../packages/octocode-benchmark/results/tool-efficiency/paid/octo-carbon-3way-summary.csv) · [Tokens, seconds and scores](../packages/octocode-benchmark/results/tool-efficiency/paid/octo-carbon-3way-questions.csv) · [v19 reviews](../packages/octocode-benchmark/results/tool-efficiency/paid/octo-carbon-v19-reviews.csv) · [gh reviews](../packages/octocode-benchmark/results/tool-efficiency/paid/octo-carbon-reviews.csv) · [Build and question fingerprints](../packages/octocode-benchmark/results/tool-efficiency/paid/study.json) · [Procedure](../packages/octocode-benchmark/HARNESS.md#run-the-paid-comparison)
 <!-- /paid-study -->
+
+</details>
+
+<details>
+<summary>28 December · GitHub and local timings, grouped reads and all 16 tool ratings</summary>
+
+<!-- local-benchmark -->
+## Local build check
+
+**2026-12-28 · 16/16 tools passed the local development suite (20.4.0+7b217d33, SHA-256 43a275a0a8c0)** on macOS 26.5.2 (arm64). For two GitHub reads, v20 used 78.4% less CPU time than v19 and 15.1% more than GitHub CLI. These measurements cover tool execution. See [the model study](#latest-paid-comparison) for research costs and [production readiness](../packages/octocode-benchmark/results/release-20.4.0/README.md) for platform coverage.
+
+| Setup | Startup ms | One read ms | Repeat ms | Two reads ms | CPU ms | Peak MB |
+|---|---:|---:|---:|---:|---:|---:|
+| v19.1.0 | 331.35 | 1213.86 | 4.00 | 1218.26 | 646.58 | 103.66 |
+| v20.4.0 | 73.48 | 474.97 | 7.59 | 477.94 | 139.41 | 34.78 |
+| GitHub CLI 2.96.0 | Included | 302.43 | 301.58 | 602.91 | 121.17 | 20.67 |
+
+Medians cover 12 rounds per setup, with each launch order used twice. All 72 reads matched the [pinned license](https://github.com/BurntSushi/ripgrep/blob/e50df40a1967708b9781486b1c017e48040bceb0/LICENSE-MIT). Startup is counted once. The peak is the largest sum of process lifetime peaks observed at a response. Short-lived helpers can disappear between samples.
+
+Against the v20 performance goals, startup met the 80 ms target, CPU exceeded the 90 ms target and peak exceeded the 25 MB target. These are engineering targets for this fixture.
+
+The separate GitHub CLI cache control used a fresh cache and environment authentication for each pair. All 24 reads matched. Its two-read medians were 390.96 ms elapsed, 85.06 ms CPU and 21.55 MB peak memory.
+
+| Local fixture | Call | Elapsed ms, v19 → v20 | CPU ms, v19 → v20 | Footprint MB, v19 → v20 |
+|---|---|---:|---:|---:|
+| Read 120 lines | first | 99.13 → 38.45 | 100.39 → 62.53 | 87.76 → 36.64 |
+| Read 120 lines | repeat | 20.20 → 3.56 | 26.57 → 3.26 | 88.71 → 36.78 |
+| Search 100 files | first | 257.66 → 125.39 | 289.84 → 721.86 | 101.80 → 32.07 |
+| Search 100 files | repeat | 17.68 → 9.72 | 49.41 → 21.43 | 102.78 → 33.63 |
+
+All 96 local calls matched the [100,000-line fixture](#local-speed-and-efficiency). Each workload alternated version order over 12 rounds. The table excludes startup and shows memory at the reply. Timings include contention on a shared host.
+
+| Separate spans → grouped read | Calls | Input bytes | Reply bytes | Elapsed ms |
+|---|---:|---:|---:|---:|
+| CLI | 5 → 1 | 889 → 341 | 941 → 744 | 1,963.22 → 381.06 |
+| MCP | 5 → 1 | 889 → 341 | 1,323 → 875 | 20.72 → 7.51 |
+
+Both methods returned all nine missing lines. Two lines verified before timing completed the 11-line request. These are single observations, with separate reads first. CLI times include process launches. MCP uses one open session. [Fixture and byte counts](#optimization-checks)
+
+The offline run passed 1,375 checks in 652 calls using 373 recorded responses. The live subset repeated 434 checks in 207 calls. All 48 extra malformed requests were rejected.
+
+### Local build tool ratings
+
+A pass requires every check in the tool’s group and rejection of all malformed requests. Both graph tools share one check group. The overall total also includes cross-tool checks. Calls count valid and invalid scenarios from the behavior suite. The last column counts separate probes.
+
+| Tool | Rating | Calls | Group checks passed | Invalid requests rejected |
+|---|---|---:|---:|---:|
+| localSearch | Pass | 56 | 41/41 | 3/3 |
+| localFetch | Pass | 124 | 172/172 | 3/3 |
+| structureSearch | Pass | 109 | 72/72 | 3/3 |
+| lspSearch | Pass | 72 | 97/97 | 3/3 |
+| clasify | Pass | 29 | 29/29 | 3/3 |
+| graphBuild | Pass | 8 | 85/85 | 3/3 |
+| graphQuery | Pass | 38 | 85/85 | 3/3 |
+| ghSearchRepo | Pass | 12 | 33/33 | 3/3 |
+| artifactSearch | Pass | 26 | 36/36 | 3/3 |
+| ghSearchCode | Pass | 19 | 36/36 | 3/3 |
+| ghStructure | Pass | 15 | 21/21 | 3/3 |
+| ghGetHistoryItem | Pass | 39 | 70/70 | 3/3 |
+| ghGetFileContent | Pass | 55 | 88/88 | 3/3 |
+| ghSearchHistory | Pass | 25 | 50/50 | 3/3 |
+| securityCheck | Pass | 21 | 44/44 | 3/3 |
+| ghCloneRepo | Pass | 4 | 15/15 | 3/3 |
+
+[Raw times](../packages/octocode-benchmark/results/tool-efficiency/local-build/performance.csv) · [Build hashes](../packages/octocode-benchmark/results/tool-efficiency/local-build/performance.json) · [Tool ratings](../packages/octocode-benchmark/results/tool-efficiency/local-build/tools.csv) · [Read grouping](../packages/octocode-benchmark/results/tool-efficiency/local-build/reads.json) · [Verification](../packages/octocode-benchmark/results/tool-efficiency/local-build/run.json) · [Rerun](../packages/octocode-benchmark/HARNESS.md#measure-a-local-development-build)
+<!-- /local-benchmark -->
+
+</details>
+
+<details>
+<summary>28 December · Test inputs, 11 workflows, token counts and the rejected run</summary>
+
+## Local build provenance
+
+The host build came from the shared workspace at `79f2146db` with local changes. The frozen executable, the native package installed alongside the local launcher and the host output matched [SHA-256 43a275a0a8c0](../packages/octocode-benchmark/results/tool-efficiency/local-build/run.json). The version string was `20.4.0+7b217d33`. All timing runs used macOS arm64, Node 26.4.0, v19.1.0 and GitHub CLI 2.96.0 where applicable. The [preproduction checks](../packages/octocode-benchmark/results/release-20.4.0/README.md) cover this same binary.
+
+[Three-way measurements](#local-build-check) · [Raw observations](../packages/octocode-benchmark/results/tool-efficiency/local-build/performance.csv) · [Manifest](../packages/octocode-benchmark/results/tool-efficiency/local-build/performance.json) · [Reproduce](../packages/octocode-benchmark/HARNESS.md#measure-a-local-development-build)
+
+- Across 12 balanced rounds, v20 took 60.8% less time, 78.4% less CPU and 66.4% less peak memory than v19 for two GitHub reads. v19 repeated the read faster at 4.00 vs 7.59 ms.
+- Compared with default GitHub CLI, v20 took 20.7% less time but used 15.1% more CPU and 68.3% more peak memory. Cached GitHub CLI finished in 390.96 ms vs 477.94 ms on v20.
+- On the first local search v20 took 125.39 vs 257.66 ms, with 721.86 vs 289.84 ms of CPU. Multiple threads can spend more CPU time than the elapsed interval. Local reads, repeat search and all four reply footprints improved over v19.
+- The [first attempt](../packages/octocode-benchmark/results/tool-efficiency/local-build/rejected/performance.csv) failed validation. In GitHub round 5 the v19 peak counter fell 16,384 bytes below its sampled footprint. The [original manifest](../packages/octocode-benchmark/results/tool-efficiency/local-build/rejected/performance.json) identifies the rejected run. The report uses a complete second schedule. No individual rounds were substituted.
+
+## Local tools
+
+[Chart and timings](#local-tools-by-task) · [File reads and text searches](../packages/octocode-benchmark/results/tool-efficiency/local-build/performance.csv) · [Trees and references](../packages/octocode-benchmark/results/tool-efficiency/local-build/local-tools.csv) · [Additional run manifest](../packages/octocode-benchmark/results/tool-efficiency/local-build/local-tools.json) · [Reproduction steps](../packages/octocode-benchmark/HARNESS.md#measure-a-local-development-build)
+
+Each task used 12 rounds, alternating which version ran first. Every version started a fresh session, listed its tools, then made the same call twice. The first and repeat timings exclude discovery. CPU time covers work across cores. Memory is the physical footprint of the server and live descendants when the reply arrived, in decimal MB. A helper can start and stop between samples.
+
+| v19 call | v20 call | Evidence checked on both calls |
+|---|---|---|
+| `localGetFileContent` | `localFetch` | Lines 1–120 of a 1,000-line file |
+| `localSearch` text | `localSearch` | Five matches at line 500 across 100 files |
+| `localSearch` tree | `structureSearch` | All 11 files and two directories, depth two |
+| `lspGetSemantics` references | `lspSearch` | One declaration, ten imports and ten calls in a TypeScript project |
+
+The [original run](../packages/octocode-benchmark/results/tool-efficiency/local-build/performance.json) covers the first two tasks. A separate run on the same host and binaries covers the last two. Its [fixture](../packages/octocode-benchmark/scripts/local_tools.py) compares every returned path or path and line pair, including duplicates. These are small, controlled tasks. The [large repository LSP tests](../packages/octocode-benchmark/results/lsp-latency/fleet.md) measure concurrent hovers separately.
+
+## Workflow results
+
+Both versions ran the workflows on 28 December. Each arrow runs from v19 to local v20. Counts include follow-ups. Ten workflows used fewer reply tokens on v20. The [81 MCP calls](../packages/octocode-benchmark/results/tool-efficiency/local-build/workflows.csv) exclude CLI diagnostics, discovery and deliberate pacing. The first three rows measure one pass each. LSP and GitHub use the repeat pass of the same session. Per-call times are single observations on a shared machine.
+
+| Workflow | Calls | Argument tokens | Reply tokens | Text bytes | Wire bytes |
+|---|---:|---:|---:|---:|---:|
+| localSearch | 7 → 7 | 322 → 192 | 9,983 → 3,999 | 38,457 → 14,742 | 75,510 → 17,429 |
+| localFetch | 2 → 2 | 75 → 62 | 1,445 → 1,420 | 5,533 → 4,758 | 11,741 → 5,152 |
+| structureSearch | 3 → 3 | 129 → 104 | 1,891 → 3,811 | 5,993 → 12,615 | 11,868 → 13,481 |
+| lspSearch | 4 → 4 | 164 → 174 | 2,236 → 764 | 8,360 → 2,329 | 16,000 → 2,858 |
+| ghSearchRepo | 4 → 3 | 118 → 130 | 2,704 → 640 | 10,155 → 2,209 | 19,442 → 2,566 |
+| ghSearchCode | 3 → 3 | 123 → 149 | 1,257 → 417 | 4,831 → 1,108 | 9,283 → 1,462 |
+| ghStructure | 4 → 5 | 161 → 225 | 11,170 → 971 | 47,773 → 2,755 | 90,328 → 3,417 |
+| ghGetFileContent | 4 → 3 | 221 → 168 | 4,674 → 3,516 | 16,506 → 10,465 | 31,771 → 11,391 |
+| ghSearchHistory | 3 → 3 | 117 → 142 | 2,711 → 710 | 10,024 → 1,748 | 18,814 → 2,123 |
+| ghGetHistoryItem | 3 → 3 | 131 → 127 | 3,024 → 885 | 12,516 → 2,788 | 23,005 → 3,248 |
+| ghCloneRepo | 5 → 3 | 324 → 340 | 4,582 → 1,970 | 16,906 → 5,631 | 32,472 → 6,178 |
+| Total | 42 → 39 | 1,885 → 1,813 | 45,677 → 19,103 | 177,054 → 61,148 | 340,234 → 69,305 |
+
+After the code-search measurements, the auxiliary resource probe hit a cleanup race. Repeating the CLI and resource checks after allowing graceful shutdown completed successfully. The CLI retrieved 47 unique paths across two pages. The advertised tool and output resources both resolved.
+
+The [independent v20 replay](../packages/octocode-benchmark/results/tool-efficiency/local-build/checks.json) passed 41 evidence checks and a repeated-secret regression test. It covered source ranges, syntax, references, repository metadata, GitHub search, history, file content and sparse cloning. See the [scenario descriptions](#6-eleven-workflows-on-real-repositories). The scripts used the interfaces available to each version. The rows measure the cost of completing those paths, with some differences in returned evidence.
+
+- `structureSearch` returned more text. The v19 pattern reported zero matches in the classifier sources. The v20 count was 206. A plain line count found 205 because it omitted the async function at [units.rs, line 280](../packages/octocode-native/crates/tool-clasify/src/selection/judge/units.rs#L280). Counting both forms confirmed 206. The extra count and alternate pattern probes are outside the three timed steps.
+- The local fetch used outline and ranges. The GitHub repository workflow combined two metadata lookups in v20. Repository structure used materialization and search in v20 and two file fetches in v19. GitHub results and checkout contents can change.
+- GitHub CLI has no corresponding local workflow arm. The other five tools participated in the [behavior suite](../packages/octocode-benchmark/results/tool-efficiency/local-build/tools.csv). Their checks cover response contracts, including controlled classifier responses. They do not estimate model answer quality.
+
+## Tool payload tokens
+
+[Payload samples](../packages/octocode-benchmark/results/tool-efficiency/local-build/payloads.csv) use `gpt-tokenizer@4.1.2` with `o200k_base`. Each MCP call counts compact argument JSON and content text independently. The GitHub CLI sample counts the command and raw response. Discovery counts instructions and listed tools once. These counts exclude model prompts, caching, history and billing.
+
+| Fixture | v19 | Local v20 | GitHub CLI |
+|---|---:|---:|---:|
+| GitHub discovery tokens | 18,425 | 4,221 | — |
+| Local discovery tokens | 18,425 | 6,866 | — |
+| Two GitHub replies | 702 | 598 | 448 |
+| Two local file replies | 3,490 | 3,158 | — |
+| Two local search replies | 1,790 | 276 | — |
+
+Grouping five reads saved 63.6% of argument tokens (327 → 119), retained all nine missing lines and reduced MCP reply bytes from 1,323 to 875. The locally installed planner reproduced the [archived argument counts](../packages/octocode-benchmark/results/tool-efficiency/paired/read-inputs.csv) exactly. [Grouped read observations](../packages/octocode-benchmark/results/tool-efficiency/local-build/reads.json)
+
+</details>
+
+<details>
+<summary>Local debug vs packaged v20 · Two paired runs</summary>
+
+## Paired v20 timing
+
+The local development binary and the earlier optimized package differ in compiler profile and source. Both schedules showed higher median runtime and CPU on the local build for all three workloads. The largest gap was search, which also had lower peak memory. These figures cannot isolate a change in source performance. Recheck on an optimized build from the same sources before release.
+
+Each table uses 12 alternating pairs per workload. Total includes startup, first call and repeat. The last column counts paired rounds where local v20 was lower. Memory is decimal MB. The startup footprint pools 36 launches.
+
+[Initial pairs](../packages/octocode-benchmark/results/tool-efficiency/local-build/paired.csv) · [Manifest](../packages/octocode-benchmark/results/tool-efficiency/local-build/paired.json)
+
+| Workload | Metric | Packaged | Local | Change | Lower locally |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| github | Startup ms | 61.84 | 88.29 | +42.8% | 0/12 |
+| github | Total ms | 412.90 | 442.95 | +7.3% | 5/12 |
+| github | CPU ms | 104.20 | 149.56 | +43.5% | 0/12 |
+| github | Peak MB | 31.24 | 30.33 | -2.9% | 5/12 |
+| read | Startup ms | 106.81 | 116.20 | +8.8% | 3/12 |
+| read | Total ms | 126.02 | 165.75 | +31.5% | 0/12 |
+| read | CPU ms | 119.82 | 187.57 | +56.5% | 0/12 |
+| read | Peak MB | 24.09 | 37.87 | +57.2% | 0/12 |
+| search | Startup ms | 87.31 | 123.93 | +41.9% | 2/12 |
+| search | Total ms | 160.74 | 305.60 | +90.1% | 0/12 |
+| search | CPU ms | 210.69 | 881.36 | +318.3% | 0/12 |
+| search | Peak MB | 49.52 | 34.06 | -31.2% | 10/12 |
+
+| Run | Startup footprint MB, packaged | Local | Lower locally |
+| --- | ---: | ---: | ---: |
+| local-build | 7.095 | 8.791 | 1/36 |
+
+### Confirmation
+
+[Second schedule](../packages/octocode-benchmark/results/tool-efficiency/local-build/confirmation/paired.csv) · [Manifest](../packages/octocode-benchmark/results/tool-efficiency/local-build/confirmation/paired.json)
+
+| Workload | Metric | Packaged | Local | Change | Lower locally |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| github | Startup ms | 59.07 | 69.85 | +18.2% | 0/12 |
+| github | Total ms | 428.56 | 440.86 | +2.9% | 3/12 |
+| github | CPU ms | 90.32 | 145.10 | +60.6% | 0/12 |
+| github | Peak MB | 29.34 | 34.88 | +18.9% | 1/12 |
+| read | Startup ms | 79.30 | 94.15 | +18.7% | 0/12 |
+| read | Total ms | 91.29 | 124.44 | +36.3% | 0/12 |
+| read | CPU ms | 94.72 | 155.55 | +64.2% | 0/12 |
+| read | Peak MB | 24.78 | 39.45 | +59.2% | 0/12 |
+| search | Startup ms | 82.40 | 103.09 | +25.1% | 2/12 |
+| search | Total ms | 119.99 | 252.15 | +110.1% | 0/12 |
+| search | CPU ms | 184.55 | 827.87 | +348.6% | 0/12 |
+| search | Peak MB | 49.44 | 34.38 | -30.5% | 12/12 |
+
+| Run | Startup footprint MB, packaged | Local | Lower locally |
+| --- | ---: | ---: | ---: |
+| confirmation | 7.070 | 8.963 | 0/36 |
+
+</details>
+
+<details>
+<summary>27 December · Packaged performance, earlier v20 comparisons and release checks</summary>
 
 <!-- release-benchmark -->
 ## Latest release check
@@ -157,6 +556,18 @@ A pass requires every check in the tool’s group and rejection of all malformed
 ## What changed in this build
 
 The [runtime](../packages/octocode-native/crates/runtime/src/runtime/engine.rs) now loads grammar and source decoding details when the full catalog needs them. MCP discovery and workers skip that conversion. [Authentication](../packages/octocode-native/crates/runtime/src/runtime/auth.rs) shares the resolved configuration. [MCP guidance](../packages/octocode-native/crates/cli/src/cli/mcp_server/resources.rs) now shows only routes that the connection can use.
+
+### Paid results compared with the last v20 build
+
+The [previous run](../packages/octocode-benchmark/results/tool-efficiency/swarm-54e41f1b498e/paid/study.json) and [current run](../packages/octocode-benchmark/results/tool-efficiency/paid/study.json) used the same question digest, model, agent and GitHub CLI version. Uncached input fell for v20 while elapsed time increased. v20 went from using more uncached tokens than GitHub CLI to using fewer. GitHub CLI overtook v20 on elapsed time. With one session per setup per run, these differences cannot be attributed to the code changes alone.
+
+| Session | Previous uncached input | Current uncached input | Previous time | Current time |
+|---|---:|---:|---:|---:|
+| v19 | 1,249,104 | 1,098,809 | 46m 37s | 51m 20s |
+| v20 | 764,073 | 603,446 | 36m 53s | 46m 11s |
+| GitHub CLI | 607,949 | 866,920 | 37m 58s | 42m 29s |
+
+[Previous totals](../packages/octocode-benchmark/results/tool-efficiency/swarm-54e41f1b498e/paid/octo-carbon-3way-summary.csv) · [Current totals](../packages/octocode-benchmark/results/tool-efficiency/paid/octo-carbon-3way-summary.csv)
 
 ### Read requests
 
@@ -227,9 +638,13 @@ The [three-way repeat](../packages/octocode-benchmark/results/tool-efficiency/co
 
 In the [paired repeat](../packages/octocode-benchmark/results/tool-efficiency/confirmation/paired.csv), GitHub elapsed time and CPU changed direction. There is no consistent GitHub speedup over the previous v20 build. Local reads took less time and used slightly less peak memory in both runs, but their median CPU time increased. Search CPU fell in both. The [repeat manifest](../packages/octocode-benchmark/results/tool-efficiency/confirmation/paired.json) covers 48 more GitHub reads and 96 local calls.
 
+### What to improve next
+
+Only the quality goal passed in the paid run. To reach the other three goals, v20 needs to save 103,446 uncached input tokens, 18 minutes 11 seconds and 33 tool calls. The [request ledger](../packages/octocode-benchmark/results/tool-efficiency/paid/octo-carbon-request-usage.csv) shows 234,906 uncached tokens beyond net conversation growth. Test history reuse with the same recorded tool responses before changing how evidence is returned. For the Mac runtime, profile the first GitHub read and the worker’s peak memory separately. The repeat read already takes under 4 ms at the median.
+
 ## Production readiness
 
-**The Apple Silicon Mac package passed the release benchmark. Production sign-off remains open.** This run covered macOS arm64 only. The installed 94.29 MB executable matched the paid and timed binary byte for byte. The launcher passed version, schema, local search, configuration and contract fingerprint checks against published Core 22.0.0. Preflight ran in an isolated copy with local Yarn overrides removed. Nothing was published.
+**The Apple Silicon Mac package passed the release benchmark. Production sign-off remains open.** This run covered macOS arm64 only. The installed 94.29 MB executable matched the paid and timed binary byte for byte. The launcher passed version, schema, local search, configuration and contract fingerprint checks against published Core 22.0.0. Preflight ran in an isolated copy with local Yarn overrides removed. Rust lint, the skills check and documentation verification passed. Nothing was published.
 
 | Mac check | Passed | Failed | Skipped or ignored |
 |---|---:|---:|---:|
@@ -247,6 +662,11 @@ The [upgrade checks](../packages/octocode-benchmark/results/tool-efficiency/pair
 - A preliminary Rust hover check returned a diagnostic availability flag on only one interface. The complete offline suite passed with a private Cargo home for the fixture. A second run passed all 95 language-server checks. The failed run recorded one extra check because the harness adds a check when it detects a difference. The cause remains open.
 
 These checks cover the frozen Mac package. Other sessions changed the CLI and language server after the build. The [earlier platform checks](../packages/octocode-benchmark/results/tool-efficiency/platforms/checks.csv), [development gates](../packages/octocode-benchmark/results/tool-efficiency/platforms/gates.csv) and [workspace results](../packages/octocode-benchmark/results/tool-efficiency/platforms/workspaces.csv) apply to the earlier build. They cannot establish readiness for this binary or for later checkout changes.
+
+</details>
+
+<details>
+<summary>Historical results · Earlier builds, models and test conditions</summary>
 
 ## At a glance
 
@@ -509,6 +929,8 @@ The seven tools below account for all 162 v20 calls. File reads alone contribute
 | **Total** | 162 | 329 | 750,195 |
 
 ### 6. Eleven workflows on real repositories
+
+[28 December rerun with fresh v19 and local v20 measurements](#workflow-results)
 
 The **27 December 2026** release checks paired saved v19 results with a rerun of `20.4.0+9b50d904` on macOS ARM64. All eleven workflows passed their evidence checks and returned less text on v20. The seven GitHub workflows saved **92,204 text bytes**. Repository structure alone accounted for 45,087 of those bytes.
 
@@ -1187,6 +1609,10 @@ The `structureSearch` workflow covers the same four requests as the release comp
 </details>
 
 [Back to the comparison](#at-a-glance)
+
+</details>
+
+[Back to the benchmark](#octocode-v20-vs-v19-and-github-cli)
 
 [sessions]: ../packages/octocode-benchmark/results/tool-efficiency/octo-carbon-3way-summary.csv
 [questions]: ../packages/octocode-benchmark/results/tool-efficiency/octo-carbon-3way-questions.csv

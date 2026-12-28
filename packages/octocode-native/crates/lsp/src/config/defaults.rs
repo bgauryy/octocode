@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 /// rust-analyzer settings that limit the repository code it runs: no build
 /// scripts (`build.rs`), no proc-macro expansion, and no `cargo check` on save.
 /// They don't stop it entirely: the `cargo` calls it still makes honor
-/// `.cargo/config.toml`, so a repository's `rustc-wrapper` runs. Cache priming stays on (rust-analyzer's default): it indexes the
+/// `.cargo/config.toml`, so a repository's `rustc-wrapper` runs.
+/// Prewarm keeps cache priming on (rust-analyzer's default): it indexes the
 /// workspace in-process on every core as soon as the project loads, so a
 /// prewarmed server answers its first workspace-wide request warm instead
 /// of building that index lazily, on one request, when the call arrives
@@ -172,10 +173,18 @@ pub(crate) fn metals_headless_options() -> Value {
     })
 }
 
+/// Leave up to 512 MiB for the rest of the server tree. Below the
+/// 1 GiB heap plus 512 MiB reserve, scale both in the same 2:1 ratio.
+/// A one-MiB cap is already the smallest positive runtime setting.
+pub(super) fn runtime_limit_mb(cap: u32) -> u32 {
+    let reserve = cap.div_ceil(3).min(512);
+    (cap - reserve).max(1)
+}
+
 /// typescript-language-server `initializationOptions` for a headless,
 /// read-only run: no network typings acquisition, one tsserver process (no
 /// separate syntax server), no package.json auto-import scan, and a V8 heap
-/// bound 512 MiB under the memory `cap_mb` so the GC works before the
+/// bound sized to `cap_mb` so the GC works before the
 /// watchdog fires (no bound when the cap is disabled).
 pub(crate) fn typescript_headless_options(cap_mb: Option<u32>) -> Value {
     let mut options = json!({
@@ -184,7 +193,7 @@ pub(crate) fn typescript_headless_options(cap_mb: Option<u32>) -> Value {
         "preferences": { "includePackageJsonAutoImports": "off" }
     });
     if let Some(cap) = cap_mb {
-        options["maxTsServerMemory"] = json!(cap.saturating_sub(512).max(1024));
+        options["maxTsServerMemory"] = json!(runtime_limit_mb(cap));
     }
     options
 }
@@ -226,6 +235,44 @@ fn is_native_typescript_server(config: &LspLanguageServerConfig) -> bool {
             .as_deref()
             .is_some_and(|args| args.iter().any(|arg| arg == "--lsp")),
         _ => false,
+    }
+}
+
+fn go_defaults(config: &mut LspLanguageServerConfig, options: Value) {
+    if let Some(cap) = crate::spawn_limits::effective_memory_cap_mb(config.max_memory_mb) {
+        config
+            .env
+            .get_or_insert_with(Default::default)
+            .entry("GOMEMLIMIT".to_owned())
+            .or_insert_with(|| format!("{}MiB", runtime_limit_mb(cap)));
+    }
+    merge_default_options(config, options);
+}
+
+pub(crate) fn is_gopls_command(command: &str) -> bool {
+    server_stem(command).as_deref() == Some("gopls")
+}
+
+/// gopls and its Go subprocesses share the machine. Leave each runtime
+/// half the cores so a cold package load can still fetch in parallel.
+/// Native TypeScript loads projects in-process. Reserve the indexer's
+/// share of the machine and let the compiler use the rest.
+pub(crate) fn share_go_cpu(config: &mut LspLanguageServerConfig) {
+    let cores = octocode_engine::cpu::host_cores();
+    let workers = if is_gopls_command(&config.command) {
+        cores.div_ceil(2)
+    } else if is_native_typescript_server(config) {
+        cores.saturating_sub(cores.isqrt()).max(1)
+    } else {
+        return;
+    };
+    let env = config.env.get_or_insert_with(Default::default);
+    env.entry("GOMAXPROCS".to_owned())
+        .or_insert_with(|| workers.to_string());
+    // Large package loads allocate heavily. Trade spare heap for fewer
+    // collections only when go_defaults supplied a memory budget.
+    if env.contains_key("GOMEMLIMIT") && config.max_memory_mb != Some(0) {
+        env.entry("GOGC".to_owned()).or_insert_with(|| "200".into());
     }
 }
 
@@ -318,6 +365,15 @@ fn clangd_result_limit(args: &[String]) -> usize {
     limit
 }
 
+/// A verbatim assembly launch skips both headless defaults and scheduling.
+pub(crate) fn is_as_is_launch(config: &LspLanguageServerConfig) -> bool {
+    matches!(config.language_id.as_deref(), Some("asm" | "assembly"))
+        || config
+            .document_language_ids
+            .keys()
+            .any(|ext| matches!(ext.as_str(), ".asm" | ".assembly" | ".s"))
+}
+
 /// Apply per-server safe defaults to a resolved launch configuration, on
 /// every launch path (discovery, runtime). rust-analyzer runs no
 /// repository code (build scripts, proc-macros, `cargo check`); clangd writes
@@ -328,16 +384,6 @@ fn clangd_result_limit(args: &[String]) -> usize {
 /// not added again. A non-object user value is left
 /// untouched. Idempotent. Without `octocode_home` (a launch outside
 /// discovery) jdtls gets no `-data` directory.
-/// Whether `config` is an assembly `Finish::AsIs` launch that must run
-/// verbatim without Octocode injecting headless flags or options.
-fn is_as_is_launch(config: &LspLanguageServerConfig) -> bool {
-    matches!(config.language_id.as_deref(), Some("asm" | "assembly"))
-        || config
-            .document_language_ids
-            .keys()
-            .any(|ext| matches!(ext.as_str(), ".asm" | ".assembly" | ".s"))
-}
-
 pub(crate) fn apply_server_default_options(
     config: &mut LspLanguageServerConfig,
     octocode_home: Option<&Path>,
@@ -360,7 +406,7 @@ pub(crate) fn apply_server_default_options(
         }
         Some("basedpyright-langserver" | "pyright-langserver") => {
             if let Some(cap) = crate::spawn_limits::effective_memory_cap_mb(config.max_memory_mb) {
-                let heap_mb = cap.saturating_sub(512).max(1024);
+                let heap_mb = runtime_limit_mb(cap);
                 let env = config.env.get_or_insert_with(Default::default);
                 match env.get_mut("NODE_OPTIONS") {
                     Some(existing) if !existing.contains("--max-old-space-size") => {
@@ -380,16 +426,7 @@ pub(crate) fn apply_server_default_options(
             }
             merge_default_options(config, pyright_headless_options());
         }
-        Some("gopls") => {
-            if let Some(cap) = crate::spawn_limits::effective_memory_cap_mb(config.max_memory_mb) {
-                config
-                    .env
-                    .get_or_insert_with(Default::default)
-                    .entry("GOMEMLIMIT".to_owned())
-                    .or_insert_with(|| format!("{}MiB", cap.saturating_sub(512).max(1024)));
-            }
-            merge_default_options(config, gopls_headless_options());
-        }
+        Some("gopls") => go_defaults(config, gopls_headless_options()),
         Some("jdtls") => {
             let has_data = config
                 .args
@@ -410,17 +447,7 @@ pub(crate) fn apply_server_default_options(
             }
             merge_default_options(config, jdtls_headless_options());
         }
-        _ if is_native_typescript_server(config) => {
-            let cap = crate::spawn_limits::effective_memory_cap_mb(config.max_memory_mb);
-            if let Some(cap) = cap {
-                config
-                    .env
-                    .get_or_insert_with(Default::default)
-                    .entry("GOMEMLIMIT".to_owned())
-                    .or_insert_with(|| format!("{}MiB", cap.saturating_sub(512).max(1024)));
-            }
-            merge_default_options(config, tsgo_headless_options());
-        }
+        _ if is_native_typescript_server(config) => go_defaults(config, tsgo_headless_options()),
         Some("metals") => merge_default_options(config, metals_headless_options()),
         Some("typescript-language-server") => {
             let cap = crate::spawn_limits::effective_memory_cap_mb(config.max_memory_mb);

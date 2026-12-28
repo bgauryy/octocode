@@ -1,0 +1,9 @@
+language,repo,file,receiver,native_reason,sites,lines,definitions,caller_pages,complete
+asm+c,asm,fuzz/decompress_libjpeg.cc,jpeg_std_error,extra,1,154,1,1,True
+go,go,model/labels/sharding_test.go,FromStrings,ambiguous,2,27 28,3,3,True
+go,go,model/labels/labels_test.go,FromStrings,ambiguous,117,35 37 38 39 40 107 130 146 159 173 196 215 222 230 235 242 248 255 262 269 277 296 304 312 316 320 324 328 332 336 353 362 371 380 389 403 413 421 428 435 450 464 468 478 485 492 499 506 513 520 526 535 580 592 593 594 598 598 599 599 601 603 611 611 612 612 613 613 615 617 760 760 764 768 768 769 769 773 773 774 774 775 775 788 789 794 797 799 802 804 809 812 814 817 819 822 825 828 829 832 834 837 839 842 844 847 851 886 889 905 909 913 917 934 937 978 1029,3,3,True
+javascript,javascript,test/test.js,lodashStable.isObject,member-unknown-receiver-in-repo,6,2808 3028 17533 20140 24368 25466,3,3,True
+javascript,javascript,test/test.js,_.isObject,member-unknown-receiver-in-repo,23,11361 11362 11363 11364 11365 11366 11367 11368 11369 11370 11371 11374 11380 11394 11394 11404 11410 11411 11412 11413 11414 11415 11416,3,3,True
+javascript,javascript,lib/common/minify.js,_.isObject,external-package,1,26,3,3,True
+scala,scala,core/src/main/scala/cats/data/AndThen.scala,fn1.tailRecM,member-unknown-receiver-in-repo,1,287,43,43,True
+scala,scala,core/src/main/scala/cats/data/AbstractNonEmptyInstances.scala,monadInstance.tailRecM,member-unknown-receiver-in-repo,1,66,43,43,True

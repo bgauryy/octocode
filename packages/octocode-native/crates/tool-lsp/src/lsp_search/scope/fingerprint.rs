@@ -8,7 +8,31 @@ use octocode_engine::digest::stamped_sha256 as source_digest;
 
 /// A scope fingerprint: the digest, and the entries it covers (relative
 /// path → stamp).
-pub(super) type Fingerprint = (String, Arc<BTreeMap<String, String>>);
+pub(super) use octocode_lsp::client::WatchFingerprint as Fingerprint;
+
+/// Keep each path and stamp in the allocations the final map will own.
+type Entry = (String, String);
+
+fn encode_stamp(stamp: octocode_engine::stamp::SourceStamp, content: &str) -> String {
+    format!(
+        "{}\0{}\0{}\0{}\0{content}",
+        stamp.size, stamp.modified_ns, stamp.changed_ns, stamp.inode,
+    )
+}
+
+/// Hash ordered path/stamp pairs without allocating joined lines.
+fn digest_entries<'a>(entries: impl IntoIterator<Item = (&'a String, &'a String)>) -> String {
+    let mut hasher = octocode_engine::digest::HashWriter::default();
+    for (index, (path, stamp)) in entries.into_iter().enumerate() {
+        if index > 0 {
+            hasher.update(b"\n");
+        }
+        hasher.update(path.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(stamp.as_bytes());
+    }
+    hex::encode(hasher.finalize())
+}
 
 /// What a fingerprint covers: the family and project files of the lexical
 /// scope `root` and of the language server's `server_root` that their ignore
@@ -177,8 +201,8 @@ fn obtain_settled_or_walked(
     let started = octocode_engine::stamp::settle_clock();
     let read = Mutex::new(Read::default());
     let found = walked_fingerprint(scope, observed, stopped, &read)?;
-    let read = read.into_inner().ok()?;
-    let fresh_paths = read.fresh.clone();
+    let mut read = read.into_inner().ok()?;
+    let fresh_paths = std::mem::take(&mut read.fresh);
     if fresh_paths.len() <= FRESH_FAST_PATH_FILE_THRESHOLD
         && let Some(proof) = read.proof(scope.root, started)
     {
@@ -250,10 +274,7 @@ fn refresh_fresh_paths(
             }
             String::new()
         };
-        let encoded = format!(
-            "{}\u{0}{}\u{0}{}\u{0}{}\u{0}{content}",
-            stamp.size, stamp.modified_ns, stamp.changed_ns, stamp.inode,
-        );
+        let encoded = encode_stamp(stamp, &content);
         if kept.fingerprint.1.get(rel.as_str()).map(String::as_str) != Some(encoded.as_str()) {
             updates.push((rel.as_str(), encoded));
         }
@@ -273,16 +294,7 @@ fn refresh_fresh_paths(
         for (rel, encoded) in updates {
             entries.insert(rel.to_owned(), encoded);
         }
-        let mut hasher = octocode_engine::digest::HashWriter::default();
-        for (index, (rel, stamp)) in entries.iter().enumerate() {
-            if index > 0 {
-                hasher.update(b"\n");
-            }
-            hasher.update(rel.as_bytes());
-            hasher.update(b"\0");
-            hasher.update(stamp.as_bytes());
-        }
-        let digest = hex::encode(hasher.finalize());
+        let digest = digest_entries(&entries);
         (digest, Arc::new(entries))
     };
     let mut workspace = None;
@@ -333,37 +345,25 @@ fn derive_workspace_projection(
         .filter_map(|glob| glob.strip_prefix("*."))
         .collect::<Vec<_>>();
     let mut covered = FastHashSet::default();
-    let mut hasher = octocode_engine::digest::HashWriter::default();
-    let mut first_line = true;
-
-    for (relative, stamp) in entries {
+    let included = entries.iter().filter_map(|(relative, stamp)| {
         let rel_path = Path::new(relative.as_str());
-        let Some(name) = rel_path.file_name().map(|n| n.to_string_lossy()) else {
-            continue;
-        };
+        let name = rel_path.file_name()?.to_string_lossy();
         if octocode_runtime_base::policy::discovery::generated_file_pattern(&name).is_some() {
-            continue;
+            return None;
         }
         let family = extensions.is_empty()
             || rel_path.extension().is_some_and(|extension| {
                 extensions.contains(&extension.to_string_lossy().as_ref())
             });
-        if !family && !PROJECT_FILES.contains(&name.as_ref()) {
-            continue;
-        }
-        if !first_line {
-            hasher.update(b"\n");
-        }
-        first_line = false;
-        hasher.update(relative.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(stamp.as_bytes());
         if family {
             covered.insert(root.join(rel_path));
+        } else if !PROJECT_FILES.contains(&name.as_ref()) {
+            return None;
         }
-    }
+        Some((relative, stamp))
+    });
 
-    (hex::encode(hasher.finalize()), Arc::new(covered))
+    (digest_entries(included), Arc::new(covered))
 }
 
 /// A metadata-only fingerprint remains the same at later observations while
@@ -545,27 +545,17 @@ fn walked_fingerprint(
                 ));
         }
     }
-    let mut entries = lines.into_inner().ok()?;
+    Some(fingerprint_entries(lines.into_inner().ok()?))
+}
+
+fn fingerprint_entries(mut entries: Vec<Entry>) -> Fingerprint {
+    // A path cannot contain NUL, so pair order equals the byte order of
+    // path + NUL + stamp, including when one path is another's prefix.
     entries.sort_unstable();
     // A file both walks reach is one entry.
     entries.dedup();
-    // The digest of the lines joined by newlines, hashed without the join.
-    let mut hasher = octocode_engine::digest::HashWriter::default();
-    for (index, line) in entries.iter().enumerate() {
-        if index > 0 {
-            hasher.update(b"\n");
-        }
-        hasher.update(line.as_bytes());
-    }
-    let digest = hex::encode(hasher.finalize());
-    let stamps = entries
-        .into_iter()
-        .filter_map(|line| {
-            let (path, stamp) = line.split_once('\u{0}')?;
-            Some((path.to_owned(), stamp.to_owned()))
-        })
-        .collect::<BTreeMap<_, _>>();
-    Some((digest, Arc::new(stamps)))
+    let digest = digest_entries(entries.iter().map(|(path, stamp)| (path, stamp)));
+    (digest, Arc::new(entries.into_iter().collect()))
 }
 
 /// Whether `before` and `after`, two stamps of the file at `path` from walks
@@ -653,7 +643,7 @@ fn walk_lines(
     policy: octocode_engine::types::IgnorePolicy,
     observed: SystemTime,
     stopped: &(dyn Fn() -> bool + Sync),
-    lines: &Mutex<Vec<String>>,
+    lines: &Mutex<Vec<Entry>>,
     read: &Mutex<Read>,
 ) -> bool {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -727,9 +717,9 @@ fn walk_lines(
 /// One walker thread's lines and reads, added to the walk's shared ones when
 /// the thread's visitor is dropped.
 struct Local<'a> {
-    lines: Vec<String>,
+    lines: Vec<Entry>,
     read: Read,
-    into: (&'a Mutex<Vec<String>>, &'a Mutex<Read>),
+    into: (&'a Mutex<Vec<Entry>>, &'a Mutex<Read>),
     abandoned: &'a std::sync::atomic::AtomicBool,
 }
 
@@ -762,7 +752,7 @@ impl Stamp<'_> {
     /// mtime, and the content hash of a file modified near `observed`; an
     /// entered directory is recorded in `read`. `Err` when a file could not
     /// be stamped: the fingerprint is abandoned.
-    fn line(&self, entry: &ignore::DirEntry, read: &mut Read) -> Result<Option<String>, ()> {
+    fn line(&self, entry: &ignore::DirEntry, read: &mut Read) -> Result<Option<Entry>, ()> {
         if entry.file_type().is_some_and(|kind| kind.is_dir()) {
             read.enter(entry.path(), self.dir, self.scope.global_ignore.clone());
             return Ok(None);
@@ -802,10 +792,7 @@ impl Stamp<'_> {
             read.stamped.push((path.to_path_buf(), stamp));
             String::new()
         };
-        Ok(Some(format!(
-            "{rel}\u{0}{}\u{0}{}\u{0}{}\u{0}{}\u{0}{content}",
-            stamp.size, stamp.modified_ns, stamp.changed_ns, stamp.inode,
-        )))
+        Ok(Some((rel, encode_stamp(stamp, &content))))
     }
 }
 

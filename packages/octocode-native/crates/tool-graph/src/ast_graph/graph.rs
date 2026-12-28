@@ -183,10 +183,13 @@ pub(crate) fn build_graph_with_registry(
         &cargo_crates,
     );
     let resolve_context = ResolveContext::load(&built.root, &known, paths, security);
-    let packages = PackageIndex::build(&built.root, &known, &|path| {
+    let mut packages = PackageIndex::build(&built.root, &known, &|path| {
         super::aliases::read_config_text(paths, security, path)
     })
     .with_go_files(facts.kept.iter().filter_map(|(_, kept)| kept.go_file()));
+    for (relative, kept) in &facts.kept {
+        kept.register_kotlin(relative, &mut packages);
+    }
     if packages.go_module_missing() {
         built.diagnostics.push(Diagnostic::new(
             ".",

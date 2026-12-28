@@ -69,6 +69,7 @@ impl LspClock {
     }
 
     /// Time since `earlier`; zero when `earlier` is not in the past.
+    #[cfg(test)]
     pub(crate) fn elapsed(&self, earlier: Instant) -> Duration {
         self.now().saturating_duration_since(earlier)
     }

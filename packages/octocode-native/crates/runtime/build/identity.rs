@@ -36,8 +36,15 @@ pub(super) fn emit_build_identity() -> Result<(), Box<dyn Error>> {
     inputs_hashed.sort();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     // Same sources, different parser inventories: cursors must not cross builds.
-    cfg!(feature = "tree-sitter-cuda").hash(&mut hasher);
-    cfg!(feature = "tree-sitter-scala").hash(&mut hasher);
+    let mut grammars: Vec<_> = std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| {
+            key.as_encoded_bytes()
+                .starts_with(b"CARGO_FEATURE_TREE_SITTER_")
+        })
+        .collect();
+    grammars.sort_unstable();
+    grammars.hash(&mut hasher);
     // Each hashed file is watched one by one, never its directory: a directory
     // watch would rerun this script, and rebuild every crate linking the
     // runtime, on an edit to a test-only file. A new source file reaches the

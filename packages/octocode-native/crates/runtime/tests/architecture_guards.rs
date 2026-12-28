@@ -192,6 +192,56 @@ fn workspace_dependencies(krate: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// A disconnected CLI feature or an implicit default anywhere in the graph
+/// silently changes what a reduced build links, even if full builds pass.
+#[test]
+fn grammar_selection_belongs_to_the_release_entry_point() {
+    let mut exposed = BTreeMap::new();
+    for &(krate, _) in CRATE_EDGES {
+        let text = std::fs::read_to_string(crates_dir().join(krate).join("Cargo.toml")).unwrap();
+        let manifest: toml::Table = toml::from_str(&text).unwrap();
+        if let Some(deps) = manifest.get("dependencies").and_then(toml::Value::as_table) {
+            for (name, spec) in deps {
+                if name.starts_with("tree-sitter-") {
+                    assert_eq!(krate, "syntax", "{name} belongs to the grammar registry");
+                    assert_eq!(
+                        spec.get("optional").and_then(toml::Value::as_bool),
+                        Some(true),
+                        "{name}"
+                    );
+                }
+                if matches!(
+                    name.as_str(),
+                    "octocode-syntax" | "octocode-lsp" | "octocode-native"
+                ) {
+                    assert_eq!(
+                        spec.get("default-features").and_then(toml::Value::as_bool),
+                        Some(false),
+                        "{krate} enables defaults on {name}"
+                    );
+                    assert!(
+                        spec.get("features").is_none(),
+                        "{krate} hardwires features on {name}"
+                    );
+                }
+            }
+        }
+        if matches!(krate, "cli" | "runtime" | "syntax") {
+            let grammars: BTreeSet<_> = manifest["features"]
+                .as_table()
+                .unwrap()
+                .keys()
+                .filter(|name| name.starts_with("tree-sitter-"))
+                .cloned()
+                .collect();
+            exposed.insert(krate, grammars);
+        }
+    }
+    assert!(!exposed["syntax"].is_empty());
+    assert_eq!(exposed["syntax"], exposed["runtime"]);
+    assert_eq!(exposed["runtime"], exposed["cli"]);
+}
+
 #[test]
 fn workspace_crate_edges_are_the_declared_ones() {
     for (krate, allowed) in CRATE_EDGES {

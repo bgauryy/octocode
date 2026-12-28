@@ -34,6 +34,7 @@ import {
   bm25f,
   extraDeclaration,
   queryTerms,
+  stem,
   ranked,
   searchIndexOf,
   words,
@@ -42,6 +43,8 @@ import {
 } from './search-index.ts';
 import { fuse, type RankedList } from './search-fusion.ts';
 import { fileOf } from '../ids.ts';
+import { queryText } from './paging/index.ts';
+import { memoizedGraphDigest, sha256 } from './paging/hash.ts';
 
 export { words } from './search-index.ts';
 
@@ -165,6 +168,7 @@ const basename = (id: string) => id.slice(id.lastIndexOf('/') + 1);
 
 /** The flags search takes: switches, and the filters that take a value (`--kind function` or `--kind=function`). */
 const SWITCHES = [
+  '--discovery',
   '--files',
   '--symbols',
   '--all',
@@ -173,6 +177,8 @@ const SWITCHES = [
   '--unsigned',
 ];
 const FILTERS = [
+  '--detail',
+  '--snapshot',
   '--kind',
   '--lang',
   '--role',
@@ -333,6 +339,7 @@ interface Hit {
   score: number;
   signature: Signature;
   importance: number[];
+  subject: boolean;
 }
 
 const pinned = (m: Match) => (m === 'exact' ? 0 : m === 'prefix' ? 1 : 2);
@@ -343,6 +350,7 @@ function compareHits(index: SearchIndex) {
     if (byPin) return byPin;
     if (a.signature !== b.signature) return a.signature === 'match' ? -1 : 1;
     if (a.test !== b.test) return a.test ? 1 : -1;
+    if (a.subject !== b.subject) return a.subject ? -1 : 1;
     if (a.score !== b.score) return b.score - a.score;
     for (
       let i = 0;
@@ -362,11 +370,89 @@ function compareHits(index: SearchIndex) {
   };
 }
 
-export function search(I: QueryIndex, { args, tests }: QueryArgs): OpResult {
+// In prose questions a generic verb may occur in fewer comments than the subject and win on IDF alone.
+// Keep those hits visible, but prefer evidence for a subject. Identifier queries retain the usual ordering.
+const QUESTION = /^(?:how|what|when|where|which|who|why)\s/i;
+const GENERIC = new Set(
+  ['work', 'happen', 'implement', 'perform', 'handle', 'use', 'explain'].map(
+    stem
+  )
+);
+
+function declarationRow(
+  I: QueryIndex,
+  d: SearchDoc,
+  extra: Record<string, unknown>
+) {
+  const row = d.symbol
+    ? fileRow(I, d.file, {
+        line: d.line ?? undefined,
+        kind: d.kind,
+        symbol: d.id,
+        name: d.name,
+        ...extra,
+        callSites: received(I).get(d.id) ?? 0,
+        exported: d.exported,
+        ...(d.params != null && { params: d.params }),
+        ...(d.returns != null && { returns: d.returns }),
+      })
+    : fileRow(I, d.id, {
+        kind: 'file',
+        ...extra,
+        pagerank: metricOf(I, d.id, 'pagerank') ?? 0,
+      });
+  if (row.loc && d.symbol && d.endLine != null) row.loc.endLine = d.endLine;
+  return row;
+}
+
+export function search(I: QueryIndex, request: QueryArgs): OpResult {
+  const { args, tests } = request;
   const a = searchArgs(args);
   const signed = a.filters.has('--param') || a.filters.has('--returns');
-  if (!a.text && !signed) throw new QueryError('search needs text');
+  const discovery = a.switches.has('--discovery');
+  const detail = a.filters.get('--detail');
+  const pin = a.filters.get('--snapshot');
+  if (pin) a.filters.delete('--snapshot');
+  if (!a.text && !signed && !detail) throw new QueryError('search needs text');
+  if (
+    discovery &&
+    (request.count || request.group || a.switches.has('--provider'))
+  )
+    throw new QueryError(
+      'use --discovery on a ranked search without --count, --group or --provider'
+    );
   const index = searchIndexOf(I.D);
+  const snapshot =
+    discovery || pin
+      ? sha256(JSON.stringify([memoizedGraphDigest(I.D), index.sidecarDigest]))
+      : '';
+  if (pin && (discovery || pin.length !== 1 || pin[0] !== snapshot))
+    throw new QueryError('stale search snapshot; restart discovery');
+  if (detail) {
+    if (
+      detail.length !== 1 ||
+      a.text ||
+      [...a.filters.keys()].some(k => k !== '--detail') ||
+      [...a.switches].some(k => k !== '--all') ||
+      request.group ||
+      request.count
+    )
+      throw new QueryError(
+        'search --detail needs one exact file or symbol id without filters'
+      );
+    const d = index.byId.get(detail[0]);
+    if (!d)
+      throw new QueryError(
+        `no exact indexed declaration or file for ${detail[0]}`
+      );
+    return {
+      rows: [declarationRow(I, d, { role: 'declaration' })],
+      nodes: [d.file],
+      edges: [],
+      next: { read: readCall(I, d.file, d) },
+      summary: `${d.id} (${d.kind})`,
+    };
+  }
   const keep = filterOf(I, index, a);
   const q: Query = {
     text: a.text,
@@ -387,6 +473,12 @@ export function search(I: QueryIndex, { args, tests }: QueryArgs): OpResult {
     ? queryTerms(index, a.text)
     : { terms: [], unknown: [] };
   const lexical = bm25f(index, terms);
+  const subjects =
+    QUESTION.test(a.text) && terms.length > 1
+      ? new Set(
+          terms.map(t => t.term).filter(t => !GENERIC.has(index.terms[t]))
+        )
+      : undefined;
 
   const sites = received(I);
   const importance = (d: SearchDoc) =>
@@ -446,6 +538,9 @@ export function search(I: QueryIndex, { args, tests }: QueryArgs): OpResult {
       found,
       score,
       signature,
+      subject: subjects
+        ? Boolean(lexical.matched.get(i)?.some(t => subjects.has(t)))
+        : false,
       importance: importance(index.docs[i]),
     });
   }
@@ -462,6 +557,7 @@ export function search(I: QueryIndex, { args, tests }: QueryArgs): OpResult {
           found: ['fuzzy'],
           score: 0,
           signature,
+          subject: false,
           importance: importance(d),
         });
     });
@@ -476,9 +572,26 @@ export function search(I: QueryIndex, { args, tests }: QueryArgs): OpResult {
   if (leftOut)
     hits.splice(0, hits.length, ...hits.filter(h => h.signature !== 'unknown'));
   const all = a.switches.has('--all');
-  const shown = all ? hits : hits.slice(0, SEARCH_SHOWN);
+  const shown = all
+    ? hits
+    : discovery
+      ? hits[0]?.match === 'exact'
+        ? hits.filter(h => h.match === 'exact')
+        : hits.slice(0, 1)
+      : hits.slice(0, SEARCH_SHOWN);
   const matchedWords = (i: number) =>
     [...new Set(lexical.matched.get(i) ?? [])].map(t => index.surface[t]);
+  // Both exact details and the unprojected search must use the same graph view.
+  const follow = (selectors: string[]) =>
+    queryText([
+      'search',
+      ...selectors,
+      ...(tests ? ['--tests'] : []),
+      ...(request.imports ? ['--imports'] : []),
+      ...(request.weak ? ['--weak'] : []),
+      ...(request.load ? [`--${request.load}`] : []),
+      `--snapshot=${snapshot}`,
+    ]);
   const rows = shown.map((h, k) => {
     const d = index.docs[h.doc];
     const held = matchedWords(h.doc);
@@ -487,30 +600,27 @@ export function search(I: QueryIndex, { args, tests }: QueryArgs): OpResult {
       found: h.found,
       ...(held.length && { words: held }),
     };
-    const row = {
-      ...(d.symbol
-        ? fileRow(I, d.file, {
-            line: d.line ?? undefined,
-            kind: d.kind,
-            symbol: d.id,
-            name: d.name,
-            ...extra,
-            callSites: sites.get(d.id) ?? 0,
-            exported: d.exported,
-            ...(d.params != null && { params: d.params }),
-            ...(d.returns != null && { returns: d.returns }),
-            ...(signed && { signature: h.signature }),
-          })
-        : fileRow(I, d.id, {
-            kind: 'file',
-            ...extra,
-            pagerank: metricOf(I, d.id, 'pagerank') ?? 0,
-          })),
+    if (discovery) {
+      const row = fileRow(I, d.file, {
+        line: d.line ?? undefined,
+        kind: d.kind,
+        ...(d.symbol && { symbol: d.id }),
+        match: h.match,
+        ...(held.length && { words: held }),
+        ...(signed && { signature: h.signature }),
+        rank: k + 1,
+        detail: follow([`--detail=${d.id}`]),
+      });
+      if (row.loc && d.symbol && d.endLine != null) row.loc.endLine = d.endLine;
+      return row;
+    }
+    return {
+      ...declarationRow(I, d, {
+        ...extra,
+        ...(signed && { signature: h.signature }),
+      }),
       rank: k + 1,
     };
-    // The declaration's span, so a reader (or --provider) fetches the whole of it.
-    if (row.loc && d.symbol && d.endLine != null) row.loc.endLine = d.endLine;
-    return row;
   });
   const byMatch: Record<string, number> = {};
   const byFound: Record<string, number> = {};
@@ -525,9 +635,11 @@ export function search(I: QueryIndex, { args, tests }: QueryArgs): OpResult {
     .map(x => (/\s/.test(x) ? `"${x.replace(/["\\]/g, '\\$&')}"` : x))
     .join(' ');
   const rest =
-    hits.length > rows.length
-      ? `; showing ${rows.length}: \`search ${asked} --all\` lists all ${hits.length}`
-      : '';
+    discovery && hits.length > rows.length
+      ? `; showing ${rows.length}, next.full lists all ${hits.length}`
+      : hits.length > rows.length
+        ? `; showing ${rows.length}: \`search ${asked} --all\` lists all ${hits.length}`
+        : '';
   const exact = byMatch.exact ?? 0;
   // A fuzzy best is not named as the answer: the summary counts exact matches and says when there is none.
   const bestText = !best
@@ -565,7 +677,15 @@ export function search(I: QueryIndex, { args, tests }: QueryArgs): OpResult {
     edges: [],
     nodes: [...new Set(rows.map(r => r.id))],
     ...(warnings.length && { warnings }),
-    ...(best && { next: { read: readCall(I, best.file, best) } }),
+    ...(best && {
+      next: discovery
+        ? {
+            full: follow(
+              args.filter(t => t !== '--discovery' && t !== '--all')
+            ),
+          }
+        : { read: readCall(I, best.file, best) },
+    }),
     stats: {
       matches: hits.length,
       exact,

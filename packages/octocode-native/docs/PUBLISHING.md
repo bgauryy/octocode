@@ -55,17 +55,26 @@ one lock because cargo-xwin rewrites its cache. The full `--all` release build r
 
 ### Optional grammars
 
-Standard platform packages include the default [grammar registry](engine/SUPPORTED_LANGUAGES_AND_FEATURES.md#grammar-features). To build a custom binary from source, run one of these commands at the repository root.
+The [standard build](engine/SUPPORTED_LANGUAGES_AND_FEATURES.md#grammar-features) includes TypeScript, TSX, JavaScript, Python, Go, Rust, Java, C and Assembly, plus CSS and SCSS for compact views. C++, C#, CUDA, Scala, Bash, PHP, Kotlin, PowerShell and the SQL graph provider are opt-in. To restore the earlier standard set, add C++ and C#. For the complete inventory, use `--all-grammars`.
+
+Run these examples separately at the repository root. Each stages a custom executable for the host.
 
 ```sh
-node packages/octocode-native/scripts/build-native.cjs --release --grammar cuda
-node packages/octocode-native/scripts/build-native.cjs --release --grammar scala
-node packages/octocode-native/scripts/build-native.cjs --release --grammar cuda --grammar scala
+# Add two parsers to the standard set.
+node packages/octocode-native/scripts/build-native.cjs --release --grammar cpp --grammar c-sharp
+# Include every grammar.
+node packages/octocode-native/scripts/build-native.cjs --release --all-grammars
+# Choose exactly Rust and Python.
+node packages/octocode-native/scripts/build-native.cjs --release --no-default-grammars --grammar rust --grammar python
+# Omit every Tree-sitter language. The shared runtime and text tools remain.
+node packages/octocode-native/scripts/build-native.cjs --release --no-default-grammars
 ```
 
-The flags select the CLI crate's `tree-sitter-cuda` and `tree-sitter-scala` [Cargo features](https://doc.rust-lang.org/cargo/reference/features.html). They work with explicit targets and PGO. Run the staged executable directly and check `schema --view full --json` under `grammarCapabilities`. Development builds include both for test coverage. Adding a grammar requires rebuilding the executable.
+Repeat `--grammar NAME` for each language. Accepted names are `typescript`, `tsx`, `javascript`, `python`, `go`, `rust`, `java`, `c`, `asm`, `css`, `scss`, `cpp`, `c-sharp`, `cuda`, `scala`, `bash`, `php`, `kotlin`, `powershell` and `sql`. The names map to the CLI crate’s `tree-sitter-<name>` [Cargo features](https://doc.rust-lang.org/cargo/reference/features.html). The CLI starts with its defaults disabled when the wrapper passes `--no-default-features`. The all-grammars option is exclusive. Selection works with explicit targets and PGO. Development and test builds enable all parsers.
 
-A custom build replaces its staged platform executable. Keep it separate from public release tarballs. Rebuild the standard set in the release checkout before packing, and verify its grammar inventory on each runnable target.
+Use `schema --view full --json` on the staged executable to check `grammarCapabilities`. TSX reports `typescriptreact`, C# reports `csharp`, and compact-only CSS and SCSS are outside this list. Selection happens at build time. Installing an LSP server cannot add structural matching to the executable.
+
+Custom builds replace the staged executable in `npm/<platform>`. Keep them separate from public tarballs. Rebuild the standard set in the release checkout before packing. Verify the exact search grammar inventory on each runnable target and exercise compact CSS and SCSS reads separately.
 
 ### Compatibility requirements
 
@@ -125,7 +134,7 @@ node scripts/smoke-release.mjs --packages release-packages
 Packing checks the platform, CPU, libc, glibc floor where applicable, embedded version, contract
 fingerprint, release profile, launcher pins and package contents. The fingerprint must occur in exactly two embedded JSON fields, one in the tool contract and one in the CLI presentation. Expect eight native tarballs,
 one launcher tarball and `SHA256SUMS`. The smoke test verifies every hash and rejects extra or
-missing tarballs. It runs `--version`, `schema`, `config --json` and a real `localSearch` in an
+missing tarballs. It runs `--version`, `schema`, `config --json`, a real `localSearch` and compact CSS and SCSS reads in an
 isolated home for each executable the machine can start. It stops its warm servers and removes
 its temporary files.
 

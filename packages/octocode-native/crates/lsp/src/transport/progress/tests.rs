@@ -63,6 +63,24 @@ fn progress_tracker_wait_is_bounded_by_settle_and_caller_timeout() {
 }
 
 #[test]
+fn startup_observes_a_load_that_finishes_before_the_waiter_wakes() {
+    paused(|clock| async move {
+        let tracker = ProgressTracker::new(clock.lsp());
+        // Poll the readiness wait first, then deliver both frames in one turn.
+        // The watch receiver sees only the final count of zero.
+        let (readiness, ()) = tokio::join!(
+            biased;
+            tracker.wait_until_idle(5_000, STARTUP_SETTLE_MS),
+            async {
+                tracker.on_begin("indexing".to_owned()).await;
+                tracker.on_end("indexing").await;
+            }
+        );
+        assert_eq!(readiness, Readiness::ProgressIdle);
+    });
+}
+
+#[test]
 fn progress_tracker_waits_for_active_token_then_returns_idle() {
     paused(|clock| async move {
         let tracker = ProgressTracker::new(clock.lsp());

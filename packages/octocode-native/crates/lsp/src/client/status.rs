@@ -236,12 +236,16 @@ impl NativeLspClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// How long startup waits for a first `$/progress`: none for a server
-    /// that announces its project load only once a document is open (the
-    /// TypeScript family: tsserver starts loading after `didOpen`), where the
-    /// open wait catches it; [`STARTUP_SETTLE_MS`] otherwise.
+    /// TypeScript and clangd without a background index start their work at
+    /// `didOpen`. Skip only the silent startup settle. The first open still
+    /// waits, and progress already announced at startup still drains.
     fn startup_settle_ms(&self) -> u64 {
-        if crate::family::is_typescript_family(self.inner.config.language_id.as_deref()) {
+        let config = self.config();
+        if crate::family::is_typescript_family(self.language_id())
+            || (crate::family::is_c_family(self.language_id())
+                && crate::config::is_clangd_command(&config.command)
+                && crate::clangd_database::background_index(config) == Some(false))
+        {
             0
         } else {
             STARTUP_SETTLE_MS

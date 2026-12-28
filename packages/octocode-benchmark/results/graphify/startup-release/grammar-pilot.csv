@@ -1,0 +1,4 @@
+language,binding_version,repo,commit,path,source_bytes,binding_bytes,median_parse_us,repetitions,has_parse_error
+ruby,0.23.1,c,20bb2cfc54aa08c8fdfb8c4c0a8b8258e811711e,src/redis-trib.rb,3600,2169376,489.1045,100,False
+lua,0.5.0,cpp,f422b753cca0143b2c8545df2e1422171a2f9cd5,docs/mkdocs/docs/integration/xmake/xmake.lua,197,103296,18.958,100,False
+swift,0.7.6,cpp,f422b753cca0143b2c8545df2e1422171a2f9cd5,Package.swift,570,8037872,69.125,100,False

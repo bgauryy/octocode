@@ -1,8 +1,14 @@
-# GitHub research benchmark
+# Octocode benchmarks
 
-[Octocode v19, v20 and GitHub CLI](../../docs/GH_CLI_VS_OCTOCODE_V20.md) brings together the 30 questions, blind reviews, release checks for all 16 tools and earlier cost comparisons.
+[Octocode v20 vs v19 and GitHub CLI](../../docs/GH_CLI_VS_OCTOCODE_V20.md) covers the 30-question research study, 16 tool checks and 11 workflows. Expand the evidence sections for the measurements and earlier builds.
 
-[Question data](results/tool-efficiency/octo-carbon-3way-questions.csv) · [Run the benchmark](SKILL.md) · [Refresh release measurements](HARNESS.md#refresh-the-release-benchmark) · [Agent sessions](HARNESS.md#run-two-persistent-agents) · [Judging](instructions/judge.md)
+[20.4.0 preproduction check](results/release-20.4.0/README.md) covers the 14 MCP tools, two graph commands, live provider checks, packaging and remaining release blockers.
+
+The [64-client LSP benchmark](results/lsp-latency/fleet.md) compares shared and isolated servers across 13 repositories. It compares first and repeat hovers under normal and extreme CPU load. The [32-client runs](results/lsp-latency/burst.md) also test empty dependency caches. [Final build calls](results/lsp-latency/gate-samples.csv) · [Reproduction steps](results/lsp-latency/fleet.md#how-to-reproduce)
+
+## GitHub research
+
+[Quality and token savings](../../docs/GH_CLI_VS_OCTOCODE_V20.md#quality-and-token-savings-by-question) · [Question data](results/tool-efficiency/paid/octo-carbon-3way-questions.csv) · [Run the benchmark](SKILL.md) · [Refresh release measurements](HARNESS.md#refresh-the-release-benchmark) · [Agent sessions](HARNESS.md#run-two-persistent-agents) · [Judging](instructions/judge.md)
 
 The [research screening benchmark](results/clasify-research/README.md) compares keyword ranking with `clasify` on GitHub projects and arXiv papers. The [paired agent study](results/clasify-research/agent-results.md) measures what a reader verified with and without scouting on text, images and mixed inputs.
 

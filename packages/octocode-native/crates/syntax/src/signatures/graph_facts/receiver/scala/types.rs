@@ -51,3 +51,24 @@ pub(super) fn type_parameters<'c>(path: &[Node<'_>], content: &'c str) -> HashSe
     }
     names
 }
+
+/// A val whose entire initializer is an explicit cast has that static type.
+/// Never look through a later selection or infer from an arbitrary type argument.
+pub(super) fn cast_type<'tree>(statement: Node<'tree>, content: &str) -> Option<Node<'tree>> {
+    if statement.kind() != "val_definition" || statement.has_error() {
+        return None;
+    }
+    let cast = statement.child_by_field_name("value")?;
+    let function = cast.child_by_field_name("function")?;
+    if cast.kind() != "generic_function"
+        || function.kind() != "field_expression"
+        || node_text(function.child_by_field_name("field")?, content)? != "asInstanceOf"
+    {
+        return None;
+    }
+    let args = cast.child_by_field_name("type_arguments")?;
+    if args.named_child_count() != 1 {
+        return None;
+    }
+    args.named_child(0)
+}

@@ -13,6 +13,7 @@
 // directory whose chunks came from that cache reads no source for them.
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
+import { fileStamp } from './lib/file-stamp.ts';
 import { dirname, isAbsolute, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { isSensitiveCredentialPath, safeContainedFile } from './contain.ts';
@@ -344,8 +345,8 @@ export function readSearchIndex(
 }
 
 const statKey = (path: string) => {
-  const s = statSync(path, { throwIfNoEntry: false });
-  return s ? `${s.ino}:${s.size}:${s.mtimeMs}` : null;
+  const s = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return s ? fileStamp(s) : null;
 };
 
 /**
@@ -365,6 +366,7 @@ export function withSearchIndex(
   const sidecarPath = join(dirname(dataPath), SEARCH_INDEX);
   let cachedSidecarKey: string | null = null;
   let cachedSidecarBytes: Buffer | null = null;
+  let cachedDigest: string | undefined;
 
   const readSidecarBytesOnce = (): Buffer | null => {
     const key = statKey(sidecarPath);
@@ -375,6 +377,7 @@ export function withSearchIndex(
     }
     if (key === cachedSidecarKey && cachedSidecarBytes)
       return cachedSidecarBytes;
+    cachedDigest = undefined;
     try {
       cachedSidecarBytes = readFileSync(sidecarPath);
       cachedSidecarKey = key;
@@ -419,7 +422,7 @@ export function withSearchIndex(
           return '';
         const rawSidecar = readSidecarBytesOnce();
         const current = rawSidecar
-          ? createHash('sha256').update(rawSidecar).digest('hex')
+          ? (cachedDigest ??= digestOf(rawSidecar))
           : 'no-search-sidecar';
         if (observed !== undefined && observed !== current)
           attachSearchIndex(D, source);

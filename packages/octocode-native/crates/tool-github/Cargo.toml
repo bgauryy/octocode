@@ -39,7 +39,7 @@ hex = { workspace = true }
 # PR changed-file `include` globs (already in the tree via `ignore`).
 globset = { workspace = true }
 octocode-engine = { path = "../engine" }
-octocode-syntax = { path = "../syntax" }
+octocode-syntax = { path = "../syntax", default-features = false }
 octocode-security = { path = "../security" }
 octocode-github = { path = "../github" }
 tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }

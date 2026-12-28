@@ -1,7 +1,7 @@
 //! One page of an operation: the target it runs on, pinned and unpinned
 //! pages, and the per-target run.
 use super::*;
-use octocode_lsp::client::EmptyAnswer;
+use octocode_lsp::client::{EmptyAnswer, WatchSync};
 
 /// The request as the server sees it: the canonical file (or root), its
 /// URI, and the discovered server configuration.
@@ -251,28 +251,23 @@ pub(super) async fn run_target(
     // starts it (`symbol_cache`); a ready server answers live WITHOUT paying
     // for a `workspace_fingerprint` walk on the warm-reply critical path.
     // Only a first page is answered from or saved to the store.
-    let first_page = lsp_search_query::snapshot(query).is_none();
+    let cache_request = saved_symbols.request(
+        query,
+        target.root_only,
+        document.as_ref(),
+        (anchor.line, anchor.character),
+    );
     let warm_before_call = known_warm
-        || (first_page
-            && saved_symbols.enabled()
+        || (cache_request.is_some()
             && symbol_cache::server_ready(
                 pool,
                 &target.config,
                 (!target.root_only).then_some(target.path.as_str()),
             )
             .await);
-    let mut saved = (first_page && saved_symbols.enabled() && !warm_before_call)
-        .then(|| {
-            symbol_cache::Lookup::start(
-                saved_symbols,
-                query,
-                target,
-                &scope,
-                document.as_ref(),
-                (anchor.line, anchor.character),
-            )
-        })
-        .flatten();
+    let mut saved = cache_request
+        .filter(|_| !warm_before_call)
+        .map(|request| symbol_cache::Lookup::start(request, target, &scope));
     if let Some(lookup) = saved.as_mut()
         && let Some(answer) = lookup
             .saved(saved_symbols, pool, &target.config, cancel)
@@ -318,7 +313,8 @@ pub(super) async fn run_target(
     // An outline reads only the anchor, which its open synchronized: no other
     // file's change bears on it, so it walks no scope.
     if lsp_search_query::op(query) != Op::DocumentSymbols
-        && let Some(walked) = sync_watched_files(&scope, &session.client, cancel).await?
+        && let Some(walked) =
+            sync_watched_files(&scope, &session.client, cancel, WatchSync::BeforeRead).await?
     {
         scope.remember_walk(walked);
     }
@@ -337,7 +333,12 @@ pub(super) async fn run_target(
     }
     let load_deadline = session.client.load_deadline();
     // The raw answer the operation receives, for the saved answers.
-    let received = symbol_cache::Received::default();
+    let save_request = cache_request.filter(|_| session.fell_back_from.is_none());
+    let received = if save_request.is_some() {
+        symbol_cache::Received::collecting()
+    } else {
+        symbol_cache::Received::default()
+    };
     // Absence needs evidence: an empty answer stands only once the server
     // shows it has finished loading. A later page reads the first page's
     // answers, which were judged when they were asked.
@@ -428,7 +429,7 @@ pub(super) async fn run_target(
     {
         // This observation follows provider reads. Keep it for future file
         // events, but let sealing prove whether these already-read rows changed.
-        let _ = sync_watched_files(&scope, &session.client, cancel).await?;
+        let _ = sync_watched_files(&scope, &session.client, cancel, WatchSync::InitialOnly).await?;
     }
     let answers_sites = matches!(lsp_search_query::op(query), Op::References | Op::Callers);
     // A same-spelled site the answer does not list is a missing use only
@@ -503,43 +504,26 @@ pub(super) async fn run_target(
     }
     // A complete first page of the target's own server is saved for a later
     // request that finds the server not ready.
-    if session.fell_back_from.is_none() {
-        if let Some(lookup) = saved {
-            // A write the store does after the reply runs on without it.
+    if let Some(request) = save_request {
+        if saved.is_none() && saved_symbols.writes_after_reply() {
+            // Warm serving host: compute the fingerprint after the reply.
+            symbol_cache::Lookup::keep_deferred(
+                saved_symbols,
+                request,
+                target,
+                &scope,
+                &row,
+                &session.client,
+                &received,
+            );
+        } else {
+            let lookup =
+                saved.unwrap_or_else(|| symbol_cache::Lookup::start(request, target, &scope));
             drop(
                 lookup
                     .keep(saved_symbols, &row, &session.client, &received, cancel)
                     .await?,
             );
-        } else if first_page && saved_symbols.enabled() {
-            if saved_symbols.writes_after_reply() {
-                // Warm server under a serving host: compute the fingerprint
-                // and persist completely off the reply critical path.
-                symbol_cache::Lookup::keep_deferred(
-                    saved_symbols,
-                    query,
-                    target,
-                    &scope,
-                    document.as_ref(),
-                    (anchor.line, anchor.character),
-                    &row,
-                    &session.client,
-                    &received,
-                );
-            } else if let Some(lookup) = symbol_cache::Lookup::start(
-                saved_symbols,
-                query,
-                target,
-                &scope,
-                document.as_ref(),
-                (anchor.line, anchor.character),
-            ) {
-                drop(
-                    lookup
-                        .keep(saved_symbols, &row, &session.client, &received, cancel)
-                        .await?,
-                );
-            }
         }
     }
     Ok(row)

@@ -106,6 +106,14 @@ impl Bindings {
                             {
                                 return result;
                             }
+                            // Python stores through these targets. Their receivers
+                            // and indices are evaluated expressions, even inside
+                            // destructuring. The outer walk still visits them.
+                            if adapter == ArgumentAdapter::Python
+                                && matches!(part.kind(), "attribute" | "subscript")
+                            {
+                                continue;
+                            }
                             if matches!(part.kind(), "identifier" | "field_identifier") {
                                 if let Some(name) = node_text(part, source) {
                                     result.names.entry(name.to_owned()).or_default().push(

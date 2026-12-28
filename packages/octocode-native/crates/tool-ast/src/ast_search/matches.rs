@@ -439,13 +439,26 @@ fn run_match_under_with_index(
             ));
         }
     };
-    if !scan.truncated
-        && q.scan_offset() == 0
+    // An installed grammar may accept a pattern as plain text even when
+    // no file in this directory uses it. If the first window rejected all
+    // its parsers, check the remaining grammar choices before rejecting:
+    // a later file may still supply a compatible parser.
+    if q.scan_offset() == 0
         && let Some(error) = inapplicable.rejection()
+        && (!scan.truncated
+            || (scope.language.is_none()
+                && matches!(
+                    gaps::directory_choice(
+                        q,
+                        &scope.canonical,
+                        &scope.parsers,
+                        &scan,
+                        paths,
+                        cancel
+                    )?,
+                    octocode_tools_shared::ast_rule::GrammarChoice::Invalid
+                )))
     {
-        // No file of the whole scope parses the query (even one the literal
-        // prefilter would leave unread): only an initial whole-scope scan can
-        // say so. A window cut short counts what it met and scans onward.
         let compiles = |rule: &serde_json::Value| {
             scan.census.keys().any(|extension| {
                 let parser = std::collections::BTreeSet::from([extension.clone()]);

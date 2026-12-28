@@ -115,6 +115,29 @@ test('audit a full panel, propagate missing usage and refuse stale exports', () 
   );
 });
 
+test('pair uncached savings with quality for each question and validate the panel summaries', () => {
+  const { raw, meta } = study();
+  const render = () => renderStudy(raw, meta, meta.nativeSha256);
+  const section = render();
+  assert.match(section, /Total input including cache/);
+  assert.match(section, /\| v19 \| 354,351 \| 25 \| 22 \|/);
+  assert.match(section, /\| GitHub CLI \| 337,478 \| 20 \| 18 \|/);
+  const original = raw['3way-summary'];
+  for (const key of [
+    'ghPanelDepth',
+    'v19PanelUnanimousSupport',
+    'ghPanelUnanimousWins',
+  ]) {
+    const totals = rows(original);
+    totals.find(row => row.arm === 'v20')[key]++;
+    raw['3way-summary'] = asCsv(totals);
+    meta.sha256['3way-summary'] = createHash('sha256')
+      .update(raw['3way-summary'])
+      .digest('hex');
+    assert.throws(render, /Panel/);
+  }
+});
+
 test('reject missing, stale and rehashed but inconsistent request ledgers', () => {
   const { raw, meta } = study();
   const render = () => renderStudy(raw, meta, meta.nativeSha256);

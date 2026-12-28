@@ -6,7 +6,7 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).expect("write");
 }
 
-/// A workspace whose `.ts` and `.py` files map to configured servers.
+/// A workspace with configured light and heavy language servers.
 fn fixture() -> (tempfile::TempDir, PathBuf, LspExecutionConfig) {
     let dir = tempfile::tempdir().expect("dir");
     let root = dir.path().canonicalize().expect("canonical");
@@ -21,7 +21,8 @@ fn fixture() -> (tempfile::TempDir, PathBuf, LspExecutionConfig) {
                         "args": [],
                         "languageId": "typescript"
                     },
-                    ".py": {"command": "fake-py", "args": [], "languageId": "python"}
+                    ".py": {"command": "fake-py", "args": [], "languageId": "python"},
+                    ".java": {"command": "jdtls", "args": [], "languageId": "java"}
                 }
             }"#,
         )
@@ -65,6 +66,21 @@ fn the_workspace_warms_its_largest_project_per_family() {
         })
         .collect::<Vec<_>>();
     assert_eq!(files, ["big/src/m0.ts", "tool/main.py"], "{files:?}");
+}
+
+/// A heavy server is never started for a lead, so the most common
+/// eligible language still gets the workspace's only prewarm slot.
+#[test]
+fn a_heavy_server_does_not_consume_the_workspace_prewarm_slot() {
+    let (_dir, root, execution) = fixture();
+    let paths = octocode_runtime_base::test_support::workspace_policy(&root);
+    write(&root.join("A.java"), "class A {}\n");
+    write(&root.join("B.java"), "class B {}\n");
+    write(&root.join("a.ts"), "export {};\n");
+    let plans = workspace_plans(&root, &paths, &execution, 1);
+    assert_eq!(plans.len(), 1);
+    assert_eq!(Path::new(&plans[0].file), root.join("a.ts"));
+    assert!(plan(&paths, &execution, &root.join("A.java")).is_none());
 }
 
 /// A workspace without a file any server answers plans no start.

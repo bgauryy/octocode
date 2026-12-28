@@ -1,4 +1,4 @@
-//! The grammars the compact view reads, one row each: every registry grammar,
+//! The grammars the compact view reads, one row each: opted-in registry grammars,
 //! plus the ones only the compact view uses so far (no outline or search is
 //! built on them). A row carries what differs between grammars as data.
 
@@ -48,6 +48,7 @@ pub(super) struct Lexis {
 
 /// CSS Syntax 3, section 4: `/* */` is its only comment (a `//` line is text
 /// of a rule), and a backslash-newline in a string is part of the string.
+#[cfg(any(test, feature = "tree-sitter-css", feature = "tree-sitter-scss"))]
 pub(super) const CSS_LEXIS: Lexis = Lexis {
     whitespace: b" \t\r\n\x0c",
     block_comment: ("/*", "*/"),
@@ -58,6 +59,7 @@ pub(super) const CSS_LEXIS: Lexis = Lexis {
 };
 
 /// SCSS: CSS's, and `//` starts a silent comment.
+#[cfg(any(test, feature = "tree-sitter-scss"))]
 pub(super) const SCSS_LEXIS: Lexis = Lexis {
     line_comment: Some("//"),
     ..CSS_LEXIS
@@ -78,16 +80,20 @@ struct CompactOnly {
     lexis: Option<&'static Lexis>,
 }
 
+#[cfg(feature = "tree-sitter-css")]
 static CSS: LazyLock<Language> = LazyLock::new(|| tree_sitter_css::LANGUAGE.into());
+#[cfg(feature = "tree-sitter-scss")]
 static SCSS: LazyLock<Language> = LazyLock::new(tree_sitter_scss::language);
 
 const COMPACT_ONLY: &[CompactOnly] = &[
+    #[cfg(feature = "tree-sitter-css")]
     CompactOnly {
         extensions: &["css"],
         language: &CSS,
         spacing: SEPARATORS,
         lexis: Some(&CSS_LEXIS),
     },
+    #[cfg(feature = "tree-sitter-scss")]
     CompactOnly {
         extensions: &["scss"],
         language: &SCSS,
@@ -97,8 +103,7 @@ const COMPACT_ONLY: &[CompactOnly] = &[
 ];
 
 pub(super) fn has_grammar(extension: &str) -> bool {
-    languages::find_entry(extension)
-        .is_some_and(|entry| entry.comment_style != languages::CommentStyle::Asm)
+    languages::find_entry(extension).is_some_and(|entry| entry.compact_operation)
         || COMPACT_ONLY
             .iter()
             .any(|row| row.extensions.contains(&extension))
@@ -109,7 +114,8 @@ pub(super) fn has_grammar(extension: &str) -> bool {
 /// C++ is not C), else a compact-only row. None for assembly: its comments
 /// are the assembler's (`;` starts one in NASM and separates statements in
 /// GAS and Go, `#` starts one in GAS and is the preprocessor in a `.S`
-/// file), so no grammar may strip them and the view stays exact.
+/// file), so no grammar may strip them and the view stays exact. Script
+/// grammars stay exact too, including here-documents and inline markup.
 pub(super) fn for_extension(extension: &str) -> Vec<Grammar> {
     let registry = |entry: &'static languages::LanguageEntry| Grammar {
         language: &entry.language,
@@ -117,11 +123,11 @@ pub(super) fn for_extension(extension: &str) -> Vec<Grammar> {
         lexis: None,
     };
     if let Some(owner) = languages::find_entry(extension) {
-        if owner.comment_style == languages::CommentStyle::Asm {
+        if !owner.compact_operation {
             return Vec::new();
         }
         return std::iter::once(owner)
-            .chain(languages::also_parsing(extension))
+            .chain(languages::also_parsing(extension).filter(|entry| entry.compact_operation))
             .map(registry)
             .collect();
     }

@@ -4,6 +4,52 @@ use super::*;
 use octocode_runtime_base::test_support::Fixture;
 use std::time::Duration;
 
+#[tokio::test]
+async fn inactive_cache_does_not_install_a_receipt_collector() {
+    let inactive = Received::default();
+    assert!(
+        inactive
+            .scope(async { RECEIVED.try_with(|_| ()).is_err() })
+            .await
+    );
+    let active = Received::collecting();
+    assert!(
+        active
+            .scope(async { RECEIVED.try_with(|_| ()).is_ok() })
+            .await
+    );
+}
+
+#[test]
+fn only_cacheable_operations_request_a_pool_probe() {
+    let dir = Fixture::new();
+    let store = SavedSymbols::new(Some(dir.0.clone()));
+    let query = |operation: &str| -> LspSearchQuery {
+        serde_json::from_value(json!({
+            "path": "/repo/a.rs", "line": 1, "symbolName": "item", "operation": operation
+        }))
+        .expect("query")
+    };
+    for operation in ["hover", "references"] {
+        assert!(
+            store
+                .request(&query(operation), false, None, (0, 0))
+                .is_none()
+        );
+    }
+    let definition = query("definition");
+    assert!(matches!(
+        store.request(&definition, false, None, (0, 0)),
+        Some(Request::Definition(_))
+    ));
+    assert!(store.request(&definition, true, None, (0, 0)).is_none());
+    assert!(
+        SavedSymbols::default()
+            .request(&definition, false, None, (0, 0))
+            .is_none()
+    );
+}
+
 /// Set `path`'s modification time `ago` before now: a file the fingerprint
 /// no longer counts as just written.
 fn age(path: &Path, ago: Duration) {
@@ -304,6 +350,12 @@ fn a_file_in_a_dependency_tree_is_never_saved() {
     let roots = [root.as_path(), server_root.as_path()];
     let global = GlobalIgnore::default();
     assert!(savable_file(&server_root.join("src/a.ts"), &roots, &global));
+    let identical = [root.as_path(), root.as_path()];
+    assert!(savable_file(&root.join("a.ts"), &identical, &global));
+    let dependency = root.join("node_modules/x");
+    for roots in [identical, [dependency.as_path(), root.as_path()]] {
+        assert!(!savable_file(&dependency.join("a.ts"), &roots, &global));
+    }
     for refused in [
         "node_modules/x/index.d.ts",
         "packages/app/node_modules/x/index.d.ts",

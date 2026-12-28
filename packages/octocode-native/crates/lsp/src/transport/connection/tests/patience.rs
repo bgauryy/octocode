@@ -93,6 +93,84 @@ fn a_server_squeezed_to_a_sliver_of_cpu_still_counts_as_progressing() {
     });
 }
 
+/// The executor wakes the baseline sampler late. One millisecond of CPU in
+/// the remaining 50 ms is 2% of a core, even though it is below 1% of a
+/// full check step.
+#[test]
+fn starved_sampler_measures_the_interval_it_observed() {
+    paused(|clock| async move {
+        let (connection, mut server) = connect_watched(
+            Some(cpu_clock(Duration::from_millis)),
+            ProgressTracker::new(clock.lsp()),
+            &clock,
+        );
+        let base = Duration::from_millis(u64::from(BASE_MS));
+        let reply = async {
+            let request = server.read_message().await;
+            clock.advance(base - Duration::from_millis(50)).await;
+            clock.sleep(Duration::from_millis(100)).await;
+            server
+                .send(json!({"jsonrpc":"2.0","id":request["id"],"result":"late"}))
+                .await;
+        };
+        let request = connection.request("textDocument/hover", Value::Null, BASE_MS);
+        let (answer, ()) = tokio::join!(request, reply);
+        assert_eq!(answer.unwrap(), json!("late"));
+    });
+}
+
+#[test]
+fn starved_sampler_cannot_infer_progress_from_a_zero_length_sample() {
+    paused(|clock| async move {
+        let (connection, mut server) = connect_watched(
+            Some(cpu_clock(|_| Duration::ZERO)),
+            ProgressTracker::new(clock.lsp()),
+            &clock,
+        );
+        let base = Duration::from_millis(u64::from(BASE_MS));
+        let started = clock.now();
+        let delayed = async {
+            server.read_message().await;
+            clock.advance(base).await;
+        };
+        let request = connection.request("textDocument/hover", Value::Null, BASE_MS);
+        let (answer, ()) = tokio::join!(request, delayed);
+        assert_eq!(answer.unwrap_err().kind(), &ErrorKind::IdleTimeout);
+        assert_eq!(clock.elapsed(started), base);
+    });
+}
+
+/// A progress report covers a missing CPU reading. The next readable
+/// sample spans two 250 ms steps, so 20 ms is work but 3 ms is noise.
+#[test]
+fn a_missed_cpu_sample_preserves_the_last_reading_and_its_time() {
+    for cpu_ms in [20, 3] {
+        paused(|clock| async move {
+            let progress = ProgressTracker::new(clock.lsp());
+            let reports = Arc::clone(&progress);
+            let reads = std::sync::atomic::AtomicU64::new(0);
+            let cpu: CpuClock = Arc::new(move || match reads.fetch_add(1, Ordering::Relaxed) {
+                0 => Some(Duration::ZERO),
+                1 => {
+                    reports.on_report();
+                    None
+                }
+                _ => Some(Duration::from_millis(cpu_ms)),
+            });
+            let (connection, server) = connect_watched(Some(cpu), progress, &clock);
+            let _server = answer_after(server, Duration::from_millis(1_400), &clock);
+            let result = connection
+                .request("textDocument/hover", Value::Null, BASE_MS)
+                .await;
+            if cpu_ms == 20 {
+                assert_eq!(result.unwrap(), json!("late"));
+            } else {
+                assert_eq!(result.unwrap_err().kind(), &ErrorKind::IdleTimeout);
+            }
+        });
+    }
+}
+
 /// A server whose CPU time is flat is hung, not starved: the base timeout
 /// stands, with the cancel and the keep-the-server policy unchanged.
 #[test]

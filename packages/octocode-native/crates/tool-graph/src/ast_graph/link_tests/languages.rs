@@ -132,3 +132,38 @@ fn java_same_package_and_imported_classes_link_to_their_files() {
     assert_eq!(imported["via"], "java-import", "{deps}");
     assert_eq!(imported["edgeLine"], 3, "{deps}");
 }
+
+#[test]
+fn script_grammars_link_direct_functions_only() {
+    let files = [
+        (
+            "example.sh",
+            "leaf() { true; }\nentry() { leaf; }\ndecoy() { echo 'leaf'; \"$leaf\"; }\n",
+        ),
+        (
+            "example.php",
+            "<?php\nfunction leaf() { return 1; }\nfunction entry() { return leaf(); }\nfunction decoy() { $leaf(); }\n",
+        ),
+        (
+            "example.kt",
+            "fun leaf(): Int = 1\nfun entry(): Int = leaf()\nfun decoy(): String = \"leaf()\"\n",
+        ),
+        (
+            "example.ps1",
+            "function leaf { return 1 }\nfunction entry { leaf }\nfunction decoy { & $leaf }\n",
+        ),
+    ];
+    let temp = fixture(&files);
+    let root = ingested(&temp);
+    for (file, _) in files {
+        let caller = format!("{file}#entry");
+        let callee = format!("{file}#leaf");
+        let calls = call_edges(root, &caller);
+        assert_eq!(
+            calls.iter().map(|e| &e.0).collect::<Vec<_>>(),
+            [&callee],
+            "{file}"
+        );
+        assert!(call_edges(root, &format!("{file}#decoy")).is_empty());
+    }
+}

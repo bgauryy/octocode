@@ -17,8 +17,8 @@
 //!
 //! clamped to the read policy: an unauthorized root becomes the outermost
 //! authorized ancestor of the file. The scope is never the process cwd.
-//! `include` is the anchor language's family globs, from the engine grammar
-//! registry. A scanned file outside the anchor declaration's reach (see
+//! `include` is the anchor language's family globs, from the server catalog
+//! or custom language fallback. A scanned file outside the anchor declaration's reach (see
 //! `reach`) is out of reach, not text-only.
 //!
 //! Which files a scan reads outlives the request while a real check proves it
@@ -66,6 +66,8 @@ pub(super) fn fingerprint_walks_for(root: &Path) -> usize {
 }
 use fingerprint::{Fingerprint, fingerprint};
 pub(super) use fingerprint::{FingerprintScope, same_file, written_since};
+pub(super) use octocode_lsp::client::WatchCapture as Walked;
+use octocode_lsp::client::WatchInputs;
 pub(super) use paths::{
     canonical, canonical_root, canonical_uri, widest_authorized_dir, with_canonical_memo,
 };
@@ -317,7 +319,7 @@ impl Scope {
     }
 
     /// This request's scope fingerprint as of `observed`
-    /// ([`WalkInputs::fingerprint`]) on a blocking worker that follows
+    /// ([`capture_fingerprint`]) on a blocking worker that follows
     /// `cancel`. After a walk with no fingerprint (the request stopped it, or
     /// a file could not be stamped or digested), watched-file synchronization
     /// must refuse to accept the server's index as current.
@@ -334,10 +336,11 @@ impl Scope {
             work.walks
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        let found =
-            blocking_cancellable(cancel, move |stopped| walked.fingerprint(observed, stopped))
-                .await?
-                .flatten();
+        let found = blocking_cancellable(cancel, move |stopped| {
+            capture_fingerprint(&walked, observed, stopped)
+        })
+        .await?
+        .flatten();
         #[cfg(test)]
         if let (Some(work), Some(found)) = (&probe, &found) {
             work.stamped
@@ -358,8 +361,8 @@ impl Scope {
     }
 
     /// The owned inputs of the fingerprint walk, for a blocking worker.
-    pub(super) fn walk_inputs(&self) -> WalkInputs {
-        WalkInputs {
+    pub(super) fn walk_inputs(&self) -> WatchInputs {
+        WatchInputs {
             root: PathBuf::from(&self.root),
             server_root: self.server_root.clone(),
             include: self.include.clone(),
@@ -369,45 +372,26 @@ impl Scope {
     }
 }
 
-/// A scope walk: the instant it observed the scope at, and its
-/// fingerprint (`None` when the walk proved none).
-#[derive(Clone)]
-pub(super) struct Walked {
-    pub(super) observed: SystemTime,
-    pub(super) fingerprint: Option<Fingerprint>,
-}
-
-/// What the scope fingerprint walks: the scope root and its family globs.
-pub(super) struct WalkInputs {
-    root: PathBuf,
-    server_root: Option<PathBuf>,
-    include: Vec<String>,
-    cargo_caches_unloaded: bool,
-    global_ignore: octocode_engine::search::walk::GlobalIgnore,
-}
-
-impl WalkInputs {
-    /// Digest of every family and project file under the scope (relative
-    /// path, length, mtime; content too for an mtime near `observed`), so
-    /// any edit, addition, or removal changes it. `None` when the request
-    /// stopped the walk or a file could not be stamped.
-    pub(super) fn fingerprint(
-        &self,
-        observed: SystemTime,
-        stopped: &(dyn Fn() -> bool + Sync),
-    ) -> Option<Fingerprint> {
-        fingerprint(
-            &fingerprint::FingerprintScope {
-                root: &self.root,
-                server_root: self.server_root.as_deref(),
-                include: &self.include,
-                cargo_caches_unloaded: self.cargo_caches_unloaded,
-                global_ignore: self.global_ignore.clone(),
-            },
-            observed,
-            stopped,
-        )
-    }
+/// Digest of every family and project file under the scope (relative
+/// path, length, mtime; content too for an mtime near `observed`), so
+/// any edit, addition, or removal changes it. `None` when the request
+/// stopped the walk or a file could not be stamped.
+fn capture_fingerprint(
+    inputs: &WatchInputs,
+    observed: SystemTime,
+    stopped: &(dyn Fn() -> bool + Sync),
+) -> Option<Fingerprint> {
+    fingerprint(
+        &fingerprint::FingerprintScope {
+            root: &inputs.root,
+            server_root: inputs.server_root.as_deref(),
+            include: &inputs.include,
+            cargo_caches_unloaded: inputs.cargo_caches_unloaded,
+            global_ignore: inputs.global_ignore.clone(),
+        },
+        observed,
+        stopped,
+    )
 }
 
 #[cfg(test)]

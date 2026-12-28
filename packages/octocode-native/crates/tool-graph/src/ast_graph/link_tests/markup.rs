@@ -1,6 +1,5 @@
-//! Vue, Svelte, Astro, MDX and HTML have no grammar, so they are no graph
-//! nodes; the scan says so, and a `dependents` answer names the importers it
-//! cannot hold as edges.
+//! Components with script facts link directly. For other markup a
+//! `dependents` answer names importers it cannot hold as edges.
 use super::*;
 
 fn unlinked(out: &Value) -> Vec<(String, u64)> {
@@ -47,12 +46,14 @@ fn dependents_names_markup_importers_it_holds_no_edge_for() {
     ]);
     let root = ingested(&temp);
     let answer = ask(root, "dependents", Some("src/other.ts"));
-    assert_eq!(files(&answer), Vec::<&str>::new(), "{answer}");
+    assert_eq!(
+        files(&answer),
+        ["src/App.vue", "src/Child.svelte"],
+        "{answer}"
+    );
     assert_eq!(
         unlinked(&answer),
         [
-            ("src/App.vue".to_owned(), 3),
-            ("src/Child.svelte".to_owned(), 1),
             ("src/Page.astro".to_owned(), 2),
             ("src/doc.mdx".to_owned(), 1),
             ("src/page.html".to_owned(), 3),
@@ -60,8 +61,8 @@ fn dependents_names_markup_importers_it_holds_no_edge_for() {
         "{answer}"
     );
     assert_eq!(
-        unlinked(&ask(root, "dependents", Some("src/alone.ts"))),
-        [("src/App.vue".to_owned(), 4)]
+        files(&ask(root, "dependents", Some("src/alone.ts"))),
+        ["src/App.vue"]
     );
     let stats = ask(root, "stats", None);
     let not_linked = &stats["scan"]["markupNotLinked"];
@@ -90,9 +91,32 @@ fn markup_imports_resolve_as_code_imports_do() {
     ]);
     let root = ingested(&temp);
     assert_eq!(
-        unlinked(&ask(root, "dependents", Some("src/lib.ts"))),
-        [("App.vue".to_owned(), 2)]
+        files(&ask(root, "dependents", Some("src/lib.ts"))),
+        ["App.vue"]
     );
+}
+
+#[test]
+fn component_script_calls_resolve_against_their_own_imports() {
+    let temp = fixture(&[
+        ("lib.ts", "export function leaf() { return 1 }"),
+        ("other.ts", "export function leaf() { return 2 }"),
+        (
+            "one.vue",
+            "<template>leaf()</template>\n<script setup lang='ts'>import {leaf} from './lib'; function entry(): number { return leaf() }</script>",
+        ),
+        (
+            "two.svelte",
+            "<script>import {leaf} from './other'; function entry() { return leaf() }</script>",
+        ),
+    ]);
+    let root = ingested(&temp);
+    for (file, target) in [("one.vue", "lib.ts"), ("two.svelte", "other.ts")] {
+        assert_eq!(
+            call_edges(root, &format!("{file}#entry")),
+            [edge(&format!("{target}#leaf"), "import", "high")]
+        );
+    }
 }
 
 /// A project without markup states nothing.

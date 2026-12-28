@@ -1,7 +1,8 @@
 // The frozen-executable cache prunes images nobody used within the retention period, and never the image it returns
 // or one a live process pinned. Times come from an injected clock and set mtimes, never from waiting.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import test from 'node:test';
 import { freezeExecutable, IMAGE_RETENTION_MS } from '../src/runtime/lib/pin-cli.ts';
@@ -76,4 +77,46 @@ test('stale staging copies and images without use records go by age; a live copy
   assert.equal(await freezeExecutable(source, cache, { now, alive: pid => pid === 4242 }), current);
   const left = readdirSync(cache).filter(name => name !== 'digests' && name !== 'used').toSorted();
   assert.deepEqual(left, [basename(current), 'b'.repeat(64), 'copy-4242-Qw3rTy', 'copy-XyZ789'].toSorted());
+});
+
+test('opt-in trace counts actual copies and never exposes paths or source bytes', () => {
+  const folder = tempDir('graph-pin-trace-');
+  const source = join(folder, 'sensitive-path');
+  const content = 'sensitive-content';
+  writeFileSync(source, content);
+  const script = `
+    import {freezeExecutable} from '${new URL('../src/runtime/lib/pin-cli.ts', import.meta.url).href}';
+    const [source, cache] = process.argv.slice(1);
+    await freezeExecutable(source, cache);
+    await freezeExecutable(source, cache);`;
+  const result = spawnSync(process.execPath, [
+    '--input-type=module', '-e', script, source, join(folder, 'cache'),
+  ], { encoding: 'utf8', env: { ...process.env, OCTOCODE_GRAPH_TRACE: '1' } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '');
+  assert.doesNotMatch(result.stderr, /sensitive-/);
+  const prefix = 'octocode-graph-trace ';
+  const rows = result.stderr.split('\n').filter(line => line.startsWith(prefix)).map(line => JSON.parse(line.slice(prefix.length)));
+  assert.deepEqual(rows.filter(row => row.phase === 'copyDigest').map(row => row.bytes), [Buffer.byteLength(content)]);
+  assert.equal(rows.filter(row => row.phase === 'publish').length, 1);
+  assert.equal(rows.filter(row => row.phase === 'identity').length, 2);
+  assert.ok(rows.every(row => row.startMs >= 0 && row.durationMs >= 0));
+});
+
+test('concurrent pins share one published image and reject same-size corruption', async () => {
+  const folder = tempDir('graph-image-integrity-');
+  const source = join(folder, 'octocode-mcp');
+  const cache = join(folder, 'cache');
+  writeFileSync(source, 'good');
+  const [image, other] = await Promise.all([
+    freezeExecutable(source, cache),
+    freezeExecutable(source, cache),
+  ]);
+  assert.equal(other, image);
+  assert.equal(readFileSync(image, 'utf8'), 'good');
+  chmodSync(image, 0o600);
+  writeFileSync(image, 'evil');
+  chmodSync(image, 0o500);
+  await assert.rejects(() => freezeExecutable(source, cache), /Invalid frozen executable/);
+  assert.equal(readFileSync(source, 'utf8'), 'good');
 });

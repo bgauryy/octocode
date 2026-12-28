@@ -6,6 +6,9 @@ const CHILD: &str = "OCTOCODE_LSP_ENV_FIXTURE";
 const TOOLCHAIN_ENV: &[&str] = &[
     "RUSTUP_HOME",
     "CARGO_HOME",
+    "CARGO_NET_OFFLINE",
+    "GOMODCACHE",
+    "GOCACHE",
     "RUSTUP_TOOLCHAIN",
     "DOTNET_ROOT",
     "DOTNET_ROOT_ARM",
@@ -41,6 +44,9 @@ fn toolchain_environment_reaches_the_server_without_inheriting_credentials() {
             .env("USERPROFILE", home.path())
             .env("RUSTUP_HOME", home.path().join("toolchains"))
             .env("CARGO_HOME", home.path().join("cargo"))
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("GOMODCACHE", home.path().join("modules"))
+            .env("GOCACHE", home.path().join("go-build"))
             .env("RUSTUP_TOOLCHAIN", "fixture-toolchain")
             .kill_on_drop(true);
         for key in TOOLCHAIN_ENV.iter().filter(|key| key.starts_with("DOTNET_ROOT")) {

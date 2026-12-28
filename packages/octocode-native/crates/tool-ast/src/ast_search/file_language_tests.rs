@@ -55,6 +55,39 @@ fn an_explicit_language_parses_a_file_whose_extension_selects_no_grammar() {
     }
 }
 
+#[test]
+fn script_grammars_admit_symbol_and_structural_queries() {
+    let root = Fixture::new();
+    for (path, kind, source) in [
+        ("script.sh", "function_definition", "run() { true; }\n"),
+        (
+            "service.php",
+            "function_definition",
+            "<?php function run() {}\n",
+        ),
+        ("service.kt", "function_declaration", "fun run() = 1\n"),
+        (
+            "script.ps1",
+            "function_statement",
+            "function run { return 1 }\n",
+        ),
+    ] {
+        let file = root.0.join(path);
+        std::fs::write(&file, source).expect("source");
+        let symbols = run(&root.0, json!({"operation":"symbols","path":file})).expect("symbols");
+        assert_eq!(
+            symbols["symbols"][0]["symbolName"], "run",
+            "{path}: {symbols}"
+        );
+        let matches = run(
+            &root.0,
+            json!({"operation":"match","path":file,"rule":{"kind":kind}}),
+        )
+        .expect("match");
+        assert_eq!(matches["matchCount"], 1, "{path}: {matches}");
+    }
+}
+
 /// An extension of another grammar is still a mismatch, and the message
 /// names that extension and its grammar.
 #[test]
@@ -170,7 +203,7 @@ fn a_single_file_no_grammar_reads_is_named_as_a_directory_scan_names_it() {
     let root = Fixture::new();
     let dir = root.0.join("mixed");
     std::fs::create_dir_all(&dir).expect("dir");
-    let names = ["run.sh", "notes.txt", "noext"];
+    let names = ["run.unknown", "notes.txt", "noext"];
     for name in names {
         std::fs::write(dir.join(name), "API_KEY=\"x\"\n").expect("source");
     }

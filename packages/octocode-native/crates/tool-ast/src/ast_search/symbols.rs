@@ -296,5 +296,5 @@ fn check_language_scope(
         );
     }
     // A directory reads each file by `parserGlobs`, else its extension.
-    Ok(())
+    super::language::require_installed_parser()
 }

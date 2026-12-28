@@ -22,6 +22,14 @@ failure-output = "immediate-final"
 filter = 'test(/cli_exit_codes::providers::|auth_discovery::|process_tests::importers::windows::|resolving_through_keeps_every_row|gh_clone_repo::tests::replacement::|clients_share_a_language_server|clients_with_other_spellings|a_server_killed_mid_call|graph_issues_walk_spans_pages|runtime_one_walk::channels::|next_page_alone_reads_every_location_of_a_window|large_indexes_clone_whole_repositories_and_sparse_trees_without_exposing_symlinks/)'
 priority = 100
 
+# Cold server deadline checks include process startup and response construction.
+# Give these tests the process lane to themselves so simultaneous Node launches
+# do not consume the deadline before the fixture announces its indexing work.
+# Keep the original wall-clock budgets and the full cold path.
+[[profile.default.overrides]]
+filter = 'test(/lsp_search::tests::loading_server::a_load_.*deadline/)'
+threads-required = "num-test-threads"
+
 # Tests that start real child processes (node fake language servers, git, the daemon, the
 # MCP server) share one group, so a burst of them cannot push every other test into a timing
 # failure on a loaded machine. Each takes two threads: they start multi-thread runtimes.

@@ -26,21 +26,18 @@ async fn two_processes_burst_within_the_reported_quota() {
     for state in &states {
         state.report_quota(Group::CodeSearch.bucket(), Duration::from_secs(5));
     }
-    let began = Instant::now();
     for turn in 0..8 {
         let which = turn % 2;
         let deadline = Instant::now() + Duration::from_secs(10);
-        drop(
-            admit(&states[which], &budgets[which], Group::CodeSearch, deadline)
-                .await
-                .expect("covered start"),
-        );
+        let _admission = admit(
+            &states[which],
+            &budgets[which],
+            Group::CodeSearch,
+            without_spacing(deadline),
+        )
+        .await
+        .expect("covered start must need no spacing");
     }
-    assert!(
-        began.elapsed() < Duration::from_millis(500),
-        "eight covered starts took {:?}",
-        began.elapsed()
-    );
     let disk: key_state::KeyFacts =
         serde_json::from_slice(&std::fs::read(dir.path().join(key.file_name())).expect("file"))
             .expect("json");

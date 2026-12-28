@@ -141,35 +141,46 @@ pub(super) fn latest(home: &Path) -> Option<String> {
         reason = "Debounce window (< 1 s) to coalesce redundant last-read metadata writes across concurrent graphQuery batches; not a work or wait limit"
     )
 )]
-const LEASE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(900);
+pub(super) const LEASE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(900);
 
 static LEASE_RENEWED: octocode_tools_shared::page_memo::PageMemo<(Instant, std::time::SystemTime)> =
     octocode_tools_shared::page_memo::PageMemo::reusable();
-
-#[cfg(test)]
-pub(crate) type LeaseHook = std::sync::Arc<dyn Fn(&Path) + Send + Sync>;
-
-#[cfg(test)]
-pub(crate) static LEASE_WRITE_HOOK: std::sync::Mutex<Option<LeaseHook>> =
-    std::sync::Mutex::new(None);
 
 /// Records that a reader is using the snapshot in `dir`, renewing its lease.
 /// Debounces redundant metadata writes within [`LEASE_DEBOUNCE`] when the
 /// on-disk `last-read` marker still carries the mtime this process wrote.
 pub(super) fn renew_lease(dir: &Path) -> std::io::Result<()> {
+    renew_lease_at(dir, Instant::now()).map(|_| ())
+}
+
+/// Returns whether this request wrote the marker. Recheck after acquiring
+/// the per-snapshot turn, since a writer may have finished during the lookup.
+pub(super) fn renew_lease_at(dir: &Path, now: Instant) -> std::io::Result<bool> {
+    use octocode_tools_shared::page_memo::Turn;
     let marker = dir.join(READ_LEASE_FILE);
     let key = memo_key(dir);
-    let recent = LEASE_RENEWED
-        .get(&key, "", |&(when, mtime)| (when, mtime))
-        .filter(|(when, _)| when.elapsed() < LEASE_DEBOUNCE)
-        .map(|(_, mtime)| mtime);
-    if let Some(expected_mtime) = recent
-        && std::fs::metadata(&marker)
-            .and_then(|meta| meta.modified())
-            .ok()
-            == Some(expected_mtime)
-    {
-        return Ok(());
+    let mut writer = None;
+    loop {
+        let recent = LEASE_RENEWED
+            .get(&key, "", |&(when, mtime)| (when, mtime))
+            .filter(|(when, _)| now.saturating_duration_since(*when) < LEASE_DEBOUNCE)
+            .map(|(_, mtime)| mtime);
+        if let Some(expected_mtime) = recent
+            && std::fs::metadata(&marker)
+                .and_then(|meta| meta.modified())
+                .ok()
+                == Some(expected_mtime)
+        {
+            return Ok(false);
+        }
+        if writer.is_some() {
+            break;
+        }
+        match LEASE_RENEWED.turn(&key, &|| false) {
+            Turn::Lead(guard) => writer = Some(guard),
+            Turn::Landed => continue,
+            Turn::Stopped => break,
+        }
     }
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -177,25 +188,15 @@ pub(super) fn renew_lease(dir: &Path) -> std::io::Result<()> {
         .truncate(false)
         .open(&marker)?;
     file.set_modified(std::time::SystemTime::now())?;
-    #[cfg(test)]
-    {
-        let hook = LEASE_WRITE_HOOK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if let Some(hook) = hook {
-            hook(dir);
-        }
-    }
     if let Ok(actual_mtime) = file.metadata().and_then(|meta| meta.modified()) {
         LEASE_RENEWED.put(
             key,
             String::new(),
             std::mem::size_of::<(Instant, std::time::SystemTime)>(),
-            (Instant::now(), actual_mtime),
+            (now, actual_mtime),
         );
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Whether a reader used the snapshot in `dir` within
@@ -503,11 +504,12 @@ pub(super) struct SnapshotMetadata {
     file_scope: Option<String>,
     pub(super) scope: Option<String>,
     pub(super) format_version: Option<u64>,
+    pub(super) source_set: Option<String>,
 }
 
 impl SnapshotMetadata {
     fn weight(&self) -> usize {
-        [&self.root, &self.file_scope, &self.scope]
+        [&self.root, &self.file_scope, &self.scope, &self.source_set]
             .into_iter()
             .flatten()
             .map(String::capacity)

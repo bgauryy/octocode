@@ -20,14 +20,6 @@ const HERITAGE_FACTS: GrammarFactCapabilities = GrammarFactCapabilities {
     heritage: true,
     ..MODULE_FACTS
 };
-#[cfg(feature = "tree-sitter-asm")]
-const LABEL_FACTS: GrammarFactCapabilities = GrammarFactCapabilities {
-    declarations: true,
-    calls: true,
-    imports: true,
-    exports: true,
-    heritage: false,
-};
 
 /// Language objects are pre-built once at first use and reused on every
 /// subsequent `find_entry` call. `Language` is `Clone + Send + Sync`, so
@@ -39,27 +31,106 @@ mod features;
 use features::feature_languages;
 
 fn init_language_table() -> Vec<LanguageEntry> {
-    built_in_languages()
-        .into_iter()
+    javascript_languages()
+        .chain(other_languages())
         .chain(feature_languages())
         .collect()
 }
 
-/// The grammars every build carries.
-fn built_in_languages() -> Vec<LanguageEntry> {
-    javascript_languages()
-        .into_iter()
-        .chain(other_languages())
-        .collect()
+/// Keep selectors available to explain missing grammars without loading them.
+/// Each entry point is independent, including the two in tree-sitter-typescript.
+struct Selector {
+    feature: &'static str,
+    load: Option<fn() -> tree_sitter::Language>,
+    name: &'static str,
+    id: &'static str,
+    extensions: &'static [&'static str],
+    aliases: &'static [&'static str],
 }
 
-fn javascript_languages() -> Vec<LanguageEntry> {
-    vec![
-        LanguageEntry {
+macro_rules! selectors {
+    ($($key:ident, $feature:literal, $name:literal, $id:literal, $ext:expr, $language:expr $(=> $alias:literal)?,)+) => {
+        $(const $key: Selector = Selector {
+            #[cfg(feature = $feature)]
+            load: Some(|| $language.into()),
+            #[cfg(not(feature = $feature))]
+            load: None,
+            feature: $feature, name: $name, id: $id, extensions: $ext, aliases: &[$($alias)?],
+        };)+
+        const SELECTORS: &[&Selector] = &[$(&$key,)+];
+    };
+}
+
+selectors! {
+    TYPESCRIPT, "tree-sitter-typescript", "TypeScript", "typescript", &["ts", "mts", "cts"], tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+    TSX, "tree-sitter-tsx", "TSX", "typescriptreact", &["tsx"], tree_sitter_typescript::LANGUAGE_TSX => "typescript",
+    JAVASCRIPT, "tree-sitter-javascript", "JavaScript", "javascript", JS_EXTENSIONS, tree_sitter_javascript::LANGUAGE,
+    PYTHON, "tree-sitter-python", "Python", "python", &["py", "pyi"], tree_sitter_python::LANGUAGE,
+    GO, "tree-sitter-go", "Go", "go", &["go"], tree_sitter_go::LANGUAGE,
+    RUST, "tree-sitter-rust", "Rust", "rust", &["rs"], tree_sitter_rust::LANGUAGE,
+    JAVA, "tree-sitter-java", "Java", "java", &["java"], tree_sitter_java::LANGUAGE,
+    C, "tree-sitter-c", "C", "c", &["c", "h"], tree_sitter_c::LANGUAGE,
+    ASM, "tree-sitter-asm", "Assembly", "asm", &["asm", "assembly", "s"], tree_sitter_asm::LANGUAGE,
+    SCALA, "tree-sitter-scala", "Scala", "scala", &["scala", "sc", "sbt"], tree_sitter_scala::LANGUAGE,
+    CPP, "tree-sitter-cpp", "C++", "cpp", &["cpp", "hpp", "cc", "cxx", "hh", "hxx", "inl", "ipp", "tpp", "cppm", "ixx"], tree_sitter_cpp::LANGUAGE,
+    CUDA, "tree-sitter-cuda", "CUDA", "cuda", &["cu", "cuh"], tree_sitter_cuda::LANGUAGE,
+    BASH, "tree-sitter-bash", "Bash", "shellscript", &["sh", "bash"], tree_sitter_bash::LANGUAGE,
+    PHP, "tree-sitter-php", "PHP", "php", &["php"], tree_sitter_php::LANGUAGE_PHP,
+    KOTLIN, "tree-sitter-kotlin", "Kotlin", "kotlin", &["kt", "kts"], tree_sitter_kotlin::LANGUAGE,
+    POWERSHELL, "tree-sitter-powershell", "PowerShell", "powershell", &["ps1", "psm1"], tree_sitter_powershell::LANGUAGE,
+    C_SHARP, "tree-sitter-c-sharp", "C#", "csharp", &["cs"], tree_sitter_c_sharp::LANGUAGE,
+}
+
+/// Diagnose an omitted grammar without touching its parser or advertising it.
+pub fn missing_optional_grammar(selector: &str) -> Option<&'static str> {
+    let selector = selector.trim();
+    let selector = selector.strip_prefix('.').unwrap_or(selector);
+    let spec = SELECTORS.iter().find(|spec| {
+        spec.name.eq_ignore_ascii_case(selector)
+            || spec.id.eq_ignore_ascii_case(selector)
+            || spec
+                .extensions
+                .iter()
+                .any(|ext| ext.eq_ignore_ascii_case(selector))
+    })?;
+    spec.missing_flag()
+}
+
+/// A family selector can still be registered while the actual file parser
+/// is absent. For example, enabling only TSX must not interpret `.ts` as TSX.
+pub fn missing_family_grammar(selector: &str, extension: &str) -> Option<&'static str> {
+    let spec = SELECTORS.iter().find(|spec| {
+        spec.extensions.contains(&extension)
+            && (spec.id.eq_ignore_ascii_case(selector)
+                || spec
+                    .aliases
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(selector)))
+    })?;
+    spec.missing_flag()
+}
+
+impl Selector {
+    fn missing_flag(&self) -> Option<&'static str> {
+        if self.load.is_some() {
+            return None;
+        }
+        self.feature.strip_prefix("tree-sitter-")
+    }
+
+    fn language(&self) -> Option<tree_sitter::Language> {
+        self.load.map(|load| load())
+    }
+}
+
+fn javascript_languages() -> impl Iterator<Item = LanguageEntry> {
+    [
+        TYPESCRIPT.language().map(|language| LanguageEntry {
+            compact_operation: true,
             structural_operation: true,
             syntax_tree_operation: true,
             outline_operation: true,
-            name: "TypeScript",
+            name: TYPESCRIPT.name,
             call_adapter: Some(CallAdapter::Ordinary),
             visibility_adapter: VisibilityAdapter::EsModule,
             export_forwarding_node: None,
@@ -67,20 +138,21 @@ fn javascript_languages() -> Vec<LanguageEntry> {
             test_frameworks: &[],
             fact_capabilities: HERITAGE_FACTS,
             pattern_syntax: PatternSyntax::DOLLAR,
-            selector_aliases: &[],
+            selector_aliases: TYPESCRIPT.aliases,
             // `.mts`/`.cts` are first-class TS (oxc + LSP already treat them so);
             // align signature/structural with that.
-            extensions: &["ts", "mts", "cts"],
+            extensions: TYPESCRIPT.extensions,
             also_parses: &[],
-            language_id: Some("typescript"),
-            language: tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            language_id: Some(TYPESCRIPT.id),
+            language,
             comment_style: CommentStyle::C,
-        },
-        LanguageEntry {
+        }),
+        TSX.language().map(|language| LanguageEntry {
+            compact_operation: true,
             structural_operation: true,
             syntax_tree_operation: true,
             outline_operation: true,
-            name: "TSX",
+            name: TSX.name,
             call_adapter: Some(CallAdapter::Ordinary),
             visibility_adapter: VisibilityAdapter::EsModule,
             export_forwarding_node: None,
@@ -88,18 +160,19 @@ fn javascript_languages() -> Vec<LanguageEntry> {
             test_frameworks: &[],
             fact_capabilities: HERITAGE_FACTS,
             pattern_syntax: PatternSyntax::DOLLAR,
-            selector_aliases: &["typescript"],
-            extensions: &["tsx"],
+            selector_aliases: TSX.aliases,
+            extensions: TSX.extensions,
             also_parses: &[],
-            language_id: Some("typescriptreact"),
-            language: tree_sitter_typescript::LANGUAGE_TSX.into(),
+            language_id: Some(TSX.id),
+            language,
             comment_style: CommentStyle::C,
-        },
-        LanguageEntry {
+        }),
+        JAVASCRIPT.language().map(|language| LanguageEntry {
+            compact_operation: true,
             structural_operation: true,
             syntax_tree_operation: true,
             outline_operation: true,
-            name: "JavaScript",
+            name: JAVASCRIPT.name,
             call_adapter: Some(CallAdapter::Ordinary),
             visibility_adapter: VisibilityAdapter::EsModule,
             export_forwarding_node: None,
@@ -107,23 +180,26 @@ fn javascript_languages() -> Vec<LanguageEntry> {
             test_frameworks: &[],
             fact_capabilities: HERITAGE_FACTS,
             pattern_syntax: PatternSyntax::DOLLAR,
-            selector_aliases: &[],
-            extensions: JS_EXTENSIONS,
+            selector_aliases: JAVASCRIPT.aliases,
+            extensions: JAVASCRIPT.extensions,
             also_parses: &[],
-            language_id: Some("javascript"),
-            language: tree_sitter_javascript::LANGUAGE.into(),
+            language_id: Some(JAVASCRIPT.id),
+            language,
             comment_style: CommentStyle::C,
-        },
+        }),
     ]
+    .into_iter()
+    .flatten()
 }
 
-fn other_languages() -> Vec<LanguageEntry> {
-    vec![
-        LanguageEntry {
+fn other_languages() -> impl Iterator<Item = LanguageEntry> {
+    [
+        PYTHON.language().map(|language| LanguageEntry {
+            compact_operation: true,
             structural_operation: true,
             syntax_tree_operation: true,
             outline_operation: true,
-            name: "Python",
+            name: PYTHON.name,
             call_adapter: Some(CallAdapter::Python),
             visibility_adapter: VisibilityAdapter::TopLevel,
             export_forwarding_node: None,
@@ -134,19 +210,20 @@ fn other_languages() -> Vec<LanguageEntry> {
                 single_quote_strings: true,
                 ..PatternSyntax::DEFAULT
             },
-            selector_aliases: &[],
+            selector_aliases: PYTHON.aliases,
             // `.pyi` stubs parse with the Python grammar (LSP already maps them).
-            extensions: &["py", "pyi"],
+            extensions: PYTHON.extensions,
             also_parses: &[],
-            language_id: Some("python"),
-            language: tree_sitter_python::LANGUAGE.into(),
+            language_id: Some(PYTHON.id),
+            language,
             comment_style: CommentStyle::Hash,
-        },
-        LanguageEntry {
+        }),
+        GO.language().map(|language| LanguageEntry {
+            compact_operation: true,
             structural_operation: true,
             syntax_tree_operation: true,
             outline_operation: true,
-            name: "Go",
+            name: GO.name,
             call_adapter: Some(CallAdapter::Ordinary),
             visibility_adapter: VisibilityAdapter::Go,
             export_forwarding_node: None,
@@ -157,18 +234,19 @@ fn other_languages() -> Vec<LanguageEntry> {
                 terminated_fragment_kind: Some("call_expression"),
                 ..PatternSyntax::DEFAULT
             },
-            selector_aliases: &[],
-            extensions: &["go"],
+            selector_aliases: GO.aliases,
+            extensions: GO.extensions,
             also_parses: &[],
-            language_id: Some("go"),
-            language: tree_sitter_go::LANGUAGE.into(),
+            language_id: Some(GO.id),
+            language,
             comment_style: CommentStyle::C,
-        },
-        LanguageEntry {
+        }),
+        RUST.language().map(|language| LanguageEntry {
+            compact_operation: true,
             structural_operation: true,
             syntax_tree_operation: true,
             outline_operation: true,
-            name: "Rust",
+            name: RUST.name,
             call_adapter: Some(CallAdapter::Ordinary),
             visibility_adapter: VisibilityAdapter::Rust,
             export_forwarding_node: None,
@@ -179,18 +257,19 @@ fn other_languages() -> Vec<LanguageEntry> {
                 terminated_fragment_kind: Some("call_expression"),
                 ..PatternSyntax::DEFAULT
             },
-            selector_aliases: &[],
-            extensions: &["rs"],
+            selector_aliases: RUST.aliases,
+            extensions: RUST.extensions,
             also_parses: &[],
-            language_id: Some("rust"),
-            language: tree_sitter_rust::LANGUAGE.into(),
+            language_id: Some(RUST.id),
+            language,
             comment_style: CommentStyle::C,
-        },
-        LanguageEntry {
+        }),
+        JAVA.language().map(|language| LanguageEntry {
+            compact_operation: true,
             structural_operation: true,
             syntax_tree_operation: true,
             outline_operation: true,
-            name: "Java",
+            name: JAVA.name,
             call_adapter: Some(CallAdapter::Java),
             visibility_adapter: VisibilityAdapter::Java,
             export_forwarding_node: None,
@@ -201,18 +280,19 @@ fn other_languages() -> Vec<LanguageEntry> {
                 terminated_fragment_kind: Some("method_invocation"),
                 ..PatternSyntax::DOLLAR
             },
-            selector_aliases: &[],
-            extensions: &["java"],
+            selector_aliases: JAVA.aliases,
+            extensions: JAVA.extensions,
             also_parses: &[],
-            language_id: Some("java"),
-            language: tree_sitter_java::LANGUAGE.into(),
+            language_id: Some(JAVA.id),
+            language,
             comment_style: CommentStyle::C,
-        },
-        LanguageEntry {
+        }),
+        C.language().map(|language| LanguageEntry {
+            compact_operation: true,
             structural_operation: true,
             syntax_tree_operation: true,
             outline_operation: true,
-            name: "C",
+            name: C.name,
             call_adapter: Some(CallAdapter::Ordinary),
             visibility_adapter: VisibilityAdapter::CFamily,
             export_forwarding_node: None,
@@ -220,12 +300,14 @@ fn other_languages() -> Vec<LanguageEntry> {
             test_frameworks: &[],
             fact_capabilities: MODULE_FACTS,
             pattern_syntax: PatternSyntax::C_FAMILY,
-            selector_aliases: &[],
-            extensions: &["c", "h"],
+            selector_aliases: C.aliases,
+            extensions: C.extensions,
             also_parses: &[],
-            language_id: Some("c"),
-            language: tree_sitter_c::LANGUAGE.into(),
+            language_id: Some(C.id),
+            language,
             comment_style: CommentStyle::C,
-        },
+        }),
     ]
+    .into_iter()
+    .flatten()
 }

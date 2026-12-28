@@ -13,9 +13,13 @@ const cp=require('node:child_process');
 const {syncBuiltinESMExports}=require('node:module');
 const pending=[];const seen=[];
 const source=process.env.TEST_SCHEMA_SOURCE;
-const catalog={tools:[{name:'lspSearch',maxQueries:7}],grammarCapabilities:[{graphFacts:true,extensions:['ts','tsx']},{graphFacts:false,extensions:['md']}]};
+const catalog={tools:process.env.TEST_BAD_SCHEMA==='disabled'?[]:[{name:'lspSearch',maxQueries:7}],grammarCapabilities:[{graphFacts:true,extensions:['ts','tsx']},{graphFacts:false,extensions:['md']}]};
 function answer(command,args){
   if(command===source)return {executable:source};
+  if(args.includes('__graphRun')){
+    const views = [catalog,answer(command,['full']),...['unresolved','witnesses','symbols'].map(op=>answer(command,['operation='+op]))];
+    return process.env.TEST_BAD_SCHEMA==='short'?views.slice(1):views;
+  }
   if(args[0]==='schema')return catalog;
   if(args.includes('full'))return {tools:[{name:'graphQuery',maxQueries:5}]};
   const operation=args.find(x=>x.startsWith('operation=')).slice('operation='.length);
@@ -30,6 +34,11 @@ cp.execFileSync=(command,args)=>{
 };
 cp.execFile=(command,args,options,callback)=>{
   seen.push(args);
+  if(args.includes('__graphRun')){
+    if(process.env.TEST_BAD_SCHEMA==='legacy')queueMicrotask(()=>callback(Object.assign(Error('unsupported'),{code:2}),JSON.stringify({error:'Unknown tool: __graphRun. Known tools: graphBuild, graphQuery'}),''));
+    else queueMicrotask(()=>callback(null,reply(command,args),''));
+    return {};
+  }
   const finish=()=>process.env.TEST_BAD_SCHEMA==='error' && args.includes('operation=symbols')
     ? callback(Error('native exit'),JSON.stringify({error:'selected schema refused'}),'')
     : callback(null,reply(command,args),'');
@@ -41,11 +50,11 @@ process.on('exit',()=>process.stderr.write(JSON.stringify({requests:seen.length,
 syncBuiltinESMExports();
 `;
 
-function run(bad = '') {
+function run(bad = '', native = false) {
   const dir = tempDir('graph-contract-');
   const source = join(dir, 'native');
   const setup = join(dir, 'preload.cjs');
-  writeFileSync(source, 'fake executable image');
+  writeFileSync(source, native ? Buffer.from([0x7f, 0x45, 0x4c, 0x46]) : 'fake executable image');
   writeFileSync(setup, preload);
   const entry = new URL('../src/runtime/lib.ts', import.meta.url).href;
   const script = `import {prepareGraphRun} from ${JSON.stringify(entry)};const first=await prepareGraphRun();const second=await prepareGraphRun();if(first!==second)throw Error('contract not reused');console.log(JSON.stringify({...first,extensions:[...first.extensions]}));`;
@@ -57,6 +66,8 @@ function run(bad = '') {
       env: {
         ...process.env,
         OCTOCODE_CLI: source,
+        OCTOCODE_HOME: join(dir, 'home'),
+        OCTOCODE_GRAPH_CONTRACT_CACHE: '0',
         TMPDIR: dir,
         TEST_SCHEMA_SOURCE: source,
         TEST_BAD_SCHEMA: bad,
@@ -91,6 +102,27 @@ test('parallel schema discovery keeps the native error message from failed comma
   const result = run('error');
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /selected schema refused/);
+});
+
+test('a native schema bundle needs one child, exactly matches old views and accepts disabled LSP', () => {
+  const bundled = run('', true);
+  const legacy = run('legacy', true);
+  for (const result of [bundled, legacy]) assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(bundled.stderr), { requests: 1, pinned: 0 });
+  assert.deepEqual(JSON.parse(legacy.stderr), { requests: 6, pinned: 5 });
+  assert.deepEqual(JSON.parse(bundled.stdout), JSON.parse(legacy.stdout));
+  const disabled = run('disabled', true);
+  assert.equal(disabled.status, 0, disabled.stderr);
+  assert.equal(JSON.parse(disabled.stdout).lspBatch, null);
+});
+
+test('malformed bundles fail validation without falling back', () => {
+  const short = run('short', true);
+  assert.notEqual(short.status, 0);
+  assert.match(short.stderr, /invalid graph schema bundle/);
+  const invalid = run('witnesses', true);
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /graphQuery witnesses schema declares no positive target list maximum/);
 });
 
 const nativeBin = fileURLToPath(

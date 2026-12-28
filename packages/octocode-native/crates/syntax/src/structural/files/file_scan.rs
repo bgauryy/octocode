@@ -81,13 +81,8 @@ impl FileScan<'_> {
             return Err(Error::cancelled());
         }
         let stamp = metadata.and_then(octocode_engine::stamp::SourceStamp::of);
-        let regular_settled =
-            metadata.and_then(crate::grammar::hot_trees::settled_regular_stamp_of);
         let kind = metadata.map(std::fs::Metadata::file_type);
-        Ok((
-            stamp,
-            self.judged(file_path, (kind, stamp, regular_settled))?,
-        ))
+        Ok((stamp, self.judged(file_path, kind, stamp)?))
     }
 
     /// [`Self::file`] of a candidate that is `kind` now, stamped `stamp`
@@ -96,11 +91,8 @@ impl FileScan<'_> {
     fn judged(
         &self,
         file_path: &Path,
-        (kind, stamp, regular_settled): (
-            Option<std::fs::FileType>,
-            Option<octocode_engine::stamp::SourceStamp>,
-            Option<octocode_engine::stamp::SourceStamp>,
-        ),
+        kind: Option<std::fs::FileType>,
+        stamp: Option<octocode_engine::stamp::SourceStamp>,
     ) -> Result<FileOutcome> {
         if !(self.admit)(file_path, kind) {
             return Ok(None);
@@ -118,8 +110,7 @@ impl FileScan<'_> {
         {
             return Ok(Some(outcome));
         }
-        let (tally, file) =
-            self.read_and_match(file_path, stamp, regular_settled, path_string, &ext)?;
+        let (tally, file) = self.read_and_match(file_path, stamp, path_string, &ext)?;
         if let Some((kept, stamp)) = &kept {
             kept.keep(&ext, *stamp, &tally, &file);
         }
@@ -132,7 +123,6 @@ impl FileScan<'_> {
         &self,
         file_path: &Path,
         stamp: Option<octocode_engine::stamp::SourceStamp>,
-        regular_settled: Option<octocode_engine::stamp::SourceStamp>,
         path_string: String,
         ext: &str,
     ) -> Result<FileTally> {
@@ -171,13 +161,9 @@ impl FileScan<'_> {
             return Ok((Tally::PreFilter, file));
         }
 
-        let mut raw_digest = None;
         let bytes = match prefiltered {
             None | Some(Anchored::Miss(_)) => read_source(file_path, self.max_file_bytes),
-            Some(Anchored::Hit(bytes, digest)) => {
-                raw_digest = digest;
-                Ok(bytes)
-            }
+            Some(Anchored::Hit(bytes)) => Ok(bytes),
             Some(Anchored::Large(len)) => Err(SourceSkip::Large(len)),
             Some(Anchored::Unread(skip)) => Err(skip),
         };
@@ -244,11 +230,17 @@ impl FileScan<'_> {
             } else {
                 (ext, entry.language_id)
             };
+        // Admission already digested the original bytes. Only their exact
+        // slice can reuse that digest and cost for the parser as well.
+        let prepared = std::ptr::eq(source.text().as_bytes(), &bytes[..])
+            .then(|| crate::grammar::hot_trees::decode_digest_hex(source.text_digest()))
+            .flatten()
+            .map(|digest| (digest, cost));
         let (tally, mut file) = self.match_source(
             path_string,
             effective_ext,
             effective_lang_id,
-            regular_settled,
+            prepared,
             &source,
             &mut source_error,
             budget,
@@ -256,10 +248,7 @@ impl FileScan<'_> {
         if let Some(error) = source_error {
             return Err(error.into());
         }
-        file.source_sha256 = Some(match raw_digest {
-            Some(digest) => octocode_engine::search::trigram_index::hex_lower(&digest),
-            None => octocode_engine::digest::sha256(&bytes),
-        });
+        file.source_sha256 = source.source_digest().map(str::to_owned);
         Ok((tally, file))
     }
 
@@ -291,7 +280,7 @@ impl FileScan<'_> {
         path_string: String,
         ext: &str,
         language_id: Option<&str>,
-        regular_settled: Option<octocode_engine::stamp::SourceStamp>,
+        prepared: Option<([u8; 32], usize)>,
         admitted: &AdmittedSource<'_>,
         source_error: &mut Option<octocode_engine::text::analysis::SourceError>,
         budget: MapBudget<'_>,
@@ -319,17 +308,18 @@ impl FileScan<'_> {
         };
 
         let mut found = Found::new(self.demand);
-        found.bind_source(crate::structural::SourceBinder::with_budget(
-            admitted, budget,
-        ));
+        found.bind_source(
+            crate::structural::SourceBinder::with_budget(admitted, budget),
+            prepared.map(|(digest, cost)| (content, digest, cost)),
+        );
         let file = std::path::PathBuf::from(&path_string);
-        let parsed_as = file.clone();
         if let Some(trees) = self.trees {
-            found.share_trees(trees, &parsed_as, regular_settled, self.stop);
+            found.share_trees(trees, &file, self.stop);
         }
-        let keep_here = self
-            .keep_line
-            .map(|keep| move |line: u32| keep(&file, line));
+        let keep_here = self.keep_line.map(|keep| {
+            let file = &file;
+            move |line: u32| keep(file, line)
+        });
         if let Some(keep) = &keep_here {
             found.keep_lines(keep);
         }

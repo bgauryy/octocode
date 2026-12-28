@@ -20,6 +20,7 @@ mod open_documents;
 mod parse_waits;
 mod project_loads;
 mod requests;
+mod rust_start;
 mod server_process;
 pub use server_process::{
     LSP_SERVER_ENV_ALLOWLIST, Launch, NO_MODULE_DOWNLOAD, NO_TOOLCHAIN_INSTALL,
@@ -30,7 +31,9 @@ mod stderr;
 mod sync;
 #[cfg(test)]
 mod tests;
+mod watch_queue;
 mod watched;
+pub use watch_queue::{WatchBatch, WatchCapture, WatchFingerprint, WatchInputs, WatchQueue};
 
 pub use crate::transport::{HealthLevel, NOT_QUIESCENT, OpenWork, Readiness, ServerHealth};
 pub use absence::{AskedAt, EmptyAnswer};
@@ -39,7 +42,7 @@ pub use requests::LocationRequest;
 pub use snippets::{
     SNIPPET_CONTENT_WITHHELD, SharedText, SnippetPathAuthorizer, SnippetReadPolicy,
 };
-pub use watched::{WatchedFileUpdate, WatchedSnapshot};
+pub use watched::{WatchSync, WatchedFileUpdate, WatchedSnapshot};
 
 /// Owned shared-access guard on a client's open-document set. Multiple
 /// concurrent queries (references, definition, callers, hover) hold this
@@ -167,6 +170,7 @@ struct NativeLspClientInner {
     /// Lock-free mirror of whether `connection` is installed and open; updated
     /// on connection start, failure (`Shared::fail_with`), and stop.
     alive: Arc<AtomicBool>,
+    rust_start: Option<rust_start::RustStart>,
     stderr_task: Mutex<Option<stderr::StderrDrain>>,
     stderr_lines: Arc<StdMutex<VecDeque<String>>>,
     capabilities: StdMutex<Option<Value>>,
@@ -200,6 +204,7 @@ struct NativeLspClientInner {
     /// independently of `sync_lock` so blocking watched-file walks never stall
     /// concurrent `open_document` / `didChange` calls.
     watched_lock: Mutex<()>,
+    watch_queue: Arc<WatchQueue>,
     /// Coordinates concurrent operations that depend on the open-document set
     /// (shared read guard) against workspace-wide operations that reset it via
     /// `close_all_documents` (exclusive write guard). Outermost operation lock:
@@ -328,10 +333,37 @@ impl NativeLspClient {
         clock: LspClock,
         launch: Launch,
     ) -> Self {
+        Self::launched_with_pressure(
+            config,
+            options,
+            clock,
+            launch,
+            server_process::oversubscribed,
+        )
+    }
+
+    fn launched_with_pressure(
+        config: LspLanguageServerConfig,
+        options: LspClientOptions,
+        clock: LspClock,
+        launch: Launch,
+        oversubscribed: fn() -> bool,
+    ) -> Self {
         // Every launch path (discovery, runtime) gets the per-server
         // safe defaults; user-supplied options still win key by key.
         let mut config = config;
         crate::config::apply_server_default_options(&mut config, None, None);
+        // Launch scheduling must not change the identity of continuation evidence.
+        let config_digest = config_digest(&config);
+        let rust_start = if launch == Launch::Asked && !crate::config::is_as_is_launch(&config) {
+            let busy = oversubscribed();
+            if busy {
+                crate::config::share_go_cpu(&mut config);
+            }
+            rust_start::RustStart::configure(&mut config, busy)
+        } else {
+            None
+        };
         let (project_config, has_project_config_watch) = {
             let names = crate::config::project_config_files(&config.command);
             let active = !names.is_empty();
@@ -344,7 +376,8 @@ impl NativeLspClient {
         };
         Self {
             inner: Arc::new(NativeLspClientInner {
-                config_digest: config_digest(&config),
+                config_digest,
+                rust_start,
                 config,
                 instance: NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 child: Mutex::new(None),
@@ -365,6 +398,7 @@ impl NativeLspClient {
                 sync_lock: Mutex::new(()),
                 in_flight_closes: AtomicUsize::new(0),
                 watched_lock: Mutex::new(()),
+                watch_queue: Arc::default(),
                 document_set_mode: Arc::new(tokio::sync::RwLock::new(())),
                 open_docs: StdMutex::new(OpenDocuments::new(MAX_OPEN_DOCUMENTS)),
                 documents_checked_for: CheckedCalls::new(),

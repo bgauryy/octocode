@@ -323,6 +323,7 @@ export async function refreshGraph(
     const opts = options.lsp === undefined ? {} : { lsp: lspMode(options.lsp) };
     await withEventLog(log, () =>
       refreshRun({
+        events,
         root,
         out,
         opts,

@@ -144,6 +144,8 @@ Review these remaining behaviors directly on the applicable surfaces.
   A credential file name is refused.
 
 #### structureSearch
+
+- On a development build, run `node packages/octocode-benchmark/results/lsp-latency/grammars.mjs`. It checks the parser enum, path inference, matching, outlines, syntax fallback, graph-only providers and compact reads on CLI and MCP. Use the [language matrix](../octocode-native/docs/engine/SUPPORTED_LANGUAGES_AND_FEATURES.md) to distinguish development coverage from the standard package.
 - Calls: `operation: tree` (names only); `maxDepth`; `operation: files` with `sort` by `bytes`, `totalLines`,
   `modifiedAt` (no `order`: largest or newest first); `nameRegex` of a parent and of its child; `view: details`;
   a ranked row's path pasted into `localFetch`.
@@ -158,6 +160,7 @@ Review these remaining behaviors directly on the applicable surfaces.
 - On a line with two different matching calls, each hit gives its 1-based UTF-16 column, including when a page boundary separates the hits.
 
 #### lspSearch
+- For startup changes, repeat the [64-client comparison](results/lsp-latency/fleet.md#how-to-reproduce). Record server sharing, initial load and cache state. Score the first call separately from the retry. Use [the replay audit](results/lsp-latency/profile.md#which-hovers-need-a-retry) to check retry policy against all the measured calls. Record diagnostic changes separately. A syntax fallback cannot verify a semantic hover.
 - Calls: `references`, `definition`, `callers`, `hover`, `documentSymbols`, `workspaceSymbol` on a TS and a
   Rust symbol (needs `line`), cold and repeat.
 - Look for: rows with roles (declaration, import, call); `coverage.state complete` unless something real is

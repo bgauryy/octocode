@@ -118,35 +118,46 @@ pub(super) async fn dispatch(
         Command::Schema {
             tool: None, view, ..
         } if view.as_deref() == Some("flow") => {
-            // A closed pipe (`| head`) is not a failure of the guide.
-            let _ = std::io::Write::write_all(
-                &mut std::io::stdout(),
-                mcp_server::resources::tool_flow().as_bytes(),
-            );
-            0
+            let guide = mcp_server::resources::tool_flow();
+            if json_out {
+                write_json(&serde_json::json!({ "flow": guide }))
+            } else {
+                write_text(guide)
+            }
         }
         Command::Schema { tool, view, select } => {
             // An agent reads the text, each schema in it as its compact
             // signature; `--json` is the machine form programs parse.
             let (view, select) = (view.as_deref(), select.as_deref());
-            let printed = machine_catalog(runtime)
-                .map(|catalog| package.select(catalog))
-                .map_err(|message| schema::SchemaError { message, exit: 5 })
-                .and_then(|machine| match tool.as_deref() {
-                    Some(name) if !package.owns(name) => {
-                        Err(schema::unknown_tool(&machine, package, name))
-                    }
-                    None if json_out => {
-                        schema::package_catalog(&machine, view, package).map(|v| write_json(&v))
-                    }
-                    None => schema::text::catalog(&machine, view, package).map(|t| write_text(&t)),
-                    Some(name) if json_out => {
-                        schema::tool_view(&machine, name, view, select).map(|v| write_json(&v))
-                    }
-                    Some(name) => {
-                        schema::text::tool(&machine, name, view, select).map(|t| write_text(&t))
-                    }
-                });
+            let printed =
+                machine_catalog(runtime)
+                    .map_err(|message| schema::SchemaError { message, exit: 5 })
+                    .and_then(|catalog| {
+                        if json_out
+                            && package == ToolPackage::Graph
+                            && tool.as_deref() == Some("__graphRun")
+                            && view.is_none()
+                            && select.is_none()
+                        {
+                            return schema::graph_run(catalog).map(|views| write_json(&views));
+                        }
+                        let machine = package.select(catalog);
+                        match tool.as_deref() {
+                            Some(name) if !package.owns(name) => {
+                                Err(schema::unknown_tool(&machine, package, name))
+                            }
+                            None if json_out => schema::package_catalog(&machine, view, package)
+                                .map(|v| write_json(&v)),
+                            None => schema::text::catalog(&machine, view, package)
+                                .map(|t| write_text(&t)),
+                            Some(name) if json_out => {
+                                schema::tool_view(&machine, name, view, select)
+                                    .map(|v| write_json(&v))
+                            }
+                            Some(name) => schema::text::tool(&machine, name, view, select)
+                                .map(|t| write_text(&t)),
+                        }
+                    });
             match printed {
                 Ok(code) => code,
                 Err(error) => {

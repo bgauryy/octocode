@@ -25,6 +25,7 @@ mod overloads;
 mod parser_fallback;
 mod python;
 mod python_roots;
+mod qualified_imports;
 mod receiver_gaps;
 mod rust;
 mod rust_idioms;

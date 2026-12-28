@@ -20,7 +20,10 @@ impl ToolOutput for Output {
             // when a literal was searched) are the whole answer.
             ErrorCode::FileTooLarge => octocode_runtime_base::response::output::NO_HINT,
             ErrorCode::LanguageRequired => {
-                "Set parser to the grammar of the source files (e.g. \"typescript\", \"rust\")."
+                "Set parser to a source grammar listed in grammarCapabilities by schema --view full --json."
+            }
+            ErrorCode::LanguageUnsupported if super::language::empty_registry_hint().is_some() => {
+                octocode_runtime_base::response::output::NO_HINT
             }
             ErrorCode::LanguageUnsupported => {
                 "Search the text directly. Set parser only for a supported grammar."

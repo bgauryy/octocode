@@ -170,6 +170,124 @@ fn symbol_kinds_are_advertised_for_document_and_workspace_symbols() {
 }
 
 #[test]
+fn go_runtimes_share_busy_hosts_and_keep_explicit_parallelism() {
+    paused(|clock| async move {
+        let launch = |config, busy: fn() -> bool| {
+            NativeLspClient::launched_with_pressure(
+                config,
+                LspClientOptions::default(),
+                clock.lsp(),
+                Launch::Asked,
+                busy,
+            )
+        };
+        let procs =
+            |client: &NativeLspClient| client.config().env.as_ref()?.get("GOMAXPROCS").cloned();
+        let gc = |client: &NativeLspClient| client.config().env.as_ref()?.get("GOGC").cloned();
+        assert_eq!(procs(&launch(ts_config(), || true)), None);
+        let cores = octocode_engine::cpu::host_cores();
+        for (command, workers) in [
+            ("/opt/bin/gopls", cores.div_ceil(2)),
+            ("tsgo", cores.saturating_sub(cores.isqrt()).max(1)),
+            ("tsc", cores.saturating_sub(cores.isqrt()).max(1)),
+        ] {
+            let mut config = ts_config();
+            config.command = command.into();
+            config.args = Some(vec!["--lsp".into()]);
+            let idle = launch(config.clone(), || false);
+            let busy = launch(config.clone(), || true);
+            assert_eq!(procs(&idle), None);
+            assert_eq!(procs(&busy), Some(workers.to_string()));
+            assert_eq!(busy.inner.config_digest, idle.inner.config_digest);
+            assert_eq!(gc(&idle), None);
+            assert_eq!(gc(&busy).as_deref(), Some("200"));
+            let mut uncapped = config.clone();
+            uncapped.max_memory_mb = Some(0);
+            assert_eq!(gc(&launch(uncapped, || true)), None);
+            let mut verbatim = config.clone();
+            verbatim.language_id = Some("asm".into());
+            assert_eq!(launch(verbatim, || true).config().env, None);
+            config.env = Some(
+                [
+                    ("GOMAXPROCS".into(), "7".into()),
+                    ("GOGC".into(), "50".into()),
+                ]
+                .into(),
+            );
+            let custom = launch(config, || true);
+            assert_eq!(procs(&custom).as_deref(), Some("7"));
+            assert_eq!(gc(&custom).as_deref(), Some("50"));
+        }
+    });
+}
+
+#[test]
+fn rust_foreground_start_leaves_index_priming_to_prewarm_and_respects_overrides() {
+    paused(|clock| async move {
+        let mut config = ts_config();
+        config.command = "rust-analyzer".into();
+        config.language_id = Some("rust".into());
+        let launch = |config, mode| {
+            NativeLspClient::launched_with_pressure(
+                config,
+                LspClientOptions::default(),
+                clock.lsp(),
+                mode,
+                || true,
+            )
+        };
+        let asked = launch(config.clone(), Launch::Asked);
+        let prewarm = launch(config.clone(), Launch::Prewarm);
+        let params =
+            |client: &NativeLspClient| lifecycle::initialize_params(client.config()).unwrap();
+        let key = "/initializationOptions/cachePriming/enable";
+        let idle = NativeLspClient::launched_with_pressure(
+            config.clone(),
+            LspClientOptions::default(),
+            clock.lsp(),
+            Launch::Asked,
+            || false,
+        );
+        assert_eq!(
+            params(&idle).pointer(key),
+            cfg!(target_os = "macos").then_some(&json!(false))
+        );
+        assert_eq!(params(&asked).pointer(key), Some(&json!(false)));
+        assert_eq!(params(&prewarm).pointer(key), None);
+        assert_eq!(asked.inner.config_digest, prewarm.inner.config_digest);
+        let workers = "/initializationOptions/numThreads";
+        assert_eq!(params(&asked).pointer(workers), Some(&json!(1)));
+        assert_eq!(
+            params(&idle).pointer(workers),
+            cfg!(target_os = "macos").then_some(&json!(1))
+        );
+        assert_eq!(params(&prewarm).pointer(workers), None);
+        // The main request worker is independent of the global indexing pool.
+        assert_eq!(asked.config().env, config.env);
+        for name in ["RAYON_NUM_THREADS", "RAYON_RS_NUM_CPUS"] {
+            let mut custom = config.clone();
+            custom.env = Some([(name.to_owned(), "4".to_owned())].into());
+            let client = launch(custom.clone(), Launch::Asked);
+            assert_eq!(client.config().env, custom.env);
+        }
+        for count in [json!(4), Value::Null] {
+            config.initialization_options = Some(json!({"numThreads": count}));
+            let client = launch(config.clone(), Launch::Asked);
+            assert_eq!(params(&client).pointer(workers), Some(&count));
+        }
+        for setting in [json!({"enable":true}), json!({"numThreads":2})] {
+            config.initialization_options = Some(json!({"cachePriming":setting}));
+            let client = launch(config.clone(), Launch::Asked);
+            assert_eq!(params(&client).pointer(workers), None);
+            assert_eq!(
+                params(&client)["initializationOptions"]["cachePriming"],
+                setting
+            );
+        }
+    });
+}
+
+#[test]
 fn rust_analyzer_client_starts_headless_unless_the_caller_overrides() {
     let mut config = ts_config();
     config.command = "rust-analyzer".into();
@@ -257,7 +375,7 @@ fn a_server_that_registers_for_file_events_receives_them() {
         let root = TmpDir::new();
         let unchanged = |_: &str, before: &str, after: &str| before == after;
         client
-            .sync_watched_files(|previous| {
+            .sync_watched_files(WatchSync::BeforeRead, |previous| {
                 std::future::ready(WatchedFileUpdate::new(
                     &root,
                     &[root.to_path_buf()],
@@ -269,7 +387,7 @@ fn a_server_that_registers_for_file_events_receives_them() {
             .await
             .expect("initial snapshot");
         client
-            .sync_watched_files(|previous| {
+            .sync_watched_files(WatchSync::BeforeRead, |previous| {
                 std::future::ready(WatchedFileUpdate::new(
                     &root,
                     &[root.to_path_buf()],
@@ -336,50 +454,67 @@ fn watched_snapshots_are_captured_in_commit_order() {
         let stage = AtomicUsize::new(0);
         let (release, released) = tokio::sync::oneshot::channel();
         let (first_root, first_stage) = (&root, &stage);
-        let mut first = Box::pin(client.sync_watched_files(|previous| async move {
-            assert!(previous.is_none());
-            first_stage.store(1, Ordering::SeqCst);
-            released.await.expect("release first capture");
-            first_stage.store(2, Ordering::SeqCst);
-            WatchedFileUpdate::new(
-                first_root,
-                &[first_root.to_path_buf()],
-                previous.as_deref(),
-                BTreeMap::from([("a.rs".to_owned(), "one".to_owned())]),
-                |_, before, after| before == after,
-            )
-        }));
+        let mut first = Box::pin(client.sync_watched_files(
+            WatchSync::BeforeRead,
+            |previous| async move {
+                assert!(previous.is_none());
+                first_stage.store(1, Ordering::SeqCst);
+                released.await.expect("release first capture");
+                first_stage.store(2, Ordering::SeqCst);
+                WatchedFileUpdate::new(
+                    first_root,
+                    &[first_root.to_path_buf()],
+                    previous.as_deref(),
+                    BTreeMap::from([("a.rs".to_owned(), "one".to_owned())]),
+                    |_, before, after| before == after,
+                )
+            },
+        ));
         tokio::select! {
             biased;
             result = &mut first => panic!("first capture must wait: {result:?}"),
             () = std::future::ready(()) => {}
         }
         assert_eq!(stage.load(Ordering::SeqCst), 1);
-        let mut second = Box::pin(client.sync_watched_files(|previous| {
-            assert_eq!(
-                stage.load(Ordering::SeqCst),
-                2,
-                "capture is inside the lock"
-            );
-            assert_eq!(
-                previous
-                    .as_ref()
-                    .and_then(|files| files.get(&*root.join("a.rs").to_string_lossy())),
-                Some(&"one".to_owned()),
-                "the second capture compares with the committed first snapshot"
-            );
-            stage.store(3, Ordering::SeqCst);
-            std::future::ready(WatchedFileUpdate::new(
-                &root,
-                &[root.to_path_buf()],
-                previous.as_deref(),
-                BTreeMap::from([
-                    ("a.rs".to_owned(), "one".to_owned()),
-                    ("b.rs".to_owned(), "two".to_owned()),
-                ]),
-                |_, before, after| before == after,
-            ))
-        }));
+        // The server registered during two concurrent reads. Both saw
+        // an empty baseline, but only one walk should run under the lock.
+        let mut late = Box::pin(
+            client.sync_watched_files(WatchSync::InitialOnly, |_| async {
+                Err::<WatchedFileUpdate, _>(rpc_error(json!({"message":"redundant capture"})))
+            }),
+        );
+        tokio::select! {
+            biased;
+            result = &mut late => panic!("baseline still pending: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        let mut second = Box::pin(
+            client.sync_watched_files(WatchSync::BeforeRead, |previous| {
+                assert_eq!(
+                    stage.load(Ordering::SeqCst),
+                    2,
+                    "capture is inside the lock"
+                );
+                assert_eq!(
+                    previous
+                        .as_ref()
+                        .and_then(|files| files.get(&*root.join("a.rs").to_string_lossy())),
+                    Some(&"one".to_owned()),
+                    "the second capture compares with the committed first snapshot"
+                );
+                stage.store(3, Ordering::SeqCst);
+                std::future::ready(WatchedFileUpdate::new(
+                    &root,
+                    &[root.to_path_buf()],
+                    previous.as_deref(),
+                    BTreeMap::from([
+                        ("a.rs".to_owned(), "one".to_owned()),
+                        ("b.rs".to_owned(), "two".to_owned()),
+                    ]),
+                    |_, before, after| before == after,
+                ))
+            }),
+        );
         tokio::select! {
             biased;
             result = &mut second => panic!("second capture must wait: {result:?}"),
@@ -388,6 +523,8 @@ fn watched_snapshots_are_captured_in_commit_order() {
         assert_eq!(stage.load(Ordering::SeqCst), 1);
         release.send(()).expect("release");
         first.await.expect("first sync");
+        late.await
+            .expect("the first capture already installed the baseline");
         second.await.expect("second sync");
         let event = read_client_frame(&mut reader).await;
         assert_eq!(
@@ -405,6 +542,59 @@ fn watched_snapshots_are_captured_in_commit_order() {
 }
 
 #[test]
+fn cancelling_a_watched_update_retires_only_after_enqueue() {
+    paused(|clock| async move {
+        use super::document_sync::client_with_fake_server_using;
+        use std::collections::BTreeMap;
+        use tokio::io::AsyncReadExt;
+
+        let (client, mut reader, _writer) =
+            client_with_fake_server_using(client_on(&clock, ts_config()), 1).await;
+        let root = TmpDir::new();
+        let root = &root.0;
+        let capture = |files| {
+            client.sync_watched_files(WatchSync::BeforeRead, move |previous| {
+                std::future::ready(WatchedFileUpdate::new(
+                    root,
+                    std::slice::from_ref(root),
+                    previous.as_deref(),
+                    files,
+                    |_, before, after| before == after,
+                ))
+            })
+        };
+        capture(BTreeMap::new()).await.expect("baseline");
+
+        let mut preparing = Box::pin(client.sync_watched_files(WatchSync::BeforeRead, |_| {
+            std::future::pending::<octocode_engine::error::Result<WatchedFileUpdate>>()
+        }));
+        tokio::select! {
+            biased;
+            result = &mut preparing => panic!("capture must wait: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        drop(preparing);
+        assert!(client.is_alive().await, "no event left the client");
+
+        // One byte proves the Created event is in the writer's hands.
+        // The one-byte pipe prevents the rest of the frame from flushing.
+        let mut creating = Box::pin(capture(BTreeMap::from([("new.rs".into(), "one".into())])));
+        tokio::select! {
+            result = &mut creating => panic!("write must wait: {result:?}"),
+            first = reader.read_u8() => { first.expect("first byte"); }
+        }
+        drop(creating);
+        // The file disappeared before retry. Comparing two empty snapshots
+        // would now miss the deletion of a file the server may have seen.
+        assert!(
+            capture(BTreeMap::new()).await.is_err(),
+            "unsafe session reused"
+        );
+        assert!(!client.is_alive().await);
+    });
+}
+
+#[test]
 fn a_failed_watched_event_write_preserves_the_committed_snapshot() {
     paused(|clock| async move {
         use super::document_sync::client_with_fake_server_using;
@@ -416,7 +606,7 @@ fn a_failed_watched_event_write_preserves_the_committed_snapshot() {
         let root = TmpDir::new();
         let first = BTreeMap::from([("a.rs".to_owned(), "before".to_owned())]);
         client
-            .sync_watched_files(|previous| {
+            .sync_watched_files(WatchSync::BeforeRead, |previous| {
                 std::future::ready(WatchedFileUpdate::new(
                     &root,
                     &[root.to_path_buf()],
@@ -430,7 +620,7 @@ fn a_failed_watched_event_write_preserves_the_committed_snapshot() {
         drop(reader);
         let prepared = AtomicBool::new(false);
         let result = client
-            .sync_watched_files(|previous| {
+            .sync_watched_files(WatchSync::BeforeRead, |previous| {
                 prepared.store(true, Ordering::SeqCst);
                 std::future::ready(WatchedFileUpdate::new(
                     &root,
@@ -473,7 +663,7 @@ async fn a_failed_first_watched_capture_requires_a_fresh_session() {
         client_with_fake_server_using(NativeLspClient::new(ts_config()), 64 * 1024).await;
     assert!(client.is_alive().await);
     let failed = client
-        .sync_watched_files(|previous| async move {
+        .sync_watched_files(WatchSync::BeforeRead, |previous| async move {
             assert!(previous.is_none());
             Err::<WatchedFileUpdate, _>(Error::new("capture failed"))
         })
@@ -485,7 +675,7 @@ async fn a_failed_first_watched_capture_requires_a_fresh_session() {
     // No successful snapshot exists from which to derive its Deleted event.
     let root = TmpDir::new();
     let retry = client
-        .sync_watched_files(|previous| {
+        .sync_watched_files(WatchSync::BeforeRead, |previous| {
             std::future::ready(WatchedFileUpdate::new(
                 &root,
                 &[root.to_path_buf()],
@@ -508,7 +698,7 @@ async fn a_failed_first_watched_capture_requires_a_fresh_session() {
     let (fresh, _fresh_reader, _fresh_writer) =
         client_with_fake_server_using(NativeLspClient::new(ts_config()), 64 * 1024).await;
     fresh
-        .sync_watched_files(|previous| {
+        .sync_watched_files(WatchSync::BeforeRead, |previous| {
             assert!(previous.is_none());
             std::future::ready(WatchedFileUpdate::new(
                 &root,
@@ -529,7 +719,7 @@ async fn a_cancelled_first_watched_capture_requires_a_fresh_session() {
     use super::document_sync::client_with_fake_server_using;
     let (client, _reader, _writer) =
         client_with_fake_server_using(NativeLspClient::new(ts_config()), 64 * 1024).await;
-    let mut capture = Box::pin(client.sync_watched_files(|_| {
+    let mut capture = Box::pin(client.sync_watched_files(WatchSync::BeforeRead, |_| {
         std::future::pending::<octocode_engine::error::Result<WatchedFileUpdate>>()
     }));
     tokio::select! {

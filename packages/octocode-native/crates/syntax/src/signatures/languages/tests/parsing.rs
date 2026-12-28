@@ -98,6 +98,10 @@ fn fixture(ext: &str) -> &'static str {
             "__global__ void target(int *value) {\n  int body_marker = helper(*value);\n  *value = body_marker;\n}\n"
         }
         "asm" => "target:\n  mov body_marker, %rax\n  call helper\n  ret\n",
+        "sh" => "target() {\n  helper body_marker\n}\n",
+        "php" => "<?php\nfunction target($value) {\n  $body_marker = helper($value);\n}\n",
+        "kt" => "fun target(value: Int) {\n  val body_marker = helper(value)\n}\n",
+        "ps1" => "function target {\n  helper body_marker\n}\n",
         _ => panic!("missing grammar fixture for .{ext}"),
     }
 }

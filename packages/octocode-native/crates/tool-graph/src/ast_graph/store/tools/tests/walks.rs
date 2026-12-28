@@ -435,7 +435,6 @@ fn thirty_concurrent_graph_queries_share_one_freshness_check_and_debounce_lease(
     let start_barrier = Arc::new(Barrier::new(CONCURRENT));
     let leader_entered = Arc::new(AtomicUsize::new(0));
     let checks_for_target = Arc::new(AtomicUsize::new(0));
-    let lease_writes_for_target = Arc::new(AtomicUsize::new(0));
     let release_leader = Arc::new(Barrier::new(2));
 
     // Guard restores the hooks even on panic.
@@ -446,9 +445,6 @@ fn thirty_concurrent_graph_queries_share_one_freshness_check_and_debounce_lease(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             *crate::ast_graph::store::SNAPSHOT_CHANGES_HOOK
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-            *crate::ast_graph::store::snapshots::LEASE_WRITE_HOOK
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
@@ -479,19 +475,6 @@ fn thirty_concurrent_graph_queries_share_one_freshness_check_and_debounce_lease(
                 }
             }));
     }
-    {
-        let target_dir = snap_dir.clone();
-        let lease_writes_for_target = Arc::clone(&lease_writes_for_target);
-        *crate::ast_graph::store::snapshots::LEASE_WRITE_HOOK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Arc::new(move |dir: &Path| {
-                if dir == target_dir {
-                    lease_writes_for_target.fetch_add(1, Ordering::AcqRel);
-                }
-            }));
-    }
-
     let snapshots = Arc::new(SnapshotReads::new("concurrent-freshness-policy".into()));
     let paths = workspace_policy(&dir.0);
     let request = octocode_runtime_base::contracts::validate_built_query(
@@ -542,8 +525,11 @@ fn thirty_concurrent_graph_queries_share_one_freshness_check_and_debounce_lease(
         checks_delta, 1,
         "30 concurrent graphQuery calls should run 1 freshness check, got {checks_delta}"
     );
-    // A second burst right after (< 1 s) must debounce renew_lease to 0 writes.
-    let writes_after_first_burst = lease_writes_for_target.load(Ordering::Acquire);
+    assert!(
+        snap_dir
+            .join(crate::ast_graph::store::snapshots::READ_LEASE_FILE)
+            .is_file()
+    );
     for _ in 0..5 {
         let res = execute_query(
             &request,
@@ -556,9 +542,36 @@ fn thirty_concurrent_graph_queries_share_one_freshness_check_and_debounce_lease(
         .expect("query");
         assert_eq!(res.status, None, "{}", res.data);
     }
-    assert_eq!(
-        lease_writes_for_target.load(Ordering::Acquire),
-        writes_after_first_burst,
-        "renew_lease must debounce repeated reads within < 1 s"
-    );
+}
+
+// Exercise lease coalescing independently of query scheduling. The OS can
+// take longer than the debounce window to schedule a single query.
+#[test]
+fn concurrent_readers_write_one_lease_per_window_and_repair_a_missing_marker() {
+    use crate::ast_graph::store::snapshots::{LEASE_DEBOUNCE, READ_LEASE_FILE, renew_lease_at};
+    let dir = Fixture::new();
+    let now = std::time::Instant::now();
+    let readers = 30;
+    let barrier = std::sync::Barrier::new(readers);
+    let writes = std::thread::scope(|scope| {
+        let jobs = (0..readers)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    renew_lease_at(&dir.0, now).expect("renew")
+                })
+            })
+            .collect::<Vec<_>>();
+        jobs.into_iter()
+            .map(|job| usize::from(job.join().expect("reader")))
+            .sum::<usize>()
+    });
+    assert_eq!(writes, 1);
+    for _ in 0..5 {
+        assert!(!renew_lease_at(&dir.0, now + LEASE_DEBOUNCE / 2).expect("debounce"));
+    }
+    let expiry = now + LEASE_DEBOUNCE;
+    assert!(renew_lease_at(&dir.0, expiry).expect("expired"));
+    std::fs::remove_file(dir.0.join(READ_LEASE_FILE)).expect("remove marker");
+    assert!(renew_lease_at(&dir.0, expiry).expect("restore"));
 }

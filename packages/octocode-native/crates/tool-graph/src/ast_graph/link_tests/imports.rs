@@ -330,9 +330,9 @@ fn path_edges_carry_import_lines() {
     assert_eq!(path["hops"][1]["edgeLine"], 2, "{path}");
 }
 
-/// The agents-communication shape: `bin/cli.mjs` imports its build output
+/// `bin/cli.mjs` imports its build output
 /// `../dist/cli.js` (pruned from the scan) and `database.ts` imports
-/// `../../assets/schema.sql` (a loader asset no grammar parses). Both files
+/// a DDL asset outside the grammar registry. Both files
 /// exist on disk under the root, so neither is a linking gap nor an
 /// `unresolved-import` finding; an import of a missing file still is.
 #[test]
@@ -342,13 +342,16 @@ fn files_on_disk_the_scan_does_not_hold_are_no_linking_gap() {
         ("dist/cli.js", "export const built = 1;\n"),
         (
             "src/runtime/database.ts",
-            "import schemaSql from '../../assets/schema.sql';\nimport { gone } from './missing';\nexport const schema = [schemaSql, gone];\n",
+            "import schemaSql from '../../assets/schema.sql';\nimport '../../assets/schema.ddl';\nimport { gone } from './missing';\nexport const schema = [schemaSql, gone];\n",
         ),
+        ("assets/schema.ddl", "CREATE TABLE other (id INTEGER);\n"),
         ("assets/schema.sql", "CREATE TABLE t (id INTEGER);\n"),
     ]);
     let root = ingested(&temp);
     let imports = &ask(root, "stats", None)["imports"];
     assert_eq!(imports["unresolvedInternal"], 1, "{imports}");
+    // SQL has graph facts in the all-grammar test profile.
+    assert_eq!(imports["resolved"], 1, "{imports}");
     assert_eq!(imports["unscanned"], 2, "{imports}");
     let issues = ask_with(root, "issues", None, |o| {
         o.detectors = vec!["unresolved-import".into()];

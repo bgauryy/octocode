@@ -18,6 +18,10 @@ fn directory_graph_build_partitions_facts_and_markup_from_one_shared_snapshot() 
         "App.vue",
         "<template><div/></template>\n<script setup lang=\"ts\">\nimport { entry } from './src/entry';\nconsole.log(entry);\n</script>\n",
     );
+    dir.write(
+        "page.html",
+        "<script type=\"module\">import { entry } from './src/entry';</script>\n",
+    );
     let root = dir.0.as_path().canonicalize().expect("canonical root");
     let paths = workspace_policy(&root);
 
@@ -46,8 +50,10 @@ fn directory_graph_build_partitions_facts_and_markup_from_one_shared_snapshot() 
         "one build_graph must call obtain_snapshot once, not walk twice"
     );
     assert!(built.facts.contains_key("src/entry.ts"));
+    assert!(built.facts.contains_key("App.vue"));
+    assert!(!built.markup_not_linked.contains_key("vue"));
     assert_eq!(
-        built.markup_not_linked.get("vue"),
+        built.markup_not_linked.get("html"),
         Some(&1),
         "script-bearing markup partitioned from the same snapshot: {:?}",
         built.markup_not_linked
@@ -55,7 +61,7 @@ fn directory_graph_build_partitions_facts_and_markup_from_one_shared_snapshot() 
     assert!(
         built.diagnostics.iter().any(|diag| {
             diag.code == DiagnosticCode::UnlinkedPathImport
-                && diag.file == "App.vue"
+                && diag.file == "page.html"
                 && diag.target.as_deref() == Some("src/entry.ts")
         }),
         "markup script import linked against scanned fact file: {:?}",

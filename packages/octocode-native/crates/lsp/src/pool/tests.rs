@@ -2,6 +2,7 @@ mod cancellation;
 mod eviction;
 mod family;
 mod keys;
+mod prewarm;
 mod reuse;
 mod starts;
 mod supervisor;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve, join } from 'node:path';
-import { rows } from './release-report.mjs';
+import { median, rows } from './release-report.mjs';
 import { asCsv, report } from './panel-report.mjs';
 import { requestUsage } from './request-usage.mjs';
 import { sessionDir } from './blind-panel.mjs';
@@ -96,6 +96,25 @@ function usageTable(records, sessions, turns) {
     .join('\n');
 }
 
+function pairedSavings(turns, base, v20) {
+  const { arm } = base;
+  const name = arm === 'gh' ? 'GitHub CLI' : arm;
+  const field = arm + 'Uncached';
+  const quality = arm === 'gh' ? 'v20QualityVsGh' : 'v20QualityVsV19';
+  const cheaper = turns.filter(t => +t.v20Uncached < +t[field]);
+  const comparable = cheaper.filter(t => +t[quality] >= +t[arm + 'Quality']);
+  const delta = t => t[field] - t.v20Uncached;
+  const largest = turns.reduce((a, b) => (delta(b) > delta(a) ? b : a));
+  const rest = base.uncachedInput - largest[field];
+  const saving =
+    rest > 0
+      ? (100 * (1 - (v20.uncachedInput - largest.v20Uncached) / rest)).toFixed(
+          1
+        ) + '%'
+      : '—';
+  return `| ${name} | ${fmt(base.uncachedInput - v20.uncachedInput)} | ${cheaper.length} | ${comparable.length} | ${largest.question} (${fmt(delta(largest))}) | ${saving} |`;
+}
+
 export function renderStudy(raw, meta, pin) {
   assert.equal(
     meta.nativeSha256,
@@ -144,6 +163,7 @@ export function renderStudy(raw, meta, pin) {
     if ([r.input, r.cached, r.uncached].every(Boolean))
       assert.equal(r.input - r.cached, +r.uncached);
   }
+  const evidence = [];
   const panels = ['v19', 'gh'].map(arm => {
     const reviews = table(arm === 'gh' ? 'reviews' : 'v19-reviews');
     assert.equal(reviews.length, 60);
@@ -172,14 +192,37 @@ export function renderStudy(raw, meta, pin) {
       }
     }
     const votes = label => turns.filter(t => t[pref] === label).length;
-    const quality = s => {
-      const avg = sum(reviews, `${s.arm}Quality`) / reviews.length;
-      assert.equal(+avg.toFixed(4), +s[`${arm}PanelQuality`]);
-      return avg.toFixed(3);
-    };
-    return `| ${arm} | ${quality(base)} | ${quality(v)} | ${votes(arm)} | ${votes('v20')} | ${votes('tie')} | ${votes('split')} |`;
+    const scores = [base, v].map(s => {
+      const validate = (metric, value) => {
+        const key = arm + 'Panel' + metric;
+        assert.equal(+s[key], +value.toFixed(4), key);
+      };
+      const mean = metric => {
+        const avg = sum(reviews, s.arm + metric) / reviews.length;
+        validate(metric, avg);
+        return avg.toFixed(3);
+      };
+      const supported = new Map();
+      for (const r of reviews) {
+        const value = r[s.arm + 'Supported'];
+        assert.match(value, /^(1|0|true|false)$/);
+        if (value === '1' || value === 'true')
+          supported.set(r.question, (supported.get(r.question) ?? 0) + 1);
+      }
+      const count = [...supported.values()].filter(n => n === 2).length;
+      validate('UnanimousSupport', count);
+      validate('UnanimousWins', votes(s.arm));
+      return { quality: mean('Quality'), depth: mean('Depth'), count };
+    });
+    const [before, after] = scores;
+    const label = arm === 'gh' ? 'GitHub CLI' : arm;
+    evidence.push(
+      `| ${label} | ${before.depth} | ${after.depth} | ${before.count}/${turns.length} | ${after.count}/${turns.length} |`
+    );
+    return `| ${label} | ${before.quality} | ${after.quality} | ${votes(arm)} | ${votes('v20')} | ${votes('tie')} | ${votes('split')} |`;
   });
   const metrics = [
+    ['Total input including cache', 'totalContextInput'],
     ['Uncached input', 'uncachedInput'],
     ['Uncached on the first request of each turn', 'firstFresh'],
     ['Uncached on later requests', 'laterFresh'],
@@ -195,6 +238,7 @@ export function renderStudy(raw, meta, pin) {
     ['Median turn, s', 'medianWallS'],
     ['95th percentile turn, s', 'p95WallS'],
   ];
+  const middle = arms.map(a => fmt(median(turns.map(t => +t[a + 'Uncached']))));
   const body = metrics
     .map(
       ([label, key]) =>
@@ -205,7 +249,7 @@ export function renderStudy(raw, meta, pin) {
     .map(t => {
       const inputs = arms.map(a => +t[`${a}Uncached`]);
       const min = Math.min(...inputs);
-      return `| ${t.question} | ${inputs.map(i => (i === min ? `**${fmt(i)}**` : fmt(i))).join(' | ')} | ${t.v19VsV20Pref} | ${t.ghVsV20Pref} |`;
+      return `| ${t.question} | ${inputs.map(i => (i === min ? `**${fmt(i)}**` : fmt(i))).join(' | ')} | ${t.v19Quality} → ${t.v20QualityVsV19} | ${t.ghQuality} → ${t.v20QualityVsGh} | ${t.v19VsV20Pref} | ${t.ghVsV20Pref} |`;
     })
     .join('\n');
   const judgeUsage = key =>
@@ -225,10 +269,21 @@ export function renderStudy(raw, meta, pin) {
 | Session metric | Octocode 19.1.0 | Octocode 20.4.0 | GitHub CLI ${meta.ghVersion} |
 |---|---:|---:|---:|
 ${body}
+| Median uncached input per question | ${middle.join(' | ')} |
 
 The two uncached subtotals split each turn at its first model request. The first request can include earlier conversation history. A call with an error can be followed by a successful retry. All 90 turns completed.
 
 The v20 goals were at most 500,000 uncached input tokens, 28 minutes and 120 tool calls, with mean quality of at least 9.90 against GitHub CLI. v20 met ${[v.uncachedInput <= 500000, v.sessionWallS <= 1680, v.toolCalls <= 120, v.ghPanelQuality >= 9.9].filter(Boolean).length} of these four goals.
+
+### Quality and token savings by question
+
+Each comparison covers all ${turns.length} questions. “Both” counts questions where v20 used strictly fewer uncached input tokens and earned an equal or higher mean quality score from the two judges. Scores measure correctness and completeness. Judges also recorded a separate preference.
+
+| Baseline | Uncached tokens saved | Fewer tokens | Both | Largest saving (tokens) | Saving without that question |
+|---|---:|---:|---:|---:|---:|
+${[sessions[0], sessions[2]].map(base => pairedSavings(turns, base, v)).join('\n')}
+
+The final column removes the same question from both totals and recalculates the percentage. It shows how much the largest saving affected this run. Later turns still include earlier conversation history. The percentages describe token use, and provider charges are unavailable.
 
 ### Uncached input and conversation growth
 
@@ -248,14 +303,20 @@ Gemini 4 Carbon and Gemini 4 Neon independently compared the same v20 answers ag
 |---|---:|---:|---:|---:|---:|---:|
 ${panels.join('\n')}
 
-The [review log](${link(file('panel-costs'))}) counts ${costs.length} attempts, including ${costs.length - accepted.length} unaccepted attempts. Recorded judge usage was ${judgeUsage('uncached')} uncached input tokens and ${judgeUsage('output')} output tokens. Judge usage is separate from the research totals. Provider charges are unavailable.
+The [judging rubric](../packages/octocode-benchmark/instructions/judge.md) scores depth out of five for reasoning and evidence. “Supported” requires both judges to confirm that every required material claim was present and supported. Each panel reviewed the same v20 answers against a different baseline.
+
+| Baseline | Baseline depth | v20 depth | Baseline supported | v20 supported |
+|---|---:|---:|---:|---:|
+${evidence.join('\n')}
+
+The [review log](${link(file('panel-costs'))}) counts ${costs.length} attempts, including ${costs.length - accepted.length} unaccepted attempts. Recorded judge usage was ${judgeUsage('uncached')} uncached input tokens and ${judgeUsage('output')} output tokens. Judge usage is separate from the research totals.
 
 ### New results by question
 
-All three sessions used the same ordered prompts from [the GitHub bank](https://github.com/bgauryy/octocode/tree/${meta.revision}/packages/octocode-benchmark/questions/github), with [Q13 restricted to patch metadata](${link('Q13.md')}). Compare the three arms within this run. The [issue](https://github.com/redis/redis/issues/15389) and [merged pull request](https://github.com/redis/redis/pull/15433) are the references for Q13. The changed prompt and different builds make the historical comparison approximate. Each row shows uncached input with the lowest value in bold. Verdicts name the preferred answer or the panel outcome.
+All three sessions used the same ordered prompts from [the GitHub bank](https://github.com/bgauryy/octocode/tree/${meta.revision}/packages/octocode-benchmark/questions/github), with [Q13 restricted to patch metadata](${link('Q13.md')}). Compare the three arms within this run. The [issue](https://github.com/redis/redis/issues/15389) and [merged pull request](https://github.com/redis/redis/pull/15433) are the references for Q13. The changed prompt and different builds make the historical comparison approximate. Each row shows uncached input with the lowest value in bold. Each arrow compares the baseline’s mean quality score with v20’s score on that panel. The last two columns give the judges’ preference.
 
-| ID | v19 | v20 | gh | v19 vs v20 | gh vs v20 |
-|---|---:|---:|---:|---|---|
+| ID | v19 | v20 | gh | Quality v19 → v20 | Quality gh → v20 | Pick vs v19 | Pick vs gh |
+|---|---:|---:|---:|---:|---:|---|---|
 ${questions}
 
 [Session totals](${link(file('3way-summary'))}) · [Tokens, seconds and scores](${link(file('3way-questions'))}) · [v19 reviews](${link(file('v19-reviews'))}) · [gh reviews](${link(file('reviews'))}) · [Build and question fingerprints](${link('study.json')}) · [Procedure](../packages/octocode-benchmark/HARNESS.md#run-the-paid-comparison)`;

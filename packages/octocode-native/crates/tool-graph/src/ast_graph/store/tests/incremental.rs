@@ -156,3 +156,79 @@ fn an_edit_rebuild_scans_only_the_strings_the_edit_brought() {
     );
     assert_clean_equivalent(&dir.0);
 }
+
+#[test]
+fn reverted_reexport_reuses_only_a_verified_retained_snapshot() {
+    let original = "export { work } from './left';\n";
+    let dir = git_app(&[
+        (
+            "main.ts",
+            "import { work } from './api'; export function run() { work(); }\n",
+        ),
+        ("api.ts", original),
+        ("left.ts", "export function work() { return 1; }\n"),
+        ("right.ts", "export function work() { return 2; }\n"),
+    ]);
+    let root = dir.0.join("app");
+    let build = || {
+        let output = ingest_root(&dir.0, &root, None, false);
+        assert_eq!(output.class, ExitClass::Success, "{}", output.value);
+        output.value
+    };
+    let target =
+        || ask(&dir.0, "callees", Some("app/main.ts#run"), |_| {}).value["rows"][0]["id"].clone();
+    // The first payload records every source stamp. Keep the changed
+    // file unsettled on reversion so its freshly staged FSTM is shorter.
+    octocode_engine::stamp::settle_written_so_far();
+    let left = build();
+    assert_eq!(target(), "app/left.ts#work");
+    let other = "export { work } from './right';\n";
+    std::fs::write(root.join("api.ts"), other).unwrap();
+    let right = build();
+    assert_eq!(target(), "app/right.ts#work");
+    std::fs::write(root.join("api.ts"), original).unwrap();
+    let unsettled = std::time::SystemTime::now() + octocode_engine::stamp::SourceStamp::SETTLE;
+    std::fs::File::options()
+        .write(true)
+        .open(root.join("api.ts"))
+        .unwrap()
+        .set_modified(unsettled)
+        .unwrap();
+    let restored = build();
+    assert_ne!(
+        restored["graph"], left["graph"],
+        "each publication has its own id"
+    );
+    assert_eq!(
+        restored["sha256"], left["sha256"],
+        "a revert shares the immutable graph"
+    );
+    let file = |receipt: &Value| Path::new(receipt["dir"].as_str().unwrap()).join(GRAPH_FILE);
+    assert_eq!(
+        restored["bytes"],
+        std::fs::metadata(file(&restored)).unwrap().len()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let inode = |receipt| std::fs::metadata(file(receipt)).unwrap().ino();
+        assert_eq!(inode(&restored), inode(&left));
+        assert_ne!(inode(&restored), inode(&right));
+    }
+    assert_eq!(target(), "app/left.ts#work");
+    assert_eq!(build()["graph"], restored["graph"]);
+
+    // Damage a retained payload while leaving its directory and length intact.
+    let mut bytes = std::fs::read(file(&right)).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    std::fs::write(file(&right), bytes).unwrap();
+    std::fs::write(root.join("api.ts"), other).unwrap();
+    let repaired = build();
+    assert_ne!(
+        std::fs::read(file(&repaired)).unwrap(),
+        std::fs::read(file(&right)).unwrap()
+    );
+    assert_eq!(target(), "app/right.ts#work");
+    assert_clean_equivalent(&dir.0);
+}

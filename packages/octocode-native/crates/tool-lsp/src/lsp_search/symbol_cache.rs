@@ -262,23 +262,67 @@ struct Noted {
     capped_at: Option<(usize, String)>,
 }
 
+type ReceiptSlot = Arc<Mutex<Option<Noted>>>;
+
 tokio::task_local! {
     /// Where a live operation leaves the raw answer it received.
-    static RECEIVED: Arc<Mutex<Option<Noted>>>;
+    static RECEIVED: ReceiptSlot;
 }
 
-/// The raw answer the live operation of one request received, for the store.
-#[derive(Clone, Default)]
-pub(super) struct Received(Arc<Mutex<Option<Noted>>>);
+/// Borrow the inputs of a cacheable request before probing the pool or
+/// cloning any server configuration for a blocking worker.
+#[derive(Clone, Copy)]
+pub(super) enum Request<'a> {
+    Outline(&'a Arc<source::Source>),
+    Workspace(&'a str),
+    Definition((u32, u32)),
+}
+
+impl SavedSymbols {
+    pub(super) fn request<'a>(
+        &self,
+        query: &'a LspSearchQuery,
+        root_only: bool,
+        document: Option<&'a Arc<source::Source>>,
+        at: (u32, u32),
+    ) -> Option<Request<'a>> {
+        if !self.enabled() || lsp_search_query::snapshot(query).is_some() {
+            return None;
+        }
+        match lsp_search_query::op(query) {
+            Op::DocumentSymbols if !root_only => Some(Request::Outline(document?)),
+            Op::WorkspaceSymbol => Some(Request::Workspace(lsp_search_query::symbol_fuzzy(query)?)),
+            Op::Definition if !root_only && lsp_search_query::page(query).unwrap_or(1) <= 1 => {
+                Some(Request::Definition(at))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A live request only needs a receipt collector when a save is possible.
+#[derive(Default)]
+pub(super) struct Received(Option<ReceiptSlot>);
 
 impl Received {
+    pub(super) fn collecting() -> Self {
+        Self(Some(Arc::default()))
+    }
+
     /// Run `work`, keeping the answer it receives ([`received`]).
     pub(super) async fn scope<F: std::future::Future>(&self, work: F) -> F::Output {
-        RECEIVED.scope(Arc::clone(&self.0), work).await
+        match &self.0 {
+            Some(slot) => RECEIVED.scope(Arc::clone(slot), work).await,
+            None => work.await,
+        }
     }
 
     fn take(&self) -> Option<Noted> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+        self.0
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 }
 
@@ -325,24 +369,20 @@ impl Lookup {
     /// workspace walk.
     pub(super) fn keep_deferred(
         store: &SavedSymbols,
-        query: &LspSearchQuery,
+        request: Request<'_>,
         target: &Target,
         scope: &scope::Scope,
-        document: Option<&Arc<source::Source>>,
-        at: (u32, u32),
         row: &Value,
         client: &octocode_lsp::client::NativeLspClient,
         received: &Received,
     ) {
-        if !store.enabled() || !complete(row) || client.answer_state().is_none() {
+        if !complete(row) || client.answer_state().is_none() {
             return;
         }
         let Some(noted) = received.take() else {
             return;
         };
-        let Some(key_work) = key_builder(query, target, scope, document, at) else {
-            return;
-        };
+        let key_work = key_builder(request, target, scope);
         let saving = store.clone();
         drop(tokio::task::spawn_blocking(move || {
             let Some(keyed) = key_work(&|| false) else {
@@ -362,23 +402,13 @@ impl Lookup {
         }));
     }
 
-    /// The lookup of a request the store serves: `documentSymbols` of a file
-    /// that may be saved, or `workspaceSymbol` of a workspace root that may
-    /// be, on a store that keeps answers.
-    pub(super) fn start(
-        store: &SavedSymbols,
-        query: &LspSearchQuery,
-        target: &Target,
-        scope: &scope::Scope,
-        document: Option<&Arc<source::Source>>,
-        at: (u32, u32),
-    ) -> Option<Self> {
-        store.store.as_ref()?;
-        let key_work = key_builder(query, target, scope, document, at)?;
+    /// Start computing a cacheable request's key alongside the live work.
+    pub(super) fn start(request: Request<'_>, target: &Target, scope: &scope::Scope) -> Self {
+        let key_work = key_builder(request, target, scope);
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let work = move || key_work(&|| stopped.load(Ordering::Relaxed));
-        Some(Self {
+        Self {
             // The key's walk reads through the request's observation: a path
             // it stats is one stat for the whole request.
             pending: Some(tokio::task::spawn_blocking(super::observation::carried(
@@ -387,7 +417,7 @@ impl Lookup {
             keyed: None,
             file: (!target.root_only).then(|| target.path.clone()),
             stop,
-        })
+        }
     }
 
     /// The request's key, once computed; `None` when it has none.
@@ -471,16 +501,10 @@ fn no_symbols(answer: &Value) -> bool {
     answer.as_array().is_none_or(Vec::is_empty)
 }
 
-/// Build the blocking closure that computes the symbol-cache key for `query`.
+/// Blocking work to compute a saved-symbol key.
 type KeyWork = Box<dyn FnOnce(&(dyn Fn() -> bool + Sync)) -> Option<Keyed> + Send>;
 
-fn key_builder(
-    query: &LspSearchQuery,
-    target: &Target,
-    scope: &scope::Scope,
-    document: Option<&Arc<source::Source>>,
-    at: (u32, u32),
-) -> Option<KeyWork> {
+fn key_builder(request: Request<'_>, target: &Target, scope: &scope::Scope) -> KeyWork {
     let config = target.config.clone();
     let pool_key = target
         .pool_key
@@ -491,9 +515,9 @@ fn key_builder(
         PathBuf::from(&config.workspace_root),
     ];
     let global = scope.global_ignore.clone();
-    let work: KeyWork = match lsp_search_query::op(query) {
-        Op::DocumentSymbols if !target.root_only => {
-            let document = Arc::clone(document?);
+    match request {
+        Request::Outline(document) => {
+            let document = Arc::clone(document);
             let path = target.path.clone();
             Box::new(move |_stopped| {
                 let roots = roots.iter().map(PathBuf::as_path).collect::<Vec<_>>();
@@ -507,8 +531,8 @@ fn key_builder(
                 })
             })
         }
-        Op::WorkspaceSymbol => {
-            let name = lsp_search_query::symbol_fuzzy(query)?.to_owned();
+        Request::Workspace(name) => {
+            let name = name.to_owned();
             let include = scope.include.clone();
             Box::new(move |stopped| {
                 let root = Path::new(&config.workspace_root);
@@ -524,7 +548,7 @@ fn key_builder(
                 })
             })
         }
-        Op::Definition if !target.root_only && lsp_search_query::page(query).unwrap_or(1) <= 1 => {
+        Request::Definition(at) => {
             let include = scope.include.clone();
             let path = target.path.clone();
             Box::new(move |stopped| {
@@ -549,9 +573,7 @@ fn key_builder(
                 })
             })
         }
-        _ => return None,
-    };
-    Some(work)
+    }
 }
 
 /// Whether `pool` holds a started server for `config` that is ready to

@@ -64,11 +64,47 @@ interface Cursor {
   budget: number;
 }
 
-const encode = (cursor: Cursor) =>
-  btoa(JSON.stringify(cursor))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
+// Only the offset must travel. Recompute the binding from the same graph,
+// query, answer and budget on resume, including the offset to catch edits.
+type Identity = Pick<Cursor, 'graph' | 'query' | 'answer'>;
+function encode(identity: Identity, budget: number, from: number) {
+  const binding = sha256(
+    JSON.stringify([
+      identity.graph,
+      identity.query,
+      identity.answer,
+      budget,
+      from,
+    ])
+  );
+  return `2_${from}_${binding}`;
+}
+
+function resume(value: string, identity: Identity, budget: number) {
+  if (value.startsWith('2_')) {
+    const from = Number(value.slice(2, value.indexOf('_', 2)));
+    if (
+      !Number.isSafeInteger(from) ||
+      from < 1 ||
+      encode(identity, budget, from) !== value
+    )
+      throw new PageError(
+        'stale or invalid query cursor: the graph, answer, query or token budget changed; restart the original query'
+      );
+    return from;
+  }
+  // A saved first page may predate compact receipts.
+  const cursor = decode(value);
+  if (cursor.graph !== identity.graph || cursor.answer !== identity.answer)
+    throw new PageError(
+      'stale query cursor: the graph or answer changed; restart the original query'
+    );
+  if (cursor.query !== identity.query || cursor.budget !== budget)
+    throw new PageError(
+      'query cursor belongs to another query or token budget; use next.query unchanged'
+    );
+  return cursor.from;
+}
 
 function decode(value: string): Cursor {
   try {
@@ -151,8 +187,11 @@ const same = (a: Record<string, unknown>, b: Record<string, unknown>) => {
 export function accountPage<T extends Record<string, unknown>>(page: T): T {
   const pagination = page.pagination as Record<string, unknown> | undefined;
   if (!pagination) return page;
+  // Only pagination changes while the estimate settles (including its own
+  // digit count and the oversized flag). Serialize the evidence just once.
+  const fixed = JSON.stringify(page).length - JSON.stringify(pagination).length;
   for (;;) {
-    const size = estimatedTokens(page);
+    const size = Math.ceil((fixed + JSON.stringify(pagination).length) / 4);
     const oversized = size > Number(pagination.budget);
     if (
       pagination.tokens === size &&
@@ -249,16 +288,7 @@ export function pageResult<T extends Record<string, unknown>>(
   };
   let from = 0;
   if (request.cursor) {
-    const cursor = decode(request.cursor);
-    if (cursor.graph !== identity.graph || cursor.answer !== identity.answer)
-      throw new PageError(
-        'stale query cursor: the graph or answer changed; restart the original query'
-      );
-    if (cursor.query !== identity.query || cursor.budget !== request.tokens)
-      throw new PageError(
-        'query cursor belongs to another query or token budget; use next.query unchanged'
-      );
-    from = cursor.from;
+    from = resume(request.cursor, identity, request.tokens);
     if (from >= units.length)
       throw new PageError(
         'query cursor is past the evidence; restart the original query'
@@ -275,22 +305,16 @@ export function pageResult<T extends Record<string, unknown>>(
   const baseQuery = text;
 
   function render(end: number) {
-    const page: Record<string, unknown> = structuredClone(base);
+    const page: Record<string, unknown> = { ...base };
     for (const [field] of arrays) page[field] = [];
     for (let i = from; i < end; i++) {
       const unit = units[i];
-      if (unit.array)
-        (page[unit.field] as unknown[]).push(structuredClone(unit.value));
-      else page[unit.field] = structuredClone(unit.value);
+      if (unit.array) (page[unit.field] as unknown[]).push(unit.value);
+      else page[unit.field] = unit.value;
     }
     const more = end < units.length;
     if (more) {
-      const cursor = encode({
-        v: 1,
-        ...identity,
-        from: end,
-        budget: request.tokens,
-      });
+      const cursor = encode(identity, request.tokens, end);
       const budget = ` --tokens ${request.tokens}`;
       page.next = {
         ...next,
@@ -309,7 +333,9 @@ export function pageResult<T extends Record<string, unknown>>(
     return accountPage(page);
   }
 
-  return fitPage(from, prefix, request.tokens, render) as T;
+  // Sizing probes only read the evidence. Detach the winning page once,
+  // including any nested next calls inherited from the full answer.
+  return structuredClone(fitPage(from, prefix, request.tokens, render)) as T;
 }
 
 /** Shared by saved queries and comparisons. The prefix bounds bare evidence size.

@@ -123,6 +123,19 @@ pub(super) fn collect_node_facts(
         collect_namespace_alias(node, content, acc);
     } else if acc.ext == "cs" && kind == "using_directive" {
         collect_csharp_using(node, content, line_index, acc);
+    } else if matches!(
+        acc.call_adapter,
+        Some(crate::signatures::calls::CallAdapter::Direct)
+    ) && matches!(
+        kind,
+        "command"
+            | "import"
+            | "require_expression"
+            | "require_once_expression"
+            | "include_expression"
+            | "include_once_expression"
+    ) {
+        super::scripts::collect(node, content, line_index, acc, active_decl);
     } else if is_import_node(kind)
         && !is_grouped_go_import(node)
         && let Some(specifier) = import_specifier(node, content)

@@ -76,17 +76,21 @@ The CLI leaves row-level branches such as `next.restart` for you to run explicit
 
 ## Language servers
 
-If a symbol lookup returns no semantic results, check the server route for that file. Replace the example path with a file from your project.
+**Tree-sitter needs no installation.** Structural parsers are built into the platform executable. Check [which grammars your binary includes](../packages/octocode-native/docs/engine/SUPPORTED_LANGUAGES_AND_FEATURES.md#language-matrix). An omitted parser requires a build that includes it. Installing a language server does not add a parser.
+
+For semantic queries, run the following from a trusted project. Replace the example path with a real source file. If you use npx, replace `octocode-mcp` with `npx -y @octocodeai/octocode-mcp`.
 
 ```bash
 octocode-mcp lsp-server status src/main.rs
 octocode-mcp lsp-server list
-octocode-mcp lsp-server install rust-analyzer
-octocode-mcp lsp-server uninstall rust-analyzer
-octocode-mcp lsp-server clean --yes
+# Only if needed, install one or both managed servers.
+octocode-mcp lsp-server install rust-analyzer clangd
+octocode-mcp lsp-server status src/main.rs --live
 ```
 
-`lsp-server clean` previews removable server workspaces and unused downloads; add `--yes` to delete them. For a custom server, configure `lsp-servers.json` in your Octocode home. Use `lsp-server status --live` to check that the server starts. [Language server configuration](CONFIGURATION.md#set-a-value)
+The normal npm install includes TypeScript support via `tsgo` on supported hosts. Keep optional dependencies enabled. For JavaScript install `typescript-language-server` and TypeScript. For Go install `gopls`. For Python install BasedPyright, Pyright or `pylsp`. Make the executable visible on the MCP host’s `PATH` or [configure a custom command](CONFIGURATION.md#language-servers-lsp-serversjson). Only `rust-analyzer` and `clangd` have managed downloads. Keep the project toolchain and dependencies available too.
+
+Use `lsp-server uninstall <name>` to remove a managed server. Run `lsp-server clean` to preview removable workspaces and unused downloads. Add `--yes` to delete them.
 
 ## Agent skills
 

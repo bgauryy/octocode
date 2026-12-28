@@ -9,8 +9,10 @@ from contextlib import nullcontext
 from collections import Counter
 
 import performance as bench
+import local_tools
 
 
+REPORT = Path(__file__).resolve().parents[3] / "docs/GH_CLI_VS_OCTOCODE_V20.md"
 RAW = b"line 1\n\nline 3\n"
 
 
@@ -46,16 +48,57 @@ class BenchmarkTests(unittest.TestCase):
 
     def test_published_v20_pair(self):
         base = Path(__file__).resolve().parents[1] / "results/tool-efficiency"
-        report = (base.parents[3] / "docs/GH_CLI_VS_OCTOCODE_V20.md").read_text().splitlines()
+        report = REPORT.read_text().splitlines()
         for file in ["paired/performance.csv", "confirmation/paired.csv"]:
             with self.subTest(file=file):
                 self.check_pair(base, report, base / file)
 
-    def check_pair(self, base, report, measurements):
+    def test_current_local_build_against_packaged_v20(self):
+        base = Path(__file__).resolve().parents[1] / "results/tool-efficiency"
+        report = REPORT.read_text().splitlines()
+        self.check_pair(base, report, base / "local-build/paired.csv", "local-build", "latest")
+        self.check_pair(base, report, base / "local-build/confirmation/paired.csv", "local-build", "latest")
+
+    def test_local_workflow_and_token_samples(self):
+        base = Path(__file__).resolve().parents[1] / "results/tool-efficiency/local-build"
+        run = json.loads((base / "run.json").read_text())
+        checks = json.loads((base / "checks.json").read_text())
+        self.assertTrue(checks["repeatedSecret"])
+        self.assertEqual(checks["pin"]["sha256"], run["native"][:12])
+        self.assertEqual(len(checks["passed"]), 11)
+        with (base / "payloads.csv").open() as stream:
+            samples = list(csv.DictReader(stream))
+        expected = [(arm, fixture, phase)
+                    for fixture in ("github", "read", "search") for arm in ("v19", "v20")
+                    for phase in ("discovery", "first", "repeat")]
+        expected.extend(("gh", "github", phase) for phase in ("first", "repeat"))
+        self.assertCountEqual([(s["arm"], s["fixture"], s["phase"]) for s in samples], expected)
+        for s in samples:
+            self.assertGreater(int(s["textTokens"]), 0)
+            self.assertGreaterEqual(int(s["textBytes"]), int(s["textTokens"]))
+            self.assertEqual(int(s["requestTokens"]) == 0, s["phase"] == "discovery")
+        with (base / "workflows.csv").open() as stream:
+            steps = list(csv.DictReader(stream))
+        report = REPORT.read_text().splitlines()
+        fields = ["inputTokens", "replyTokens", "textBytes", "wireBytes"]
+        self.assertEqual({s["workflow"] for s in steps}, set(checks["passed"]))
+        self.assertEqual({s["arm"] for s in steps}, {"v19", "v20"})
+        for name in [*checks["passed"], "Total"]:
+            totals = []
+            for arm in ("v19", "v20"):
+                group = [s for s in steps if s["arm"] == arm and name in (s["workflow"], "Total")]
+                self.assertTrue(group)
+                if name != "Total":
+                    self.assertEqual([int(s["step"]) for s in group], list(range(1, len(group) + 1)))
+                totals.append([len(group), *(sum(int(s[k]) for s in group) for k in fields)])
+            values = [f"{a:,} → {b:,}" for a, b in zip(*totals, strict=True)]
+            self.assertIn("| " + " | ".join([name, *values]) + " |", report)
+
+    def check_pair(self, base, report, measurements, current="latest", previous="swarm-54e41f1b498e/latest"):
         meta = json.loads(measurements.with_suffix(".json").read_text())
         self.assertEqual(meta["sha256"]["csv"], bench.digest(measurements))
         self.assertEqual(meta["sha256"]["raw"], bench.RAW_SHA256)
-        for folder, key in [("latest", "native"), ("swarm-54e41f1b498e/latest", "previousNative")]:
+        for folder, key in [(current, "native"), (previous, "previousNative")]:
             source = json.loads((base / folder / "run.json").read_text())
             self.assertEqual(meta["sha256"][key], source["native"])
         self.assertNotEqual(meta["sha256"]["native"], meta["sha256"]["previousNative"])
@@ -96,6 +139,27 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(meta["validatedReads"], len(bench.ORDERS) * 4)
         self.assertEqual(meta["validatedLocalCalls"], len(bench.ORDERS) * 8)
         self.assertEqual(meta["cachedControlReads"], 0)
+
+    def test_additional_fixture_and_source_hashes(self):
+        scripts = Path(__file__).resolve().parent
+        meta = json.loads((scripts.parent / "results/tool-efficiency/local-build/local-tools.json").read_text())
+        for k, module in [("script", local_tools), ("harness", bench)]:
+            self.assertEqual(meta["sha256"][k], bench.digest(Path(module.__file__)))
+
+    def test_tree_and_reference_oracles_reject_duplicate_evidence(self):
+        folders = [{"src/": ["prices.ts", *(g + "/" for g in local_tools.GROUPS)]}]
+        for g in local_tools.GROUPS:
+            folders.append({f"src/{g}/": [Path(p).name for p in local_tools.CLIENTS if p.startswith(g + "/")]})
+        local_tools.validate("v20", "tree", v20(files=folders))
+        folders[0]["src/"][0] = folders[0]["src/"][1]
+        with self.assertRaises(ValueError):
+            local_tools.validate("v20", "tree", v20(files=folders))
+        files = [dict(path=p, matches=["1:import", "2:call"]) for p in local_tools.CLIENTS]
+        files.append(dict(path="prices.ts", matches=["1:declaration"]))
+        local_tools.validate("v20", "refs", v20(files=files))
+        files[0]["matches"][1] = files[0]["matches"][0]
+        with self.assertRaises(ValueError):
+            local_tools.validate("v20", "refs", v20(files=files))
 
     def test_measurement_loop_uses_each_schedule(self):
         sample = ("first", 1, 1, 1, 1, 1)

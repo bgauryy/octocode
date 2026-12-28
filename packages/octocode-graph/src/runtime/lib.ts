@@ -15,6 +15,7 @@ import {
   statSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
+import { trace, tracing } from './lib/trace.ts';
 import { executableDigest, freezeExecutable } from './lib/pin-cli.ts';
 import { writeFileAtomicSync } from './out-lock.ts';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -359,13 +360,24 @@ export async function engineDigest() {
 }
 
 async function loadGraphContract(): Promise<GraphLimits> {
-  const schema = async (
+  const contractStart = performance.now();
+  const schema = async <T = SchemaAnswer>(
     command: string[],
     args: string[],
     signal?: AbortSignal
-  ): Promise<SchemaAnswer> => {
+  ): Promise<T> => {
+    const operation =
+      args
+        .find(arg => arg.startsWith('operation='))
+        ?.slice('operation='.length) ??
+      (args.includes('__graphRun')
+        ? 'bundle'
+        : args[0] === '__graph'
+          ? 'graph'
+          : 'catalog');
+    const start = performance.now();
     const raw = await new Promise<string>((fulfill, reject) => {
-      execFile(
+      const child = execFile(
         command[0],
         [...command.slice(1), ...args],
         { encoding: 'utf8', maxBuffer: Infinity, ...(signal && { signal }) },
@@ -379,14 +391,28 @@ async function loadGraphContract(): Promise<GraphLimits> {
           else fulfill(stdout);
         }
       );
+      if (tracing) {
+        trace('childStart', start, { operation });
+        child.stdout?.once('data', () =>
+          trace('firstByte', start, { operation })
+        );
+      }
     });
-    const value: SchemaAnswer = JSON.parse(raw);
-    if (value.error) throw new Error(value.error);
+    const parseStart = performance.now();
+    const value: T = JSON.parse(raw);
+    if (tracing)
+      trace('schemaParse', parseStart, {
+        operation,
+        bytes: Buffer.byteLength(raw),
+      });
+    if (isRecord(value) && typeof value.error === 'string')
+      throw new Error(value.error);
     return value;
   };
   // The machine form: without --json the engine prints the text an agent reads.
   const full = ['--view', 'full', '--json'];
   const override = octocodeCliOverride();
+  const selectionStart = performance.now();
   const selected = await selectedCli();
   const singleNativeOverride =
     Boolean(override) &&
@@ -414,16 +440,47 @@ async function loadGraphContract(): Promise<GraphLimits> {
     );
 
   // Executing an immutable installed binary (`node_modules/@octocodeai/...` or `<OCTOCODE_HOME>/native/<version>/...`)
-  // directly avoids copying 250+ MB into a brand-new file path per cold OCTOCODE_HOME, which triggers a 1-2.5s macOS
-  // syspolicyd/AMFI scan on every new path. Mutable workspace builds (e.g. `packages/octocode-native/npm/...`),
+  // directly avoids copying the full image and launching it from a new path on every cold home.
+  // Mutable workspace builds (e.g. `packages/octocode-native/npm/...`),
   // symlinks resolving into them, and dev overrides ALWAYS pin a private copy via single-pass freezeExecutable().
   const directAllowed =
     !process.env.OCTOCODE_NATIVE_BIN?.trim() &&
     (!override || singleNativeOverride) &&
     isImmutableInstalledBinary(source);
+  trace('selection', selectionStart, {
+    branch: directAllowed ? 'installed' : 'override',
+  });
 
-  const fetchSchemas = (target: string[], signal?: AbortSignal) =>
-    Promise.all([
+  const fetchSchemas = async (target: string[], signal?: AbortSignal) => {
+    // Only direct native binaries speak the private bootstrap. Preserve
+    // custom launchers, and retry only an older engine's explicit refusal.
+    if (!override || singleNativeOverride) {
+      try {
+        const views = await schema<SchemaAnswer[]>(
+          target,
+          ['__graph', 'schema', '__graphRun', '--json'],
+          signal
+        );
+        if (
+          !Array.isArray(views) ||
+          views.length !== 5 ||
+          !views.every(isRecord) ||
+          !Array.isArray(views[0].tools) ||
+          !Array.isArray(views[1].tools)
+        )
+          throw new Error('The CLI returned an invalid graph schema bundle');
+        return views;
+      } catch (error) {
+        if (!(
+          error instanceof Error &&
+          isRecord(error.cause) &&
+          error.cause.code === 2 &&
+          error.message.startsWith('Unknown tool: __graphRun.')
+        ))
+          throw error;
+      }
+    }
+    return Promise.all([
       schema(target, ['schema', ...full], signal),
       schema(target, ['__graph', 'schema', ...full], signal),
       ...['unresolved', 'witnesses', 'symbols'].map(operation =>
@@ -441,6 +498,7 @@ async function loadGraphContract(): Promise<GraphLimits> {
         )
       ),
     ]);
+  };
 
   let pinned: string[];
   let digest: string;
@@ -450,7 +508,7 @@ async function loadGraphContract(): Promise<GraphLimits> {
     const canonicalSource = realpathSync(source);
     pinned = [canonicalSource];
     // On a cold OCTOCODE_HOME where no contract cache exists yet, overlap the single-pass SHA-256 digest with
-    // the 5 schema queries on the immutable binary; abort and discard prefetched schemas if digest fails or retries.
+    // schema discovery on the immutable binary; abort and discard prefetched schemas if digest fails or retries.
     const hasContractsDir =
       useContractCache &&
       existsSync(join(getOctocodeHome(), 'cache', 'pinned-cli', 'contracts'));
@@ -482,14 +540,16 @@ async function loadGraphContract(): Promise<GraphLimits> {
 
   const cacheFile = useContractCache ? contractCachePath(digest) : null;
   if (cacheFile && !prefetchedSchemas) {
+    const lookupStart = performance.now();
     const cached = readCachedContract(cacheFile);
+    trace('contractLookup', lookupStart, { hit: !!cached });
     if (cached) {
       cli = pinned;
       pinnedDigest = digest;
+      trace('contract', contractStart, { digest, hit: true });
       return cached;
     }
   }
-  // Once the executable is immutable, these independent schema reads need not serialize process startup.
   // Keep each selected operation's schema: its own target capacity can differ from the other operations.
   const [catalog, graph, unresolved, witnesses, symbols] =
     await (prefetchedSchemas ?? fetchSchemas(pinned));
@@ -522,6 +582,17 @@ async function loadGraphContract(): Promise<GraphLimits> {
   };
   if (!Array.isArray(catalog.grammarCapabilities))
     throw new Error('The CLI catalog is missing grammarCapabilities');
+  if (
+    !catalog.grammarCapabilities.every(
+      g =>
+        isRecord(g) &&
+        (g.graphFacts === undefined || typeof g.graphFacts === 'boolean') &&
+        (!g.graphFacts ||
+          (Array.isArray(g.extensions) &&
+            g.extensions.every(e => typeof e === 'string')))
+    )
+  )
+    throw new Error('The CLI catalog has invalid grammarCapabilities');
   const limits: GraphLimits = {
     graphBatch: limit('graphQuery'),
     lspBatch: catalog.tools.some(t => t.name === 'lspSearch')
@@ -541,6 +612,7 @@ async function loadGraphContract(): Promise<GraphLimits> {
   if (cacheFile) writeCachedContract(cacheFile, limits);
   cli = pinned;
   pinnedDigest = digest;
+  trace('contract', contractStart, { digest, hit: false });
   return limits;
 }
 

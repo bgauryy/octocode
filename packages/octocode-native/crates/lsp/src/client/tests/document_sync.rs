@@ -317,7 +317,7 @@ fn watched_files_lock_does_not_block_open_document_and_alive_fast_tracks_connect
         let watched_client = client.clone();
         let watched_task = tokio::spawn(async move {
             watched_client
-                .sync_watched_files(|_prev| async move {
+                .sync_watched_files(WatchSync::BeforeRead, |_prev| async move {
                     let _ = entered_tx.send(());
                     let _ = release_rx.await;
                     crate::client::WatchedFileUpdate::new(

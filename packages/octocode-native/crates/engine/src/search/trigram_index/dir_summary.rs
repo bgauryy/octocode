@@ -316,17 +316,36 @@ struct PendingDir {
     files: Vec<DirFileStamp>,
 }
 
+/// Both worker-local caches depend on directory updates and budget clears.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct CacheEpoch {
+    pub(super) directory: u64,
+    pub(super) memory: u64,
+}
+
+impl CacheEpoch {
+    const EMPTY: Self = Self {
+        directory: 0,
+        memory: 0,
+    };
+
+    fn current() -> Self {
+        Self {
+            directory: DIR_EPOCH.load(Ordering::Acquire),
+            memory: crate::memory::MEMORY.clear_epoch(),
+        }
+    }
+}
+
 struct CachedStoreDir {
-    epoch: u64,
-    mem_epoch: u64,
+    epoch: CacheEpoch,
     query_id: u64,
     store_id: u64,
     dir: String,
 }
 
 struct CachedDirEval {
-    epoch: u64,
-    mem_epoch: u64,
+    epoch: CacheEpoch,
     query_id: u64,
     dir: String,
     evaluated: Option<(Arc<DirSummary>, bool)>,
@@ -335,8 +354,7 @@ struct CachedDirEval {
 thread_local! {
     static LAST_STORE_DIR: RefCell<CachedStoreDir> = const {
         RefCell::new(CachedStoreDir {
-            epoch: 0,
-            mem_epoch: 0,
+            epoch: CacheEpoch::EMPTY,
             query_id: 0,
             store_id: 0,
             dir: String::new(),
@@ -344,8 +362,7 @@ thread_local! {
     };
     static LAST_DIR_EVAL: RefCell<CachedDirEval> = const {
         RefCell::new(CachedDirEval {
-            epoch: 0,
-            mem_epoch: 0,
+            epoch: CacheEpoch::EMPTY,
             query_id: 0,
             dir: String::new(),
             evaluated: None,
@@ -487,20 +504,27 @@ pub(super) fn evict_parent(path: &Path) {
 }
 
 /// Ensure `store` has loaded `parent` at most once per
-/// `(epoch, mem_epoch, query_id, store_id, parent)` on the current worker thread.
+/// `(epoch, query_id, store_id, parent)` on the current worker thread.
 pub(super) fn ensure_dir_loaded_once(query_id: u64, parent: &Path, store: &dyn IndexPersistence) {
+    ensure_dir_loaded_at(query_id, parent, store, CacheEpoch::current);
+}
+
+pub(super) fn ensure_dir_loaded_at(
+    query_id: u64,
+    parent: &Path,
+    store: &dyn IndexPersistence,
+    epoch: impl FnOnce() -> CacheEpoch,
+) {
     let store_id = store.store_id();
     if query_id != 0
         && store_id != 0
         && !octocode_io::memo::is_cache_bypassed()
         && let Some(parent_str) = parent.to_str()
     {
-        let epoch = DIR_EPOCH.load(Ordering::Acquire);
-        let mem_epoch = crate::memory::MEMORY.clear_epoch();
+        let epoch = epoch();
         let already = LAST_STORE_DIR.with(|cell| {
             let mut cached = cell.borrow_mut();
             if cached.epoch == epoch
-                && cached.mem_epoch == mem_epoch
                 && cached.query_id == query_id
                 && cached.store_id == store_id
                 && cached.dir == parent_str
@@ -508,7 +532,6 @@ pub(super) fn ensure_dir_loaded_once(query_id: u64, parent: &Path, store: &dyn I
                 return true;
             }
             cached.epoch = epoch;
-            cached.mem_epoch = mem_epoch;
             cached.query_id = query_id;
             cached.store_id = store_id;
             cached.dir.clear();
@@ -530,25 +553,27 @@ pub(super) fn proven_absent_in_dir(
     query: &TrigramQuery,
     path: &Path,
 ) -> Option<(SourceStamp, u32)> {
+    proven_absent_at(query, path, CacheEpoch::current)
+}
+
+pub(super) fn proven_absent_at(
+    query: &TrigramQuery,
+    path: &Path,
+    epoch: impl FnOnce() -> CacheEpoch,
+) -> Option<(SourceStamp, u32)> {
     if !HAS_DIR_SUMMARIES.load(Ordering::Acquire) || octocode_io::memo::is_cache_bypassed() {
         return None;
     }
     let (parent_str, name_str) = (path.parent()?.to_str()?, path.file_name()?.to_str()?);
-    let epoch = DIR_EPOCH.load(Ordering::Acquire);
-    let mem_epoch = crate::memory::MEMORY.clear_epoch();
+    let epoch = epoch();
     LAST_DIR_EVAL.with(|cell| {
         let mut cached = cell.borrow_mut();
-        if cached.epoch != epoch
-            || cached.mem_epoch != mem_epoch
-            || cached.query_id != query.query_id
-            || cached.dir != parent_str
-        {
+        if cached.epoch != epoch || cached.query_id != query.query_id || cached.dir != parent_str {
             let evaluated = DIR_SUMMARIES.get(parent_str).map(|hit| {
                 let rejected = !hit.value.admits(query);
                 (hit.value, rejected)
             });
             cached.epoch = epoch;
-            cached.mem_epoch = mem_epoch;
             cached.query_id = query.query_id;
             cached.dir.clear();
             cached.dir.push_str(parent_str);

@@ -30,6 +30,21 @@ pub const NO_TOOLCHAIN_INSTALL: (&str, &str) = ("RUSTUP_AUTO_INSTALL", "0");
 /// module graph (measured: 1.8 GB) for a session that may never ask.
 pub const NO_MODULE_DOWNLOAD: (&str, &str) = ("GOPROXY", "off");
 
+/// Only change worker counts under sustained contention.
+/// A missing load sample leaves the default worker counts alone.
+#[cfg(target_os = "macos")]
+pub(super) fn oversubscribed() -> bool {
+    let mut load = 0.0;
+    // SAFETY: getloadavg writes at most one double to this live stack slot.
+    let read = unsafe { libc::getloadavg(&mut load, 1) };
+    read == 1 && load > octocode_engine::cpu::host_cores() as f64
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn oversubscribed() -> bool {
+    false
+}
+
 /// Who started a server process.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Launch {
@@ -55,6 +70,7 @@ pub const LSP_SERVER_ENV_ALLOWLIST: &[&str] = &[
     "PATH",
     "RUSTUP_HOME",
     "CARGO_HOME",
+    "CARGO_NET_OFFLINE",
     "RUSTUP_TOOLCHAIN",
     "HOME",
     "USERPROFILE",
@@ -63,13 +79,14 @@ pub const LSP_SERVER_ENV_ALLOWLIST: &[&str] = &[
     "SYSTEMROOT",
     "SystemRoot",
     // Toolchain selection the servers of other languages read: a Python
-    // interpreter and its import paths (pyright), the Go module cache,
+    // interpreter and its import paths (pyright), the Go build and module caches,
     // flags and workspace file (gopls), the JVM (jdtls, Metals), .NET
     // apphost runtime roots (csharp-ls), locale and scratch space.
     "VIRTUAL_ENV",
     "CONDA_PREFIX",
     "PYTHONPATH",
     "GOPATH",
+    "GOCACHE",
     "GOMODCACHE",
     "GOFLAGS",
     "GOWORK",

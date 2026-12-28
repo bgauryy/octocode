@@ -189,6 +189,7 @@ mod reflection;
 mod rust_bodies;
 mod rust_macro_calls;
 mod rust_modules;
+mod scripts;
 mod term_bindings;
 
 mod test_discovery;

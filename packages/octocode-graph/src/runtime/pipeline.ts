@@ -1,6 +1,7 @@
 // The whole run as one event stream: list files (structureSearch pages), plan chunks, ingest them in parallel
 // (graph pages stream as rows), stitch, cross-check calls with LSP, check files, compute graph metrics, write data.json.
 // The live server and the headless build consume the same events; data.json is their fold.
+import { trace, tracing } from './lib/trace.ts';
 import { checkRunHeaders } from './lib/run-output.ts';
 import { writeGraph } from './lib/write-graph.ts';
 import { gunzipSync } from 'node:zlib';
@@ -926,6 +927,7 @@ async function finishVerified(D: GraphData, ctx: RunContext, phase: Phase) {
   const { root, out, opts, emit, signal } = ctx;
   signal?.throwIfAborted();
   phase('verify', 'start', { total: D.files.length });
+  const verifyStart = performance.now();
   const checked = await verifyPhase(D, {
     root,
     chunks: ctx.chunks,
@@ -935,6 +937,7 @@ async function finishVerified(D: GraphData, ctx: RunContext, phase: Phase) {
     jobs: opts.jobs,
     graphBatch: ctx.contract.graphBatch,
   });
+  trace('verify', verifyStart);
   phase('verify', 'done', {
     note: `${checked.ok}/${checked.checked} match their files${checked.unverified ? `, ${checked.unverified} freshness unverified` : ''}${checked.stale ? `, ${checked.stale} stale` : ''}${checked.missing ? `, ${checked.missing} missing` : ''}${checked.lines ? `, ${checked.lines} with lines outside the file` : ''}`,
   });
@@ -960,7 +963,13 @@ async function finishVerified(D: GraphData, ctx: RunContext, phase: Phase) {
   // computeMetrics measured D.
   const M = D as MeasuredGraph;
   emit(metricsEvent(M));
-  writeGraph(join(out, 'data.json'), M);
+  const writeStart = performance.now();
+  const data = join(out, 'data.json');
+  writeGraph(data, M);
+  if (tracing)
+    trace('write', writeStart, {
+      bytes: statSync(data, { throwIfNoEntry: false })?.size,
+    });
   // data.json supersedes the checkpoint queries answered from while LSP and the checks ran.
   rmSync(join(out, 'stitched.json'), { force: true });
   const briefs = writeBrief(M, out);
@@ -1004,10 +1013,12 @@ export interface PipelineOptions {
 // root: the run's own contract check (prepareGraphRun) then reports the real cause after the header.
 export async function runPipeline(options: PipelineOptions) {
   options.signal?.throwIfAborted();
+  const workspaceStart = performance.now();
   const engineRoot = await engineRootFor(options.root).catch(() => null);
   options.signal?.throwIfAborted();
   return withEngineRoot(engineRoot, async () => {
     const workspace = await nativeWorkspaceRoot().catch(() => undefined);
+    trace('workspace', workspaceStart);
     options.signal?.throwIfAborted();
     return reportTools(options.emit, () =>
       buildPipeline({ ...options, workspace })
@@ -1054,6 +1065,7 @@ async function buildPipeline({
     recordRun(root, out, text => emit({ type: 'note', level: 'warn', text }));
   const contract = await prepareGraphRun();
   signal?.throwIfAborted();
+  const listStart = performance.now();
   phase('list', 'start');
   // --exclude / --prod / --max-depth prune matching directories and deeper files everywhere, as ingest does.
   const excludes = effectiveExcludes(opts);
@@ -1067,6 +1079,7 @@ async function buildPipeline({
       !matchesExclude(p, excludes) &&
       (opts.maxDepth === undefined || pathDepth(p) <= opts.maxDepth)
   );
+  trace('list', listStart);
   phase('list', 'done', { files: files.length });
   signal?.throwIfAborted();
   phase('plan', 'start');
@@ -1133,7 +1146,9 @@ async function buildPipeline({
         warmupAbort.signal
       ).catch(() => undefined);
     phase('graph', 'start', { total: chunks.length });
+    const ingestStart = performance.now();
     await buildAll(ctx);
+    trace('ingest', ingestStart);
     signal?.throwIfAborted();
     phase('graph', 'done', { built: ctx.datas.size, total: chunks.length });
     if (chunks.length && !ctx.datas.size)
@@ -1141,7 +1156,9 @@ async function buildPipeline({
         `No chunk was built: ${chunks.map(c => `${c.id}: ${c.error}`).join('; ')}`
       );
     phase('stitch', 'start');
+    const stitchStart = performance.now();
     const D = stitchPhase(ctx);
+    trace('stitch', stitchStart);
     phase('stitch', 'done', {
       crossImports: D.coverage.crossChunkImports,
       crossCalls: D.coverage.crossChunkCalls,

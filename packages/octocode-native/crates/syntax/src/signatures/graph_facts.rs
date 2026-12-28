@@ -29,6 +29,9 @@ mod rust_bodies;
 mod rust_cfg;
 mod rust_macro_args;
 mod scala;
+mod scripts;
+#[cfg(feature = "tree-sitter-sql")]
+pub(super) mod sql;
 
 mod arguments;
 mod collect;
@@ -388,10 +391,8 @@ fn parse_facts_tree(
 }
 
 pub fn graph_fact_extensions() -> Vec<String> {
-    let mut exts: Vec<String> = languages::supported_extensions()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    let mut exts = languages::RegistryView::installed()
+        .extensions(octocode_engine::text::analysis::AnalysisOperation::GraphFacts);
     exts.sort();
     exts.dedup();
     exts

@@ -47,6 +47,26 @@ fn resolve(file: &Path, server_root: &Path, policy_root: &Path, id: &str) -> Sco
 }
 
 #[test]
+fn family_includes_all_server_routes_even_without_a_parser() {
+    for id in ["cpp", "c", "cuda"] {
+        let globs = paths::family_include(Some(id), Path::new("main.cpp"));
+        for extension in octocode_lsp::config::ROUTED_EXTENSIONS.iter() {
+            let file = format!("fixture{extension}");
+            let language = octocode_lsp::config::detect_language_id(&file);
+            assert_eq!(
+                globs.contains(&format!("*{extension}")),
+                octocode_lsp::family::is_c_family(language.as_deref()),
+                "{id} {extension}"
+            );
+        }
+    }
+    assert_eq!(
+        paths::family_include(Some("custom"), Path::new("main.custom")),
+        ["*.custom"]
+    );
+}
+
+#[test]
 fn scope_prefers_vcs_root_over_nearest_package() {
     let (_dir, root) = fixture();
     std::fs::create_dir_all(root.join(".git")).expect("git");

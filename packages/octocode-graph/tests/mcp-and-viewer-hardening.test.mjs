@@ -983,3 +983,40 @@ test('query_graph uses the explicit enriched export beside a different data.json
   const { openFreshGraph } = await import('../src/runtime/api.ts');
   await assert.rejects(openFreshGraph(result), /enrich/i);
 });
+
+test('search discovery can be resumed across CLI and MCP with the exact declaration', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const f = makeFixture();
+  const c = spawnMcp(f.dir);
+  t.after(async () => {
+    await stopped(c.child);
+    rmSync(f.dir, { recursive: true, force: true });
+  });
+  const declaration = { id: 'src/a.ts#load', file: 'src/a.ts', name: 'load', kind: 'function', line: 1, endLine: 1, params: '(item: Item)', returns: 'Promise<Item>' };
+  writeFileSync(join(f.out, 'data.json'), JSON.stringify({ ...f.data, symbols: [declaration] }));
+  await c.call('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+  const ask = async query => {
+    const { result } = await c.call('tools/call', {
+      name: 'query_graph', arguments: { result: f.out, query },
+    });
+    assert.ok(!result.isError, result.content[0].text);
+    return result;
+  };
+  const cli = query => JSON.parse(execFileSync(process.execPath, [
+    join(import.meta.dirname, '../bin/octocode-graph.mjs'), 'query_graph', '--result', f.out, '--query', query, '--json',
+  ], { cwd: f.dir, encoding: 'utf8' }));
+  const preview = await ask('search load --discovery --tokens 2000');
+  const { rows, next } = preview.structuredContent;
+  assert.ok(!preview.content[0].text.includes(declaration.params));
+  assert.ok(preview.content[0].text.includes(rows[0].detail));
+  assert.ok(preview.content[0].text.includes(next.full));
+  const detail = cli(rows[0].detail);
+  assert.equal(detail.rows[0].params, declaration.params);
+  assert.equal(detail.rows[0].returns, declaration.returns);
+  const again = cli('search load --discovery');
+  const full = await ask(again.next.full);
+  assert.equal(full.structuredContent.rows[0].symbol, declaration.id);
+  const exact = await ask(again.rows[0].detail);
+  assert.ok(exact.content[0].text.includes(declaration.params));
+  assert.deepEqual(exact.structuredContent.rows, detail.rows);
+});

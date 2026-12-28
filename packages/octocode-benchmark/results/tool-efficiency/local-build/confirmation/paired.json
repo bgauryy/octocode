@@ -1,0 +1,29 @@
+{
+  "started": "2026-12-28T13:30:57+00:00",
+  "host": "macOS-26.5.2-arm64-arm-64bit-Mach-O",
+  "versions": {
+    "previous": "20.4.0+9b50d904",
+    "v20": "20.4.0+7b217d33",
+    "gh": "gh version 2.96.0 (2026-07-02)",
+    "node": "v26.4.0"
+  },
+  "rounds": 12,
+  "validatedReads": 48,
+  "cachedControlReads": 0,
+  "validatedLocalCalls": 96,
+  "commit": "e50df40a1967708b9781486b1c017e48040bceb0",
+  "machTimebase": [
+    125,
+    3
+  ],
+  "sha256": {
+    "previous": "138cbb9623ba2bebf1c94679d9eae6c83aae797055c334df3031830abc1ddc3f",
+    "v20": "138cbb9623ba2bebf1c94679d9eae6c83aae797055c334df3031830abc1ddc3f",
+    "gh": "02d2d4a85241c6a8c0b77ebb1ec76fc723caf7fb128e00915b306b968847cba1",
+    "node": "59cd4fb59cf5bc239f43d5db8c0cd8c23c22db79419612b92da3b7cf34de8553",
+    "previousNative": "906bf451b25ad069e78109f6f35f09bbb690a5856ee2d63d132cb5ae3ef43da2",
+    "native": "43a275a0a8c0c28884f663684cd6cda0c814b328a944eb169c85a171eada7065",
+    "raw": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+    "csv": "c60a0795f369adbb9bbbb996b8930b9039d950b0562278e89f1956dfc5812d36"
+  }
+}

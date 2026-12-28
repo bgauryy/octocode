@@ -264,7 +264,7 @@ struct Planned {
     config: LspLanguageServerConfig,
 }
 
-/// The start for `file` when it is authorized and has a configured server.
+/// The start for an ambient lead with an authorized file and an eligible server.
 fn plan(paths: &PathPolicy, execution: &LspExecutionConfig, file: &Path) -> Option<Planned> {
     let file = paths.validate_read(file).ok()?;
     let file = file.canonical.to_string_lossy().into_owned();
@@ -275,6 +275,12 @@ fn plan(paths: &PathPolicy, execution: &LspExecutionConfig, file: &Path) -> Opti
         .filter(|root| root.canonical.is_dir())
         .map(|root| root.canonical.to_string_lossy().into_owned())?;
     let config = default_server_for_file(&file, &workspace, discovery)?;
+    // Filter before resolving toolchain identity and before workspace or
+    // manifest ranking can spend a slot on a server a lead cannot start.
+    // Explicit requests use `start_resolved_with_key` directly.
+    if is_heavy_server(&config) {
+        return None;
+    }
     let key = canonical_lsp_key(&config).ok()?;
     Some(Planned { file, key, config })
 }
@@ -396,8 +402,7 @@ impl Drop for InFlightPrewarmGuard {
     }
 }
 
-/// Start a planned server unless the gate refuses `cause`, it is a Tier-2
-/// heavy server on an ambient `Cause::Lead`, its key is warm or in flight,
+/// Start a planned server unless the gate refuses `cause`, its key is warm or in flight,
 /// or the runtime already runs [`prewarm_capacity`] starts.
 fn start(
     handle: &tokio::runtime::Handle,
@@ -406,9 +411,6 @@ fn start(
     Planned { file, key, config }: Planned,
     cause: Cause,
 ) -> bool {
-    if cause == Cause::Lead && is_heavy_server(&config) {
-        return false;
-    }
     if !state(execution).begin(&key, cause) {
         return false;
     }

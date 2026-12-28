@@ -174,6 +174,14 @@ fn schema_flow_prints_the_tool_flow_guide() {
         .expect("flow");
     assert!(flow.status.success(), "{}", stderr(&flow));
     assert_eq!(stdout(&flow), support::tool_flow_guide());
+    let machine = workspace
+        .cli()
+        .args(["schema", "--view", "flow", "--json"])
+        .output()
+        .expect("flow JSON");
+    assert!(machine.status.success(), "{}", stderr(&machine));
+    let guide: serde_json::Value = serde_json::from_slice(&machine.stdout).expect("flow JSON");
+    assert_eq!(guide["flow"], stdout(&flow));
     for args in [
         vec!["schema", "--view", "full"],
         vec!["schema", "--view", "full", "--json"],
@@ -386,4 +394,34 @@ fn memory_storage_hides_clone_and_materialize_from_the_schema() {
         run("persistent", &["schema", "ghCloneRepo"])["availability"]["enabled"],
         true
     );
+}
+
+#[test]
+fn graph_run_matches_separate_schema_views() {
+    let workspace = Workspace::new();
+    let schema = |args: &[&str]| {
+        let output = workspace
+            .cli()
+            .args(args)
+            .arg("--json")
+            .output()
+            .expect("schema");
+        assert!(output.status.success(), "{args:?}: {}", stdout(&output));
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).expect("JSON")
+    };
+    let bundle = schema(&["__graph", "schema", "__graphRun"]);
+    let mut legacy = vec![
+        schema(&["schema", "--view", "full"]),
+        schema(&["__graph", "schema", "--view", "full"]),
+    ];
+    for op in ["unresolved", "witnesses", "symbols"] {
+        legacy.push(schema(&[
+            "__graph",
+            "schema",
+            "graphQuery",
+            "--select",
+            &format!("operation={op}"),
+        ]));
+    }
+    assert_eq!(bundle, serde_json::Value::Array(legacy));
 }

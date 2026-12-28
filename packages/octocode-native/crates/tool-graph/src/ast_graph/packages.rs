@@ -1,6 +1,7 @@
-//! Package-level import linking for Go and Java.
+//! Package-level import linking for Go, Java and Kotlin.
 //!
-//! Neither language imports a file. A Go import names a package directory
+//! Kotlin imports a qualified export by its declared package, regardless
+//! of file name. A Go import names a package directory
 //! through the module path its `go.mod` declares
 //! (`github.com/prometheus/prometheus/tsdb` → `tsdb/*.go`); a Java import
 //! names a class by its package path (`com.google.common.collect.ImmutableList`
@@ -35,6 +36,8 @@ pub(super) struct PackageIndex {
     go_modules: Vec<(String, String)>,
     files_by_dir: HashMap<String, Vec<String>, FixedState>,
     java_by_name: HashMap<String, Vec<String>, FixedState>,
+    /// Package-qualified name → defining file, or None for competing files.
+    kotlin_by_name: HashMap<String, Option<String>, FixedState>,
     /// Go files were scanned but no `go.mod` names their module, at or above
     /// the scan root: every module import is unlinkable, not external.
     go_module_missing: bool,
@@ -265,6 +268,17 @@ impl PackageIndex {
         self.go_package_names.get(file).map(String::as_str)
     }
 
+    pub(super) fn kotlin_export(&mut self, path: &str, name: &str) {
+        self.kotlin_by_name
+            .entry(name.to_owned())
+            .and_modify(|target| {
+                if target.as_deref() != Some(path) {
+                    *target = None;
+                }
+            })
+            .or_insert_with(|| Some(path.to_owned()));
+    }
+
     pub(super) fn resolve(
         &self,
         lang: super::linking::Linker,
@@ -274,6 +288,11 @@ impl PackageIndex {
         match lang {
             super::linking::Linker::Go => self.resolve_go(spec),
             super::linking::Linker::Java => self.resolve_java(spec, importer),
+            Linker::Kotlin => match self.kotlin_by_name.get(spec) {
+                Some(Some(file)) => PackageLink::Files(vec![file.clone()]),
+                Some(None) => PackageLink::Unlinked(BareTarget::Internal),
+                None => PackageLink::Unlinked(BareTarget::External),
+            },
             _ => PackageLink::Unlinked(BareTarget::External),
         }
     }

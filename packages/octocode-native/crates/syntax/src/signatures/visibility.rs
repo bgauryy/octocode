@@ -8,6 +8,7 @@ use super::nodes::node_text;
 #[derive(Clone, Copy)]
 pub(crate) enum VisibilityAdapter {
     TopLevel,
+    Module,
     /// JS/TS read by the tree-sitter lane: `export` is written in the source.
     EsModule,
     Rust,
@@ -39,6 +40,15 @@ impl VisibilityAdapter {
         public_namespace_scope: bool,
     ) -> bool {
         match self {
+            Self::Module => {
+                parent.is_none()
+                    && !header_has(
+                        node,
+                        content,
+                        &["modifiers"],
+                        &["private", "protected", "internal"],
+                    )
+            }
             Self::TopLevel => parent.is_none() && !name.starts_with('_'),
             Self::EsModule => parent.is_none() && is_written_export(ancestors),
             Self::Rust => {

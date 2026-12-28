@@ -6,6 +6,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { graphCli, shellArg } from './runtime/invocation.ts';
 import type { ManifestProvider } from './enrich.ts';
+import { trace } from './runtime/lib/trace.ts';
+
+trace('launcher', 0);
 
 // Saved-graph commands, each one line of help; the runtime ones run their entry under src/runtime/commands.
 const COMMANDS = {

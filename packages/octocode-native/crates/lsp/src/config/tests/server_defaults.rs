@@ -355,24 +355,68 @@ fn the_memory_cap_is_host_derived_with_a_per_server_override() {
     assert_eq!(disabled.max_memory_mb, Some(0), "0 disables the cap");
 }
 
+fn capped_server(command: &str, cap: u32) -> LspLanguageServerConfig {
+    LspLanguageServerConfig {
+        command: command.into(),
+        args: None,
+        workspace_root: "/workspace".into(),
+        language_id: None,
+        document_language_ids: Default::default(),
+        initialization_options: None,
+        env: None,
+        max_memory_mb: Some(cap),
+        source: Default::default(),
+        light_load: false,
+    }
+}
+
+#[test]
+fn derived_runtime_limits_leave_room_under_small_server_caps() {
+    for cap in [0, 1, 2, 512, 1024, 1535, 1536, 4096, u32::MAX] {
+        let mut ts = capped_server("typescript-language-server", cap);
+        crate::config::apply_server_default_options(&mut ts, None, None);
+        let heap = ts.initialization_options.expect("options")["maxTsServerMemory"].as_u64();
+        match cap {
+            0 => assert_eq!(heap, None),
+            1 => assert_eq!(heap, Some(1)),
+            _ => assert!(
+                heap.is_some_and(|mb| (1..u64::from(cap)).contains(&mb)),
+                "heap {heap:?} must leave headroom under {cap} MiB"
+            ),
+        }
+        for (command, key, prefix, unit) in [
+            ("tsgo", "GOMEMLIMIT", "", "MiB"),
+            ("gopls", "GOMEMLIMIT", "", "MiB"),
+            (
+                "pyright-langserver",
+                "NODE_OPTIONS",
+                "--max-old-space-size=",
+                "",
+            ),
+        ] {
+            let setting = heap.map(|mb| format!("{prefix}{mb}{unit}"));
+            let mut config = capped_server(command, cap);
+            crate::config::apply_server_default_options(&mut config, None, None);
+            assert_eq!(
+                config.env.as_ref().and_then(|env| env.get(key)),
+                setting.as_ref(),
+                "{command}"
+            );
+            let chosen = format!("{prefix}64{unit}");
+            config.env = Some([(key.to_owned(), chosen.clone())].into());
+            crate::config::apply_server_default_options(&mut config, None, None);
+            assert_eq!(config.env.expect("explicit setting")[key], chosen);
+        }
+    }
+}
+
 /// typescript-language-server runs headless: no network typings, one
 /// process, a V8 heap that stays under the cap, and no package.json
 /// import scan. Options the user set win.
 #[test]
 fn typescript_server_gets_headless_options_sized_to_the_cap() {
-    let capped = |max_memory_mb: Option<u32>| {
-        let mut config = crate::types::LspLanguageServerConfig {
-            command: "typescript-language-server".to_owned(),
-            args: None,
-            workspace_root: "/workspace".to_owned(),
-            language_id: Some("typescript".to_owned()),
-            document_language_ids: Default::default(),
-            initialization_options: None,
-            env: None,
-            max_memory_mb,
-            source: Default::default(),
-            light_load: false,
-        };
+    let capped = |cap| {
+        let mut config = capped_server("typescript-language-server", cap);
         crate::config::apply_server_default_options(&mut config, None, None);
         config
     };
@@ -384,9 +428,7 @@ fn typescript_server_gets_headless_options_sized_to_the_cap() {
     )
     .expect("ts");
     assert!(ts.initialization_options.is_some(), "headless defaults");
-    let init = capped(Some(8192))
-        .initialization_options
-        .expect("init options");
+    let init = capped(8192).initialization_options.expect("init options");
     assert_eq!(init["disableAutomaticTypingAcquisition"], true, "{init}");
     assert_eq!(init["tsserver"]["useSyntaxServer"], "never", "{init}");
     assert_eq!(init["maxTsServerMemory"], 8192 - 512, "{init}");
@@ -395,19 +437,11 @@ fn typescript_server_gets_headless_options_sized_to_the_cap() {
         "{init}"
     );
     // No cap, no heap bound.
-    assert!(capped(Some(0)).initialization_options.expect("init")["maxTsServerMemory"].is_null());
+    assert!(capped(0).initialization_options.expect("init")["maxTsServerMemory"].is_null());
     // A user value wins.
     let mut config = crate::types::LspLanguageServerConfig {
-        command: "typescript-language-server".to_owned(),
-        args: None,
-        workspace_root: "/workspace".to_owned(),
-        language_id: Some("typescript".to_owned()),
-        document_language_ids: Default::default(),
         initialization_options: Some(json!({"maxTsServerMemory": 1234})),
-        env: None,
-        max_memory_mb: Some(8192),
-        source: Default::default(),
-        light_load: false,
+        ..capped_server("typescript-language-server", 8192)
     };
     crate::config::apply_server_default_options(&mut config, None, None);
     let init = config.initialization_options.expect("init");

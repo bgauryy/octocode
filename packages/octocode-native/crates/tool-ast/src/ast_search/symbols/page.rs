@@ -329,7 +329,7 @@ fn unread_diagnostic(extensions: &std::collections::BTreeSet<String>) -> Option<
         if documents {
             "Check document headings and keys or search the text directly."
         } else {
-            "Search the text or map file names to a grammar with parserGlobs."
+            crate::ast_search::extension_filter::UNREAD_RECOVERY
         },
     )
 }

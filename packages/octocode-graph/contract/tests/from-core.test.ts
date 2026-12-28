@@ -379,3 +379,16 @@ describe('output rows', () => {
     }
   });
 });
+
+it('accepts the shared optional parser tokens in graphBuild globs', () => {
+  for (const parser of ['bash', 'php', 'kotlin', 'powershell']) {
+    const query = { path: '.', parserGlobs: { [parser]: ['*.custom'] } };
+    expect(graphBuild.schema.parse(query)).toMatchObject(query);
+  }
+  expect(
+    graphBuild.schema.safeParse({
+      path: '.',
+      parserGlobs: { shellscript: ['*.custom'] },
+    }).success
+  ).toBe(false);
+});

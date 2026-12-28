@@ -138,6 +138,21 @@ test('the training workload covers schema, localSearch, structureSearch tree/sym
   }
 });
 
+test('PGO training only exercises the selected parsers in a custom release', () => {
+  for (const grammars of [[], ['typescript'], ['rust'], ['javascript'], ['javascript', 'rust']]) {
+    const calls = build.pgoTrainingCalls({ noDefaultGrammars: true, grammars });
+    const queries = tool => JSON.parse(calls.find(([name]) => name === tool)[1][0]).queries;
+    const structure = queries('structureSearch');
+    assert.ok(structure.some(q => q.operation === 'tree'));
+    for (const parser of ['rust', 'javascript']) {
+      assert.equal(structure.some(q => q.parser === parser), grammars.includes(parser));
+      const extension = parser === 'rust' ? '.rs' : '.cjs';
+      assert.equal(structure.some(q => q.operation === 'symbols' && q.path.endsWith(extension)), grammars.includes(parser));
+    }
+    assert.equal(queries('localFetch').some(q => q.block), grammars.includes('javascript'));
+  }
+});
+
 test('runPgoTrainingWorkload runs every call from the repo root with isolated HOME and a profile target', () => {
   const scratch = fresh('workload');
   const profrawDir = join(scratch, 'profraw');

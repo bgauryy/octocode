@@ -675,11 +675,11 @@ async fn every_view_bounds_a_value_as_a_read_does() {
         }
         // structureSearch code shape matches the source as written and hides
         // every secret in the strings it shows.
-        // Each grammar's string node; shell and plain text have no
-        // structural grammar: a scan of that one file is an empty match row
-        // that names it as skipped, as a directory scan does, never an
-        // unanswerable row.
+        // Check Bash strings when its optional grammar is enabled. A file
+        // without a grammar must still be named in the skipped evidence.
         let kind = match name.rsplit('.').next() {
+            #[cfg(feature = "tree-sitter-bash")]
+            Some("sh") => Some("string"),
             Some("go") => Some("interpreted_string_literal"),
             Some("rs") => Some("string_literal"),
             Some("ts" | "py") => Some("string"),

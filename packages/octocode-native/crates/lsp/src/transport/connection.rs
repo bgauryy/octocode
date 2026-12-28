@@ -111,6 +111,14 @@ pub(crate) struct JsonRpcConnection {
     writer_task: JoinHandle<()>,
 }
 
+/// The writer frame and the reader's matching pending entry. Dropping the
+/// guard removes that entry and cancels only an unanswered request.
+struct Registered<'a> {
+    outbound: Outbound,
+    response: oneshot::Receiver<Result<Value>>,
+    cancel: CancelOnDrop<'a>,
+}
+
 impl Drop for JsonRpcConnection {
     fn drop(&mut self) {
         self.reader_task.abort();
@@ -370,23 +378,13 @@ impl JsonRpcConnection {
     ) -> Result<Value> {
         let started = self.shared.clock.now();
         let budget = wait.into().budget(started);
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let frame =
-            encode_frame(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
-        let response = self
-            .shared
-            .register(id)
-            .map_err(|error| failed_earlier(Some(format_args!("LSP request {method}")), error))?;
-        let _cancel_on_drop = CancelOnDrop {
-            shared: &self.shared,
-            id,
-        };
+        let Registered {
+            outbound,
+            response,
+            cancel,
+        } = self.register_request(method, params, budget)?;
         self.shared
-            .enqueue(Outbound {
-                frame,
-                stall: budget.base,
-                written: None,
-            })
+            .enqueue(outbound)
             .await
             .map_err(|error| not_answered(method, error))?;
         match self.shared.activity.wait(response, started, budget).await {
@@ -409,7 +407,7 @@ impl JsonRpcConnection {
                     "LSP request {method} timed out after {}ms: {cause}",
                     unanswered.waited.as_millis()
                 );
-                let cancel_refused = self.cancel_abandoned(id).await;
+                let cancel_refused = self.cancel_abandoned(cancel.id).await;
                 let timeouts = if unanswered.idle.is_some() {
                     self.shared
                         .consecutive_timeouts
@@ -434,6 +432,51 @@ impl JsonRpcConnection {
                 })
             }
         }
+    }
+
+    fn register_request(
+        &self,
+        method: &str,
+        params: Value,
+        budget: WaitBudget,
+    ) -> Result<Registered<'_>> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let frame =
+            encode_frame(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
+        let response = self
+            .shared
+            .register(id)
+            .map_err(|error| failed_earlier(Some(format_args!("LSP request {method}")), error))?;
+        Ok(Registered {
+            outbound: Outbound {
+                frame,
+                stall: budget.base,
+                written: None,
+            },
+            response,
+            cancel: CancelOnDrop {
+                shared: &self.shared,
+                id,
+            },
+        })
+    }
+
+    /// Queue a speculative request only when space is available now. Its
+    /// caller keeps the guard while the real request runs. The reader still
+    /// matches the reply by id, but no second waiter or timeout is needed.
+    pub(crate) fn try_hint(
+        &self,
+        method: &str,
+        params: Value,
+        budget: WaitBudget,
+    ) -> Option<impl Drop + '_> {
+        if budget.is_spent(self.shared.clock.now()) {
+            return None;
+        }
+        let slot = self.shared.outbound.try_reserve().ok()?;
+        let request = self.register_request(method, params, budget).ok()?;
+        slot.send(request.outbound);
+        Some(request.cancel)
     }
 
     /// Tells the server to stop computing the abandoned request `id` and

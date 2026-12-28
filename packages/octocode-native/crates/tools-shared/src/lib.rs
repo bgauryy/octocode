@@ -83,6 +83,15 @@ mod process_fixture;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
+/// An empty registry cannot be repaired by changing a selector or a glob.
+pub fn empty_registry_hint(
+    registry: octocode_syntax::signatures::languages::RegistryView<'_>,
+) -> Option<&'static str> {
+    registry.entries().next().is_none().then_some(
+        "This build has no structural grammars. Use a build with --all-grammars or search text with localSearch and localFetch.",
+    )
+}
+
 /// The final component of `path` (lossy UTF-8), or "" when it has none.
 pub fn display_name(path: &std::path::Path) -> String {
     path.file_name()

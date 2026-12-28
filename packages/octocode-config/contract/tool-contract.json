@@ -12237,7 +12237,11 @@
         "scala",
         "cpp",
         "cuda",
-        "csharp"
+        "csharp",
+        "bash",
+        "php",
+        "kotlin",
+        "powershell"
       ],
       "title": "AstParser"
     },
@@ -31611,7 +31615,7 @@
     "restart": "branch",
     "retry": "branch"
   },
-  "fingerprint": "9b50d904a11a607ecf0ffe876f7069fd7703013016d8b393b378aa796a84536a",
+  "fingerprint": "7b217d339a8b3a6ee88e56bfb3ee0e2eafda5f9215d78d86069a5c18cd2c2fd6",
   "limits": {
     "defaultReadContextLines": 0,
     "defaultResponseChars": 8000,

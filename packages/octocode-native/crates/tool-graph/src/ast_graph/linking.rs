@@ -27,6 +27,8 @@ impl LinkerGraph for Linker {
             Self::Python => "python-modules",
             Self::Go => "go-packages",
             Self::Java => "java-imports",
+            Self::Kotlin => "kotlin-imports",
+            Self::Script => "script-relative",
             Self::Rust => "rust-modules",
             Self::CFamily => "c-relative-includes",
             Self::Unsupported => "unsupported",
@@ -49,7 +51,7 @@ impl LinkerGraph for Linker {
             (Self::Java, _) => "java-import",
             (Self::Python, _) => edges::PYTHON_IMPORT,
             (Self::CFamily, _) => "c-include",
-            (Self::JsTs | Self::Unsupported, _) => "static-import",
+            (Self::JsTs | Self::Kotlin | Self::Script | Self::Unsupported, _) => "static-import",
         }
     }
 

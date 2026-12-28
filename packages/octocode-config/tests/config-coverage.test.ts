@@ -46,6 +46,10 @@ const NOT_CONFIGURATION = new Map([
     'test/debug seam for enabling the pinned-cli schema contract disk cache under overridden binaries',
   ],
   [
+    'OCTOCODE_GRAPH_TRACE',
+    'benchmark-only process flag for graph startup timings on stderr',
+  ],
+  [
     'OCTOCODE_LSP_ROUTER',
     'rollout/rollback seam selecting adaptive vs legacy lspSearch routing',
   ],

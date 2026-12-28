@@ -1,0 +1,187 @@
+{
+  "graph": "0.1.0",
+  "requires": "^20.4.0",
+  "launcher": "20.4.0",
+  "platform": "@octocodeai/octocode-native-darwin-arm64",
+  "platform_pins": {
+    "@octocodeai/octocode-native-darwin-arm64": "20.4.0",
+    "@octocodeai/octocode-native-darwin-x64": "20.4.0",
+    "@octocodeai/octocode-native-linux-arm64-gnu": "20.4.0",
+    "@octocodeai/octocode-native-linux-arm64-musl": "20.4.0",
+    "@octocodeai/octocode-native-linux-x64-gnu": "20.4.0",
+    "@octocodeai/octocode-native-linux-x64-musl": "20.4.0",
+    "@octocodeai/octocode-native-win32-arm64-msvc": "20.4.0",
+    "@octocodeai/octocode-native-win32-x64-msvc": "20.4.0"
+  },
+  "archive_sha256": {
+    "@octocodeai/octocode-graph": "da03a493876ee80ad9e80d611872cc632d86fafd5461d95592db4c969a5ae6a8",
+    "@octocodeai/octocode-mcp": "404258241eba354026da33024b6a6a47fada916a3de6046fe2c2127ca635ffa3",
+    "@octocodeai/octocode-native-darwin-arm64": "21d2ddbcf1dba4ed98286b36055044cda54f04fea1d929228bcad207fe7490f0"
+  },
+  "runtime_only": false,
+  "version": "20.4.0+7b217d33",
+  "native_sha256": "3cb6f58d61a8880a33e1f55a7848422c81a5c8acad7f36a74085b4882f090d10",
+  "graph_languages": {
+    "TypeScript": {
+      "id": "typescript",
+      "extensions": [
+        "ts",
+        "mts",
+        "cts"
+      ]
+    },
+    "TSX": {
+      "id": "typescriptreact",
+      "extensions": [
+        "tsx"
+      ]
+    },
+    "JavaScript": {
+      "id": "javascript",
+      "extensions": [
+        "js",
+        "jsx",
+        "mjs",
+        "cjs"
+      ]
+    },
+    "Python": {
+      "id": "python",
+      "extensions": [
+        "py",
+        "pyi"
+      ]
+    },
+    "Go": {
+      "id": "go",
+      "extensions": [
+        "go"
+      ]
+    },
+    "Rust": {
+      "id": "rust",
+      "extensions": [
+        "rs"
+      ]
+    },
+    "Java": {
+      "id": "java",
+      "extensions": [
+        "java"
+      ]
+    },
+    "C": {
+      "id": "c",
+      "extensions": [
+        "c",
+        "h"
+      ]
+    },
+    "Assembly": {
+      "id": "asm",
+      "extensions": [
+        "asm",
+        "assembly",
+        "s"
+      ]
+    },
+    "Scala": {
+      "id": "scala",
+      "extensions": [
+        "scala",
+        "sc",
+        "sbt"
+      ]
+    },
+    "C++": {
+      "id": "cpp",
+      "extensions": [
+        "cpp",
+        "hpp",
+        "cc",
+        "cxx",
+        "hh",
+        "hxx",
+        "inl",
+        "ipp",
+        "tpp",
+        "cppm",
+        "ixx"
+      ]
+    },
+    "CUDA": {
+      "id": "cuda",
+      "extensions": [
+        "cu",
+        "cuh"
+      ]
+    },
+    "C#": {
+      "id": "csharp",
+      "extensions": [
+        "cs"
+      ]
+    },
+    "Bash": {
+      "id": "shellscript",
+      "extensions": [
+        "sh",
+        "bash"
+      ]
+    },
+    "PHP": {
+      "id": "php",
+      "extensions": [
+        "php"
+      ]
+    },
+    "Kotlin": {
+      "id": "kotlin",
+      "extensions": [
+        "kt",
+        "kts"
+      ]
+    },
+    "PowerShell": {
+      "id": "powershell",
+      "extensions": [
+        "ps1",
+        "psm1"
+      ]
+    },
+    "Vue/Svelte scripts": {
+      "id": null,
+      "extensions": [
+        "vue",
+        "svelte"
+      ]
+    },
+    "SQL": {
+      "id": null,
+      "extensions": [
+        "sql"
+      ]
+    }
+  },
+  "grammar_sha256": "2434f7457190b64fc447d98f293ceb2626205256bfc02bd5f65cf6e01816fcb7",
+  "cli": {
+    "files": 1,
+    "calls": 1,
+    "caller_lines": [
+      2
+    ],
+    "native_calls": 2,
+    "schema_calls": 1,
+    "chunk_hits": 0
+  },
+  "mcp": {
+    "files": 1,
+    "calls": 1,
+    "caller_lines": [
+      2
+    ],
+    "native_calls": 2,
+    "schema_calls": 1,
+    "chunk_hits": 0
+  }
+}

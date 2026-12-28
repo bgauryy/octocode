@@ -357,7 +357,7 @@ pub fn rank_grammars(seen: BTreeMap<String, usize>) -> Vec<(String, BTreeSet<Str
 /// (structureSearch, error code `languageUnsupported`).
 pub fn unsupported_language_message(language: &str) -> String {
     format!(
-        "language \"{language}\" is not a supported structural grammar. Use a language name, id, or extension such as \"typescript\", \"rust\", or \"py\"."
+        "language \"{language}\" is not a supported structural grammar. Check grammarCapabilities in schema --view full --json for available parsers."
     )
 }
 

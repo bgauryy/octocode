@@ -52,11 +52,8 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [features]
-default = ["portable-default"]
-portable-default = ["tree-sitter-asm", "tree-sitter-large-grammars"]
 tree-sitter-asm = ["octocode-syntax/tree-sitter-asm"]
 tree-sitter-cpp = ["octocode-syntax/tree-sitter-cpp"]
 tree-sitter-c-sharp = ["octocode-syntax/tree-sitter-c-sharp"]
 tree-sitter-cuda = ["octocode-syntax/tree-sitter-cuda"]
-tree-sitter-large-grammars = ["tree-sitter-cpp", "tree-sitter-c-sharp"]
 tree-sitter-scala = ["octocode-syntax/tree-sitter-scala"]

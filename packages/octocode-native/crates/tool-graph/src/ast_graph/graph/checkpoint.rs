@@ -183,6 +183,7 @@ struct State {
 pub(super) struct Kept {
     pub(super) modules: Option<(String, Vec<GraphFactRustModule>)>,
     pub(super) go_file: Option<(String, Option<String>, bool)>,
+    pub(super) kotlin_exports: Vec<String>,
     digest: String,
     stamp: Option<octocode_engine::stamp::SourceStamp>,
     storage: Storage,
@@ -408,6 +409,7 @@ impl Job<'_> {
         super::scan::Kept::Spill(Box::new(Kept {
             modules: (view.facts.language == "rust")
                 .then(|| (view.relative_path.into(), view.facts.modules.clone())),
+            kotlin_exports: super::scan::kotlin_exports(view.facts).cloned().collect(),
             go_file: (view.facts.language == "go").then(|| {
                 (
                     view.relative_path.to_owned(),

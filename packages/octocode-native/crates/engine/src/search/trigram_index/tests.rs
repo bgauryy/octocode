@@ -909,6 +909,13 @@ fn memory_clear_invalidates_thread_local_dir_eval_and_store_load_caches() {
         }
     }
 
+    // Isolate both invalidation counters. Other tests hydrate unrelated
+    // directories concurrently and must retain their per-file entries.
+    let budget = octocode_io::memo::MemoryBudget::new(|| crate::memory::DEFAULT_MEMORY_BUDGET);
+    let epoch = || dir_summary::CacheEpoch {
+        directory: 1,
+        memory: budget.clear_epoch(),
+    };
     let dir = PathBuf::from("/virtual/clear_epoch_invalidation_902");
     let file = dir.join("one.rs");
     let stamp = dummy_stamp(24, 9_200_001);
@@ -940,7 +947,7 @@ fn memory_clear_invalidates_thread_local_dir_eval_and_store_load_caches() {
     )
     .expect("query");
     assert!(
-        dir_summary::proven_absent_in_dir(&absent_q, &file).is_some(),
+        dir_summary::proven_absent_at(&absent_q, &file, epoch).is_some(),
         "warm DIR_SUMMARIES hit should populate LAST_DIR_EVAL"
     );
 
@@ -949,22 +956,24 @@ fn memory_clear_invalidates_thread_local_dir_eval_and_store_load_caches() {
         loads: AtomicUsize::new(0),
     };
     // query_id == 0 must never cache in LAST_STORE_DIR.
-    dir_summary::ensure_dir_loaded_once(0, &dir, &store);
-    dir_summary::ensure_dir_loaded_once(0, &dir, &store);
+    dir_summary::ensure_dir_loaded_at(0, &dir, &store, epoch);
+    dir_summary::ensure_dir_loaded_at(0, &dir, &store, epoch);
     assert_eq!(store.loads.load(Ordering::Relaxed), 2);
 
     // Non-zero query_id deduplicates within one MEMORY epoch.
-    dir_summary::ensure_dir_loaded_once(absent_q.query_id, &dir, &store);
-    dir_summary::ensure_dir_loaded_once(absent_q.query_id, &dir, &store);
+    dir_summary::ensure_dir_loaded_at(absent_q.query_id, &dir, &store, epoch);
+    dir_summary::ensure_dir_loaded_at(absent_q.query_id, &dir, &store, epoch);
     assert_eq!(store.loads.load(Ordering::Relaxed), 3);
 
-    // MEMORY.clear() must invalidate BOTH LAST_DIR_EVAL and LAST_STORE_DIR!
-    crate::memory::MEMORY.clear();
+    // Drop only our summary. Clearing the local budget must invalidate
+    // both worker entries even without a change to the directory epoch.
+    DIR_SUMMARIES.remove(dir.to_str().expect("directory key"));
+    budget.clear();
     assert!(
-        dir_summary::proven_absent_in_dir(&absent_q, &file).is_none(),
+        dir_summary::proven_absent_at(&absent_q, &file, epoch).is_none(),
         "LAST_DIR_EVAL must invalidate after MEMORY.clear()"
     );
-    dir_summary::ensure_dir_loaded_once(absent_q.query_id, &dir, &store);
+    dir_summary::ensure_dir_loaded_at(absent_q.query_id, &dir, &store, epoch);
     assert_eq!(
         store.loads.load(Ordering::Relaxed),
         4,

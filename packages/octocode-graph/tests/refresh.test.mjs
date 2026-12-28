@@ -404,3 +404,44 @@ test('query --refresh recovers a missing section before answering about edits', 
   assert.ok(existsSync(section));
   assert.ok(JSON.parse(result.stdout).rows.some(row => row.symbol === 'pkg/a/b.ts#h'));
 });
+
+test('interrupted publication leaves the last verified graph and its diff readable', async () => {
+  const { root, out } = fakeRepo();
+  const { refreshRun } = await import('../src/runtime/refresh.ts');
+  const run = (extra = {}) => refreshRun({ root, out, emit() {}, ...extra });
+  const bytes = (name) => readFileSync(join(out, name));
+  const source = join(root, 'pkg/a/b.ts');
+  const initial = bytes('data.json');
+  await run();
+  assert.deepEqual(bytes('previous.json'), initial);
+  writeFileSync(source, 'export function b() {}\nexport function h() { a(); }\n');
+  await run();
+  const last = bytes('data.json');
+  const section = bytes('chunks/root/data.json.gz');
+  const listing = statSync(join(out, 'listing.json')).ino;
+  assert.notDeepEqual(last, initial);
+  writeFileSync(source, 'export function b() {}\n');
+  await assert.rejects(run({
+    publish(live) {
+      if (!live) throw new Error('interrupted publication');
+    },
+  }), /interrupted publication/);
+  assert.deepEqual(bytes('previous.json'), initial);
+  assert.deepEqual(bytes('data.json'), last);
+  assert.deepEqual(bytes('chunks/root/data.json.gz'), section);
+  assert.ok(!readdirSync(out).some((name) => name.startsWith('.chunks-stage-')));
+  const controller = new AbortController();
+  await assert.rejects(run({
+    signal: controller.signal,
+    publish(live) {
+      if (!live) controller.abort(new Error('cancel after verification'));
+    },
+  }), /cancel after verification/);
+  assert.deepEqual(bytes('previous.json'), initial);
+  assert.deepEqual(bytes('data.json'), last);
+  assert.deepEqual(bytes('chunks/root/data.json.gz'), section);
+  await run();
+  assert.equal(statSync(join(out, 'listing.json')).ino, listing, 'content-only edits keep the listing');
+  assert.deepEqual(bytes('previous.json'), last);
+  assert.ok(!JSON.parse(bytes('data.json')).calls.some((call) => call.source === 'pkg/a/b.ts#h'));
+});

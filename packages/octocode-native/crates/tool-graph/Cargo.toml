@@ -37,9 +37,9 @@ hex = { workspace = true }
 # DEFLATE compression for graph blocks and checkpoints (already in the lockfile via the CLI).
 flate2 = { workspace = true }
 octocode-engine = { path = "../engine" }
-octocode-syntax = { path = "../syntax" }
+octocode-syntax = { path = "../syntax", default-features = false }
 octocode-security = { path = "../security" }
-octocode-lsp = { path = "../lsp" }
+octocode-lsp = { path = "../lsp", default-features = false }
 octocode-tools-shared = { path = "../tools-shared" }
 
 [dev-dependencies]

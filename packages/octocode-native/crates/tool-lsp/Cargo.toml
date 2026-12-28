@@ -40,9 +40,9 @@ simdutf8 = { workspace = true }
 # `.gitignore` matching for lspSearch file walks (already in the tree via the engine).
 ignore = { workspace = true }
 octocode-engine = { path = "../engine" }
-octocode-syntax = { path = "../syntax" }
+octocode-syntax = { path = "../syntax", default-features = false }
 octocode-security = { path = "../security" }
-octocode-lsp = { path = "../lsp" }
+octocode-lsp = { path = "../lsp", default-features = false }
 tokio = { workspace = true, features = ["fs", "rt", "macros", "sync", "time", "signal", "process", "io-util"] }
 octocode-tools-shared = { path = "../tools-shared" }
 

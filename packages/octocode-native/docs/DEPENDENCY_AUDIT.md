@@ -32,7 +32,9 @@ The parse engines: `signatures`, `minify`, `structural`, `fact_scan`. It stays a
 
 | Dependency | Owned job |
 |---|---|
-| `tree-sitter` and the grammars `-asm`, `-c`, `-c-sharp`, `-cpp`, `-cuda`, `-go`, `-java`, `-javascript`, `-python`, `-rust`, `-scala`, `-typescript` | The parser API and 10 graph/search language families in the standard release. Assembly, C++ and C# are enabled by default. CUDA and Scala are [independent build options](PUBLISHING.md#optional-grammars) |
+| `tree-sitter` and the grammars `-asm`, `-c`, `-c-sharp`, `-cpp`, `-cuda`, `-go`, `-java`, `-javascript`, `-python`, `-rust`, `-scala`, `-typescript` | The parser API and 8 graph/search language families in the standard release. C++, C#, CUDA and Scala are [independent build options](PUBLISHING.md#optional-grammars) |
+| `tree-sitter-bash`, `tree-sitter-php`, `tree-sitter-kotlin-ng`, `tree-sitter-powershell` | Optional search and graph grammars for literal script loads and named functions. The Kotlin dependency uses the local key `tree-sitter-kotlin`. |
+| `tree-sitter-html`, `tree-sitter-sequel` | Locate a Vue or Svelte inline script when a JS/TS grammar is present, and extract SQL DDL facts under the SQL feature. Neither supplies an extra structural search grammar. |
 | `tree-sitter-css`, `tree-sitter-scss` | Compact file reads only (`minify/grammars.rs`); these parsers do not register graph facts, symbols or AST-search capabilities |
 | `oxc_allocator`, `oxc_ast`, `oxc_ast_visit`, `oxc_parser`, `oxc_semantic`, `oxc_span` | JavaScript/TypeScript parsing, symbols, references, calls, and graph facts; complements Tree-sitter |
 | `aho-corasick`, `memchr`, `simdutf8` | Literal, byte, and SIMD UTF-8 scans in AST/signature extraction and structural anchors |
@@ -113,7 +115,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 | `regex` | Native patterns |
 | `serde`, `serde_json`, `toml` | Payloads, manifests, and output |
 | `tempfile` (development) | Filesystem fixtures |
-| `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-security`, `octocode-io`, `octocode-runtime-base` | Internal crates; the parse engines with their default grammars |
+| `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-security`, `octocode-io`, `octocode-runtime-base` | Internal crates; the parse engines with the runtime’s selected grammars |
 | `octocode-test-support` (development) | Fixtures for tests: the conformance grammar and `TmpDir` |
 
 ## AST search (`crates/tool-ast`)
@@ -126,7 +128,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 | `regex` | Native patterns |
 | `serde`, `serde_json` | Payloads, manifests, and output |
 | `tempfile` (development) | Filesystem fixtures |
-| `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-runtime-base`, `octocode-tools-shared` | Internal crates; the parse engines with their default grammars |
+| `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-runtime-base`, `octocode-tools-shared` | Internal crates; the parse engines with the runtime’s selected grammars |
 | `octocode-security` (development) | Redaction placeholders and limits the tests assert against |
 | `octocode-test-support` (development) | Fixtures for tests: the wiremock mounts and the conformance grammar |
 
@@ -158,7 +160,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 | `foldhash` | Non-cryptographic internal maps and sets across graph building and queries |
 | `serde`, `serde_json`, `toml` | Payloads, manifests, and output |
 | `tempfile` (development) | Filesystem fixtures |
-| `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-security`, `octocode-lsp`, `octocode-io`, `octocode-runtime-base`, `octocode-tools-shared` | Internal crates; the parse engines with their default grammars |
+| `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-security`, `octocode-lsp`, `octocode-io`, `octocode-runtime-base`, `octocode-tools-shared` | Internal crates; the parse engines with the runtime’s selected grammars |
 | `octocode-test-support` (development) | Fixtures for tests: the wiremock mounts and the conformance grammar |
 
 ## Local tools (`crates/tool-local`)
@@ -174,7 +176,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 | `serde`, `serde_json` | Payloads, manifests, and output |
 | `sha2` (development) | Digests in tests |
 | `tempfile` (development) | Filesystem fixtures |
-| `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-security`, `octocode-io`, `octocode-runtime-base`, `octocode-tools-shared` | Internal crates; the parse engines with their default grammars; `octocode-io` for the large-source scan's primitives (`large_source`) |
+| `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-security`, `octocode-io`, `octocode-runtime-base`, `octocode-tools-shared` | Internal crates; the parse engines with the runtime’s selected grammars; `octocode-io` for the large-source scan's primitives (`large_source`) |
 | `octocode-test-support` (development) | Test fixtures |
 
 ## LSP search (`crates/tool-lsp`)
@@ -192,7 +194,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 | `url` | URL parsing and validation |
 | `tempfile` (development) | Filesystem fixtures |
 | `libc` (Unix), `windows-sys` (Windows) | The editor lock's owner and liveness checks (`editor_lock`) |
-| `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-security`, `octocode-lsp`, `octocode-io`, `octocode-runtime-base`, `octocode-tools-shared` | Internal crates; the parse engines with their default grammars |
+| `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-security`, `octocode-lsp`, `octocode-io`, `octocode-runtime-base`, `octocode-tools-shared` | Internal crates; the parse engines with the runtime’s selected grammars |
 | `octocode-test-support` (development) | Fixtures for tests: the wiremock mounts and the conformance grammar |
 
 ## Package tools (`crates/tool-packages`)
@@ -230,7 +232,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 | `sha1`, `tempfile` (development) | Git blob OID digests and filesystem fixtures in tests |
 | `wiremock` (optional, `test-support`; development) | Mock HTTP servers in tests and the GitHub fixtures (`gh_shared::test_support`) |
 | `octocode-test-support` (development) | Shared test fixtures, never a release edge |
-| `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-security`, `octocode-github`, `octocode-io`, `octocode-runtime-base`, `octocode-providers`, `octocode-tools-shared` | Internal crates; the parse engines with their default grammars |
+| `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-security`, `octocode-github`, `octocode-io`, `octocode-runtime-base`, `octocode-providers`, `octocode-tools-shared` | Internal crates; the parse engines with the runtime’s selected grammars |
 
 ## Runtime facade (`crates/runtime`)
 
@@ -245,7 +247,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 | `toml` (build, development) | `build.rs` reads the path dependencies of the manifests the build identity hashes; manifest parsing in architecture guard tests |
 | `base64`, `regex`, `sha2`, `tempfile`, `wiremock` (development) | Encodings, pattern checks, digests, filesystem fixtures, and mock HTTP servers in tests |
 | `getrandom`, `hyper`, `hyper-util`, `zerocopy` (optional, `dev-unify`) | Feature unification for development builds: the features the test selection's dev-dependencies turn on |
-| `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-lsp`, `octocode-github`, `octocode-io`, `octocode-runtime-base`, `octocode-providers`, `octocode-tool-ast`, `octocode-tool-clasify`, `octocode-tool-github`, `octocode-tool-graph`, `octocode-tool-local`, `octocode-tool-lsp`, `octocode-tool-packages`, `octocode-tools-shared` | Internal crates; the parse engines with their default grammars |
+| `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-lsp`, `octocode-github`, `octocode-io`, `octocode-runtime-base`, `octocode-providers`, `octocode-tool-ast`, `octocode-tool-clasify`, `octocode-tool-github`, `octocode-tool-graph`, `octocode-tool-local`, `octocode-tool-lsp`, `octocode-tool-packages`, `octocode-tools-shared` | Internal crates; the parse engines with the runtime’s selected grammars |
 | `octocode-security` (development) | Redaction placeholders and limits the tests assert against |
 | `octocode-test-support` (development) | Fixtures for tests: the wiremock mounts and the conformance grammar |
 
@@ -279,6 +281,83 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
   - Development: `tempfile`, `wiremock` and `octocode-test-support`.
 
 ## Footprint interpretation
+
+### Default npm install (2026-12-28)
+
+Fresh installs on Apple Silicon used Node 26.4.0 and npm 11.17.0. The default platform selection installs one native package. Keeping optional dependencies enabled also supplies the TypeScript server. [Language setup](../../../docs/OCTOCODE_CLI.md#language-servers) covers other servers. The [parser comparison](#independent-parser-selection-2026-12-27) below measures just the native package built locally. Its standard configuration differs from the published 20.3.2 executable, which reported 13 structural grammars.
+
+| Published install | Packages | Archive bytes | Unpacked bytes |
+|---|---:|---:|---:|
+| `octocode-mcp@19.1.0` | 202 | 56,996,160 | 308,429,391 |
+| `@octocodeai/octocode-mcp@20.3.2` | 4 | 40,218,257 | 125,135,103 |
+| ↳ Launcher | 1 | 1,351,565 | 5,826,568 |
+| ↳ Native darwin-arm64 | 1 | 29,231,333 | 89,314,993 |
+| ↳ TypeScript preview and platform package | 2 | 9,635,359 | 29,993,542 |
+
+Archive bytes fell 29.4% and installed bytes fell 59.4%. For each version use a separate empty prefix and cache with `npm install --prefix "$prefix" --cache "$cache" --ignore-scripts --no-audit --no-fund "$spec"`. Sum downloaded package tarballs once per cache entry and regular files in the installed packages. Exclude metadata requests, generated lockfiles, symlinks, cache overhead and user-installed servers. The unpublished 20.4.0 release size is unmeasured.
+
+Across the other supported hosts, the calculated v20.3.2 four-package totals range from 40.41 to 43.91 MB packed and 125.05 to 144.99 MB unpacked (decimal). These estimates use the corresponding platform packages’ registry tarball lengths and unpacked sizes. Only macOS arm64 was installed here.
+
+### Initial native release comparison (2026-12-27)
+
+This first comparison predates independent grammar selection. Its standard build included C++ and C#. We compared three stripped 20.4.0 builds on Apple Silicon with Rust 1.99.1 and ThinLTO. Each of the two embedded JSON documents now has one static allocation. The baseline had five copies in total. The launcher and optional TypeScript tools ship separately.
+
+| Build | Executable (bytes) | Platform tarball from `npm pack` (bytes) |
+|---|---:|---:|
+| Before | 94,342,032 | 31,433,446 |
+| Standard | 80,074,256 (−15.1%) | 29,989,451 (−4.6%) |
+| With CUDA and Scala added | 91,814,912 (−2.7%) | 31,059,756 (−1.2%) |
+
+The standard build retained the previous grammar inventory except for CUDA and Scala. Text search and language server resolution worked for both. Enabling both parsers restored the full inventory. Explicit and inferred parsing returned the same syntax trees as the baseline on the CUDA, Scala, C++ and C# fixtures.
+
+Each cell gives medians in order **before → standard → with both grammars**.
+
+| Local workload | CLI wall time (ms) | CLI retired instructions (millions) | Warm MCP (ms) |
+|---|---:|---:|---:|
+| Schema | 34.66 → 35.19 → 34.84 | 123.27 → 122.90 → 123.46 | — |
+| Help | 15.73 → 15.87 → 15.95 | 72.43 → 72.27 → 72.46 | — |
+| Config JSON | 13.18 → 13.23 → 13.55 | 55.26 → 55.13 → 55.37 | — |
+| Text search | 19.53 → 19.80 → 19.65 | 103.53 → 103.37 → 103.55 | 0.925 → 0.896 → 0.914 |
+| Fetch lines 1–20 | 16.09 → 15.99 → 16.58 | 71.77 → 71.39 → 71.68 | 0.311 → 0.298 → 0.296 |
+| Symbol outline | 22.93 → 23.22 → 23.33 | 145.50 → 144.95 → 145.49 | 1.538 → 1.498 → 1.492 |
+| Structural match | 25.32 → 25.01 → 25.13 | 153.42 → 152.87 → 153.38 | — |
+
+Each CLI command ran 60 times per binary with in-memory storage, cycling through all six build orders. Wall time includes the process launch and `/usr/bin/time -l`. The fixture contained 120 Rust functions. The MCP sample used 24 stdio sessions per binary and 10 measured calls per tool per session after two warmups. The workload outputs matched. Other builds and edits ran on the same machine, so small timing differences cannot establish a speedup or rule out a regression. A separate trial with `opt-level = "s"` for `clap_builder` and `clap_lex` saved only 30,272 executable bytes and increased median instruction counts on six of seven commands. Keep the normal release settings.
+
+### Independent parser selection (2026-12-27)
+
+Measured with the same release profile on Apple Silicon. The full reference is the previous executable with CUDA and Scala restored. Standard moves C++ and C# out of the preceding default. [Build options](PUBLISHING.md#optional-grammars) restore either or both, and `--all-grammars` restores all parsers.
+
+| Build | Executable bytes | npm package bytes | Structural + compact-only grammars |
+|---|---:|---:|---:|
+| Original release from the audit | 94,342,032 | 31,433,446 | 13 + 2 |
+| Previous default from the audit | 80,074,256 | 29,989,451 | 11 + 2 |
+| Full reference used in this timing run | 91,814,912 | 31,059,756 | 13 + 2 |
+| New standard | 71,190,448 | 29,315,107 | 9 + 2 |
+| New full | 91,831,728 | 31,062,910 | 13 + 2 |
+| Empty | 64,732,816 | 28,558,574 | 0 + 0 |
+
+The standard saves 8,883,808 installed bytes and 674,344 packed bytes from the preceding default. Removing all remaining grammars saves another 756,533 packed bytes. Keep standard for broad desktop use. Retain C++ and C# by default wherever a release promises those capabilities. Full grew 16,816 executable bytes and 3,154 packed bytes from the timing reference. Most savings here come from parser selection.
+
+The reference, standard and full builds ran in all six orders. Each CLI command ran 60 times per executable with in-memory storage. Each MCP median covers 24 stdio sessions with 10 measured calls per tool per session after two warmups. The fixture held 120 Rust functions. We compared outputs on every call. CLI times include starting the process with `/usr/bin/time -l`.
+
+Medians after compilation finished, in order **full reference → new standard → new full**.
+
+| Workload | CLI wall time (ms) | CLI retired instructions (millions) | Warm MCP (ms) |
+|---|---:|---:|---:|
+| Schema | 33.327 → 33.520 → 33.507 | 121.114 → 120.725 → 121.083 | — |
+| Help | 14.573 → 14.449 → 14.800 | 70.060 → 69.953 → 70.164 | — |
+| Config JSON | 12.222 → 12.274 → 12.251 | 53.019 → 52.845 → 53.117 | — |
+| Text search | 18.572 → 18.748 → 18.777 | 103.193 → 103.203 → 103.393 | 0.879 → 0.867 → 0.894 |
+| Fetch lines 1–20 | 15.148 → 15.111 → 15.199 | 71.093 → 70.866 → 71.128 | 0.320 → 0.315 → 0.318 |
+| Symbol outline | 22.038 → 22.206 → 21.868 | 144.769 → 144.595 → 144.851 | 1.514 → 1.514 → 1.513 |
+| Structural match | 24.163 → 24.108 → 24.018 | 152.680 → 152.090 → 152.835 | — |
+
+A first run during compilation showed structural matching at 37.898 → 40.479 → 41.391 ms while the instruction counts were 156.448 → 155.387 → 156.702 million. That slowdown did not repeat after compilation. All standard CLI medians were then within 1% of the reference. These results cover local requests on one shared machine. They cannot establish performance across platforms or languages.
+
+The native `--check --all` matrix passed for macOS and Windows on ARM64 and x64, and Linux on both architectures with glibc and musl. That check uses the development feature set. Only macOS ARM64 was linked, executed and packed for these measurements.
+
+### Earlier parser measurements
 
 A same-source, same-profile ablation on Darwin ARM64 (2026-09-20, release profile, stripped) measured the runtime library artifact at 27,877,344 bytes without Assembly and CUDA. Enabling only Assembly added 16,528 bytes (+0.06%); enabling only CUDA added 7,116,704 bytes (+6.787 MiB, +25.53%). CUDA is now opt-in. Turning it on by default (2026-10-18, Darwin ARM64, release, stripped) grew the CLI binary from 53,075,776 to 60,389,296 bytes, about 6.9 MiB. These are shipped-artifact sizes, not source or build-cache sizes.
 

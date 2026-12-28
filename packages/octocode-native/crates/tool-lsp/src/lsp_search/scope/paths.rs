@@ -2,6 +2,7 @@
 //! family of a file.
 use super::*;
 use crate::lsp_search::paths::anchor_dir;
+use octocode_syntax::signatures::languages::script_hosts;
 
 tokio::task_local! {
     /// Canonical forms already resolved by this request (see `canonical`).
@@ -217,12 +218,10 @@ pub(in super::super) fn widest_authorized_dir(start: &Path, policy: &PathPolicy)
 /// `*.ext` globs of the markup whose scripts `language_id`'s server cannot
 /// read unaided: only JavaScript runs in a script region.
 pub(super) fn markup_include(language_id: Option<&str>) -> Vec<String> {
-    use octocode_syntax::signatures::languages::SCRIPT_BEARING_MARKUP;
     if !octocode_lsp::family::is_typescript_family(language_id) {
         return Vec::new();
     }
-    SCRIPT_BEARING_MARKUP
-        .iter()
+    script_hosts()
         .map(|extension| format!("*.{extension}"))
         .collect()
 }
@@ -230,22 +229,28 @@ pub(super) fn markup_include(language_id: Option<&str>) -> Vec<String> {
 /// Whether `file` is script-bearing markup by its extension.
 pub(super) fn is_markup(file: &str) -> bool {
     let extension = octocode_engine::text::extension_of(file, true, "");
-    octocode_syntax::signatures::languages::SCRIPT_BEARING_MARKUP.contains(&extension.as_str())
+    script_hosts().any(|host| host == extension)
 }
 
-/// `*.ext` globs of every grammar in `language_id`'s family; the anchor's
-/// own extension for a language the registry does not know.
+/// Prefer the server's full family. A custom language can still use its
+/// syntax registry extensions or, as a last resort, the anchor's extension.
 pub(super) fn family_include(language_id: Option<&str>, anchor: &Path) -> Vec<String> {
-    let family: Vec<&str> = match language_id {
-        Some(id) => octocode_lsp::family::family_of(id).map_or_else(|| vec![id], <[&str]>::to_vec),
-        None => Vec::new(),
+    let family = match language_id.and_then(octocode_lsp::family::family_of) {
+        Some(ids) => ids,
+        None => language_id.as_slice(),
     };
-    let mut globs = octocode_syntax::signatures::languages::all_entries()
-        .iter()
-        .filter(|entry| entry.language_id.is_some_and(|id| family.contains(&id)))
-        .flat_map(|entry| entry.extensions.iter())
-        .map(|extension| format!("*.{extension}"))
-        .collect::<Vec<_>>();
+    let mut globs: Vec<_> = octocode_lsp::config::routed_extensions_for(family)
+        .map(|extension| format!("*{extension}"))
+        .collect();
+    if globs.is_empty() {
+        globs.extend(
+            octocode_syntax::signatures::languages::all_entries()
+                .iter()
+                .filter(|entry| entry.language_id.is_some_and(|id| family.contains(&id)))
+                .flat_map(|entry| entry.extensions.iter())
+                .map(|extension| format!("*.{extension}")),
+        );
+    }
     if globs.is_empty()
         && let Some(extension) = anchor.extension().filter(|_| !anchor.is_dir())
     {

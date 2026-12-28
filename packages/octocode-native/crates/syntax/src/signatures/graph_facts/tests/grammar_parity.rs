@@ -7,8 +7,14 @@ use crate::signatures::{
 };
 
 #[test]
-fn schema_version_bumped_to_50() {
-    assert_eq!(GRAPH_FACTS_SCHEMA_VERSION, 50);
+fn syntax_adapters_publish_the_current_fact_schema() {
+    for (file, source) in [
+        ("m.ts", "export function f() {}"),
+        ("m.py", "def f(): pass"),
+    ] {
+        let facts = public_facts(source, file).expect("graph facts");
+        assert_eq!(facts.schema_version, GRAPH_FACTS_SCHEMA_VERSION, "{file}");
+    }
 }
 
 #[test]

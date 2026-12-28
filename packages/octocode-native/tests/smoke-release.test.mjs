@@ -35,7 +35,7 @@ const skip =
 const stem = platform =>
   platformPackageName(platform).replace(/^@/, '').replace('/', '-');
 
-/** A stand-in for the native binary: the four smoke steps, plus the warm server a CLI call leaves. */
+/** A stand-in for the native binary: the smoke steps, plus the warm server a CLI call leaves. */
 const fakeBinary = (version, failStep) => `#!/usr/bin/env node
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -50,11 +50,19 @@ switch (command) {
     console.log('octocode-mcp ${version}+0123abcd');
     break;
   case 'schema':
-    console.log(JSON.stringify({ tools: [{ name: 'localSearch' }], grammarCapabilities: ['cpp', 'csharp', 'asm'].map(languageId => ({ languageId })) }));
+    console.log(JSON.stringify({ tools: [{ name: 'localSearch' }], grammarCapabilities: ['typescript', 'typescriptreact', 'javascript', 'python', 'go', 'rust', 'java', 'c', 'asm'].map(languageId => ({ languageId })) }));
     break;
   case 'config':
     console.log(JSON.stringify({ home: path.join(process.env.HOME, '.octocode') }));
     break;
+  case 'localFetch': {
+    const { queries } = JSON.parse(rest[0]);
+    const results = queries.map(({ path, view }, index) => ({
+      index, data: { minified: view === 'compact', content: fs.readFileSync(path, 'utf8').split('*/').at(-1) }
+    }));
+    console.log(JSON.stringify({ results }));
+    break;
+  }
   case 'localSearch': {
     spawn(process.execPath, [__filename, 'serve', '--socket', path.join(process.env.TMPDIR, 's.sock')], {
       detached: true,
@@ -148,7 +156,7 @@ test('SHA256SUMS: a changed, missing or unlisted tarball stops the run before an
 });
 
 test(
-  'the host binary passes all four steps, another OS is not runnable, and no process or scratch stays',
+  'the host binary passes all smoke steps, another OS is not runnable, and no process or scratch stays',
   { skip },
   async t => {
     const { packages, scratchRoot } = fakeRelease(t, [host.suffix, foreign]);
@@ -179,7 +187,7 @@ test(
     assert.equal(table.length, 3);
     assert.match(
       table[0],
-      /^platform\s+result\s+--version\s+schema\s+config --json\s+localSearch\s+note$/
+      /^platform\s+result\s+--version\s+schema\s+config --json\s+localSearch\s+compact\s+note$/
     );
     assert.deepEqual(
       warmServers(scratchRoot),
@@ -294,10 +302,23 @@ test('release smoke rejects custom parser builds and missing standard optional d
       grammarCapabilities: languages.map(languageId => ({ languageId })),
     }),
   });
-  const standard = ['cpp', 'csharp', 'asm'];
+  const standard = ['typescript', 'typescriptreact', 'javascript', 'python', 'go', 'rust', 'java', 'c', 'asm'];
   assert.equal(check(standard), null);
-  for (const name of ['cuda', 'scala']) assert.match(check([...standard, name]), /optional/);
+  assert.match(check([...standard, standard[0]]), /duplicate/);
+  for (const name of ['cpp', 'csharp', 'cuda', 'scala', 'unexpected']) assert.match(check([...standard, name]), /optional/);
   for (const name of standard) assert.match(check(standard.filter(id => id !== name)), /missing/);
+});
+
+test('compact smoke rejects either missing compact-only parser', () => {
+  const step = STEPS.find(candidate => candidate.name === 'compact');
+  const { queries } = JSON.parse(step.args()[1]);
+  assert.deepEqual(queries.map(q => q.path.split('.').at(-1)), ['css', 'scss']);
+  for (const { path: file } of queries) {
+    const results = queries.map((q, index) => ({
+      index, data: { minified: true, content: q.path === file ? '/* still here */ padding: 5px' : 'padding: 5px' },
+    }));
+    assert.ok(step.check({ stdout: JSON.stringify({ results }) }).includes(file));
+  }
 });
 
 test('warm servers are found by their binary under the run root, never by name alone', () => {

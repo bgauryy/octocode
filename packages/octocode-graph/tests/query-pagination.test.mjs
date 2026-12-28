@@ -322,3 +322,50 @@ console.log(JSON.stringify(await withProvider(runQuery(graph, query), call, { ho
   assert.equal(new Set(rows.map(row => row.id)).size, rows.length);
   assert.ok(rows.every(row => row.provider?.model === 'process-test'));
 });
+
+test('query continuation binds offset, budget and evidence in one compact receipt', () => {
+  const { D } = graph();
+  const query = 'search src --tokens 500';
+  const first = runQuery(D, query);
+  assert.ok(first.next?.query);
+  const cursor = first.next.query.split('--cursor ')[1];
+  const offset = first.pagination.shown;
+  assert.ok(cursor.length <= sha256('').length + String(offset).length + '2__'.length);
+  assert.equal(runQuery(D, first.next.query).ok, true);
+  for (const changed of [
+    first.next.query.replace('--tokens 500', '--tokens 501'),
+    first.next.query.replace(cursor, `2_${offset+1}${cursor.slice(2 + String(offset).length)}`),
+  ]) {
+    assert.equal(runQuery(D, changed).ok, false);
+  }
+});
+
+test('a saved v1 page resumes the original offset after the cursor upgrade', async () => {
+  const { pageResult } = await import('../src/runtime/paging/index.ts');
+  const snapshot = { revision: 1 };
+  const tokens = ['search', 'entry'];
+  const result = { ok: true, text: tokens.join(' '), rows: [{ id: 'one' }, { id: 'two' }] };
+  const digest = value => sha256(JSON.stringify(value));
+  const budget = 512;
+  const cursor = Buffer.from(JSON.stringify({
+    v: 1, graph: digest(snapshot), query: digest(tokens), answer: digest(result), from: 1, budget,
+  })).toString('base64url');
+  const request = { tokens: budget, cursor, explicit: true };
+  assert.deepEqual(pageResult(result, snapshot, request, tokens).rows, result.rows.slice(1));
+  assert.throws(() => pageResult(result, {}, request, tokens), /stale/);
+});
+
+test('sizing probes copy only the winning evidence and isolate next metadata', async () => {
+  const { pageResult } = await import('../src/runtime/paging/index.ts');
+  const result = {
+    ok: true,
+    rows: Array.from({ length: 100 }, (_, id) => ({ id, detail: { nested: [id] } })),
+    next: { read: { file: 'source.ts' } },
+  };
+  const page = pageResult(result, {}, { tokens: 500, explicit: true }, ['search', 'test']);
+  assert.ok(page.next.query);
+  page.next.read.file = 'changed';
+  page.rows[0].detail.nested.push(42);
+  assert.equal(result.next.read.file, 'source.ts');
+  assert.deepEqual(result.rows[0].detail.nested, [0]);
+});

@@ -1,6 +1,6 @@
 # Batch, query and pagination review
 
-[Current ratings for all 16 tools](../../../../docs/GH_CLI_VS_OCTOCODE_V20.md#latest-tool-ratings) · [30-question paired results](../../../../docs/GH_CLI_VS_OCTOCODE_V20.md#latest-paid-comparison) · [16-tool checks](isolation-tools.md#all-16-tools) · [11 workflows](../../../../docs/GH_CLI_VS_OCTOCODE_V20.md#6-eleven-workflows-on-real-repositories)
+[Current ratings for all 16 tools](../../../../docs/GH_CLI_VS_OCTOCODE_V20.md#local-build-tool-ratings) · [30-question paired results](../../../../docs/GH_CLI_VS_OCTOCODE_V20.md#latest-paid-comparison) · [16-tool checks](isolation-tools.md#all-16-tools) · [11 workflows](../../../../docs/GH_CLI_VS_OCTOCODE_V20.md#workflow-results)
 
 For several spans of one file at one revision, send one query with several ranges. Three separate GitHub reads cost 492 estimated tokens. The same nine lines and commit SHA took 345 with grouped ranges, a 29.9% reduction. Both builds supported the cheaper request. This change teaches the choice in the tool description.
 

@@ -34,6 +34,7 @@ work-products.bin
 *.rmeta
 *.rlib
 *.rcgu.o
+/packages/octocode-native/a.o
 packages/octocode-native/.cargo/config.local.toml
 .bsp/
 # The Scala language server's own state: Metals writes it into the workspace it opens.

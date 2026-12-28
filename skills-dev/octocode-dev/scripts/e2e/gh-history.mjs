@@ -4,6 +4,7 @@
 import { tapedCommand } from '../providers/tape.mjs';
 import { data, errorOf, warningsOf } from './harness.mjs';
 import { ghApi, rowHead } from './github.mjs';
+import { isDisplayNext } from '../walk.mjs';
 
 const OWNER = 'BurntSushi';
 const REPO = 'ripgrep';
@@ -22,7 +23,7 @@ const repo = extra => ({ owner: OWNER, repo: REPO, ...extra });
 /** `gh api -i <endpoint>`: status, headers and parsed body, whatever the status. */
 function ghApiWithStatus(endpoint) {
   const ran = tapedCommand('gh', ['api', '-i', endpoint]);
-  const [head, ...rest] = ran.stdout.split(/\r?\n\r?\n/);
+  const [head, ...rest] = (ran.stdout ?? '').split(/\r?\n\r?\n/);
   const status = Number(head.match(/^HTTP\/\S+\s+(\d+)/)?.[1] ?? 0);
   let body;
   try {
@@ -122,6 +123,107 @@ function failureEnd(shown) {
   for (const mark of shown.matchAll(/^##\[error\].*(?:\n|$)/gm))
     end = mark.index + mark[0].length;
   return end;
+}
+
+/** Compare the full walk against gh's own traversal of GitHub's Link
+ * headers. Older tapes have only the first page and its continuation. */
+async function checkAlerts(
+  run,
+  { inspect = ghApiWithStatus, read = ghApi } = {}
+) {
+  const limit = 5;
+  for (const [operation, route, target] of [
+    ['codeScanningAlert', 'code-scanning', ALERTS],
+    ['dependabotAlert', 'dependabot', ALERTS],
+    ['codeScanningAlert', 'code-scanning', { owner: OWNER, repo: REPO }],
+  ]) {
+    const listing = target === ALERTS;
+    const repository = `${target.owner}/${target.repo}`;
+    const label = `${operation} ${repository}`;
+    const params = listing ? `state=open&per_page=${limit}` : 'per_page=1';
+    const endpoint = `repos/${repository}/${route}/alerts?${params}`;
+    const { status, head = '', body } = inspect(endpoint);
+    const message = body?.message ?? '';
+    const throttled =
+      status === 403 &&
+      (/^(?:x-ratelimit-remaining:\s*0\s*$|retry-after:)/im.test(head) ||
+        /rate limit|abuse detection/i.test(message));
+    if (
+      throttled ||
+      ![200, 401, 403, 404].includes(status) ||
+      (status === 200 && !Array.isArray(body))
+    ) {
+      run.check(
+        `${label}: GitHub supplied an alert listing or access refusal`,
+        false,
+        { status, throttled, message }
+      );
+      continue;
+    }
+    const query = { operation, ...target };
+    if (listing) Object.assign(query, { filters: { state: 'open' }, limit });
+    const input = { queries: [query] };
+    if (status !== 200) {
+      const reply = await run.call('ghSearchHistory', input);
+      const error = errorOf(reply) ?? '';
+      const disabled =
+        status === 403 &&
+        /code scanning|dependabot/i.test(message) &&
+        /disabled|not enabled|must be enabled/i.test(message);
+      run.check(
+        `${label}: refusal explains why the alert count is unknown`,
+        error.includes(repository) &&
+          error.includes('unknown, not zero') &&
+          (disabled
+            ? error.includes(message) && !error.includes('security_events')
+            : error.includes('security_events')) &&
+          !data(reply)?.alerts &&
+          !reply.next,
+        data(reply)
+      );
+      if (listing)
+        run.unverified(
+          `${label} rows`,
+          `gh api answered ${status}: ${message}`
+        );
+      continue;
+    }
+    if (!listing) {
+      run.unverified(
+        'refusal wording',
+        `this token can read ${repository}'s code-scanning alerts`
+      );
+      continue;
+    }
+    const more = /;\s*rel="next"/i.test(head);
+    let all;
+    if (more) {
+      try {
+        all = read(endpoint, { paginate: true });
+      } catch (error) {
+        // Only tapedCommand's offline miss can fall back to page one.
+        if (!error.message.includes('failed: not on the tape: gh api '))
+          throw error;
+      }
+    }
+    const walk = all !== undefined;
+    const want = (all ?? body).map(alert => alert.number);
+    const pages = walk
+      ? await run.pages('ghSearchHistory', input, { label })
+      : [await run.call('ghSearchHistory', input)];
+    const seen = rowsOf(pages, 'alerts').map(row => row.number);
+    const next = pages.at(-1)?.next;
+    run.check(
+      `${label}: ${walk ? 'all pages' : 'first page'} in GitHub order, each alert once`,
+      pages.length > 0 &&
+        pages.every(page => !errorOf(page)) &&
+        want.every(Number.isSafeInteger) &&
+        text(seen) === text(want) &&
+        new Set(seen).size === seen.length &&
+        (more && !walk ? isDisplayNext('ghSearchHistory', next) : !next),
+      { seen, want, more, hasNext: Boolean(next) }
+    );
+  }
 }
 
 export const ghHistoryCases = [
@@ -342,62 +444,8 @@ export const ghHistoryCases = [
   ],
   [
     'ghSearchHistory',
-    'codeScanningAlert, dependabotAlert: rows or a refusal naming the scope',
-    async run => {
-      for (const [operation, route] of [
-        ['codeScanningAlert', 'code-scanning'],
-        ['dependabotAlert', 'dependabot'],
-      ]) {
-        const truth = ghApiWithStatus(
-          `repos/${ALERTS.owner}/${ALERTS.repo}/${route}/alerts?state=open&per_page=5`
-        );
-        const reply = await run.call('ghSearchHistory', {
-          queries: [
-            { operation, ...ALERTS, filters: { state: 'open' }, limit: 5 },
-          ],
-        });
-        if (truth.status !== 200) {
-          run.check(
-            `${operation}: GitHub's refusal is an error naming security_events, never empty`,
-            /security_events/.test(errorOf(reply) ?? '') &&
-              !data(reply)?.alerts,
-            data(reply)
-          );
-          run.unverified(
-            `${operation} rows`,
-            `gh api answered ${truth.status}: this token cannot read ${ALERTS.owner}/${ALERTS.repo}'s ${route} alerts`
-          );
-          continue;
-        }
-        const seen = (data(reply)?.alerts ?? []).map(row => row.number);
-        run.check(
-          `${operation}: the first page's alerts equal GitHub's`,
-          text(seen) === text(truth.body.map(alert => alert.number)),
-          { seen, want: truth.body.map(alert => alert.number) }
-        );
-      }
-      // A repository whose alerts this token may not read: the row fails and
-      // says which scope and access it needs.
-      const refused = await run.call('ghSearchHistory', {
-        queries: [repo({ operation: 'codeScanningAlert' })],
-      });
-      const status = ghApiWithStatus(
-        `repos/${OWNER}/${REPO}/code-scanning/alerts?per_page=1`
-      ).status;
-      if (status === 200)
-        run.unverified(
-          'refusal wording',
-          `this token can read ${OWNER}/${REPO}'s code-scanning alerts`
-        );
-      else
-        run.check(
-          'a refused listing names the scope, the repository and "unknown, not zero"',
-          /security_events/.test(errorOf(refused) ?? '') &&
-            (errorOf(refused) ?? '').includes(`${OWNER}/${REPO}`) &&
-            /unknown, not zero/.test(errorOf(refused) ?? ''),
-          data(refused)
-        );
-    },
+    'codeScanningAlert, dependabotAlert: alert rows and access refusals',
+    checkAlerts,
   ],
   [
     'ghSearchHistory',

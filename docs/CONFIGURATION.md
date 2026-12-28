@@ -127,7 +127,7 @@ For semantic `lspSearch` queries, Octocode tries the VS Code IDE bridge first (w
 
 1. `<project-root>/.octocode/lsp-servers.json` (only when `lsp.trustProjectConfig` is `true`).
 2. `~/.octocode/lsp-servers.json`.
-3. Built-in routes: bundled `tsgo` or `typescript-language-server` (TypeScript/JavaScript), `basedpyright-langserver` / `pyright-langserver` / `pylsp` (Python), `rust-analyzer` (Rust), `gopls` (Go), `jdtls` (Java), `clangd` (C/C++/CUDA), `csharp-ls` (C#), and `metals` (Scala).
+3. Built-in routes: `tsgo` when available, otherwise `typescript-language-server` (TypeScript), `typescript-language-server` (JavaScript), `basedpyright-langserver` / `pyright-langserver` / `pylsp` (Python), `rust-analyzer` (Rust), `gopls` (Go), `jdtls` (Java), `clangd` (C/C++/CUDA), `csharp-ls` (C#), and `metals` (Scala).
 
 To add a language or override a built-in server, map file extensions under `languageServers` (`command` and `languageId` are required; `args`, `initializationOptions`, `fetchedInitializationOptions`, `maxMemoryMb` where `0` disables the cap, `env`, and `rootMarkers` are optional):
 
@@ -144,6 +144,29 @@ To add a language or override a built-in server, map file extensions under `lang
   }
 }
 ```
+
+On macOS, an on-demand `rust-analyzer` launch uses one main request worker and skips background cache priming even when a burst of new sessions has yet to register in the load average. If the server supports semantic token ranges, Octocode tries to queue one point before the first position query or diagnostic. Concurrent requests cannot overtake this step. A full queue or exhausted request budget skips the optional hint. Only the original request supplies the answer. The caller's deadline stays the same.
+
+When the one-minute macOS load average exceeds the logical CPU count, on-demand servers also use these defaults for their lifetime.
+
+| Server | Default for N logical CPUs | Example for 12 | Override in the server entry |
+|---|---|---|---|
+| Go (`gopls` and its Go tools) | Half of N rounded up per runtime | 6 | `env.GOMAXPROCS` |
+| Native TypeScript (`tsgo` or `tsc --lsp`) | N minus the rounded-down square root of N, at least one | 9 | `env.GOMAXPROCS` |
+
+Use strings for environment values. One Rust worker can serialize simultaneous requests to the same server. Set `initializationOptions.numThreads` to a different count or `null` for automatic sizing. The separate Rayon pool uses rust-analyzer’s own sizing unless you configure it in the server entry. Explicit `initializationOptions.cachePriming` opts out of the Rust adjustments. Prewarmed servers keep their usual indexing behavior.
+
+With a memory budget, Go and native TypeScript also default to `GOGC=200` under the same load condition. This allows more heap growth between collections during package loading. The memory limit stays in effect. Set `env.GOGC` to choose a different target.
+
+For parallel research on the same trusted workspace, keep one MCP session open or let compatible Unix clients reuse the [workspace server](../packages/octocode-native/README.md#warm-tool-server). Separate temporary directories or memory-only stores can force every agent to index the project independently. Preserve isolation across trust boundaries. If several Rust sessions report waiting on the package-cache lock, let the project finish resolving its dependencies before launching more servers. See the [concurrent hover profile](../packages/octocode-benchmark/results/lsp-latency/profile.md).
+
+If isolation is required, finish each independent task and close its session when the evidence is complete. Keeping idle servers open while every other task finishes costs memory. A Cargo package-cache lock can still serialize multiple isolated servers on the same machine. Keep an indexing session open for a pending retry. See the [64-client measurements](../packages/octocode-benchmark/results/lsp-latency/fleet.md).
+
+Keep trusted dependency caches available across sessions. Rust servers inherit `CARGO_HOME` and respect `CARGO_NET_OFFLINE`. Only use offline mode with a complete cache. It can affect dependency resolution in unlocked projects. Go servers inherit `GOCACHE` for builds and `GOMODCACHE` for modules.
+
+A background Go launch uses `GOPROXY=off`. When an explicitly configured module cache is absent or empty, Octocode defers that launch so the first requested lookup can use the configured proxy. Explicit offline mode remains offline. If the cache setting is omitted, Octocode leaves cache selection to Go. A nonempty cache can still lack a required dependency.
+
+Empty caches can make dependency downloads outlast the first request. If `partialReasons` includes `languageServerIndexing`, use the wait to inspect source and retry the same query after progress in the same session. A syntax fallback cannot confirm a semantic result. For an unchanged hover, keep a verified answer. Ask for diagnostics explicitly if you need them. The [retry audit](../packages/octocode-benchmark/results/lsp-latency/profile.md#which-hovers-need-a-retry) shows how diagnostic evidence can change while the hover stays identical.
 
 Inspect and provision managed servers (`rust-analyzer`, `clangd`) from the CLI:
 
@@ -349,7 +372,7 @@ Additional process variables, toolchain pass-throughs, and editor or companion p
 | `NPM_CONFIG_USERCONFIG`, `npm_config_userconfig` | Process env | Path to the user `.npmrc` read for npm registry `_authToken` credentials (default `~/.npmrc`). |
 | `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `XDG_CONFIG_HOME` | Caller env | Locate global Git ignore files applied during local file walks (`XDG_CONFIG_HOME` also locates Linux MCP client configuration files). |
 | `CODEX_HOME`, `APPDATA`, `CLAUDE_CONFIG_DIR` | Process env | Client configuration directory overrides respected by `octocode-mcp install`. |
-| `RUSTUP_HOME`, `CARGO_HOME`, `RUSTUP_TOOLCHAIN`, `VIRTUAL_ENV`, `CONDA_PREFIX`, `PYTHONPATH`, `GOPATH`, `GOMODCACHE`, `GOFLAGS`, `GOWORK`, `GOPROXY`, `GOPRIVATE`, `GONOSUMDB`, `JAVA_HOME`, `DOTNET_ROOT*`, `LANG`, `LC_ALL` | Caller env | Toolchain and locale variables forwarded from the caller to spawned language servers (`PATH`, `HOME`, `USERPROFILE`, `TMPDIR`/`TEMP`/`TMP` included; credentials are stripped). |
+| `RUSTUP_HOME`, `CARGO_HOME`, `CARGO_NET_OFFLINE`, `RUSTUP_TOOLCHAIN`, `VIRTUAL_ENV`, `CONDA_PREFIX`, `PYTHONPATH`, `GOPATH`, `GOCACHE`, `GOMODCACHE`, `GOFLAGS`, `GOWORK`, `GOPROXY`, `GOPRIVATE`, `GONOSUMDB`, `JAVA_HOME`, `DOTNET_ROOT*`, `LANG`, `LC_ALL` | Caller env | Toolchain and locale variables forwarded from the caller to spawned language servers (`PATH`, `HOME`, `USERPROFILE`, `TMPDIR`/`TEMP`/`TMP` included; credentials are stripped). |
 | `PATH`, `HOME`, `SHELL`, `USER`, `LOGNAME`, `PWD`, `TMPDIR`, `NODE_OPTIONS`, `PYTHON` | Process env only | Protected OS and runtime variables; ignored if placed in any `.env` file. |
 | `octocode.autoInstallMcp`, `octocode.ideBridge.enabled`, `octocode.githubToken` | VS Code user/machine settings | [VS Code extension](../packages/octocode-vscode/README.md): auto-register MCP (`true`), expose editor LSP providers over `~/.octocode/ide/<pid>.json` (`true`), or set a machine-scoped fallback GitHub token. |
 | `OCTOCODE_CLI`, `GRAPH_VIEW_NO_OPEN` | Process env | [Octocode Graph](OCTOCODE_GRAPH.md): override the `octocode-mcp` executable path (`OCTOCODE_CLI`) or keep the graph viewer from opening a browser (`GRAPH_VIEW_NO_OPEN=1`). |

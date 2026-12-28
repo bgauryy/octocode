@@ -13,6 +13,10 @@ pub enum Linker {
     Go,
     /// Java packages and same-package classes.
     Java,
+    /// Kotlin explicit imports of package-qualified declarations.
+    Kotlin,
+    /// Literal includes and dot-sourced scripts.
+    Script,
     /// Rust module paths (`crate::`, `self::`, `super::`, Cargo crates).
     Rust,
     /// C, C++ and CUDA `#include`s.
@@ -30,6 +34,10 @@ const BY_GRAMMAR: &[(&str, Linker)] = &[
     ("Python", Linker::Python),
     ("Go", Linker::Go),
     ("Java", Linker::Java),
+    ("Kotlin", Linker::Kotlin),
+    ("Bash", Linker::Script),
+    ("PowerShell", Linker::Script),
+    ("PHP", Linker::Script),
     ("Rust", Linker::Rust),
     ("C", Linker::CFamily),
     ("C++", Linker::CFamily),

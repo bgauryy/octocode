@@ -474,12 +474,14 @@ impl ProgressTracker {
 
         let mut rx = self.count_rx.clone();
 
-        // Phase 1 -- settle: wait briefly for the first $/progress begin.
-        if *rx.borrow() == 0 && !self.ever_active.load(Ordering::Acquire) {
+        // Watch coalesces a fast begin/end back to zero. The first begin
+        // still proves the server reports its load, even if it already ended.
+        let reported = || self.ever_active.load(Ordering::Acquire);
+        if !reported() {
             let settle = Duration::from_millis(settle_ms.min(timeout_ms));
             let became_active = self
                 .clock
-                .timeout(settle, rx.wait_for(|c| *c > 0))
+                .timeout(settle, rx.wait_for(|_| reported()))
                 .await
                 .is_ok();
             if !became_active {

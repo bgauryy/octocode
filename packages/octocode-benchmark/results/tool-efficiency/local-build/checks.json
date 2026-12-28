@@ -1,0 +1,73 @@
+{
+  "started": "2026-12-28T13:25:01.892Z",
+  "pin": {
+    "version": "20.4.0+7b217d33",
+    "sha256": "43a275a0a8c0"
+  },
+  "repeatedSecret": true,
+  "passed": {
+    "localSearch": [
+      "r1CoversAllFiles",
+      "r2Page2Reached",
+      "r3aWindowed",
+      "r3bRepaired",
+      "r3cBothFound"
+    ],
+    "localFetch": [
+      "outlineListsReshape",
+      "declFound",
+      "rangesHaveDecl",
+      "blockHasDecl",
+      "blockCoversRange"
+    ],
+    "structureSearch": [
+      "treeHasRs",
+      "filesHasRs",
+      "matchFindsFns"
+    ],
+    "lspSearch": [
+      "definitionOnDecl",
+      "callersSpanKeysAndDotenv",
+      "referencesListFiles",
+      "hoverSignature"
+    ],
+    "ghSearchRepo": [
+      "searchHasRows",
+      "listIsOrg",
+      "getHasBoth",
+      "getHasLicense"
+    ],
+    "ghSearchCode": [
+      "zodHasPaths",
+      "shaIs40",
+      "readHasSymbol"
+    ],
+    "ghStructure": [
+      "languagesHasRust",
+      "treeHasLib",
+      "materializedSearchHits"
+    ],
+    "ghGetFileContent": [
+      "outlineHasIsMatch",
+      "declarationBlock",
+      "batchHasThree"
+    ],
+    "ghSearchHistory": [
+      "firstCommitMatchesGitHub",
+      "prSearchHasRows",
+      "prFilesReply"
+    ],
+    "ghGetHistoryItem": [
+      "statsHasFileCount",
+      "diffOnlyPrinterWithBackground",
+      "botsDisclosed",
+      "humanCommentKept"
+    ],
+    "ghCloneRepo": [
+      "fileCount42",
+      "commitSha",
+      "searchFindsBuilder",
+      "declarationRead"
+    ]
+  }
+}

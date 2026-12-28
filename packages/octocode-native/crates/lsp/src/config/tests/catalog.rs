@@ -158,13 +158,16 @@ fn detects_protocol_language_ids_with_grammar_fallback() {
 
 #[test]
 fn builtin_routes_intersect_enabled_grammars_exactly() {
-    // Every enabled grammar routes to a built-in server except assembly,
-    // which claims none.
+    // These languages support a custom server only, even with the parser enabled.
+    let custom_only = ["asm", "shellscript", "php", "kotlin", "powershell"];
     let mut expected: Vec<_> = octocode_syntax::signatures::languages::supported_extensions()
         .into_iter()
         .filter(|extension| {
-            octocode_syntax::signatures::languages::find_entry(extension)
-                .is_some_and(|entry| entry.language_id != Some("asm"))
+            octocode_syntax::signatures::languages::find_entry(extension).is_some_and(|entry| {
+                entry
+                    .language_id
+                    .is_none_or(|id| !custom_only.contains(&id))
+            })
         })
         .collect();
     expected.sort_unstable();

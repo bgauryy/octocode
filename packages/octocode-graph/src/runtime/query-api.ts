@@ -2,7 +2,7 @@
 // viewer's worker share it).
 //   evidence <file>                 measured file observations from attached traces, coverage and profiles
 //   overview [n|all]               coverage and ranked multi-file communities with their leading files
-//   search <text> [--files|--symbols] [--all] [--kind|--lang|--role|--path <v>] [--exported] [--param|--returns <type>]
+//   search <text> [--discovery] [--files|--symbols] [--all] [--kind|--lang|--role|--path <v>] [--exported] [--param|--returns <type>]
 //          [--provider]   files and symbols: name matches first, then BM25F over their documents
 //   context <file|symbol...> [--tokens N] [--from K]   what surrounds them, by personalized PageRank, cut to a budget
 //   about <file|symbol>            metrics, community, direct dependencies and dependents (or callers and callees)
@@ -80,7 +80,7 @@ export const OPS: Record<string, Op> = {
   hot,
 };
 export const HINT =
-  'overview [n|all] · evidence <file> · search <text> [--files|--symbols] [--all] [--kind|--lang|--role|--path <value>] [--exported] [--param|--returns <type>] [--unsigned] [--provider] · about <file|symbol> · context <file|symbol...> [--tokens N] [--from K] · critical functions|points [n|all] · critical path [<file>] [--up] · region <entry> <outcome> · files <file...> · impact <file...> [depth N] · deps|dependents <file...> [depth N] · path <a> <b> [--hops] [--avoid <file|dir>...] · cycle [<file>] · order <file> · trace <file|file#symbol> <pattern> · community <file|id> · callers|callees <file#symbol|name> · top <metric> [n|all] · links [<file>] [--unresolved|--stale] [--rule md-link|md-path|md-cite|md-symbol|manifest|tsconfig|contract|md-contract|agent] · reach <entry...> [--eager] [--forbid <file|dir|pkg:name>...] · why <entry> <file|pkg:name> [--eager] · hubs [n|all] [<dir>] · hubs <file> · path <a> <b> --all [n] · bundle [<output>] [--diff] · hot [files|functions|paths] [n|all] [--from <file>] [--cpu|--heap] [--workload NAME] · --runtime · --eager · --count · --group dir|dir:N|chunk|package|depth · --tests · --imports · --weak';
+  'overview [n|all] · evidence <file> · search <text> [--discovery] [--files|--symbols] [--all] [--kind|--lang|--role|--path <value>] [--exported] [--param|--returns <type>] [--unsigned] [--provider] · about <file|symbol> · context <file|symbol...> [--tokens N] [--from K] · critical functions|points [n|all] · critical path [<file>] [--up] · region <entry> <outcome> · files <file...> · impact <file...> [depth N] · deps|dependents <file...> [depth N] · path <a> <b> [--hops] [--avoid <file|dir>...] · cycle [<file>] · order <file> · trace <file|file#symbol> <pattern> · community <file|id> · callers|callees <file#symbol|name> · top <metric> [n|all] · links [<file>] [--unresolved|--stale] [--rule md-link|md-path|md-cite|md-symbol|manifest|tsconfig|contract|md-contract|agent] · reach <entry...> [--eager] [--forbid <file|dir|pkg:name>...] · why <entry> <file|pkg:name> [--eager] · hubs [n|all] [<dir>] · hubs <file> · path <a> <b> --all [n] · bundle [<output>] [--diff] · hot [files|functions|paths] [n|all] [--from <file>] [--cpu|--heap] [--workload NAME] · --runtime · --eager · --count · --group dir|dir:N|chunk|package|depth · --tests · --imports · --weak';
 
 const SPACE = /\s/;
 
@@ -352,7 +352,12 @@ export function runQuery(D: QueryData, text: unknown): QueryResult {
       trace: op === 'trace',
     });
     // Search ranking selects every match; delivery paging, rather than a top-20 cutoff, owns the window.
-    if (op === 'search' && !p.args.includes('--all')) p.args.push('--all');
+    if (
+      op === 'search' &&
+      !p.args.includes('--discovery') &&
+      !p.args.includes('--all')
+    )
+      p.args.push('--all');
     if (op === 'context') {
       p.complete = true;
       p.args.push('--tokens', String(page.request.tokens));
@@ -514,6 +519,14 @@ function rowLine(r: Row) {
     : null;
   const tags = [
     r.role ?? null,
+    typeof r.detail === 'string' && Array.isArray(r.words)
+      ? r.words.join(' ')
+      : null,
+    typeof r.detail === 'string' ? `detail: ${r.detail}` : null,
+    r.role === 'declaration' && typeof r.params === 'string' ? r.params : null,
+    r.role === 'declaration' && typeof r.returns === 'string'
+      ? `returns ${r.returns}`
+      : null,
     r.relation && typeof r.query === 'string' ? `→ ${r.query}` : null,
     r.component != null ? `group ${r.component + 1}` : null,
     r.depth != null ? `d${r.depth}` : null,
@@ -623,6 +636,7 @@ export function formatResult(r: QueryResult) {
     );
   if (next?.importers)
     lines.push(`importers (file leads only): ${next.importers}`);
+  if (next?.full) lines.push(`full: ${next.full}`);
   if (next?.query) lines.push(`more: ${next.query}`);
   if (r.pagination) {
     // A delivery page can contain only nodes, edges or operation-specific metadata. Print each evidence value

@@ -77,3 +77,67 @@ fn provider_admission_rejects_ambiguous_extensions_and_empty_capability() {
         Err(SourceError::InvalidMap("invalid facts provider"))
     ));
 }
+
+#[cfg(feature = "tree-sitter-javascript")]
+#[test]
+fn component_script_regions_preserve_lines_and_ignore_template_code() {
+    let registry = RegistryView::installed();
+    for ext in ["vue", "svelte"] {
+        let Some(RegistryEntry::Facts(provider)) = registry.find(ext) else {
+            panic!("missing component graph provider for {ext}");
+        };
+        let source = "<!-- <script>function fake() {}</script> -->\n<template>☃ leaf()</template>\r\n<script setup lang=\"ts\">\nfunction leaf(): number {return 1}\nfunction entry(){return leaf()}\n</script>\n";
+        let file = format!("component.{ext}");
+        let facts = (provider.extract)(source, &file, Op::GraphFacts)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            facts.source_digest,
+            octocode_engine::digest::sha256(source.as_bytes())
+        );
+        assert_eq!(facts.declarations.len(), 2);
+        assert_eq!(facts.calls.len(), 1);
+        assert_eq!(facts.calls[0].line, 5);
+        for outside in [
+            "<script type=\"application/json\">{}</script>",
+            "<script src='a.js'></script>",
+            "<script>bad()",
+            "<script>function a(){}</script><script>function b(){a()}</script>",
+        ] {
+            assert!(
+                (provider.extract)(outside, &file, Op::GraphFacts)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[cfg(feature = "tree-sitter-sql")]
+#[test]
+fn sql_provider_keeps_ddl_locations_and_does_not_invent_calls() {
+    let Some(RegistryEntry::Facts(provider)) = RegistryView::installed().find("sql") else {
+        panic!("missing SQL facts provider");
+    };
+    let source = "-- CREATE TABLE fake (x int);\nCREATE TABLE app.accounts(id int);\nCREATE VIEW active AS SELECT id FROM app.accounts;";
+    let facts = (provider.extract)(source, "schema.sql", Op::GraphFacts)
+        .unwrap()
+        .unwrap();
+    assert!(facts.calls.is_empty());
+    assert_eq!(
+        facts
+            .declarations
+            .iter()
+            .map(|d| (d.name.as_str(), d.kind.as_str(), d.line))
+            .collect::<Vec<_>>(),
+        [("app.accounts", "table", 2), ("active", "view", 3)]
+    );
+    assert_eq!(
+        facts
+            .edges
+            .iter()
+            .filter(|e| e.relation == "reads_from")
+            .count(),
+        1
+    );
+}

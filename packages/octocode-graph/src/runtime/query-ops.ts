@@ -1210,6 +1210,8 @@ export interface NextCalls {
   importers?: string;
   /** The graph query that continues this answer where a budget cut it (context --from). */
   query?: string;
+  /** The complete search behind a discovery preview, with the original filters. */
+  full?: string;
   read?: {
     tool: 'localFetch';
     input: {

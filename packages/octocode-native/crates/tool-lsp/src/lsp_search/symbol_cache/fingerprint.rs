@@ -61,11 +61,16 @@ pub(in crate::lsp_search) fn savable_file(
 /// directory the default prune drops below that root.
 pub(super) fn savable_dir(dir: &Path, roots: &[&Path], global: &GlobalIgnore) -> bool {
     let mut held = false;
-    for root in roots {
+    for (index, root) in roots.iter().enumerate() {
         let Ok(relative) = dir.strip_prefix(root) else {
             continue;
         };
         held = true;
+        // The scope and server often share a root. Only directories
+        // below each distinct root require its pruning rules.
+        if relative.as_os_str().is_empty() || roots[..index].contains(root) {
+            continue;
+        }
         let walk = octocode_runtime_base::policy::prune::OwnWalk::with_defaults(
             root,
             true,

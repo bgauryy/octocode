@@ -548,6 +548,23 @@ impl NativeLspClient {
         // starvation extension (see `transport::patience`) is granted once.
         let clock = &self.inner.clock;
         let budget = WaitBudget::new(REQUEST_TIMEOUT_MS, clock.now());
+        let _hint = self.inner.rust_start.as_ref().and_then(|start| {
+            start.queue(method, &params, |hint| {
+                connection.try_hint(super::rust_start::RANGE, hint, budget)
+            })
+        });
+        self.request_with_retries(&connection, method, params, budget)
+            .await
+    }
+
+    async fn request_with_retries(
+        &self,
+        connection: &JsonRpcConnection,
+        method: &str,
+        params: Value,
+        budget: WaitBudget,
+    ) -> Result<Value> {
+        let clock = &self.inner.clock;
         let mut attempts = 0;
         loop {
             let response = if supports_partial_results(method) {

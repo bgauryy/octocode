@@ -35,9 +35,8 @@ pub(super) enum Anchored {
     /// An anchor group without a hit, with a digest when the source was read
     /// whole.
     Miss(Option<String>),
-    /// Every group is hit; the bytes read for the check, kept for the parse,
-    /// with their SHA-256 when the check already computed it.
-    Hit(Vec<u8>, Option<[u8; 32]>),
+    /// Every group is hit; the bytes read for the check, kept for the parse.
+    Hit(Vec<u8>),
     /// Every group is hit in a file over the parse cap (its length).
     Large(u64),
     /// The file could not be read, so whether it holds the anchors is unknown.
@@ -182,35 +181,25 @@ impl AnchorFilter {
                 .is_some_and(|now_ns| s.settled_by(now_ns))
         });
         let absent = self.automaton.is_some() && self.absent(&bytes);
-        if absent {
+        // A miss needs a digest here. On a hit, admission supplies it
+        // unless the persistent index needs it before the parse.
+        let raw_digest = (absent || (settled.is_some() && store.is_some())).then(|| {
             use sha2::{Digest as _, Sha256};
-            let raw_digest: [u8; 32] = Sha256::digest(&bytes).into();
-            if let Some(settled) = settled {
-                octocode_engine::search::trigram_index::record_bytes_with(
-                    path,
-                    settled,
-                    &bytes,
-                    Some(raw_digest),
-                    store,
-                );
-            }
-            return Anchored::Miss(Some(octocode_engine::search::trigram_index::hex_lower(
-                &raw_digest,
-            )));
-        }
-        let mut hit_digest = None;
+            <[u8; 32]>::from(Sha256::digest(&bytes))
+        });
         if let Some(settled) = settled {
-            let raw_digest = store.map(|_| {
-                use sha2::{Digest as _, Sha256};
-                let digest: [u8; 32] = Sha256::digest(&bytes).into();
-                digest
-            });
             octocode_engine::search::trigram_index::record_bytes_with(
                 path, settled, &bytes, raw_digest, store,
             );
-            hit_digest = raw_digest;
         }
-        Anchored::Hit(bytes, hit_digest)
+        if absent {
+            return Anchored::Miss(
+                raw_digest
+                    .as_ref()
+                    .map(octocode_engine::search::trigram_index::hex_lower),
+            );
+        }
+        Anchored::Hit(bytes)
     }
 
     /// Whether no anchor group is in `bytes`. Anchors are text: BOM-marked

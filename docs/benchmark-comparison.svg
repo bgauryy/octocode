@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 920" width="1060" height="920" role="img" font-family="Arial, Helvetica, sans-serif">
+<title>Octocode v20 vs v19 vs GitHub CLI</title><desc>The upper panel compares model sessions. The lower panel compares two GitHub reads with a separate cached CLI control. Each column starts at zero.</desc>
+<rect x="0" y="0" width="1060" height="920" rx="20" fill="#f2f6fa"/>
+<rect x="0" y="0" width="1060" height="94" rx="20" fill="#14243c"/>
+<rect x="0" y="62" width="1060" height="32" rx="0" fill="#14243c"/>
+<text x="38" y="59" font-size="34" fill="white" font-weight="700" text-anchor="start">Octocode v20 vs v19 vs GitHub CLI</text>
+<text x="1020" y="56" font-size="17" fill="#89e1d1" font-weight="700" text-anchor="end">DEC 2026</text>
+<rect x="20" y="114" width="1020" height="313" rx="14" fill="white"/>
+<text x="40" y="156" font-size="26" fill="#14243c" font-weight="700" text-anchor="start">GitHub research</text>
+<text x="1018" y="155" font-size="18" fill="#485d74" font-weight="400" text-anchor="end">27 Dec   /   Packaged v20   /   30 questions per session</text>
+<rect x="42" y="230" width="7" height="35" rx="3" fill="#008273"/>
+<text x="62" y="254" font-size="22" fill="#14243c" font-weight="700" text-anchor="start">Octocode v20</text>
+<rect x="42" y="297" width="7" height="35" rx="3" fill="#6756bf"/>
+<text x="62" y="321" font-size="22" fill="#14243c" font-weight="700" text-anchor="start">Octocode v19</text>
+<rect x="42" y="364" width="7" height="35" rx="3" fill="#bd5a12"/>
+<text x="62" y="388" font-size="22" fill="#14243c" font-weight="700" text-anchor="start">GitHub CLI</text>
+<text x="252" y="199" font-size="19" fill="#485d74" font-weight="700" text-anchor="start">Uncached input tokens ↓</text>
+<text x="252" y="243" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">603,446</text>
+<rect x="252" y="255" width="218" height="10" rx="5" fill="#e2e9f0"/><rect x="252" y="255" width="119.72" height="10" rx="5" fill="#008273"/>
+<text x="252" y="310" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">1,098,809</text>
+<rect x="252" y="322" width="218" height="10" rx="5" fill="#e2e9f0"/><rect x="252" y="322" width="218" height="10" rx="5" fill="#6756bf"/>
+<text x="252" y="377" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">866,920</text>
+<rect x="252" y="389" width="218" height="10" rx="5" fill="#e2e9f0"/><rect x="252" y="389" width="171.99" height="10" rx="5" fill="#bd5a12"/>
+<text x="512" y="199" font-size="19" fill="#485d74" font-weight="700" text-anchor="start">Session time ↓</text>
+<text x="512" y="243" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">46m 11s</text>
+<rect x="512" y="255" width="218" height="10" rx="5" fill="#e2e9f0"/><rect x="512" y="255" width="196.11" height="10" rx="5" fill="#008273"/>
+<text x="512" y="310" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">51m 20s</text>
+<rect x="512" y="322" width="218" height="10" rx="5" fill="#e2e9f0"/><rect x="512" y="322" width="218" height="10" rx="5" fill="#6756bf"/>
+<text x="512" y="377" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">42m 29s</text>
+<rect x="512" y="389" width="218" height="10" rx="5" fill="#e2e9f0"/><rect x="512" y="389" width="180.42" height="10" rx="5" fill="#bd5a12"/>
+<text x="772" y="199" font-size="19" fill="#485d74" font-weight="700" text-anchor="start">Answer quality ↑</text>
+<text x="772" y="243" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">9.917 / 10</text>
+<rect x="772" y="255" width="218" height="10" rx="5" fill="#e2e9f0"/><rect x="772" y="255" width="216.18" height="10" rx="5" fill="#008273"/>
+<text x="772" y="310" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">9.900 / 10</text>
+<rect x="772" y="322" width="218" height="10" rx="5" fill="#e2e9f0"/><rect x="772" y="322" width="215.82" height="10" rx="5" fill="#6756bf"/>
+<text x="772" y="377" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">9.917 / 10</text>
+<rect x="772" y="389" width="218" height="10" rx="5" fill="#e2e9f0"/><rect x="772" y="389" width="216.18" height="10" rx="5" fill="#bd5a12"/>
+<rect x="20" y="445" width="1020" height="380" rx="14" fill="white"/>
+<text x="40" y="487" font-size="26" fill="#14243c" font-weight="700" text-anchor="start">Two GitHub reads</text>
+<text x="1018" y="486" font-size="18" fill="#485d74" font-weight="400" text-anchor="end">28 Dec   /   Debug v20   /   Medians over 12 rounds</text>
+<rect x="42" y="561" width="7" height="35" rx="3" fill="#008273"/>
+<text x="62" y="585" font-size="22" fill="#14243c" font-weight="700" text-anchor="start">Octocode v20</text>
+<rect x="42" y="628" width="7" height="35" rx="3" fill="#6756bf"/>
+<text x="62" y="652" font-size="22" fill="#14243c" font-weight="700" text-anchor="start">Octocode v19</text>
+<rect x="42" y="695" width="7" height="35" rx="3" fill="#bd5a12"/>
+<text x="62" y="719" font-size="22" fill="#14243c" font-weight="700" text-anchor="start">GitHub CLI</text>
+<rect x="42" y="762" width="7" height="35" rx="3" fill="#885028"/>
+<text x="62" y="786" font-size="22" fill="#14243c" font-weight="700" text-anchor="start">gh (cached)</text>
+<text x="252" y="530" font-size="19" fill="#485d74" font-weight="700" text-anchor="start">Elapsed time ↓</text>
+<text x="252" y="574" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">477.94 ms</text>
+<rect x="252" y="586" width="348" height="10" rx="5" fill="#e2e9f0"/><rect x="252" y="586" width="136.52" height="10" rx="5" fill="#008273"/>
+<text x="252" y="641" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">1,218.26 ms</text>
+<rect x="252" y="653" width="348" height="10" rx="5" fill="#e2e9f0"/><rect x="252" y="653" width="348" height="10" rx="5" fill="#6756bf"/>
+<text x="252" y="708" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">602.91 ms</text>
+<rect x="252" y="720" width="348" height="10" rx="5" fill="#e2e9f0"/><rect x="252" y="720" width="172.22" height="10" rx="5" fill="#bd5a12"/>
+<text x="252" y="775" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">390.96 ms</text>
+<rect x="252" y="787" width="348" height="10" rx="5" fill="#e2e9f0"/><rect x="252" y="787" width="111.68" height="10" rx="5" fill="#885028"/>
+<text x="642" y="530" font-size="19" fill="#485d74" font-weight="700" text-anchor="start">CPU time ↓</text>
+<text x="642" y="574" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">139.41 ms</text>
+<rect x="642" y="586" width="348" height="10" rx="5" fill="#e2e9f0"/><rect x="642" y="586" width="75.03" height="10" rx="5" fill="#008273"/>
+<text x="642" y="641" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">646.58 ms</text>
+<rect x="642" y="653" width="348" height="10" rx="5" fill="#e2e9f0"/><rect x="642" y="653" width="348" height="10" rx="5" fill="#6756bf"/>
+<text x="642" y="708" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">121.17 ms</text>
+<rect x="642" y="720" width="348" height="10" rx="5" fill="#e2e9f0"/><rect x="642" y="720" width="65.22" height="10" rx="5" fill="#bd5a12"/>
+<text x="642" y="775" font-size="24" fill="#14243c" font-weight="700" text-anchor="start">85.06 ms</text>
+<rect x="642" y="787" width="348" height="10" rx="5" fill="#e2e9f0"/><rect x="642" y="787" width="45.78" height="10" rx="5" fill="#885028"/>
+<text x="40" y="861" font-size="19" fill="#485d74" font-weight="400" text-anchor="start">Each column starts at zero. Arrows show the preferred direction.</text>
+<text x="40" y="891" font-size="19" fill="#485d74" font-weight="400" text-anchor="start">Research includes model and network waits. Octocode read times include startup.</text>
+</svg>

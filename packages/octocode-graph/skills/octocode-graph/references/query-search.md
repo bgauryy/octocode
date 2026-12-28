@@ -2,13 +2,19 @@ Load when finding code by name or meaning, building a ranked prompt context, ins
 
 # Find code in a saved graph
 
-Search selects every match; follow `next.query` to retrieve the remaining evidence. `--all` is accepted but unnecessary for a complete search walk. Every query below uses the shared [delivery pages](query.md#delivery-pages).
+By default search selects every match; follow `next.query` to retrieve the remaining evidence. `--all` is accepted but unnecessary for a complete search walk. Every query below uses the shared [delivery pages](query.md#delivery-pages).
 
 For an unfamiliar codebase, ask <!-- graph-example: query -->`overview` or <!-- graph-example: query -->`overview 3`. Each row names a lead file. Run its `query` to open the group and inspect links to neighboring groups. A high rank can indicate a utility used everywhere. Verify the entry point in source.
 
 For a known target, start with <!-- graph-example: query -->`search main`, then <!-- graph-example: query -->`about src/main.ts` or <!-- graph-example: query -->`context src/main.ts --tokens 1024`, substituting your source path.
 
 ## Find code
+
+For a compact lead, try <!-- graph-example: query -->`search main --discovery`. A preview selects every exact candidate or the best ranked match when no name is exact. Check the summary for the total. Question words and generic verbs can occur in unrelated comments, so a subject match outranks a generic verb alone on a question. Verify the selected source before reporting a finding.
+
+- Run the row’s `detail` query verbatim against the same result for its exact ID, declaration range and any recorded signature. An ID can name a file or a symbol. Use `next.read` to verify the source.
+- Run `next.full` for all matches and recorded signatures under the original filters, or ask <!-- graph-example: query -->`search main --discovery --all` for all compact rows. Follow any `next.query` through the last page of the selected answer.
+- A stale snapshot error means the graph or search evidence changed. Restart discovery. For a count, grouping or provider rerank, omit `--discovery`.
 
 For many ambiguous matches, use `clasify` on the underlying `localFetch` ranges at the matching revision. Graph queries cannot serve as a classifier source. Preview one observable question with `preview:true` and `maxRequests`. Check the evidence, destination and cost before any approved live call or billed continuation. Without approval or access, read locally. Keep the original graph matches. Check likely implementations and competing call paths separately. A high score cannot establish a graph edge. Verify deciding spans and preserve the full inventory for coverage claims.
 

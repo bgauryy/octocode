@@ -3,7 +3,7 @@
  * Builds and stages the native `octocode-mcp` binary (CLI and MCP server).
  *
  * Usage:
- *   build-native.cjs [--release [--grammar cuda] [--grammar scala]]
+ *   build-native.cjs [--release [--all-grammars | [--no-default-grammars] [--grammar NAME]...]]
  *   build-native.cjs --release --target <platform> [--target <platform>...]
  *   build-native.cjs --release --all [--jobs N]
  *   build-native.cjs --check [--target <platform>... | --all] [--jobs N]
@@ -43,7 +43,12 @@ const { expectedFingerprint, isDebugBuild, stageFile, verifyBinaryRuns } = requi
 const { finishCargoRun, isCargoProgress, parseCargoLine } = require('./target-hygiene.cjs');
 
 const ROOT = join(__dirname, '..');
-const OPTIONAL_GRAMMARS = ['cuda', 'scala'];
+// The CLI manifest owns the names accepted by Cargo. The upstream TypeScript
+// crate has separate TypeScript and TSX entry points.
+function grammarNames() {
+  const manifest = readFileSync(join(ROOT, 'crates/cli/Cargo.toml'), 'utf8');
+  return [...manifest.matchAll(/^tree-sitter-([a-z-]+) = \["octocode-native\/tree-sitter-\1"\]/gm)].map(m => m[1]);
+}
 
 /** A command-line mistake: `main` prints it with the usage text and exits 2. */
 class UsageError extends Error {}
@@ -52,7 +57,7 @@ function usage(message) {
   if (message) console.error(`build-native: ${message}`);
   console.error(
     'Usage: build-native.cjs [--release | --check | --debug] [--target <platform>... | --all] [--jobs N]\n' +
-      '       [--grammar cuda] [--grammar scala] (release only, dev builds include both)\n' +
+      '       [--all-grammars | [--no-default-grammars] [--grammar NAME]...] (release only, dev builds include all)\n' +
       '       [--lto-fat] [--pgo | --pgo-use <file.profdata>]   (PGO and --lto-fat imply --release)\n' +
       `Platforms: ${Object.keys(PLATFORMS).join(', ')}`,
   );
@@ -72,6 +77,8 @@ function parseOptions(argv) {
         all: { type: 'boolean', default: false },
         target: { type: 'string', multiple: true, default: [] },
         grammar: { type: 'string', multiple: true, default: [] },
+        'no-default-grammars': { type: 'boolean', default: false },
+        'all-grammars': { type: 'boolean', default: false },
         jobs: { type: 'string' },
         pgo: { type: 'boolean', default: false },
         'pgo-use': { type: 'string' },
@@ -90,10 +97,18 @@ function parseOptions(argv) {
   if (pgoUse !== undefined && !pgoUse) throw new UsageError('--pgo-use needs a .profdata path');
   const optimized = pgo || pgoUse !== undefined || ltoFat;
   const grammars = [...new Set(values.grammar)];
-  for (const name of grammars) {
-    if (!OPTIONAL_GRAMMARS.includes(name)) throw new UsageError(`unknown grammar ${name}: choose ${OPTIONAL_GRAMMARS.join(' or ')}`);
+  const noDefaultGrammars = values['no-default-grammars'];
+  const allGrammars = values['all-grammars'];
+  if (allGrammars && (noDefaultGrammars || grammars.length))
+    throw new UsageError('--all-grammars and individual grammar selection are exclusive');
+  if ((grammars.length || noDefaultGrammars || allGrammars) && !values.release && !optimized)
+    throw new UsageError('grammar selection requires --release');
+  if (grammars.length) {
+    const available = grammarNames();
+    for (const name of grammars) {
+      if (!available.includes(name)) throw new UsageError(`unknown grammar ${name}: choose ${available.join(' or ')}`);
+    }
   }
-  if (grammars.length && !values.release && !optimized) throw new UsageError('--grammar requires --release');
   if (optimized && debug) throw new UsageError('--pgo, --pgo-use and --lto-fat are release-only optimizations: they cannot combine with --debug');
   if (optimized && check) throw new UsageError('--pgo, --pgo-use and --lto-fat build a binary: they cannot combine with --check');
   const targets = all ? Object.keys(PLATFORMS) : target;
@@ -103,6 +118,8 @@ function parseOptions(argv) {
   return {
     release: values.release || optimized,
     grammars,
+    noDefaultGrammars,
+    allGrammars,
     check,
     all,
     targets,
@@ -237,7 +254,7 @@ function pathRemaps() {
  * the path remaps in the target's `--config` rustflags; `ltoFat` overrides the
  * profile's LTO.
  */
-function hostsCommand(platform, { release = false, check = false, ltoFat = false, grammars = [], rustflags: extraRustflags = [] }, dir) {
+function hostsCommand(platform, { release = false, check = false, ltoFat = false, grammars = [], noDefaultGrammars = false, allGrammars = false, rustflags: extraRustflags = [] }, dir) {
   const target = platform && PLATFORMS[platform];
   const shipped = target || PLATFORMS[hostPlatform];
   const env = {};
@@ -276,6 +293,8 @@ function hostsCommand(platform, { release = false, check = false, ltoFat = false
     '--bins',
     // Dev builds share compiled crates with `test:rust` (see crates/runtime `dev-unify`).
     ...(release ? ['--release', ...releaseConfig] : ['--features', 'octocode-native/dev-unify']),
+    ...(noDefaultGrammars ? ['--no-default-features'] : []),
+    ...(allGrammars ? ['--features', 'all-grammars'] : []),
     ...(grammars.length ? ['--features', grammars.map(name => `tree-sitter-${name}`).join(',')] : []),
     ...(target ? ['--target', triple] : []),
     '--target-dir', dir,
@@ -495,7 +514,7 @@ function pgoRefusal(platform, options) {
  * cover the schema, the ripgrep prefilter and parser, the Tree-sitter
  * grammars (tree, symbols, structural match) and the file reader and sanitizer.
  */
-function pgoTrainingCalls() {
+function pgoTrainingCalls({ noDefaultGrammars = false, grammars = [] } = {}) {
   const queries = {
     localSearch: [
       { rgCommand: "rg -c 'pub fn' packages/octocode-native/crates" },
@@ -515,6 +534,14 @@ function pgoTrainingCalls() {
       { path: 'packages/octocode-native/package.json' },
     ],
   };
+  if (noDefaultGrammars) {
+    const enabled = name => grammars.includes(name);
+    queries.structureSearch = queries.structureSearch.filter(query => {
+      if (query.operation === 'tree') return true;
+      return enabled(query.parser ?? (query.path.endsWith('.rs') ? 'rust' : 'javascript'));
+    });
+    if (!enabled('javascript')) queries.localFetch[0].block = false;
+  }
   return [
     ['schema', []],
     ...Object.entries(queries).map(([tool, list]) => [tool, [JSON.stringify({ queries: list })]]),
@@ -642,7 +669,7 @@ async function trainProfile({ label, platform, target, options, scratch }) {
     await cargoJob({ label, stage: 'pgo-instrument', selection: `pgo-instrument-${platform}`, target, options, dir: instrumentDir, flags: pgoGenerateFlags(profrawDir), record: false });
     const built = target ? join(instrumentDir, PLATFORMS[platform].triple, 'release') : join(instrumentDir, 'release');
     console.log(`[${label}] PGO 2/3: training workload`);
-    const calls = runPgoTrainingWorkload({ bin: join(built, executableName(PLATFORMS[platform].os)), scratch, profrawDir });
+    const calls = runPgoTrainingWorkload({ bin: join(built, executableName(PLATFORMS[platform].os)), scratch, profrawDir, calls: pgoTrainingCalls(options) });
     const merged = join(scratch, 'merged.profdata');
     const files = mergeProfiles({ llvmProfdata, profrawDir, output: merged });
     console.log(`[${label}] PGO: merged ${files} profile(s) from ${calls} calls into ${relative(REPO_ROOT, merged)}`);
@@ -803,7 +830,6 @@ else
     crossToolLock,
     firstErrorLine,
     hostsCommand,
-    OPTIONAL_GRAMMARS,
     missingTools,
     orderTargetsForParallelism,
     platformSummary,

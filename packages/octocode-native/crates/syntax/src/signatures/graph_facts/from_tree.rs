@@ -117,6 +117,7 @@ pub(super) fn facts_from_tree(
         if ext == "py" {
             super::python::apply_dunder_all(root, content, &mut acc);
         }
+        super::scripts::qualify_kotlin_exports(root, content, &mut acc);
         if super::asm::is_asm(&ext) {
             super::asm::export_globals(root, content, &mut acc);
         }
@@ -453,6 +454,7 @@ fn declarations_on_lines_inner(
     if ext == "py" {
         super::python::apply_dunder_all(root, content, &mut acc);
     }
+    super::scripts::qualify_kotlin_exports(root, content, &mut acc);
     if super::asm::is_asm(&ext) {
         super::asm::export_globals(root, content, &mut acc);
     }

@@ -231,6 +231,17 @@ pub(super) struct ManifestInput<'a> {
     pub(super) scip: (super::ScipStatus, Option<&'a str>),
 }
 
+/// Cheap candidate filter for immutable payload sharing. Never a freshness proof.
+fn source_set(tables: &format::GraphTables) -> String {
+    let mut hash = octocode_engine::digest::HashWriter::default();
+    for &(node, digest) in &tables.digests {
+        hash.update(tables.str(tables.nodes[node as usize].key).as_bytes());
+        hash.update([0]);
+        hash.update(tables.str(digest).as_bytes());
+    }
+    hex::encode(hash.finalize())
+}
+
 pub(super) fn manifest(input: &ManifestInput) -> Value {
     let tables = &input.projection.tables;
     let mut by_node = BTreeMap::<&str, u64>::new();
@@ -271,6 +282,7 @@ pub(super) fn manifest(input: &ManifestInput) -> Value {
         "factsSchemaVersion": GRAPH_FACTS_SCHEMA_VERSION,
         "registryIdentity": input.registry_identity,
         "buildIdentity": input.build_identity,
+        "sourceSet": source_set(tables),
         "registryExtensions": input.registry.extensions(octocode_engine::text::analysis::AnalysisOperation::GraphFacts),
         "id": input.id,
         "scope": input.scope,

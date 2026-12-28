@@ -1,8 +1,33 @@
-# Saved graph benchmark across six grammars
+# Saved graph benchmarks
+
+The [before and after study](../../octocode-benchmark/results/graphify/rfc/README.md) covers the Python, cache, grammar and discovery changes. The original run below remains available for comparison.
+
+## Source-derived calls across six projects
+
+28 December 2026 · Octocode Graph 0.1.0 · Graphify 0.9.137
+
+The benchmark resolves unqualified calls from source with the TypeScript compiler, Go type checker and Python syntax and symbol tables. A hit requires the right direction and both definitions at the correct file, name and line. Each pair counts once. The line measure additionally requires the call site.
+
+| Reference set | Octocode | Graphify |
+|---|---:|---:|
+| Excalidraw math · TypeScript | 92/92 | 92/92 |
+| Prometheus model · Go | 493/493 | 482/493 |
+| Django utils, FastAPI, Requests and Flask · Python | 639/643 | 643/643 |
+| All pairs | 1,224/1,228 | 1,217/1,228 |
+| Cross-file pairs only | 536/537 | 531/537 |
+| Exact call lines | 1,767/1,771 | 1,642/1,771 |
+
+The difference depends on the language mix. Prometheus alone supplied 493 pairs. This measures recall for the selected call forms. It cannot establish overall precision or coding-agent accuracy. [Full results, raw samples and reproduction](../../octocode-benchmark/results/graphify/README.md).
+
+We also replayed the six chains below. Octocode returned 54/54 expected answers and Graphify returned 46/54. Each of Graphify's two missing links affected four questions. Median fresh-process query times were 210 ms for Octocode and 172 ms for Graphify. Across nine inputs and four clean builds apiece, the median build took 6.78 s for Octocode and 2.53 s for Graphify. The shared machine's load varied substantially, with query medians more than doubling between rounds.
+
+## Historical six-chain comparison
 
 13 December 2026 · macOS 26.5.2 arm64 · Node 26.4.0 · Graphify on Python 3.12.13
 
-The [README](../README.md#benchmark-against-graphify) compares Octocode Graph with [Graphify 0.9.129](https://pypi.org/project/graphifyy/0.9.129/). We selected a three-call sequence per repository, built each graph, asked the saved graph about adjacent functions in both directions and checked the source lines. These results apply to those subtrees with language servers and model calls disabled.
+The earlier run compared Octocode Graph with [Graphify 0.9.129](https://pypi.org/project/graphifyy/0.9.129/). We selected a three-call sequence per repository, built each graph, asked the saved graph about adjacent functions in both directions and checked the source lines. These results apply to those subtrees with language servers and model calls disabled.
+
+[![Historical comparison of the six selected chains](graphify-comparison.svg)](graphify-comparison.svg)
 
 ## Generation
 
@@ -24,7 +49,7 @@ For each input and round we rotated the order of the three variants, for 54 buil
 | Guava base | 12.77 / 6.69 / 6.70 | 7.90 / 13.67 / 8.78 | 4.25 / 2.36 / 4.39 |
 | nlohmann/json headers | 9.03 / 9.92 / 16.32 | 10.94 / 7.84 / 9.30 | 7.39 / 3.78 / 8.63 |
 
-Across all 18 clean builds per tool, the median was **7.87 s for Octocode** and **4.25 s for Graphify**. The README chart uses the individual trials before rounding. Graphify had the lower median build time on all six inputs in this run. This comparison includes development binaries and cold workspace setup. It does not isolate parser speed.
+Across all 18 clean builds per tool, the median was **7.87 s for Octocode** and **4.25 s for Graphify**. The historical chart uses the individual trials before rounding. Graphify had the lower median build time on all six inputs in this run. This comparison includes development binaries and cold workspace setup. It does not isolate parser speed.
 
 **Storage cost.** Across all six inputs per round, Octocode saved 4,661 symbols, up from 3,135. Keeping unlinked callables and recovering edges increased combined `data.json` size from 2,825,716 to 3,239,735 bytes (+14.7%). This excludes the rest of each bundle.
 

@@ -4,6 +4,8 @@ Use the [benchmark skill](SKILL.md) with any host. The commands below are exampl
 
 ## Refresh the release benchmark
 
+The [benchmark report](../../docs/GH_CLI_VS_OCTOCODE_V20.md) draws its two SVG figures, text charts and local tables from the packaged research sessions and the local workflow and timing records. After replacing those measurements, run `node packages/octocode-benchmark/scripts/overview.mjs --write` from the repository root. Review the surrounding text, build IDs and tables against the new data. Use `--check` to verify both SVG files and the Markdown charts without writing files. Update the figure labels in [the renderer](scripts/benchmark-figures.mjs) if study dates, builds or sample sizes change.
+
 Run the command below on macOS with Python 3.11 or later, the repository’s Node and Yarn setup, a built workspace and authenticated GitHub CLI. It exercises the installed packages and does not call a research model. The [agent comparison](#run-two-persistent-agents) is independent.
 
 Use the matching release checkout and published Core. The December package used Core 22.0.0. Check the descriptions in the generated presentation too, as wording can change without changing the version or fingerprint. The full suite checks their descriptions as well as fields and behavior. Use two private npm installs. Point `candidate` at a packed release directory containing the v20 launcher and the matching native tarball. Verify the release checksums first.
@@ -64,6 +66,43 @@ After the paired run, use the same two npm installs and the exact tokenizer vers
 npm install --prefix "$install/counters" --cache "$install/npm" --ignore-scripts --no-audit --no-fund --save-exact gpt-tokenizer@4.1.2
 node "$bench/scripts/read-tokens.mjs" "$install/counters" "$install/previous" "$install/v20"
 ```
+
+### Measure a local development build
+
+Keep the packaged archive intact with `--local`. This runs the same schedules and checks, writes [local-build](results/tool-efficiency/local-build/) and replaces only the local section in the comparison. Save earlier measurements before another refresh. Use a fresh install directory with v19 and the platform variable from the first example. Run on macOS from the repository root.
+
+```bash
+set -eo pipefail
+node skills-dev/octocode-dev/scripts/dev.mjs build:dev
+node skills-dev/octocode-dev/scripts/dev.mjs check-outputs
+mkdir -p "$install/pkg"
+(cd packages/octocode-mcp && node scripts/check-entrypoints.mjs && node ../../skills-dev/octocode-dev/scripts/package-build.mjs stage dist)
+npm pack "./packages/octocode-native/npm/$platform" --ignore-scripts --pack-destination "$install/pkg"
+npm pack ./packages/octocode-mcp --ignore-scripts --pack-destination "$install/pkg"
+npm install --prefix "$install/v20" --cache "$install/npm" --ignore-scripts --no-audit --no-fund --omit=optional --save-exact "$install/pkg/"*.tgz
+bin="$install/v20/node_modules/@octocodeai/octocode-native-$platform/octocode-mcp"
+cmp "packages/octocode-native/npm/$platform/octocode-mcp" "$bin"
+bash "$bench/scripts/refresh-release.sh" --local "$install/v19" "$install/v20"
+node "$bench/scripts/release-report.mjs" --local --check --bin "$bin"
+npm install --prefix "$install/counters" --cache "$install/npm" --ignore-scripts --no-audit --no-fund --save-exact gpt-tokenizer@4.1.2
+python3 -B "$bench/scripts/payload_tokens.py" "$install" "$bench/results/tool-efficiency/local-build/performance.json" > "$install/payloads.csv"
+```
+
+The last step repeats the fixtures outside the timing loop and measures the arguments and returned text. Review the new CSV before replacing the archived token sample. For a paired run, use the packaged candidate from the first example as `previous` in the paired schedule above. Keep its checksums and the local build's compiler profile with the results. The additional workflow observations are a separate replay of the [eleven scenarios](../../docs/GH_CLI_VS_OCTOCODE_V20.md#6-eleven-workflows-on-real-repositories).
+
+#### Measure directory trees and TypeScript references
+
+After the local run, keep the same launcher installs and macOS host. The [additional harness](scripts/local_tools.py) uses the same MCP session and process counters. It changes the fixture, query and result checks. The December run had `typescript-language-server` 6.1.0 on PATH. The script checks the launcher and native hashes against the saved local build manifest.
+
+```bash
+PATH="$PWD/node_modules/.bin:$PATH" python3 -B "$bench/scripts/local_tools.py" \
+  --v19 "$install/v19/node_modules/octocode-mcp/dist/index.js" \
+  --v20 "$install/v20/node_modules/@octocodeai/octocode-mcp/dist/index.js" \
+  --native "$bin" --manifest "$bench/results/tool-efficiency/local-build/performance.json" \
+  --out "$install/local-tools.csv"
+```
+
+Review the CSV and companion JSON together before replacing the [local measurements](../../docs/GH_CLI_VS_OCTOCODE_V20.md#local-tools). Preserve the previous measurements before refreshing the report.
 
 ## Run the paid comparison
 

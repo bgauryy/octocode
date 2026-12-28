@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { publishedOwnVersion, unpublishedWorkspaceDependencies } from './prepublish.mjs';
+import { npmView, publishedOwnVersion, unpublishedWorkspaceDependencies } from './prepublish.mjs';
 
 const manifests = new Map([
   ['octocode-mcp', { name: 'octocode-mcp', version: '20.2.0' }],
@@ -38,4 +38,21 @@ test('a version npm does not serve yet passes the own-version check', () => {
   assert.equal(publishedOwnVersion(bumped, () => null), null);
   // An answer naming another version is not this one.
   assert.equal(publishedOwnVersion(bumped, () => '0.3.0'), null);
+});
+
+test('registry errors and malformed responses cannot clear the publish guard', () => {
+  const spec = '@octocodeai/example@1.2.3';
+  const failure = code => () => {
+    throw Object.assign(new Error('registry unavailable'), {
+      status: 1, stdout: JSON.stringify({ error: { code } }),
+    });
+  };
+  for (const code of ['E401', 'E403', 'E429', 'E503', 'ETIMEDOUT']) {
+    assert.throws(() => npmView(spec, failure(code)), /registry/);
+  }
+  for (const result of ['', '<html>', 'null', '"1.2.2"']) {
+    assert.throws(() => npmView(spec, () => result));
+  }
+  assert.equal(npmView(spec, failure('E404')), null);
+  assert.equal(npmView(spec, () => '"1.2.3"'), '1.2.3');
 });

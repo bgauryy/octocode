@@ -14,7 +14,7 @@ mod workspace_root;
 pub(crate) use catalog::configuration_section;
 pub use catalog::{
     ROUTED_EXTENSIONS, available_server_languages, default_server_for_file, detect_language_id,
-    detect_language_id_for_workspace, typescript_server_fallback,
+    detect_language_id_for_workspace, routed_extensions_for, typescript_server_fallback,
 };
 pub use catalog::{failure_after_launch, install_hint};
 pub use defaults::{
@@ -22,8 +22,8 @@ pub use defaults::{
     serves_requests_concurrently,
 };
 pub(crate) use defaults::{
-    apply_server_default_options, project_config_files, workspace_symbol_cap_advice,
-    workspace_symbol_limit,
+    apply_server_default_options, is_as_is_launch, is_gopls_command, project_config_files,
+    share_go_cpu, workspace_symbol_cap_advice, workspace_symbol_limit,
 };
 pub use directory::{
     default_server_for_directory, directory_languages, directory_languages_with_options,
@@ -47,6 +47,10 @@ pub use workspace_root::{
     member_projects_under, representative_skipped_dirs, representative_source_for,
     workspace_member_projects, workspace_root_languages, workspace_root_marker_names,
 };
+
+pub(crate) fn is_clangd_command(command: &str) -> bool {
+    defaults::server_stem(command).as_deref() == Some("clangd")
+}
 
 #[cfg(test)]
 mod tests;

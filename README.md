@@ -17,14 +17,9 @@ Octocode helps you answer questions about code and show where the answer came fr
 
 ## Benchmark
 
-The same agent answered 30 GitHub questions with each tool.
+[Octocode v20 vs v19 and GitHub CLI](docs/GH_CLI_VS_OCTOCODE_V20.md) compares answer quality, token use, time and memory. The report separates the packaged research study from the local development benchmarks.
 
-| Comparison | Uncached input | Time for 30 answers | Blind wins |
-|---|---:|---:|---:|
-| v20 vs v19 | 35.8% less | 25.2% less | 5–4 |
-| v20 vs `gh` | 34.7% less | 3.1% more | 2–4 |
-
-[Paired results and judge scores](docs/GH_CLI_VS_OCTOCODE_V20.md) · [Run the benchmark](packages/octocode-benchmark/SKILL.md)
+[![Octocode v20 used the fewest uncached input tokens. GitHub CLI matched its average quality and finished the study fastest.](docs/benchmark-comparison.svg)](docs/GH_CLI_VS_OCTOCODE_V20.md)
 
 ## Install
 

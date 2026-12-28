@@ -16,6 +16,59 @@ fn handler_calls(source: &str, path: &str) -> Vec<(u32, bool)> {
 /// Line 2 calls a parameter, line 3 a local closure, line 4 the declaration.
 const EXPECTED: [(u32, bool); 3] = [(2, true), (3, true), (4, false)];
 
+#[test]
+fn python_targets_distinguish_evaluation_from_local_bindings() {
+    for (body, binds) in [
+        ("table[handler()] = x", false),
+        ("handler().value += x", false),
+        ("(handler().value, [table[handler()], *tail]) = x", false),
+        ("table[handler()]: int = x", false),
+        ("for table[handler()] in x: pass", false),
+        ("table.handler = x", false),
+        ("handler = x", true),
+        ("handler += x", true),
+        ("(handler) = x", true),
+        ("(head, [item, *handler]) = x", true),
+        ("for handler in x: pass", true),
+        ("table[(handler := x)] = x", true),
+        ("[handler for handler in x]", false),
+    ] {
+        // A real local shadows the name throughout the function, even at
+        // an earlier read. Calls evaluating the target must also survive.
+        let source = format!("def run(table, x):\n    handler()\n    {body}\n    handler()\n");
+        let mut expected = vec![(2, binds)];
+        expected.extend(body.matches("handler()").map(|_| (3, binds)));
+        expected.push((4, binds));
+        assert_eq!(handler_calls(&source, "m.py"), expected, "{body}");
+    }
+}
+
+#[test]
+fn python_target_directives_keep_argument_lookup_unsettled() {
+    use octocode_engine::graph::{
+        GraphArgumentBinding, GraphArgumentGroupObservation, GraphArgumentObservation,
+    };
+    for source in [
+        "def write(table):\n    global key\n    table[key] = 1\n    use(key)\n",
+        "def outer(key):\n    def write(table):\n        nonlocal key\n        table[key] = 1\n        use(key)\n",
+    ] {
+        let facts = crate::signatures::extract_graph_facts(source, "m.py").expect("graph facts");
+        let GraphArgumentGroupObservation::Slots { slots } =
+            &facts.argument_sites[0].groups[0].observation
+        else {
+            panic!("expected argument slots for {source}");
+        };
+        assert!(matches!(
+            &slots[0].observation,
+            GraphArgumentObservation::Reference {
+                target_name,
+                binding: GraphArgumentBinding::NotAssessed,
+                ..
+            } if target_name == "key"
+        ));
+    }
+}
+
 /// oxc binds each JS/TS callee to its symbol: a parameter is a term, a
 /// nested function-valued `const` is the declaration the outline lists, and
 /// the top-level function is its own declaration.

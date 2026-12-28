@@ -371,3 +371,24 @@ fn an_ambiguous_scala_import_adds_no_edge() {
         []
     );
 }
+
+#[test]
+fn scala_cast_receiver_binds_the_inherited_member_despite_a_decoy() {
+    let temp = cats(&[(
+        "cats/Use.scala",
+        r#"package cats
+class Use[F[_], G[_]](implicit original: Monad[F]) {
+  private[this] val instance = original.asInstanceOf[Monad[G]]
+  def tailRecM(a: Int) = instance.tailRecM(a)(f)
+  def shadow(instance: Any) = instance.tailRecM(1)(f)
+}
+object Decoy { def tailRecM(a: Int) = a }
+"#,
+    )]);
+    let root = ingested(&temp);
+    assert_eq!(
+        callees(root, "cats/Use.scala#Use.tailRecM"),
+        [to("cats/FlatMap.scala#FlatMap.tailRecM", "inherited")]
+    );
+    assert_eq!(callees(root, "cats/Use.scala#Use.shadow"), []);
+}

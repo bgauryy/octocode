@@ -1,6 +1,46 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[test]
+fn sorted_entries_keep_the_digest_of_sorted_nul_delimited_lines() {
+    // A prefix sorts before every legal extension, even one starting
+    // with a control byte. Two walks may reach the same file.
+    let entries = [
+        ("a.rs/child", "2\0b"),
+        ("a.rs", "2\0a"),
+        ("a", "9\0z"),
+        ("a\u{1}", "1\0x"),
+        ("a.rs", "2\0a"),
+        ("a\nb", "2\0a"),
+        ("a.rs", "2\0b"),
+        ("a.rs.more", "2\0b"),
+        ("á.rs", "2\0b"),
+        ("a\u{301}.rs", "2\0b"),
+    ];
+    let mut lines = entries
+        .iter()
+        .map(|(path, stamp)| format!("{path}\0{stamp}"))
+        .collect::<Vec<_>>();
+    lines.sort_unstable();
+    lines.dedup();
+    let (digest, stamps) = fingerprint_entries(
+        entries
+            .into_iter()
+            .map(|(path, stamp)| (path.to_owned(), stamp.to_owned()))
+            .collect(),
+    );
+    assert_eq!(
+        digest,
+        octocode_engine::digest::sha256(lines.join("\n").as_bytes())
+    );
+    assert_eq!(stamps["a.rs"], "2\0b");
+    assert_eq!(
+        stamps.len(),
+        lines.len() - 1,
+        "one path has two different stamps"
+    );
+}
+
 /// Entries a fingerprint of `root` (server at `server`) visits.
 fn visited(root: &Path, server: &Path) -> (usize, Vec<String>) {
     let include = ["*.rs".to_owned()];

@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::defaults::runtime_limit_mb;
 
 /// A trusted workspace's native TypeScript server is preferred over
 /// tsserver; an untrusted one never swaps in a checkout's executable.
@@ -27,13 +28,13 @@ fn a_trusted_workspace_tsgo_is_preferred_over_tsserver() {
         config.args.as_deref(),
         Some(&["--lsp".to_owned(), "-stdio".to_owned()][..])
     );
-    // tsgo is a Go program: its GC works toward GOMEMLIMIT, set 512 MiB
-    // under the memory cap unless the user's `env` already chose one.
+    // tsgo is a Go program: its GC works toward the derived GOMEMLIMIT
+    // unless the user's `env` already chose one.
     let cap = crate::spawn_limits::effective_memory_cap_mb(config.max_memory_mb)
         .expect("the default cap is on");
     assert_eq!(
         config.env.as_ref().and_then(|env| env.get("GOMEMLIMIT")),
-        Some(&format!("{}MiB", cap - 512)),
+        Some(&format!("{}MiB", runtime_limit_mb(cap))),
         "{config:?}"
     );
     // tsgo drops constructor functions and `this` expandos, so JavaScript
@@ -126,7 +127,7 @@ fn the_bundled_tsgo_serves_typescript_in_an_untrusted_workspace() {
         .expect("the default cap is on");
     assert_eq!(
         config.env.as_ref().and_then(|env| env.get("GOMEMLIMIT")),
-        Some(&format!("{}MiB", cap - 512)),
+        Some(&format!("{}MiB", runtime_limit_mb(cap))),
         "{config:?}"
     );
     // JavaScript stays on tsserver.

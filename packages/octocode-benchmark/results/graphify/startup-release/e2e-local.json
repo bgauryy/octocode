@@ -1,0 +1,132 @@
+{
+  "binary": {
+    "version": "octocode-mcp 20.4.0+7b217d33",
+    "sha256": "f43857895aa359984620ecc1a3a26345e41129efd266a3d56ac459f267da548d"
+  },
+  "tier": "local",
+  "cleanup": {
+    "mcpExitedOnClose": true,
+    "warmServerDrained": true
+  },
+  "summary": {
+    "rows": [
+      {
+        "tool": "localSearch",
+        "cases": 3,
+        "checks": 41,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 22
+      },
+      {
+        "tool": "localFetch",
+        "cases": 6,
+        "checks": 172,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 101
+      },
+      {
+        "tool": "structureSearch",
+        "cases": 5,
+        "checks": 72,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 38
+      },
+      {
+        "tool": "lspSearch",
+        "cases": 4,
+        "checks": 97,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 49
+      },
+      {
+        "tool": "surface",
+        "cases": 3,
+        "checks": 242,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 0
+      },
+      {
+        "tool": "clasify",
+        "cases": 1,
+        "checks": 29,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 9
+      },
+      {
+        "tool": "graph",
+        "cases": 6,
+        "checks": 85,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 46
+      },
+      {
+        "tool": "security",
+        "cases": 1,
+        "checks": 211,
+        "failed": 0,
+        "unverified": 0,
+        "calls": 186
+      }
+    ],
+    "pagination": {
+      "localSearch": {
+        "defaultStarts": 15,
+        "defaultPaged": 2,
+        "explicitStarts": 2,
+        "cursorCalls": 8,
+        "maxDefaultStartChars": 7231
+      },
+      "localFetch": {
+        "defaultStarts": 30,
+        "defaultPaged": 6,
+        "explicitStarts": 5,
+        "cursorCalls": 55,
+        "maxDefaultStartChars": 7947
+      },
+      "structureSearch": {
+        "defaultStarts": 23,
+        "defaultPaged": 2,
+        "explicitStarts": 3,
+        "cursorCalls": 6,
+        "maxDefaultStartChars": 7911
+      },
+      "lspSearch": {
+        "defaultStarts": 32,
+        "defaultPaged": 1,
+        "explicitStarts": 1,
+        "cursorCalls": 8,
+        "maxDefaultStartChars": 5404
+      },
+      "clasify": {
+        "defaultStarts": 8,
+        "defaultPaged": 1,
+        "explicitStarts": 0,
+        "cursorCalls": 1,
+        "maxDefaultStartChars": 14149
+      },
+      "graphBuild": {
+        "defaultStarts": 7,
+        "defaultPaged": 0,
+        "explicitStarts": 0,
+        "cursorCalls": 0,
+        "maxDefaultStartChars": 634
+      },
+      "graphQuery": {
+        "defaultStarts": 33,
+        "defaultPaged": 1,
+        "explicitStarts": 1,
+        "cursorCalls": 4,
+        "maxDefaultStartChars": 7800
+      }
+    },
+    "failed": 0,
+    "unverified": 0
+  }
+}

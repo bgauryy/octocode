@@ -1,5 +1,6 @@
 //! What one listing costs and what its stored walk watches: a page reads
 //! nothing its walk already read, and a view that shows no metadata reads none.
+use super::super::listing::listing_walks;
 use super::*;
 use octocode_test_support::json_fixture;
 
@@ -14,6 +15,9 @@ fn tree(root: &Fixture, dirs: usize, files: usize) {
             root.write(&format!("d{dir:03}/f{file:03}.rs"), "x\n");
         }
     }
+    // Compare stored walks at both sizes. A fresh directory can otherwise
+    // bypass the cache depending on how long the fixture took to write.
+    octocode_engine::stamp::settle_written_so_far();
 }
 
 /// A first page keeps its walk for the next one by the stamps the walk read:
@@ -45,8 +49,10 @@ fn a_stored_paths_walk_watches_its_directories_not_its_files() {
         let first = run_budget(&root.0, query, 1).expect("first");
         let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
         let before = stamp_stats();
+        let walks = listing_walks();
         let second = run_budget(&root.0, next, 1).expect("second");
         assert_ne!(second["errorCode"], "staleSnapshot", "{second}");
+        assert_eq!(listing_walks(), walks, "the second page repeated the walk");
         stamp_stats() - before
     };
     assert_eq!(
@@ -62,8 +68,8 @@ fn a_stored_paths_walk_watches_its_directories_not_its_files() {
 fn a_new_match_in_a_directory_with_no_listed_row_drops_the_stored_walk() {
     for view in ["paths", "details"] {
         let root = Fixture::new();
-        tree(&root, 1, 8);
         root.write("other/readme.txt", "x\n");
+        tree(&root, 1, 8);
         let query = json!({"operation":"files","path":root.0,"view":view,"extensions":["rs"]});
         let first = run_budget(&root.0, query, 1).expect("first");
         let next = first["next"]["nextPage"]["input"]["queries"][0].clone();

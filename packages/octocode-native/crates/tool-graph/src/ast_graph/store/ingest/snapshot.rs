@@ -82,7 +82,7 @@ pub(super) fn publish_snapshot(
         }
     };
     progress::emit(|| "encoding snapshot".to_owned());
-    let (bytes, digest, seeded_topology) = match format::write_for_publish(
+    let (bytes, digest, mut seeded_topology) = match format::write_for_publish(
         &job.projection.tables,
         &staged.graph(),
         job.limits,
@@ -142,6 +142,17 @@ pub(super) fn publish_snapshot(
     if let Err(error) = cancel.check() {
         return GraphOutput::error(ErrorCode::Cancelled, error);
     }
+    if !job.options.refresh
+        && !octocode_io::memo::is_cache_bypassed()
+        && job.changed.is_none()
+        && staged.share_payload(job.home, &mut manifest, job.limits.snapshot_bytes, cancel)
+    {
+        // A retained payload has its own verified FSTM section.
+        seeded_topology = None;
+    }
+    if let Err(error) = cancel.check() {
+        return GraphOutput::error(ErrorCode::Cancelled, error);
+    }
     // Select the predecessor under the same publication lock as the new head.
     let baseline = unchanged::newest(job.home, &scope.to_string_lossy())
         .filter(|(_, previous)| {
@@ -183,7 +194,7 @@ pub(super) fn publish_snapshot(
         },
         Some(scope),
     );
-    progress::emit(|| format!("published {id} ({bytes} bytes)"));
+    progress::emit(|| format!("published {id} ({} bytes)", manifest["graph"]["bytes"]));
     let mut receipt = receipt(&id, &dir, &manifest, started);
     if let Some(previous) = baseline.filter(|previous| !pruned.iter().any(|p| p.id == *previous)) {
         let query = json!({"operation": "drift", "graph": id, "baseline": previous});

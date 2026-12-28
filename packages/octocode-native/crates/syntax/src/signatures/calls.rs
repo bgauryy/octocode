@@ -13,6 +13,7 @@ pub(super) mod cfamily;
 #[derive(Clone, Copy)]
 pub(crate) enum CallAdapter {
     Ordinary,
+    Direct,
     /// Ordinary calls plus a bare `@decorator`, applied to its definition.
     Python,
     Java,
@@ -146,6 +147,36 @@ impl CallAdapter {
                 Some(SyntaxCall {
                     callee,
                     name_token: Some(name_token),
+                    kind: "calls",
+                    binding: GraphCallBinding::SyntaxLookup,
+                })
+            }
+            (Self::Direct, kind) => {
+                // Do not descend into computed callees. In particular a PHP
+                // variable-function call, an expanded shell command and a
+                // Kotlin member call do not name a bare local function.
+                let target = match kind {
+                    "command" => {
+                        if let Some(name) = node.child_by_field_name("name") {
+                            name.named_child(0).filter(|n| kind_of(*n) == "word")?
+                        } else {
+                            node.child_by_field_name("command_name").filter(|n| {
+                                kind_of(*n) == "command_name" && n.named_child_count() == 0
+                            })?
+                        }
+                    }
+                    "function_call_expression" => node
+                        .child_by_field_name("function")
+                        .filter(|n| kind_of(*n) == "name")?,
+                    "call_expression" => node
+                        .named_child(0)
+                        .filter(|n| kind_of(*n) == "identifier")?,
+                    _ => return None,
+                };
+                let callee = super::nodes::compact_identifier(node_text(target, content)?)?;
+                Some(SyntaxCall {
+                    callee,
+                    name_token: Some(target),
                     kind: "calls",
                     binding: GraphCallBinding::SyntaxLookup,
                 })

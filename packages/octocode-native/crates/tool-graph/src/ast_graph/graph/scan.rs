@@ -14,7 +14,34 @@ pub(super) enum Kept {
     ),
 }
 
+/// Kotlin files do not need to follow the directory layout of their
+/// packages. Keep just the public qualified names for the pre-link index.
+pub(super) fn kotlin_exports(
+    facts: &octocode_engine::graph::GraphFactsDocument,
+) -> impl Iterator<Item = &String> {
+    (facts.language == "kotlin")
+        .then_some(&facts.declarations)
+        .into_iter()
+        .flatten()
+        .flat_map(|decl| &decl.exported_as)
+}
+
 impl Kept {
+    pub(super) fn register_kotlin(&self, path: &str, packages: &mut PackageIndex) {
+        match self {
+            Self::Memory(entry) => {
+                for name in kotlin_exports(&entry.0.facts) {
+                    packages.kotlin_export(path, name);
+                }
+            }
+            Self::Spill(kept) => {
+                for name in &kept.kotlin_exports {
+                    packages.kotlin_export(path, name);
+                }
+            }
+        }
+    }
+
     pub(super) fn modules(&self) -> Option<(&str, &[octocode_engine::graph::GraphFactRustModule])> {
         match self {
             Self::Spill(kept) => kept

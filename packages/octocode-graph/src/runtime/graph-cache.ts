@@ -309,13 +309,21 @@ interface ChunkMeta {
   at: string;
 }
 
-const TIMESTAMPED_SNAPSHOT = /^\d{8}T\d{6}Z-(.+?)(?:-\d+)?$/;
+// Native publish_snapshot appends a six-hex root tag before the optional
+// collision sequence. A decimal-only root tag is still part of the scope.
+const TIMESTAMPED_SNAPSHOT = /^\d{8}T\d{6}Z-(.+-[0-9a-f]{6})(?:-\d+)?$/;
+
+function timestampScope(id: string): string | undefined {
+  const scope = TIMESTAMPED_SNAPSHOT.exec(id)?.[1];
+  // A six-digit sequence after a tag is indistinguishable from a numeric
+  // tag after a hex-looking slug. Require independent manifest proof.
+  return scope && !/-[0-9a-f]{6}-\d{6}$/.test(id) ? scope : undefined;
+}
 
 function isTimestampEquivalentSnapshot(a: string, b: string): boolean {
   if (a === b) return true;
-  const ma = TIMESTAMPED_SNAPSHOT.exec(a);
-  const mb = TIMESTAMPED_SNAPSHOT.exec(b);
-  return Boolean(ma && mb && ma[1] === mb[1]);
+  const scope = timestampScope(a);
+  return scope !== undefined && scope === timestampScope(b);
 }
 
 /** A chunk's lookup: its key, the entry that answers it (null on a miss) and why it missed. */
@@ -688,8 +696,8 @@ export class RunCache {
           isTimestampEquivalentSnapshot(snap.graph, m.snapshot.id);
         if (
           !idCompatible &&
-          TIMESTAMPED_SNAPSHOT.test(snap.graph) &&
-          TIMESTAMPED_SNAPSHOT.test(m.snapshot.id) &&
+          timestampScope(snap.graph) &&
+          timestampScope(m.snapshot.id) &&
           m.sectionPath &&
           resolve(request.section) !== resolve(m.sectionPath)
         ) {

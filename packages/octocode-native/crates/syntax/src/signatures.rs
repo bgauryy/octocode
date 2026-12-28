@@ -118,7 +118,11 @@ pub(crate) mod receiver_fields;
 /// visibility decide `exported`; a require inside a function is a lazy load;
 /// `Class.forName`/`Type.GetType` literals are `reflects` calls; assembly
 /// states its calls, `.globl` exports and `.include` imports.
-pub const GRAPH_FACTS_SCHEMA_VERSION: u32 = 50;
+/// v51: Python stores through attributes and subscripts do not bind names
+/// from their expressions. Comprehension targets stay in the comprehension.
+/// v52: Scala immutable receivers retain the static type of an explicit
+/// `asInstanceOf` initializer when no wider annotation was written.
+pub const GRAPH_FACTS_SCHEMA_VERSION: u32 = 52;
 
 /// The declaration kinds an `extends`/`implements` clause can name or
 /// declare: the nodes of a type hierarchy. One list for the graph's linking

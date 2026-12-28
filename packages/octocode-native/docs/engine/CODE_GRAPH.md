@@ -905,9 +905,9 @@ forms retain their source occurrence with `constructor-target-unavailable`,
 unassessed sites are excluded from the eligible linkage denominator, counted
 separately and inspectable through `unresolved`. Parser recovery takes precedence
 over binding admission. No argument becomes an invocation through this process.
-A bump of `GRAPH_FACTS_SCHEMA_VERSION` (currently 50), `ANALYSIS_VERSION`
-(currently 57) or `FORMAT_VERSION` invalidates earlier extraction, binding or
-storage representations: rebuild older snapshots with the current binary. A
+Changes to `GRAPH_FACTS_SCHEMA_VERSION`, `ANALYSIS_VERSION` or `FORMAT_VERSION`
+invalidate earlier extraction, binding or storage representations respectively.
+Rebuild incompatible snapshots with the current binary in a separate home. A
 call to a name whose only declaration parsed
 recovered reports `recovered-declaration`, not `not-declared-in-repo`.
 
@@ -982,8 +982,8 @@ also a removed and an added relation, and a moved line changes no relation.
 
 `dependents <file>` with the default edges also lists the files that use the
 file's exports through a re-exporting module (`edge: uses, via: reexport`).
-C# and Scala imports name namespaces, not files: a C# `using N;` or a Scala
-wildcard import of a repository package (`import a.b._`, `import a.b.*`) gives
+A C# `using N;` or a Scala wildcard import of a repository package
+(`import a.b._`, `import a.b.*`) gives
 an `imports` edge with detail `namespace-use` (load `compile`), citing the
 import line, to each file declaring a type of `N` the file uses (a call head, a
 receiver type, a base type), as `java-same-package` does for Java. A C#
@@ -991,8 +991,9 @@ namespace holds the types its `namespace` declarations (block or file-scoped)
 enclose directly; a Scala package, the top-level types of files whose directory
 ends in its path. A name the file declares itself, or (C#) one its own
 namespace chain declares, adds no edge, nor does a name two imported namespaces
-declare. An alias `using`, `using static` and explicit Scala imports of one
-type add none.
+declare. C# aliases and `using static` add no such edge. A named Scala import
+(`import a.b.C`), selector (`import a.b.{C, D => E}`) or object wildcard
+(`import a.b.obj._`) can link directly to the declaring file via `scala-import`.
 TypeScript path aliases follow exact-match and longest-prefix precedence. Aliases
 whose targets all point into `node_modules` count as external dependencies;
 aliases with a project-source fallback still report unresolved internal links.
@@ -1001,11 +1002,14 @@ A bare JS/TS import that names a scanned file by path (`vs/base/common/x` for
 package links is no edge. Ingest records it as an `unlinked-path-import`
 diagnostic naming that file, and `dependents <file>` lists those importers
 under `summary.unlinkedPathImports` (`file`, `line`, `message`).
-Markup (`.vue`, `.svelte`, `.astro`, `.mdx`, `.html`, `.htm`) has no grammar and
+In builds with JS/TS support, Vue and Svelte script facts contribute graph nodes,
+imports, calls and original host locations. Multiple independent script scopes,
+external scripts and unsupported script languages report extraction gaps.
+Remaining markup (`.astro`, `.mdx`, `.html`, `.htm`) has no grammar and
 no graph node. `scan.markupNotLinked` counts the files holding a script, by
 extension. Each import in a `<script>` element, Astro frontmatter or MDX import
 line that resolves to a scanned file is recorded and answered the same way, so
-such a `dependents` is never silently empty. A markup edit does not make a
+such a `dependents` is never silently empty. An edit to unlinked markup does not make a
 snapshot stale.
 Every answer's `graph` block carries `partialReasons` (`filesSkipped`, or
 `maxFiles` for an older snapshot whose scan stopped at a file cap) when the
@@ -1157,6 +1161,46 @@ budget; decoded tables, witnesses and algorithm state also consume memory.
 
 ## Evaluation
 
+The [startup, refresh and delivery study](../../../octocode-benchmark/results/graphify/startup-release/README.md)
+separates a packaged executable from an override. On a contract miss the graph
+launcher reads the five existing views in one native process. An older engine
+that explicitly rejects that private request still serves the individual views.
+The launcher verifies a private image again when its file identity changes.
+A saved query cursor binds the offset to the graph, query, answer and budget.
+Previously issued cursors still validate against their original evidence.
+The [package checklist](../../../octocode-benchmark/results/graphify/startup-release/release.md)
+records local and public installation separately.
+
+The study candidate uses graph facts 52, analysis 60 and binary format 27.
+For Scala an immutable value initialized directly by an explicit
+`asInstanceOf` cast can carry its receiver type into the existing resolver.
+The [caller review](../../../octocode-benchmark/results/graphify/startup-release/language-review.md)
+tracks the pinned examples and the remaining ambiguity. Rebuild old facts
+from source. Each retained snapshot keeps its own manifest, reader leases
+and chronological id. On a revert, equal verified payloads for the same
+root can share an inode. A failed comparison or unavailable hard link keeps
+the freshly encoded payload. Sharing reduces retained blocks on reverts
+while still paying the cost of encoding a new snapshot.
+
+Across the four paired rounds on nine inputs the candidate preserved all
+1,228 selected directed pairs and 1,771 call-site lines. Clean-build p95 rose
+from 49.78 to 68.40 seconds on a busy host. The median change was inconclusive.
+The five complete FastAPI search walks retained all 627 rows and used
+293,417 result tokens, down from 337,539. The [history comparison](../../../octocode-benchmark/results/graphify/startup-release/history/README.md)
+measured 3.40 MB less native storage at the end, with higher p95 allocation
+when counting the home and executable. On the Cats probe, 30 of 31 caller
+files were found, up from 29. The unsolved receiver comes from an inferred
+factory result. These results describe the pinned samples only.
+
+The [28 December 2026 graph comparison](../../../octocode-benchmark/results/graphify/rfc/README.md)
+used graph facts 51 and analysis 60. The Python binding fix recovered four
+calls on FastAPI and Requests, bringing the source sample to 1,228/1,228
+pairs and 1,771/1,771 lines. The all-grammar build recovered 43/59 same-file
+calls across the extension fixtures, up from 34/59. Caller-file precision and
+recall were unchanged across all 15 language probes. The new grammar coverage
+increased indexed files from 5,900 to 5,932. The build timings varied with
+host load and cannot establish a speedup.
+
 The 24 December 2026 Wave-2 efficiency check (`GRAPH_FACTS_SCHEMA_VERSION = 50`,
 `ANALYSIS_VERSION = 57`) compared the pinned post-Wave-2 binary against the
 pre-RFC baseline across 12 clean language battery cases (`c`, `cpp`, `csharp`,
@@ -1239,7 +1283,7 @@ not whole-language binding accuracy. See the [graph battery](../../../../skills-
 The oracle still matches text, not bindings:
 
 - **Mixed Assembly/C repository:** the probe and text oracle are C, so this row does not measure Assembly labels or calls. The one "extra" file (`decompress_libjpeg.cc`, in the libjpeg-turbo repository's `fuzz/` directory, not this one) calls
-  the function through an `extern "C"` include, so it is a real caller. Assembly contributes declarations only; assembly call instructions do not produce call facts.
+  the function through an `extern "C"` include, so it is a real caller.
 - **C#:** isolated member recovery now retains the former missing caller: 52/52 caller files. Malformed sibling evidence remains independently marked.
 - **Go:** the two misses are `ambiguous` sites (119 sites in two test files).
 - **TSX:** declared types across files (class fields, imported interface and

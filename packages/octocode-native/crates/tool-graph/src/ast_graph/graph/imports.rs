@@ -222,7 +222,7 @@ impl FileLink<'_, '_> {
         i: octocode_engine::graph::GraphFactImport,
         modules: &[octocode_engine::graph::GraphFactRustModule],
     ) {
-        if matches!(self.lang, Linker::Go | Linker::Java) {
+        if matches!(self.lang, Linker::Go | Linker::Java | Linker::Kotlin) {
             return self.package_import(i);
         }
         let rust = self.lang == Linker::Rust;
@@ -270,7 +270,7 @@ impl FileLink<'_, '_> {
         let quoted =
             self.lang == Linker::CFamily && i.resolution_hint.as_deref() == Some("c-relative");
         let kind = self.import_kind(&i);
-        let external = if include || quoted {
+        let external = if include || quoted || self.lang == Linker::Script {
             record_resolution(
                 self.b,
                 &self.file,
@@ -335,7 +335,7 @@ impl FileLink<'_, '_> {
         Some(format!("{}{rest}", bound.specifier))
     }
 
-    /// Go and Java imports name packages: one import fact per linked file,
+    /// Go, Java and Kotlin imports name packages or their exports. One fact per linked file,
     /// so every package edge keeps its import line (`importLine`).
     pub(super) fn package_import(&mut self, i: octocode_engine::graph::GraphFactImport) {
         let mut external = false;
@@ -402,6 +402,8 @@ impl FileLink<'_, '_> {
                 member.to_owned(),
                 (member != "*").then(|| member.to_owned()),
             ),
+            // A Kotlin declaration in a package is exported under its qualified name.
+            None if self.lang == Linker::Kotlin => (i.specifier.clone(), i.local_name),
             None => (i.imported_name.unwrap_or_default(), i.local_name),
         };
         let packages = self.inputs.packages;

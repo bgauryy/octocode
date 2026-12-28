@@ -158,6 +158,15 @@ pub static ROUTED_EXTENSIONS: std::sync::LazyLock<Vec<&'static str>> =
             .collect()
     });
 
+/// Include every file the server can answer for the requested family, even
+/// when this build omits its syntax parsers. Extensions include the dot.
+pub fn routed_extensions_for<'a>(languages: &'a [&str]) -> impl Iterator<Item = &'static str> + 'a {
+    SERVER_ROUTES
+        .iter()
+        .filter(move |(_, spec)| languages.contains(&spec.language_id))
+        .flat_map(|(extensions, _)| extensions.iter().copied())
+}
+
 /// Short catalog labels and the representative extension that selects each
 /// language's server, in the order agents see them.
 const SERVER_LANGUAGE_LABELS: &[(&str, &str)] = &[
@@ -353,11 +362,10 @@ pub(super) fn spec_for_extension(extension: &str) -> Option<ServerSpec> {
 /// is declared, found by the language id every built-in spec carries.
 pub(crate) fn configuration_section(language_id: Option<&str>) -> Option<&'static str> {
     let language_id = language_id?;
-    octocode_syntax::signatures::languages::supported_extensions()
-        .into_iter()
-        .filter_map(|extension| spec_for_extension(&format!(".{extension}")))
-        .find(|spec| spec.language_id == language_id)
-        .and_then(|spec| spec.configuration_section)
+    SERVER_ROUTES
+        .iter()
+        .find(|(_, spec)| spec.language_id == language_id)
+        .and_then(|(_, spec)| spec.configuration_section)
 }
 
 /// How to get each built-in server above that octocode does not install

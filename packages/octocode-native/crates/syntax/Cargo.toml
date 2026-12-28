@@ -48,19 +48,25 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 tree-sitter = { workspace = true }
 tree-sitter-asm = { version = "0.24", optional = true }
-tree-sitter-c = "0.24"
-tree-sitter-css = "0.25"
+tree-sitter-bash = { version = "0.25", optional = true }
+tree-sitter-c = { version = "0.24", optional = true }
+tree-sitter-css = { version = "0.25", optional = true }
 tree-sitter-c-sharp = { version = "0.23", optional = true }
 tree-sitter-cpp = { version = "0.23", optional = true }
 tree-sitter-cuda = { version = "0.21.2", optional = true }
-tree-sitter-go = "0.25"
-tree-sitter-java = "0.23"
-tree-sitter-javascript = "0.25"
-tree-sitter-python = "0.25"
-tree-sitter-rust = "0.24.2"
+tree-sitter-go = { version = "0.25", optional = true }
+tree-sitter-html = { version = "0.23", optional = true }
+tree-sitter-java = { version = "0.23", optional = true }
+tree-sitter-javascript = { version = "0.25", optional = true }
+tree-sitter-kotlin = { package = "tree-sitter-kotlin-ng", version = "1.1", optional = true }
+tree-sitter-php = { version = "0.25", optional = true }
+tree-sitter-powershell = { version = "0.26", optional = true }
+tree-sitter-python = { version = "0.25", optional = true }
+tree-sitter-rust = { version = "0.24.2", optional = true }
 tree-sitter-scala = { version = "0.26", optional = true }
-tree-sitter-scss = "1"
-tree-sitter-typescript = "0.23"
+tree-sitter-sequel = { version = "0.3.13", optional = true }
+tree-sitter-scss = { version = "1", optional = true }
+tree-sitter-typescript = { version = "0.23", optional = true }
 
 [dev-dependencies]
 octocode-engine = { path = "../engine", features = ["test-hooks"] }
@@ -77,18 +83,23 @@ name = "minify"
 harness = false
 
 [features]
-default = ["portable-default"]
-portable-default = ["tree-sitter-asm", "tree-sitter-cpp", "tree-sitter-c-sharp"]
+tree-sitter-typescript = ["dep:tree-sitter-html", "dep:tree-sitter-typescript"]
+tree-sitter-tsx = ["dep:tree-sitter-html", "dep:tree-sitter-typescript"]
+tree-sitter-javascript = ["dep:tree-sitter-html", "dep:tree-sitter-javascript"]
+tree-sitter-python = ["dep:tree-sitter-python"]
+tree-sitter-go = ["dep:tree-sitter-go"]
+tree-sitter-rust = ["dep:tree-sitter-rust"]
+tree-sitter-java = ["dep:tree-sitter-java"]
+tree-sitter-c = ["dep:tree-sitter-c"]
 tree-sitter-asm = ["dep:tree-sitter-asm"]
+tree-sitter-css = ["dep:tree-sitter-css"]
+tree-sitter-scss = ["dep:tree-sitter-scss"]
 tree-sitter-cpp = ["dep:tree-sitter-cpp"]
 tree-sitter-c-sharp = ["dep:tree-sitter-c-sharp"]
 tree-sitter-cuda = ["dep:tree-sitter-cuda"]
-# Large-table grammars (CUDA ~6.8 MiB, C# ~5.1 MiB, Scala ~4.4 MiB, C++ ~3.3 MiB;
-# docs/DEPENDENCY_AUDIT.md#footprint-interpretation).
-tree-sitter-large-grammars = [
-    "tree-sitter-cpp",
-    "tree-sitter-c-sharp",
-    "tree-sitter-cuda",
-    "tree-sitter-scala",
-]
 tree-sitter-scala = ["dep:tree-sitter-scala"]
+tree-sitter-bash = ["dep:tree-sitter-bash"]
+tree-sitter-php = ["dep:tree-sitter-php"]
+tree-sitter-kotlin = ["dep:tree-sitter-kotlin"]
+tree-sitter-powershell = ["dep:tree-sitter-powershell"]
+tree-sitter-sql = ["dep:tree-sitter-sequel"]

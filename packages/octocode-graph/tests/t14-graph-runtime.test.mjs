@@ -450,6 +450,17 @@ const restoredRevert = await p2.restore(outRevert, snapRevert);
 assert.ok(restoredRevert, 'G-BUG-4: revert with new UTC timestamp restores cleanly');
 assert.equal(restoredRevert.snapshot.id, snapRevert.graph, 'restored snapshot.id is rebound to fresh snapshot');
 
+// The six-hex-digit root tag can be all decimal. Only the sequence may change.
+for (const seq of ['2', '10', '100']) {
+  const graph = snapRevert.graph + '-' + seq;
+  const restored = await p2.restore(outRevert, { ...snapRevert, graph });
+  assert.equal(restored?.snapshot.id, graph, 'same scope with a collision sequence');
+}
+for (const suffix of ['222222', '222222-2', '111111-other', '111111-2-3']) {
+  const graph = '20261222T120501Z-clone1-' + suffix;
+  assert.equal(await p2.restore(outRevert, { ...snapRevert, graph }), null, graph);
+}
+
 const pClone = await c2.chunk(baseReq(clone2));
 assert.equal(pClone.hit, true, 'G-BUG-4: content-identical clone2 hits chunk cache');
 const outClone = join(${JSON.stringify(base)}, 'out-clone');

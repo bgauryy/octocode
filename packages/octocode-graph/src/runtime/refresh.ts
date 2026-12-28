@@ -131,13 +131,17 @@ function previousListing(
 }
 
 // Everything the last build left in <out>: the whole graph, its chunks with their own data, the listing, the options.
-function loadResult(out: string, opts: Partial<RunOptions>): RefreshState {
+function loadResult(
+  out: string,
+  opts: Partial<RunOptions>,
+  events?: LoggedRunEvent[]
+): RefreshState {
   if (!existsSync(join(out, 'data.json')))
     throw new Error(
       `no data.json in ${out}: build the result before refreshing it`
     );
   const D: GraphData = readJson(join(out, 'data.json'));
-  const { plan, ...state } = savedPlan(out, D, opts);
+  const { plan, ...state } = savedPlan(out, D, opts, events);
   const datas = new Map<string, SectionData>();
   for (const c of plan.filter(x => x.built !== false)) {
     const file = join(out, 'chunks', c.id, CHUNK_DATA);
@@ -151,10 +155,14 @@ function loadResult(out: string, opts: Partial<RunOptions>): RefreshState {
 }
 
 // Shared inventory and scope. Read-only checks need no decompressed chunk exports.
-function savedPlan(out: string, D: GraphData, opts: Partial<RunOptions>) {
-  const events = existsSync(join(out, 'events.jsonl'))
+function savedPlan(
+  out: string,
+  D: GraphData,
+  opts: Partial<RunOptions>,
+  events = existsSync(join(out, 'events.jsonl'))
     ? readEvents(out, { rows: false })
-    : [];
+    : []
+) {
   const run = events.findLast(
     (e): e is LoggedRunEvent & RunHeaderEvent => e.type === 'run'
   );
@@ -326,6 +334,8 @@ async function buildOne(
 
 /** A refresh's project, output, options and stream. */
 export interface RefreshOptions {
+  /** Already validated by refreshGraph under the same output lock. */
+  events?: LoggedRunEvent[];
   root: string;
   out: string;
   opts?: Partial<RunOptions>;
@@ -343,29 +353,16 @@ function stageChunksDir(out: string) {
   mkdirSync(stageDir, { recursive: true });
   const chunksDir = join(out, 'chunks');
 
-  const swapDir = (src: string, dst: string) => {
-    mkdirSync(join(dst, '..'), { recursive: true });
-    let trash: string | null = null;
-    if (existsSync(dst)) {
-      const candidate = `${dst}.old.${process.pid}.${randomUUID()}`;
-      renameSync(dst, candidate);
-      trash = candidate;
-    }
-    try {
-      renameSync(src, dst);
-    } catch (error) {
-      if (trash) {
-        try {
-          renameSync(trash, dst);
-          trash = null;
-        } catch {
-          /* best-effort rollback */
-        }
-      }
-      throw error;
-    } finally {
-      if (trash) rmSync(trash, { recursive: true, force: true });
-    }
+  // Keep old chunk directories until the entire publication succeeds.
+  const backups: { dst: string; old?: string }[] = [];
+  let committed = false;
+  const swapDir = (src: string | null, dst: string) => {
+    const old = existsSync(dst)
+      ? `${dst}.old.${process.pid}.${randomUUID()}`
+      : undefined;
+    if (old) renameSync(dst, old);
+    backups.push({ dst, old });
+    if (src) renameSync(src, dst);
   };
 
   return {
@@ -383,11 +380,20 @@ function stageChunksDir(out: string) {
       }
       for (const oldId of retiredIds) {
         if (!keepIds.has(oldId)) {
-          rmSync(join(chunksDir, oldId), { recursive: true, force: true });
+          swapDir(null, join(chunksDir, oldId));
         }
       }
     },
+    commit() {
+      committed = true;
+    },
     cleanup() {
+      for (const { dst, old } of backups.reverse()) {
+        if (!committed) {
+          rmSync(dst, { recursive: true, force: true });
+          if (old) renameSync(old, dst);
+        } else if (old) rmSync(old, { recursive: true, force: true });
+      }
       rmSync(stageDir, { recursive: true, force: true });
     },
   };
@@ -414,7 +420,7 @@ async function rerun(
   });
   for (const c of state.chunks)
     emit({ type: 'chunk-reset', id: c.id, files: resetFiles(c, state, []) });
-  const staged = stagePrevious(out);
+  const staged = stagePrevious(out, true);
   const stagedChunks = stageChunksDir(out);
   let D: GraphData;
   try {
@@ -430,8 +436,10 @@ async function rerun(
       listed,
       emit,
     });
+    signal?.throwIfAborted();
     stagedChunks.commitAll();
     staged.commit();
+    stagedChunks.commit();
   } finally {
     stagedChunks.cleanup();
     staged.cleanup();
@@ -466,12 +474,17 @@ async function unchanged(
     utimesSync(join(out, 'data.json'), now, now);
     return state.D;
   }
-  keepPrevious(out);
-  state.D.links = docs.links;
-  state.D.unresolvedLinks = docs.unresolved;
-  state.D.uncoveredFiles = found.files.filter(p => !chunkOf(p, state.chunks));
-  writeGraph(join(out, 'data.json'), state.D);
-  writeFileAtomicSync(join(out, LISTING), JSON.stringify(found.files));
+  const staged = stagePrevious(out, true);
+  try {
+    state.D.links = docs.links;
+    state.D.unresolvedLinks = docs.unresolved;
+    state.D.uncoveredFiles = found.files.filter(p => !chunkOf(p, state.chunks));
+    writeGraph(join(out, 'data.json'), state.D);
+    writeFileAtomicSync(join(out, LISTING), JSON.stringify(found.files));
+    staged.commit();
+  } finally {
+    staged.cleanup();
+  }
   return state.D;
 }
 
@@ -534,15 +547,23 @@ async function restitch(
             run: false,
             note: `refresh: LSP not rerun (lsp ${opts.lsp}); calls are graph-only`,
           };
-    const staged = stagePrevious(out);
+    const relist = Boolean(
+      found.added.length ||
+      found.removed.length ||
+      !existsSync(join(out, LISTING))
+    );
+    const staged = stagePrevious(out, relist);
     try {
       await finishRun(D, ctx, phase, lsp);
+      ctx.signal?.throwIfAborted();
       stagedChunks.commitPartial(new Set(ids(ctx.chunks)), targetIds);
+      if (relist)
+        writeFileAtomicSync(join(out, LISTING), JSON.stringify(found.files));
       staged.commit();
+      stagedChunks.commit();
     } finally {
       staged.cleanup();
     }
-    writeFileAtomicSync(join(out, LISTING), JSON.stringify(found.files));
     return D;
   } finally {
     stagedChunks.cleanup();
@@ -551,9 +572,12 @@ async function restitch(
 
 // Stages the current data.json into a UUID temp sibling and atomically renames it onto previous.json only after
 // the replacement graph succeeds, so no-op or failed refreshes never clobber previous.json.
-function stagePrevious(out: string) {
+function stagePrevious(out: string, relist = false) {
   const current = join(out, 'data.json');
   const previous = join(out, 'previous.json');
+  const listing = join(out, LISTING);
+  const savedListing =
+    relist && existsSync(listing) ? readFileSync(listing) : undefined;
   const temp = atomicTempPath(previous);
   try {
     linkSync(current, temp);
@@ -562,11 +586,19 @@ function stagePrevious(out: string) {
       throw error;
     copyFileSync(current, temp);
   }
+  let committed = false;
   return {
     commit() {
       renameSync(temp, previous);
+      committed = true;
     },
     cleanup() {
+      if (!committed) {
+        // finishRun may already have replaced data.json when a later callback fails.
+        renameSync(temp, current);
+        if (savedListing) writeFileAtomicSync(listing, savedListing);
+        else if (relist) rmSync(listing, { force: true });
+      }
       // Renaming two links to the same inode succeeds without moving either.
       rmSync(temp, { force: true });
     },
@@ -661,6 +693,7 @@ export function captureCheck(out: string, D: GraphData, root: string) {
 }
 
 async function refreshResult({
+  events,
   root,
   out,
   opts = {},
@@ -672,7 +705,7 @@ async function refreshResult({
   const t0 = Date.now();
   // The per-user registry finds this result for `query <root>` wherever it lives (registry.ts).
   const contract = await prepareGraphRun();
-  const state = loadResult(out, opts);
+  const state = loadResult(out, opts, events);
   const options = state.options;
   options.scopes = selectedScopes(root, options);
   if (!options.scopes && options.maxDepth === undefined)

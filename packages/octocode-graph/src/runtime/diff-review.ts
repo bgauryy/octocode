@@ -3,6 +3,7 @@ import type { QueryData } from './query-index.ts';
 import { createHash } from 'node:crypto';
 import { getDerived, putDerived } from './graph-cache.ts';
 import { readFileSync, statSync } from 'node:fs';
+import { fileStamp } from './lib/file-stamp.ts';
 import { isAbsolute, join, resolve } from 'node:path';
 import { assertAllowedHostPath, resolveWithinRoot } from './contain.ts';
 import { compareProfiles } from './profile-paths.ts';
@@ -31,7 +32,7 @@ interface Saved {
 const cache = new Map<string, Saved>();
 const stamp = (path: string) => {
   const s = statSync(path, { bigint: true });
-  return [s.dev, s.ino, s.mtimeNs, s.ctimeNs, s.size].join(':');
+  return fileStamp(s);
 };
 function saved(path: string) {
   const statKey = stamp(path);

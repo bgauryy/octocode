@@ -10,6 +10,80 @@ async fn progress(writer: &mut DuplexStream, kind: &str) {
 }
 
 #[test]
+fn only_clangd_without_background_index_skips_the_startup_settle_for_c() {
+    paused(|clock| async move {
+        let settle = Duration::from_millis(crate::transport::STARTUP_SETTLE_MS);
+        for (command, flags, expected) in [
+            ("clangd", vec![], Duration::ZERO),
+            (
+                "/bin/clangd-18",
+                vec!["--background-index=false"],
+                Duration::ZERO,
+            ),
+            ("clangd.exe", vec!["-background-index=0"], Duration::ZERO),
+            ("clangd", vec!["--background-index"], settle),
+            ("clangd", vec!["--background-index=true"], settle),
+            (
+                "clangd",
+                vec!["--background-index=false", "--background-index"],
+                settle,
+            ),
+            ("other", vec!["--background-index=false"], settle),
+        ] {
+            let config = LspLanguageServerConfig {
+                command: command.into(),
+                language_id: Some("c".into()),
+                args: Some(flags.iter().map(|arg| (*arg).to_owned()).collect()),
+                ..ts_config()
+            };
+            let (client, _reader, _writer) =
+                client_with_fake_server_using(client_on(&clock, config), 64 * 1024).await;
+            let started = clock.now();
+            assert!(client.wait_for_project_readiness(None).await);
+            assert_eq!(clock.elapsed(started), expected, "{command} {flags:?}");
+            assert_eq!(client.readiness(), Some(Readiness::SilentServer));
+        }
+    });
+}
+
+#[test]
+fn unindexed_clangd_still_drains_progress_and_settles_the_first_open() {
+    paused(|clock| async move {
+        let config = LspLanguageServerConfig {
+            command: "clangd".into(),
+            language_id: Some("cpp".into()),
+            args: None,
+            ..ts_config()
+        };
+        let (client, _reader, _writer) =
+            client_with_fake_server_using(client_on(&clock, config.clone()), 64 * 1024).await;
+        assert!(client.wait_for_project_readiness(None).await);
+        let tmp = TmpDir::new();
+        let started = clock.now();
+        client
+            .open_document_and_wait(
+                tmp.0.join("a.cpp").to_string_lossy().into_owned(),
+                "int main() {}",
+                None,
+                None,
+            )
+            .await
+            .expect("open");
+        assert_eq!(
+            clock.elapsed(started),
+            Duration::from_millis(u64::from(OPEN_SETTLE_MS))
+        );
+
+        let busy = client_on(&clock, config);
+        busy.inner.progress.on_begin("load".into()).await;
+        assert_eq!(
+            busy.wait_for_ready(Some(OPEN_SETTLE_MS)).await.unwrap(),
+            Readiness::Timeout
+        );
+    });
+}
+
+#[test]
 fn first_open_waits_for_the_project_load_the_open_triggers() {
     paused(|clock| async move {
         let tmp = TmpDir::new();

@@ -64,6 +64,55 @@ async fn start_client(client: NativeLspClient) -> SharedResult<NativeLspClient> 
     Ok(Some(client))
 }
 
+/// A prewarm and an explicit call share a pool key. Starting gopls offline
+/// with a known empty module cache would leave the later call offline too.
+/// Never guess a default cache location or probe a project-supplied path.
+async fn may_prewarm(config: &LspLanguageServerConfig) -> bool {
+    if !crate::config::is_gopls_command(&config.command) {
+        return true;
+    }
+    // gopls passes its env setting to Go commands over its own environment.
+    let options = config.initialization_options.as_ref();
+    let settings = options.and_then(|v| v.get("gopls").unwrap_or(v).get("env"));
+    let effective = |name: &str| {
+        settings
+            .and_then(|v| v.get(name)?.as_str())
+            .or_else(|| config.env.as_ref()?.get(name).map(String::as_str))
+    };
+    let Some(cache) = effective("GOMODCACHE").filter(|path| !path.is_empty()) else {
+        return true;
+    };
+    let (proxy, off) = crate::client::NO_MODULE_DOWNLOAD;
+    if effective(proxy) == Some(off) {
+        return true;
+    }
+    let path = Path::new(cache);
+    if matches!(
+        config.source,
+        crate::types::ServerSource::Project | crate::types::ServerSource::Workspace
+    ) || !path.is_absolute()
+        || path.parent().is_none()
+        || cache.starts_with("//")
+        || cache.starts_with(r"\\")
+        || path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return false;
+    }
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        // One entry is enough. Missing, unreadable, linked and non-directory
+        // caches all defer the optional launch to the first explicit call.
+        path.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+            && path
+                .read_dir()
+                .is_ok_and(|mut entries| matches!(entries.next(), Some(Ok(_))))
+    })
+    .await
+    .unwrap_or(false)
+}
+
 pub struct LspClientPool {
     /// Shared with the task a deadline-bound acquire runs in
     /// ([`Self::acquire_initialized`]).
@@ -231,6 +280,9 @@ impl LspClientPool {
         &self,
         config: LspLanguageServerConfig,
     ) -> Result<Option<NativeLspClient>> {
+        if !may_prewarm(&config).await {
+            return Ok(None);
+        }
         Ok(self
             .acquire_launched(config, Launch::Prewarm)
             .await?

@@ -150,13 +150,22 @@ pub fn has_index_shards(config: &LspLanguageServerConfig) -> bool {
     })
 }
 
+/// The explicit background index setting. A missing flag is unknown. With
+/// conflicting flags, conservatively allow for indexing if any enables it.
+pub(crate) fn background_index(config: &LspLanguageServerConfig) -> Option<bool> {
+    config
+        .args
+        .as_ref()?
+        .iter()
+        .filter(|arg| is_background_index_flag(arg))
+        .map(|arg| !matches!(arg.split_once('='), Some((_, "false" | "0"))))
+        .max()
+}
+
 /// Whether clangd under `config` holds a background index of a project database:
 /// mirrored here, or turned on by the user.
 pub fn indexes_project(config: &LspLanguageServerConfig) -> bool {
-    let args = config.args.as_deref().unwrap_or_default();
-    args.iter().any(|arg| {
-        is_background_index_flag(arg) && !arg.ends_with("=false") && !arg.ends_with("=0")
-    }) && project_database(config).is_some()
+    background_index(config) == Some(true) && project_database(config).is_some()
 }
 
 /// Whether clangd reads a compile command for a file in `directory`.

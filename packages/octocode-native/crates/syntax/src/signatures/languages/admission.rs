@@ -131,7 +131,16 @@ impl<'a> RegistryView<'a> {
     pub fn installed() -> RegistryView<'static> {
         RegistryView {
             grammars: super::all_entries(),
-            providers: &[],
+            providers: &[
+                #[cfg(any(
+                    feature = "tree-sitter-javascript",
+                    feature = "tree-sitter-typescript",
+                    feature = "tree-sitter-tsx"
+                ))]
+                super::components::PROVIDER,
+                #[cfg(feature = "tree-sitter-sql")]
+                crate::signatures::graph_facts::sql::PROVIDER,
+            ],
         }
     }
     pub fn capabilities(self) -> Vec<octocode_engine::types::GrammarCapability> {

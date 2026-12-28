@@ -353,6 +353,10 @@ fn fixture(ext: &str) -> &'static str {
             "}\n",
         ),
         "asm" => "target:\n  mov %rax, %rbx\n  call helper\n  ret\nhelper:\n  ret\n",
+        "sh" => "target() {\n    helper\n}\nhelper() { true; }\n",
+        "php" => "<?php\nfunction target() {\n    helper();\n}\nfunction helper() {}\n",
+        "kt" => "package demo\nfun target() {\n    helper()\n}\nfun helper() {}\n",
+        "ps1" => "function target {\n    helper\n}\nfunction helper { return 1 }\n",
         _ => panic!("missing grammar fixture for .{ext}"),
     }
 }

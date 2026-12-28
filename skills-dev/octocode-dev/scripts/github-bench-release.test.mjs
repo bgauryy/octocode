@@ -55,6 +55,17 @@ test('a refresh preserves authored sections and rejects ambiguous markers', () =
   assert.throws(() => updateReport('No marker', 'bad'));
 });
 
+test('local measurements never replace the packaged release', () => {
+  const release =
+    '<!-- release-benchmark -->\nrelease\n<!-- /release-benchmark -->';
+  const block = '<!-- local-benchmark -->\nold\n<!-- /local-benchmark -->';
+  const doc = block + release;
+  const updated = updateReport(doc, 'current', true);
+  assert.equal(updated, block.replace('old', 'current') + release);
+  assert.throws(() => updateReport(release, 'current', true));
+  assert.throws(() => updateReport(block + doc, 'current', true));
+});
+
 test('historical 30-question table reconciles with all three sessions and both blind panels', () => {
   const load = name =>
     rows(

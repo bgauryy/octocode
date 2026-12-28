@@ -33,7 +33,7 @@ use super::super::scala::is_declaration_value;
 use crate::signatures::nodes::{declaration, node_text, scala_applied_function};
 
 mod types;
-use types::{type_parameters, type_text};
+use types::{cast_type, type_parameters, type_text};
 
 mod calls;
 
@@ -312,8 +312,9 @@ fn statements(scope: Node<'_>, block: bool, content: &str, out: &mut Vec<Binder>
                     }
                     continue;
                 }
-                let ty = type_text(statement.child_by_field_name("type"), content);
-                (Some(pattern), term(ty))
+                let annotation = statement.child_by_field_name("type");
+                let ty = annotation.or_else(|| cast_type(statement, content));
+                (Some(pattern), term(type_text(ty, content)))
             }
             _ => continue,
         };

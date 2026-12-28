@@ -14,6 +14,9 @@ use std::path::Path;
 /// The diagnostic code of files whose names select no grammar.
 pub(super) const UNSUPPORTED_LANGUAGE: &str = "structural.language.unsupported";
 
+pub(super) const UNREAD_RECOVERY: &str =
+    "Search the text or map file names to a grammar with parserGlobs.";
+
 /// A query's `extensions`, as a listing normalizes them; none keeps every file.
 #[derive(Clone, Debug, Default)]
 pub(super) struct ExtensionFilter(Vec<String>);
@@ -152,6 +155,20 @@ pub(super) fn unread_diagnostic(
         .collect::<Vec<_>>()
         .join(", ");
     (!extensions.is_empty()).then(|| {
+        let omitted: BTreeSet<_> = extensions
+            .iter()
+            .filter(|_| code == UNSUPPORTED_LANGUAGE)
+            .filter_map(|ext| octocode_syntax::signatures::languages::missing_optional_grammar(ext))
+            .map(|name| format!("--grammar {name}"))
+            .collect();
+        let recovery = if omitted.is_empty() {
+            recovery.to_owned()
+        } else {
+            let flags = omitted.into_iter().collect::<Vec<_>>().join(" ");
+            format!(
+                "Use a build with {flags} for omitted grammars or search the text with localSearch."
+            )
+        };
         json!({
             "code": code,
             "severity": "warning",

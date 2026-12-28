@@ -11,6 +11,41 @@ const UTIL: (&str, &str) = (
 );
 
 #[test]
+fn python_targets_link_imported_receiver_and_index_unless_shadowed() {
+    let temp = fixture(&[
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/util.py",
+            "def factory(): return {}\ndef key(): return 'abc'\n",
+        ),
+        (
+            "pkg/core.py",
+            "from .util import factory, key as k
+def read(x): return factory()[k()]
+def write(x): factory()[k()] = x
+def update(x): factory()[k()] += x
+def store(x): x[k()] = factory()
+def prop(x): factory().attr = k()
+def delete(x): del factory()[k()]
+def shadow(x, k): x[k()] = 0
+",
+        ),
+    ]);
+    let root = ingested(&temp);
+    for caller in ["read", "write", "update", "store", "prop", "delete"] {
+        assert_eq!(
+            call_edges(root, &format!("pkg/core.py#{caller}")),
+            [
+                edge("pkg/util.py#factory", "import", "high"),
+                edge("pkg/util.py#key", "import", "high"),
+            ],
+            "{caller}"
+        );
+    }
+    assert!(call_edges(root, "pkg/core.py#shadow").is_empty());
+}
+
+#[test]
 fn python_relative_absolute_and_aliased_imports_bind_module_names() {
     let temp = fixture(&[
         ("pkg/__init__.py", ""),

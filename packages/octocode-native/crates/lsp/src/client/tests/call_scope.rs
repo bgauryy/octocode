@@ -138,6 +138,204 @@ fn open_documents_are_compared_with_their_files_once_per_call() {
     });
 }
 
+fn rust_foreground(clock: &TestClock) -> NativeLspClient {
+    let mut config = ts_config();
+    config.command = "rust-analyzer".into();
+    config.language_id = Some("rust".into());
+    NativeLspClient::launched_with_pressure(
+        config,
+        LspClientOptions::default(),
+        clock.lsp(),
+        Launch::Asked,
+        || true,
+    )
+}
+
+#[test]
+fn starved_rust_range_and_hover_count_as_one_idle_request() {
+    paused(|clock| async move {
+        let (client, mut reader, _writer) =
+            client_with_fake_server_using(rust_foreground(&clock), 64 * 1024).await;
+        let start = client.inner.rust_start.as_ref().unwrap();
+        start.negotiated(&json!({"capabilities":{"semanticTokensProvider":{"range":true}}}));
+        let file = TmpDir::new();
+        let path = file.0.join("example.rs").to_string_lossy().into_owned();
+        let error = client.get_hover(path.clone(), 2, 7).await.unwrap_err();
+        assert_eq!(
+            error.kind(),
+            &octocode_engine::error::ErrorKind::IdleTimeout
+        );
+        assert_eq!(
+            read_client_frame(&mut reader).await["method"],
+            rust_start::RANGE
+        );
+        assert_eq!(
+            read_client_frame(&mut reader).await["method"],
+            "textDocument/hover"
+        );
+        assert!(client.is_alive_fast(), "only one user request went idle");
+        let error = client.get_hover(path, 2, 7).await.unwrap_err();
+        assert_eq!(
+            error.kind(),
+            &octocode_engine::error::ErrorKind::IdleTimeout
+        );
+        assert!(
+            !client.is_alive_fast(),
+            "two genuine idle requests retire the server"
+        );
+    });
+}
+
+#[test]
+fn rust_hint_is_queued_before_a_competing_hover() {
+    paused(|clock| async move {
+        let (client, mut reader, mut writer) =
+            client_with_fake_server_using(rust_foreground(&clock), 64 * 1024).await;
+        let start = client.inner.rust_start.as_ref().unwrap();
+        start.negotiated(&json!({"capabilities":{"semanticTokensProvider":{"range":true}}}));
+        let first =
+            json!({"textDocument":{"uri":"file:///first.rs"},"position":{"line":1,"character":2}});
+        // Deschedule the winner immediately after claiming its hint. The
+        // next request can run to completion without the winner resuming.
+        let connection = client.connection_handle().await.unwrap();
+        let budget = crate::transport::WaitBudget::new(REQUEST_TIMEOUT_MS, clock.now());
+        let hint = start
+            .queue("textDocument/hover", &first, |params| {
+                connection.try_hint(rust_start::RANGE, params, budget)
+            })
+            .unwrap();
+        let tmp = TmpDir::new();
+        let other = tmp.0.join("other.rs").to_string_lossy().into_owned();
+        let server = async {
+            let head = read_client_frame(&mut reader).await;
+            assert_eq!(head["method"], rust_start::RANGE);
+            assert_eq!(head["params"]["textDocument"], first["textDocument"]);
+            let hover = read_client_frame(&mut reader).await;
+            assert_eq!(hover["method"], "textDocument/hover");
+            assert_eq!(hover["params"]["position"], json!({"line":3,"character":4}));
+            send_server_frame(
+                &mut writer,
+                json!({"jsonrpc":"2.0","id":hover["id"],"result":"real"}),
+            )
+            .await;
+            head
+        };
+        let competing = client.get_hover(other, 3, 4);
+        let (head, answer) = tokio::join!(server, competing);
+        assert_eq!(*answer.unwrap(), "real");
+        drop(hint);
+        let cancel = read_client_frame(&mut reader).await;
+        assert_eq!(cancel["method"], "$/cancelRequest");
+        assert_eq!(cancel["params"]["id"], head["id"]);
+    });
+}
+
+#[test]
+fn answered_rust_hint_is_consumed_without_cancelling_or_reusing_its_reply() {
+    paused(|clock| async move {
+        let (client, mut reader, mut writer) =
+            client_with_fake_server_using(rust_foreground(&clock), 64 * 1024).await;
+        let start = client.inner.rust_start.as_ref().unwrap();
+        start.negotiated(&json!({"capabilities":{"semanticTokensProvider":{"range":true}}}));
+        let tmp = TmpDir::new();
+        let path = tmp.0.join("other.rs").to_string_lossy().into_owned();
+        let server = async {
+            for method in [
+                rust_start::RANGE,
+                "textDocument/hover",
+                "textDocument/hover",
+            ] {
+                let frame = read_client_frame(&mut reader).await;
+                assert_eq!(frame["method"], method);
+                send_server_frame(
+                    &mut writer,
+                    json!({"jsonrpc":"2.0","id":frame["id"],"result":method}),
+                )
+                .await;
+            }
+        };
+        let hovers = async {
+            for line in [0, 1] {
+                let reply = client.get_hover(path.clone(), line, 0).await.unwrap();
+                assert_eq!(*reply, "textDocument/hover");
+            }
+        };
+        tokio::join!(server, hovers);
+    });
+}
+
+#[test]
+fn rust_range_is_optional_and_never_replaces_or_delays_the_answer() {
+    paused(|clock| async move {
+        let foreground = rust_foreground(&clock);
+        let (client, mut reader, mut writer) =
+            client_with_fake_server_using(foreground, 64 * 1024).await;
+        let start = client.inner.rust_start.as_ref().unwrap();
+        let query = json!({"textDocument":{"uri":"file:///example.rs"}});
+        start.negotiated(&json!({"capabilities":{"semanticTokensProvider":{"full":true}}}));
+        assert!(
+            start
+                .queue("textDocument/diagnostic", &query, Some)
+                .is_none()
+        );
+        let supports = json!({"capabilities":{"semanticTokensProvider":{"range":true}}});
+        start.negotiated(&supports);
+        assert!(
+            start
+                .queue("textDocument/documentSymbol", &query, Some)
+                .is_none()
+        );
+        let server = tokio::spawn(async move {
+            let hint = read_client_frame(&mut reader).await;
+            assert_eq!(hint["method"], rust_start::RANGE);
+            // Do not answer this optional request. The real one must already
+            // be in flight and there must be no second hint.
+            for _ in 0..2 {
+                let mut real = read_client_frame(&mut reader).await;
+                if real["method"] == "$/cancelRequest" {
+                    real = read_client_frame(&mut reader).await;
+                }
+                assert_eq!(real["method"], "textDocument/hover");
+                assert_eq!(
+                    hint["params"]["textDocument"],
+                    real["params"]["textDocument"]
+                );
+                for edge in ["start", "end"] {
+                    assert_eq!(hint["params"]["range"][edge], real["params"]["position"]);
+                }
+                send_server_frame(
+                    &mut writer,
+                    json!({"jsonrpc":"2.0","id":real["id"],"result":{"contents":"server answer"}}),
+                )
+                .await;
+            }
+            (reader, writer)
+        });
+        let tmp = TmpDir::new();
+        let file = tmp.0.join("main.rs").to_string_lossy().into_owned();
+        let began = clock.now();
+        for _ in 0..2 {
+            let reply = client.get_hover(file.clone(), 2, 7).await.unwrap();
+            assert_eq!(reply["contents"], "server answer");
+        }
+        assert_eq!(clock.now(), began);
+        let _pipes = server.await.unwrap();
+        start.negotiated(&supports);
+        let diagnostic = start
+            .queue("textDocument/diagnostic", &query, Some)
+            .unwrap();
+        assert_eq!(
+            diagnostic["range"]["start"],
+            json!({"line":0,"character":0})
+        );
+        assert!(
+            start
+                .queue("textDocument/diagnostic", &query, Some)
+                .is_none()
+        );
+    });
+}
+
 #[test]
 fn pull_diagnostics_name_the_previous_report_and_keep_it_when_unchanged() {
     paused(|clock| async move {

@@ -215,8 +215,18 @@ test('host build selects the CLI crate in one locked cargo invocation', () => {
 test('release grammars are independent opt-ins on every platform', () => {
   const { parseOptions, hostsCommand } = require('../scripts/build-native.cjs');
   const { PLATFORMS } = require('../bin/platform.cjs');
+  const grammars = ['typescript', 'tsx', 'javascript', 'python', 'go', 'rust', 'java', 'c', 'asm', 'css', 'scss', 'cpp', 'c-sharp', 'cuda', 'scala'];
   for (const platform of [null, ...Object.keys(PLATFORMS)]) {
-    for (const selected of [[], ['cuda'], ['scala'], ['cuda', 'scala']]) {
+    const build = (...flags) => hostsCommand(platform, parseOptions(['--release', ...flags]), 'target').args;
+    assert.ok(build('--no-default-grammars').includes('--no-default-features'));
+    assert.ok(!build('--no-default-grammars').includes('--features'));
+    assert.ok(build('--all-grammars').includes('all-grammars'));
+    for (const name of grammars) {
+      const args = build('--no-default-grammars', '--grammar', name, '--grammar', name);
+      assert.ok(args.includes('--no-default-features'));
+      assert.equal(args[args.indexOf('--features') + 1], `tree-sitter-${name}`);
+    }
+    for (const selected of [[], ['cuda'], ['scala'], ['cuda', 'scala'], ['cpp', 'c-sharp']]) {
       const options = parseOptions(['--release', ...selected.flatMap(g => ['--grammar', g])]);
       const { args } = hostsCommand(platform, options, 'target');
       assert.equal(args.includes('--features'), selected.length > 0);
@@ -227,6 +237,9 @@ test('release grammars are independent opt-ins on every platform', () => {
   }
   assert.throws(() => parseOptions(['--release', '--grammar', 'unknown']), /unknown grammar/);
   assert.throws(() => parseOptions(['--grammar', 'cuda']), /--release/);
+  assert.throws(() => parseOptions(['--no-default-grammars']), /--release/);
+  assert.throws(() => parseOptions(['--release', '--all-grammars', '--grammar', 'rust']), /exclusive/);
+  assert.throws(() => parseOptions(['--release', '--all-grammars', '--no-default-grammars']), /exclusive/);
 });
 
 test('every cargo-xwin job, build or check, holds one exclusive machine-wide lock', () => {

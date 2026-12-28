@@ -5,16 +5,29 @@
 use octocode_contract_types::ErrorCode;
 
 use octocode_runtime_base::response::result::ToolError;
-use octocode_syntax::signatures::languages::missing_optional_grammar;
+use octocode_syntax::signatures::languages::{missing_family_grammar, missing_optional_grammar};
 use octocode_tools_shared::display_name;
 
-fn omitted_parser(name: &str) -> ToolError {
-    ToolError::new(
-        ErrorCode::LanguageUnsupported,
-        format!(
-            "This build omits the optional {name} grammar. Use a build with --grammar {name}, or use localFetch for text."
-        ),
-    )
+pub(super) fn empty_registry_hint() -> Option<&'static str> {
+    let registry = octocode_syntax::signatures::languages::RegistryView::installed();
+    octocode_tools_shared::empty_registry_hint(registry)
+}
+
+pub(super) fn require_installed_parser() -> Result<(), ToolError> {
+    if let Some(message) = empty_registry_hint() {
+        return Err(ToolError::new(ErrorCode::LanguageUnsupported, message));
+    }
+    Ok(())
+}
+
+pub(super) fn omitted_parser(name: &str) -> ToolError {
+    let mut message = format!(
+        "This build omits the optional {name} grammar. Use a build with --grammar {name}, or use localFetch for text."
+    );
+    if name != "asm" {
+        message.push_str(" For a symbol outline in a trusted workspace, try lspSearch with operation documentSymbols if a language server is available.");
+    }
+    ToolError::new(ErrorCode::LanguageUnsupported, message)
 }
 
 /// The parser of a file whose extension the selected family shares with
@@ -84,6 +97,9 @@ pub(super) fn require_grammar(
     let extension = extension_label(path);
     let mut error = match missing_optional_grammar(&extension) {
         Some(name) => omitted_parser(name),
+        None if let Some(hint) = empty_registry_hint() => {
+            ToolError::new(ErrorCode::LanguageUnsupported, hint)
+        }
         None => ToolError::new(
             ErrorCode::LanguageRequired,
             format!(
@@ -125,13 +141,14 @@ fn validate_registered_language(
     operation: octocode_engine::text::analysis::AnalysisOperation,
     registry: octocode_syntax::signatures::languages::RegistryView<'_>,
 ) -> Result<(), ToolError> {
-    let registered = || {
-        registry.find(&octocode_engine::text::extension_of(
-            &path.to_string_lossy(),
-            true,
-            "",
-        ))
-    };
+    let extension = octocode_engine::text::extension_of(&path.to_string_lossy(), true, "");
+    let registered = registry.find(&extension);
+    if registered.is_none()
+        && let Some(language) = selector
+        && let Some(name) = missing_family_grammar(language, &extension)
+    {
+        return Err(omitted_parser(name));
+    }
     let operation_name = match operation {
         octocode_engine::text::analysis::AnalysisOperation::StructuralSearch => "structural search",
         octocode_engine::text::analysis::AnalysisOperation::SyntaxTree => "syntax trees",
@@ -172,7 +189,7 @@ fn validate_registered_language(
         // that selects no grammar is parsed as `parser`, and any spelling
         // of the file's own grammar (`.cc` for a `.hpp`) reads it.
         if !octocode_syntax::signatures::languages::parses_path(language, &path.to_string_lossy())
-            && let Some(entry) = registered()
+            && let Some(entry) = registered
             && !provider.is_some_and(|selected| selected.extensions() == entry.extensions())
         {
             let grammar = match entry {
@@ -192,7 +209,12 @@ fn validate_registered_language(
                 ),
             ));
         }
-    } else if registered().is_some_and(|entry| !entry.admits(operation)) {
+    } else if operation == octocode_engine::text::analysis::AnalysisOperation::StructuralSearch
+        && registered.is_none()
+        && let Some(name) = missing_optional_grammar(&extension)
+    {
+        return Err(omitted_parser(name));
+    } else if registered.is_some_and(|entry| !entry.admits(operation)) {
         return Err(ToolError::new(
             ErrorCode::CapabilityUnavailable,
             format!(

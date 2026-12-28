@@ -7,10 +7,10 @@
 //    otherwise exit 1 before anything runs.
 // 2. Each PLATFORMS package tarball is unpacked into a scratch dir under
 //    <repo>/.octocode/tmp/smoke-release/, removed at the end.
-// 3. A binary this machine runs gets four steps, each with a private HOME and TMPDIR:
+// 3. A binary this machine runs gets smoke checks, each with a private HOME and TMPDIR:
 //    `--version` (reports the tarball's version), `schema` (lists localSearch),
 //    `config --json` (its home is the private one) and one `localSearch` call that finds a
-//    fixture line. A warm server a step starts is stopped by its PID.
+//    fixture line. Compact reads exercise both stylesheet grammars. A warm server a step starts is stopped by its PID.
 // 4. A binary for another OS is not started: `not runnable here: <reason>`. One for this OS
 //    and another CPU or libc is started; the OS's refusal to load it (ENOEXEC, EBADARCH) is
 //    the reason, so Rosetta or a static musl binary is detected, never assumed.
@@ -26,7 +26,6 @@ import { fileURLToPath } from 'node:url';
 import { isolatedEnv, reportsVersion } from './upgrade-path-lib.mjs';
 
 const require = createRequire(import.meta.url);
-const { OPTIONAL_GRAMMARS } = require('./build-native.cjs');
 const {
   PLATFORMS,
   executableName,
@@ -55,6 +54,15 @@ const STEP_TIMEOUT_MS = 120_000;
 const STOP_GRACE_MS = 5_000;
 const MARKER = 'octocode-release-smoke-marker';
 const FIXTURE = 'smoke.txt';
+const STYLESHEETS = ['smoke.css', 'smoke.scss'];
+const STYLE_RULE = 'padding: 5px';
+const STYLE_SOURCE = `.some-class {
+  /* this ordinary comment should disappear from a compact view */
+  ${STYLE_RULE};
+  margin: 12px;
+  border: 1px solid red;
+}
+`;
 const VERSION = String.raw`(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)`;
 
 /** `<hash>  <file>` lines of a SHA256SUMS file, as a Map from file to hash. */
@@ -193,13 +201,14 @@ export const STEPS = [
         return 'lists no localSearch';
       if (!Array.isArray(schema.grammarCapabilities)) return 'missing grammar inventory';
       const languages = new Set(schema.grammarCapabilities.map(g => g?.languageId));
-      // Check both sides of the feature selection. A development build enables
-      // all grammars, so its tests cannot detect a broken release default.
-      for (const id of ['asm', 'cpp', 'csharp']) {
+      // Independent release contract. CSS and SCSS only provide compact views.
+      const standard = ['typescript', 'typescriptreact', 'javascript', 'python', 'go', 'rust', 'java', 'c', 'asm'];
+      if (languages.size !== schema.grammarCapabilities.length) return 'duplicate grammar';
+      for (const id of standard) {
         if (!languages.has(id)) return `missing standard grammar ${id}`;
       }
-      for (const id of OPTIONAL_GRAMMARS) {
-        if (languages.has(id)) return `includes optional grammar ${id}`;
+      for (const id of languages) {
+        if (!standard.includes(id)) return `includes optional or unknown grammar ${id}`;
       }
       return null;
     },
@@ -229,6 +238,31 @@ export const STEPS = [
       run.stdout.includes(`${FIXTURE}:1:`) && run.stdout.includes(MARKER)
         ? null
         : `no hit on ${FIXTURE}:1: "${firstLine(run.stdout)}"`,
+  },
+  {
+    name: 'compact',
+    args: () => [
+      'localFetch',
+      JSON.stringify({ queries: STYLESHEETS.map(file => ({ path: file, view: 'compact' })) }),
+      '--json',
+    ],
+    check: run => {
+      let response;
+      try {
+        response = JSON.parse(run.stdout);
+      } catch {
+        return 'invalid localFetch JSON';
+      }
+      for (const [index, file] of STYLESHEETS.entries()) {
+        const data = response?.results?.[index]?.data;
+        // A whitespace-only fallback can also say minified. Only a parser
+        // can remove a comment while keeping the declaration.
+        if (!data?.minified || typeof data.content !== 'string'
+          || data.content.includes('/*') || !data.content.includes(STYLE_RULE))
+          return `missing compact grammar for ${file}`;
+      }
+      return null;
+    },
   },
 ];
 
@@ -342,6 +376,8 @@ async function smokePlatform(platform, tarball, { packages, scratch, host }) {
   for (const made of Object.values(dirs))
     fs.mkdirSync(made, { recursive: true });
   fs.writeFileSync(path.join(dirs.work, FIXTURE), `${MARKER}\n`);
+  for (const file of STYLESHEETS)
+    fs.writeFileSync(path.join(dirs.work, file), STYLE_SOURCE);
   const unpacked = spawnSync(
     'tar',
     ['-xzf', path.join(packages, tarball.file), '-C', dir],
