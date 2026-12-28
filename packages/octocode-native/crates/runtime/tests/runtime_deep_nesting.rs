@@ -45,7 +45,7 @@ async fn deeply_nested_sources_are_answered_by_every_parsing_tool() {
     let search = support::run(
         &runtime,
         "localSearch",
-        support::query_path(root, json_fixture(r#"{"matchString": "keep"}"#)),
+        json!({"rgCommand": format!("rg -i keep '{}'", root.display())}),
     )
     .await;
     assert_eq!(search.status(), "success", "{}", search.structured_content);
@@ -65,7 +65,7 @@ async fn deeply_nested_sources_are_answered_by_every_parsing_tool() {
         );
         let declared = support::run(
             &runtime,
-            "astSearch",
+            "structureSearch",
             support::query_path(
                 &root.join(file),
                 json_fixture(r#"{"operation": "symbols"}"#),

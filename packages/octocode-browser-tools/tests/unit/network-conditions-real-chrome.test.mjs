@@ -34,8 +34,11 @@ const target = targets.find(t => t.type === 'page');
 const cdp = await connectCDP(target.webSocketDebuggerUrl, { targetInfo: target });
 cdp.outputDir = process.env.OUT;
 const recipe = await import(${JSON.stringify(dist)} + '/cdp-checks/' + process.argv[1] + '-check.mjs');
-await recipe.run(cdp);
-cdp.close();
+try {
+  await recipe.run(cdp);
+} finally {
+  cdp.close();
+}
 process.exit(process.exitCode ?? 0);
 `;
 
@@ -104,9 +107,16 @@ test(
       );
       const r = await promisify(execFile)(
         process.execPath,
-        ['--input-type=module', '-e', RUNNER, 'network-conditions'],
+        [
+          ...DIE_WITH_PARENT,
+          '--input-type=module',
+          '-e',
+          RUNNER,
+          'network-conditions',
+        ],
         {
           encoding: 'utf8',
+          timeout: 45_000,
           env: { ...process.env, PORT: String(port), OUT: outputDir, ...env },
         }
       ).catch(error => error);

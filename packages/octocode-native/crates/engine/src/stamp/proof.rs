@@ -202,6 +202,12 @@ impl Proof {
         self.add(path, Seen::Presence(present));
     }
 
+    /// Record an already-observed existence verdict for `path` without
+    /// repeating `symlink_metadata`.
+    pub fn record_presence(&mut self, path: PathBuf, present: bool) {
+        self.add(path, Seen::Presence(present));
+    }
+
     /// The stamps of `paths`, all of which exist; `None` when one is gone, or,
     /// with `settled_before`, was written within [`SourceStamp::settle_for`] before
     /// it (a write could race the reads the proof is taken for).
@@ -352,13 +358,15 @@ impl Proof {
         Checked { holds, stamps_read }
     }
 
-    /// About how many bytes this proof holds.
+    /// Heap bytes this proof holds (including spare `Vec` and `PathBuf` capacity).
     #[must_use]
     pub fn weight(&self) -> usize {
-        self.seen
-            .iter()
-            .map(|(path, _)| path.as_os_str().len() + std::mem::size_of::<(PathBuf, Seen)>())
-            .sum()
+        self.seen.capacity() * std::mem::size_of::<(PathBuf, Seen)>()
+            + self
+                .seen
+                .iter()
+                .map(|(path, _)| path.capacity())
+                .sum::<usize>()
     }
 }
 

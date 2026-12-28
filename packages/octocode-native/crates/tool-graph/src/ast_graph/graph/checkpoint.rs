@@ -1,17 +1,19 @@
 //! Durable extraction progress and its spill files. Linking is rebuilt from verified facts.
 use super::*;
-use octocode_engine::fact_scan::GraphFactsView;
 use octocode_engine::graph::{GraphFactRustModule, GraphFactsTypedEntry};
+use octocode_syntax::fact_scan::GraphFactsView;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
 mod artifact;
+mod clear;
 mod compact;
 pub(in crate::ast_graph) mod lock;
 mod state;
 #[cfg(test)]
 mod tests;
 use artifact::{Encoded, decode, encode};
+pub use clear::{ClearedJobs, clear_jobs};
 pub(in crate::ast_graph) use state::job_path;
 use state::{Manifest, Stage};
 
@@ -121,7 +123,7 @@ fn stricter_judgment(
         .iter()
         .find_map(|marker| source.find(marker.as_str()).map(|at| (at, marker)))?;
     let clean = source.replacen(marker.as_str(), HIDDEN, 1);
-    let edits = octocode_engine::security::Edits::of_pass([(at..at + marker.len(), HIDDEN.len())]);
+    let edits = octocode_security::Edits::of_pass([(at..at + marker.len(), HIDDEN.len())]);
     Some(octocode_runtime_base::security::JudgedText::judged_as(
         source,
         path,
@@ -181,6 +183,7 @@ struct State {
 pub(super) struct Kept {
     pub(super) modules: Option<(String, Vec<GraphFactRustModule>)>,
     pub(super) go_file: Option<(String, Option<String>, bool)>,
+    pub(super) kotlin_exports: Vec<String>,
     digest: String,
     stamp: Option<octocode_engine::stamp::SourceStamp>,
     storage: Storage,
@@ -216,7 +219,7 @@ impl Job<'_> {
     /// only the extraction is decoded here.
     pub(super) fn load(
         &self,
-        context: &octocode_engine::fact_scan::GraphFactsReuseContext<'_>,
+        context: &octocode_syntax::fact_scan::GraphFactsReuseContext<'_>,
     ) -> Option<GraphFactsTypedEntry> {
         let bytes = self.read(&self.target(context.relative_path)).ok()?;
         let (extraction, json_bytes) = artifact::decode(
@@ -406,6 +409,7 @@ impl Job<'_> {
         super::scan::Kept::Spill(Box::new(Kept {
             modules: (view.facts.language == "rust")
                 .then(|| (view.relative_path.into(), view.facts.modules.clone())),
+            kotlin_exports: super::scan::kotlin_exports(view.facts).cloned().collect(),
             go_file: (view.facts.language == "go").then(|| {
                 (
                     view.relative_path.to_owned(),
@@ -475,13 +479,20 @@ impl Job<'_> {
 /// Settles a published build's extraction artifacts as its scope's fact
 /// cache: the next build of the scope reuses every file whose bytes did not
 /// change. A held or newer job belongs to its own build, even if the older
-/// build published first.
+/// build published first. The build's own lock ended with its extraction, so
+/// a cache clear may have removed the job since: nothing is left to settle.
 pub(in crate::ast_graph) fn settle(path: &Path, generation: &str) -> Result<(), ToolError> {
     let lock_path = lock::job_lock_path(path);
-    let Some(held) = lock::try_job(&lock_path)
-        .map_err(|error| write_failure(format!("cannot lock graph checkpoint: {error}")))?
-    else {
-        return Ok(());
+    let held = match lock::try_job(&lock_path) {
+        Ok(Some(held)) => held,
+        Ok(None) => return Ok(()),
+        // The folder of every job is gone, this one with it.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(write_failure(format!(
+                "cannot lock graph checkpoint: {error}"
+            )));
+        }
     };
     if !path.exists() {
         let _ = held.remove_held(&lock_path);
@@ -519,7 +530,7 @@ pub(in crate::ast_graph) fn prune_jobs_of(
     published: Published<'_>,
     root: Option<&Path>,
 ) -> u64 {
-    let Ok(entries) = std::fs::read_dir(base.join("jobs")) else {
+    let Ok(entries) = std::fs::read_dir(state::jobs_dir(base)) else {
         return 0;
     };
     let mut kept = 0_u64;

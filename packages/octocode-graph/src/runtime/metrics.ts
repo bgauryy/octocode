@@ -13,6 +13,7 @@ import {
   scc,
 } from '../algorithms.ts';
 import type { Components } from '../algorithms.ts';
+import { chunkOf as partitionOf } from './stitch.ts';
 import type {
   Community,
   CycleSet,
@@ -131,10 +132,17 @@ interface Coupling {
   outWeight: number;
 }
 
-// Martin package metrics per chunk: afferent coupling Ca (files outside depending on it), efferent Ce (files outside
+// Martin package metrics per package: one snapshot over many manifests (a Cargo [workspace], package.json
+// workspaces) is measured per export partition, each partition being one manifest directory; otherwise per chunk.
+// Afferent coupling Ca (files outside depending on it), efferent Ce (files outside
 // it depends on), instability I = Ce / (Ca + Ce).
 function packageSets(G: Graph, D: GraphData): PackageCoupling[] {
-  const chunkOf = (i: number) => D.files[i].chunk ?? '-';
+  const parts = D.exportPartitions ?? [];
+  const chunkOf = (i: number) => {
+    const f = D.files[i];
+    const own = f.kind === 'package' ? null : partitionOf(f.id, parts);
+    return parts.length > 1 && own ? own.id : (f.chunk ?? '-');
+  };
   const pk = new Map<string, Coupling>();
   // A chunk's entry is set right before it is read.
   const at = (c: string) =>

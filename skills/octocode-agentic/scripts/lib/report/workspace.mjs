@@ -10,7 +10,7 @@ export const SCRIPT_SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.m
 const SKIP_DIRS = new Set(['node_modules', 'tmp', 'view']);
 export const PRIMARY = ['rfc.md', 'readme.md', 'index.md'];
 export const KINDS = {
-  'octocode-research': 'Research', 'octocode-pr-review': 'PR review', 'octocode-rfc-generator': 'RFC', 'octocode-brainstorming': 'Brainstorm',
+  'octocode-research': 'Research', 'octocode-pr-review': 'PR review', 'octocode-rfc-generator': 'RFC', 'octocode-brainstorming': 'Brainstorm', 'octocode-hypothesis': 'Hypothesis',
   'octocode-engineer': 'Engineering', 'octocode-roast': 'Roast', 'octocode-clean-agentic-code': 'Cleanup',
   'octocode-debugging': 'Debugging', 'octocode-documentation': 'Documentation', 'octocode-skills': 'Skill review', 'octocode-scraping': 'Scrape',
   'octocode-browser-tools': 'Browser session', 'octocode-workflows': 'Workflow', 'octocode-agentic': 'Agentic', 'octocode-test-plan': 'Test plan',
@@ -149,16 +149,19 @@ export function resolveRefs(body, docDir, workspace) {
   return refs;
 }
 
-function kindFor(absFile) {
-  const segs = toPosix(absFile).split('/');
-  for (let i = segs.length - 2; i >= 0; i--) if (Object.hasOwn(KINDS, segs[i])) return KINDS[segs[i]];
-  return '';
-}
-
-export function skillFor(absFile) {
-  const segs = toPosix(absFile).split('/');
-  for (let i = segs.length - 2; i >= 0; i--) if (Object.hasOwn(KINDS, segs[i])) return segs[i];
-  return '';
+// Only the owning collection can label a report. A nested checkout or scratch
+// folder may itself live under a directory that happens to have a skill name.
+export function skillFor(absFile, workspace) {
+  const parts = toPosix(workspace ? path.relative(workspace, absFile) : absFile).split('/');
+  if (workspace && parts[0] === '..') return '';
+  const marker = parts.lastIndexOf('.octocode');
+  if (marker >= 0 && parts[marker + 1] === 'tmp' && !workspace)
+    return parts.slice(marker + 3, -1).findLast(p => Object.hasOwn(KINDS, p)) || '';
+  if (marker >= 0) {
+    const owner = parts[marker + 1];
+    return marker + 2 < parts.length && Object.hasOwn(KINDS, owner) ? owner : '';
+  }
+  return parts.slice(0, -1).findLast(p => Object.hasOwn(KINDS, p)) || '';
 }
 
 export function collect(target, options = {}) {
@@ -176,9 +179,9 @@ export function collect(target, options = {}) {
     const full = path.join(root, rel);
     const { meta, body } = kit.frontmatter(fs.readFileSync(full, 'utf8'));
     const first = rel.includes('/') ? rel.split('/')[0] : '';
-    const kind = meta.kind || kindFor(full);
+    const kind = meta.kind || KINDS[skillFor(full, workspace)] || '';
     const group = Object.hasOwn(KINDS, first) || underOctocode ? first : (rel.includes('/') ? path.dirname(rel) : '');
-    return { path: rel, group, kind, meta, body, source: toPosix(full), refs: resolveRefs(body, path.dirname(full), workspace) };
+    return { path: rel, group, kind, meta, body, source: toPosix(full), refs: options.skipRefs ? {} : resolveRefs(body, path.dirname(full), workspace) };
   });
   return { abs, isDir, workspace, root, rels, files, underOctocode, kit };
 }

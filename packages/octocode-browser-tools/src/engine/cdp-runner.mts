@@ -21,8 +21,16 @@ import {
   stateDirFor,
 } from './session-registry.mjs';
 import { octocodeOutputBase } from './engine-io.mjs';
-import { restrictNetworkToLocalhost } from './cdp-runner-guard.mjs';
 import {
+  BROWSER_ENDPOINT_FLAG,
+  browserSwapRefusal,
+  devtoolsPageRefusal,
+  restrictNetworkToLocalhost,
+} from './cdp-runner-guard.mjs';
+import { SCRIPT_RESULT_FLAG, saveScriptResult } from './script-result.mjs';
+import { readPipeHost } from './chrome-host-client.mjs';
+import {
+  TARGET_SELECTED,
   attachSaveArtifact,
   attachSessionStore,
   createRunDir,
@@ -36,12 +44,15 @@ import {
 import {
   attachForeground,
   chromeEndpoint,
+  confirmBrowser,
   confirmTabLoaded,
+  heldSelection,
+  keptTabNote,
   listTargets,
-  selectTarget,
   selectionVia,
   stealthThenNavigate,
 } from './cdp-runner-targets.mjs';
+import { recipeBound } from './cdp-checks/live-har-wait.mjs';
 
 propagateOctocodeEnv({ cwd: process.cwd(), trusted: true });
 
@@ -82,6 +93,8 @@ const GROUP = getArg('--group', '');
 const GROUP_INDEX = Number(getArg('--group-index', '0'));
 const TIMEOUT = Number(getArg('--timeout', '60000'));
 const KEEP_TAB = hasFlag('--keep-tab');
+// The browser launch the caller's consent check approved; unset when no check ran.
+const APPROVED_LAUNCH = getArg(BROWSER_ENDPOINT_FLAG);
 const LIST_TARGETS = hasFlag('--list-targets');
 const SELECTION = {
   browser: hasFlag('--browser'),
@@ -165,6 +178,15 @@ async function probeChrome() {
 
 async function main() {
   const version = await probeChrome();
+  const swapped = browserSwapRefusal(
+    PORT,
+    APPROVED_LAUNCH,
+    version.webSocketDebuggerUrl
+  );
+  if (swapped) {
+    console.error(`[CDP_RUNNER] ${swapped}`);
+    process.exit(1);
+  }
   if (VERBOSE) console.error(`[CDP_RUNNER] Chrome: ${version.Browser}`);
   const sessionMetaDir = sessionMetaDirFor(
     OCTOCODE_OUTPUT_BASE,
@@ -188,21 +210,26 @@ async function main() {
     process.exit(0);
   }
 
-  const selected = await selectTarget(chrome, SELECTION, line =>
-    console.error(line)
-  );
+  const { selected, notes } = await heldSelection(chrome, SELECTION);
+  // Tab details print only once the browser is confirmed to be the approved launch.
+  const refuseSwap = (refusal: string): never => {
+    console.error(`[CDP_RUNNER] ${refusal}`);
+    return process.exit(1);
+  };
   if (selected.error !== undefined) {
+    const swappedNow = await confirmBrowser(chrome, PORT, APPROVED_LAUNCH);
+    if (swappedNow) refuseSwap(swappedNow);
+    for (const line of notes) console.error(line);
     console.error(selected.error);
     process.exit(1);
   }
   const { targetWsUrl, targetInfo } = selected;
-  console.error(
-    `[CDP_RUNNER] Using port ${PORT}, target ${[targetInfo.id, targetInfo.url].join(' ')}`
-  );
   const openedTabId = selected.openedTabId;
   const pendingNavigate = selected.pendingNavigate ?? null;
 
   if (!targetWsUrl) {
+    const swappedNow = await confirmBrowser(chrome, PORT, APPROVED_LAUNCH);
+    if (swappedNow) refuseSwap(swappedNow);
     console.error(
       `[CDP_RUNNER] Target ${targetInfo.id} has no webSocketDebuggerUrl (an external DevTools debugger may hold an exclusive attachment; close the external debugger, share via proxy, or pass connection.newTab / group)`
     );
@@ -210,6 +237,31 @@ async function main() {
   }
 
   const connected = await createSession(targetWsUrl, targetInfo);
+  // The port may have changed hands since the probe: the tab socket is open, so a browser that
+  // still reports the approved launch now is the one it reached. Nothing is sent before this.
+  const swappedLate = await confirmBrowser(chrome, PORT, APPROVED_LAUNCH);
+  if (swappedLate) {
+    connected.close();
+    // A tab this call opened on the browser that took the port is closed again.
+    if (openedTabId) await chrome.close(openedTabId);
+    refuseSwap(swappedLate);
+  }
+  for (const line of notes) console.error(line);
+  console.error(
+    `${TARGET_SELECTED}${PORT}, target ${[targetInfo.id, targetInfo.url].join(' ')}`
+  );
+  // A tab already on another browser's DevTools endpoint runs no JS (see devtoolsPageRefusal). The
+  // plan runner checks before each JS step itself, so a plan can still navigate such a tab away.
+  const planRunner =
+    resolve(process.cwd(), scriptArg) ===
+    join(import.meta.dirname, 'cdp-checks/browser-execute.mjs');
+  const devtoolsPage =
+    !planRunner && (await devtoolsPageRefusal(targetInfo.url, PORT));
+  if (devtoolsPage) {
+    connected.close();
+    console.error(`[ERROR] ${devtoolsPage}`);
+    process.exit(1);
+  }
   const cdp = attachSessionStore(
     attachSaveArtifact(
       Object.assign(
@@ -231,9 +283,8 @@ async function main() {
     );
     if (visualGroup) await installOctocodeTabUx(cdp, visualGroup);
   }
-  if (openedTabId) await confirmTabLoaded(cdp, line => console.error(line));
 
-  const outputDir = ENV_OUTPUT_DIR || createRunDir(OCTOCODE_OUTPUT_BASE);
+  const outputDir = ENV_OUTPUT_DIR || createRunDir(OCTOCODE_OUTPUT_BASE, PORT);
   const runLogFile = join(sessionMetaDir, 'run-history.json');
   const nowIso = new Date().toISOString();
   const baseMeta = {
@@ -312,7 +363,12 @@ async function main() {
     console.error(`[CDP_RUNNER] Connected - running ${scriptArg}`);
   }
 
-  restrictNetworkToLocalhost();
+  // Run code reaches only this port's browser (and its own pipe host): another DevTools listener on
+  // loopback needs its own consent.
+  restrictNetworkToLocalhost({
+    allowedPort: PORT,
+    pipeHostPort: readPipeHost(PORT)?.pipePort,
+  });
 
   registerCleanup(async () => {
     cdp.close();
@@ -321,7 +377,7 @@ async function main() {
       console.error(
         `[CDP_RUNNER] Tab ${openedTabId} ${closed ? 'closed' : 'already gone'}`
       );
-    }
+    } else if (openedTabId) console.log(keptTabNote(openedTabId));
   });
 
   // A run that cannot start: record why, release the tab and exit 1.
@@ -343,7 +399,7 @@ async function main() {
       `Script not found: ${scriptPath}`
     );
 
-  let mod: { run?: unknown };
+  let mod: { run?: unknown; bound?: unknown };
   try {
     mod = await import(pathToFileURL(scriptPath).href);
   } catch (e) {
@@ -358,10 +414,24 @@ async function main() {
     return;
   }
 
+  // A recipe that bounds its run (a capture's *_TIMEOUT_MS) bounds the runner's own work on the
+  // tab it opened too: the run's work on the page starts here, with the readiness check, so that
+  // check and the navigation wait no later than the bound counted from here, and the recipe counts
+  // its bound from here as well (one bound for the whole run on the page). The runner's startup
+  // before it (process, Chrome probe, connection, recipe import) is no wait on the page; its
+  // Chrome calls are bounded by --timeout.
+  const runStartedAt = Date.now();
+  const runBound = recipeBound(mod);
+  const deadline = runBound === undefined ? undefined : runStartedAt + runBound;
+  Object.assign(cdp, { runStartedAt });
+  // Its finding goes to stdout, where the reply reads findings.
+  if (openedTabId)
+    await confirmTabLoaded(cdp, line => console.log(line), deadline);
   try {
     const currentUrl = await stealthThenNavigate(cdp, pendingNavigate, {
       log: line => console.log(line),
       note: line => console.error(line),
+      deadline,
     });
     if (currentUrl) {
       cdp.targetInfo = { ...cdp.targetInfo, url: currentUrl };
@@ -376,7 +446,10 @@ async function main() {
   let exitCode = 0;
   try {
     // Called on the module, as `mod.run(cdp)`, so a run that reads `this` keeps working.
-    await run.call(mod, cdp);
+    const value = await run.call(mod, cdp);
+    // A user script's value returns to the caller; a recipe's stays in its own artifacts.
+    if (process.env[SCRIPT_RESULT_FLAG] === '1')
+      saveScriptResult(cdp.outputDir, value);
     exitCode = Number(process.exitCode) || 0;
     const status = exitCode === 0 ? 'success' : 'error';
     cdp.writeSessionMetadata({ lastRunStatus: status, lastExitCode: exitCode });

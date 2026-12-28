@@ -10,18 +10,13 @@ import type { CdpEventParams } from '../cdp-types.mjs';
 import { errorMessage } from '../error-message.mjs';
 import { dumpIndexedDb, type StorageScope } from './storage-idb.mjs';
 import { shownValue } from './storage-values.mjs';
-import { requireDocumentLoad } from './evidence-io.mjs';
+import { out, requireDocumentLoad } from './evidence-io.mjs';
 
 const env = process.env;
 const includeValues = env.STORAGE_DUMP_INCLUDE_VALUES === '1';
 const idbRecords = env.STORAGE_DUMP_IDB_RECORDS
   ? Number(env.STORAGE_DUMP_IDB_RECORDS)
   : 0;
-
-const out = (line: string) => {
-  // oxlint-disable-next-line eslint/no-console -- stdout is the check's output protocol
-  console.log(line);
-};
 
 /** The first scope Chrome accepts for `call`: storage key (current API), then security origin. */
 async function viaScope<T>(

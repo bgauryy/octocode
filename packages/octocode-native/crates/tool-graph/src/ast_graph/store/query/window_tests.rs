@@ -26,7 +26,7 @@ fn graph(names: &[(&str, &str, NodeKind, u32)]) -> Graph {
     t.index();
     Graph {
         id: "window-fixture".into(),
-        manifest: json_fixture(r#"{"root": "/fixture", "scan": {}}"#),
+        manifest: json_fixture(r#"{"root": "/fixture", "scan": {}}"#).into(),
         t: t.into(),
         ..Default::default()
     }
@@ -286,7 +286,8 @@ fn measured(mut g: Graph) -> Graph {
             "languages": [{"language": "typescript", "files": 1}],
             "diagnostics": {"total": 2, "byCode": {"unresolved-internal": 2}}
         }"#,
-    );
+    )
+    .into();
     g
 }
 

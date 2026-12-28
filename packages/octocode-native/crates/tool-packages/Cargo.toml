@@ -20,12 +20,13 @@ doctest = false
 [features]
 # Fixtures for dependent crates' tests. Enabled by their dev-dependencies and by
 # octocode-native's `dev-unify`, never by release builds.
-test-support = ["octocode-runtime-base/test-support", "octocode-tools-shared/test-support"]
+test-support = ["octocode-runtime-base/test-support"]
 
 [dependencies]
-octocode-io = { path = "../io" }
+octocode-io = { path = "../io", features = ["http"] }
 octocode-contract-types = { path = "../contract-types" }
 octocode-runtime-base = { path = "../runtime-base" }
+octocode-providers = { path = "../providers" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 regex = { workspace = true }
@@ -41,16 +42,15 @@ semver = "1"
 flate2 = { workspace = true }
 octocode-engine = { path = "../engine" }
 octocode-github = { path = "../github" }
-tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "sync", "time", "signal", "process", "io-util"] }
-octocode-tools-shared = { path = "../tools-shared" }
+tokio = { workspace = true, features = ["fs", "rt", "macros", "sync", "time", "signal", "process", "io-util"] }
 
 [dev-dependencies]
 sha2 = { workspace = true }
 octocode-engine = { path = "../engine", features = ["test-hooks"] }
 wiremock = { workspace = true }
 octocode-runtime-base = { path = "../runtime-base", features = ["test-support"] }
-octocode-tools-shared = { path = "../tools-shared", features = ["test-support"] }
 octocode-test-support = { path = "../test-support" }
+octocode-providers = { path = "../providers", features = ["test-support"] }
 
 [lints]
 workspace = true

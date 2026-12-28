@@ -3,10 +3,8 @@ use octocode_contract_types::ErrorCode;
 use octocode_test_support::json_fixture;
 
 fn paths(body: &serde_json::Value) -> std::collections::BTreeSet<String> {
-    body["files"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    crate::test_support::flat_files(&body["files"])
+        .iter()
         .map(|f| f["path"].as_str().expect("path").to_owned())
         .collect()
 }
@@ -47,6 +45,9 @@ fn authored_globs_file_types_and_depth_select_the_requested_scope() {
     }
 }
 
+/// `includeHidden` lifts only dot entries; `includeIgnored` lifts ignore
+/// rules and the default prune together, as ripgrep's `--no-ignore` does.
+/// Neither reaches a sensitive file.
 #[test]
 fn walk_options_lift_only_their_own_exclusions() {
     let root = tempfile::tempdir().expect("fixture");
@@ -70,18 +71,13 @@ fn walk_options_lift_only_their_own_exclusions() {
         ),
         (
             json_fixture(r#"{"includeIgnored": true}"#),
-            vec!["ignored.txt", "visible.txt"],
-        ),
-        (
-            json_fixture(r#"{"defaultExcludes": false}"#),
-            vec!["node_modules/pkg/a.txt", "visible.txt"],
+            vec!["ignored.txt", "node_modules/pkg/a.txt", "visible.txt"],
         ),
         (
             json_fixture(
                 r#"{
                     "includeHidden": true,
-                    "includeIgnored": true,
-                    "defaultExcludes": false
+                    "includeIgnored": true
                 }"#,
             ),
             vec![
@@ -222,8 +218,7 @@ fn the_graph_store_is_skipped_unless_the_path_names_it() {
             "matchString": ["needle"],
             "view": "files",
             "includeHidden": true,
-            "includeIgnored": true,
-            "defaultExcludes": false
+            "includeIgnored": true
         }"#,
     );
     let body = search_root(root.path(), every.clone())
@@ -271,8 +266,7 @@ fn escaped_symlinks_and_sensitive_files_are_excluded_before_matching() {
             r#"{
                 "matchString": ["needle"],
                 "includeHidden": true,
-                "includeIgnored": true,
-                "defaultExcludes": false
+                "includeIgnored": true
             }"#,
         ),
     );
@@ -468,16 +462,6 @@ fn a_glob_that_matched_only_a_withheld_file_is_not_called_a_miss() {
     );
 }
 
-/// Every call a row offers: its continuations and its related leads.
-fn offered(row: &serde_json::Value) -> Vec<serde_json::Value> {
-    let related = row["related"].as_array().into_iter().flatten().cloned();
-    let next = row["next"]
-        .as_object()
-        .into_iter()
-        .flat_map(|calls| calls.values().cloned());
-    related.chain(next).collect()
-}
-
 /// Default-excluded paths name the rule that left them out, so two rules
 /// are two entries, each naming its own path; one rule's paths count under
 /// the directory holding them, never under one of their names.
@@ -521,60 +505,6 @@ fn default_excluded_entries_name_their_rule() {
     assert_eq!(excluded.len(), 3, "{body}");
 }
 
-/// A key path reads only JSON and TOML documents: a scope with none of them
-/// searches nothing, and the row says so and offers the same search
-/// without the key path, never a wider search with it. The globs and the
-/// path are not blamed.
-#[test]
-fn a_key_path_over_files_it_cannot_read_says_why_and_leads_without_it() {
-    let root = tempfile::tempdir().expect("fixture directory");
-    fs::write(root.path().join("many.txt"), "beacon\n").expect("fixture");
-    fs::write(root.path().join("notes.md"), "beacon\n").expect("fixture");
-    let (policy, security) = policy_for(root.path());
-    let dir = root.path().to_string_lossy().into_owned();
-    let file = root.path().join("many.txt").to_string_lossy().into_owned();
-    for (path, include) in [
-        (file.as_str(), None),
-        (dir.as_str(), None),
-        (dir.as_str(), Some(serde_json::json!(["*.txt"]))),
-    ] {
-        let mut fields =
-            serde_json::json!({"path": path, "matchString": ["beacon"], "keyPath": "name"});
-        if let Some(include) = include {
-            fields["include"] = include;
-        }
-        let request = ls_query(fields, None);
-        let row = search_in(&request, &policy, &security, None)
-            .expect("search")
-            .to_row()
-            .expect("row");
-        let hints = row["hints"].to_string();
-        assert!(
-            hints.contains("keyPath reads only .json, .jsonc, .json5 and .toml files"),
-            "{path}: {row}"
-        );
-        assert!(
-            !hints.contains("include/exclude matched no file")
-                && !hints.contains("no file under path"),
-            "{path}: {row}"
-        );
-        let calls = offered(&row);
-        assert!(
-            calls.iter().all(|call| call["input"]["queries"][0]
-                .get("keyPath")
-                .is_none_or(|_| call["input"]["queries"][0]["path"] == path)),
-            "no wider search keeps the key path: {path}: {row}"
-        );
-        assert!(
-            calls.iter().any(|call| {
-                let row = &call["input"]["queries"][0];
-                call["tool"] == "localSearch" && row["path"] == path && row.get("keyPath").is_none()
-            }),
-            "the same search without the key path: {path}: {row}"
-        );
-    }
-}
-
 /// An empty page reads nothing its walk skipped, as ripgrep does not: its one
 /// hint says the `skippedPaths` were not searched, and its one call searches
 /// them with exactly their causes lifted. The page's own hits stay none,
@@ -597,7 +527,11 @@ fn an_empty_page_offers_its_skipped_paths_and_reads_none_of_them() {
         .expect("result");
     assert!(paths(&body).is_empty(), "an empty page: {body}");
     let causes = [octocode_tools_shared::empty_walk::Cause::DefaultExcluded];
-    let said = octocode_tools_shared::leads::skipped::unsearched(&causes).expect("disclosure");
+    let said = octocode_tools_shared::leads::skipped::unsearched(
+        octocode_runtime_base::id::ToolId::LocalSearch,
+        &causes,
+    )
+    .expect("disclosure");
     assert_eq!(body["hints"], serde_json::json!([said.text]), "{body}");
     assert!(said.text.contains("skippedPaths"), "{}", said.text);
     assert_eq!(
@@ -605,9 +539,11 @@ fn an_empty_page_offers_its_skipped_paths_and_reads_none_of_them() {
         "{body}"
     );
     let lead = one_recovery(&body).unwrap_or_else(|| panic!("a call: {body}"));
-    assert_eq!(lead["defaultExcludes"], false, "{body}");
-    for lifted in ["includeIgnored", "includeHidden"] {
-        assert!(lead.get(lifted).is_none(), "{lifted}: {body}");
+    // `--no-ignore` lifts the default prune too: localSearch has no
+    // `defaultExcludes`.
+    assert_eq!(lead["includeIgnored"], true, "{body}");
+    for kept in ["defaultExcludes", "includeHidden"] {
+        assert!(lead.get(kept).is_none(), "{kept}: {body}");
     }
     assert_eq!(lead["matchString"], serde_json::json!(["needle"]), "{body}");
     assert!(
@@ -680,7 +616,7 @@ fn an_empty_page_names_each_skipped_top_directory_and_offers_one_search_over_the
     let lead = one_recovery(&body).unwrap_or_else(|| panic!("a call: {body}"));
     assert_eq!(lead["path"], serde_json::json!(root), "{body}");
     assert_eq!(lead["includeIgnored"], true, "{body}");
-    assert_eq!(lead["defaultExcludes"], false, "{body}");
+    assert!(lead.get("defaultExcludes").is_none(), "{body}");
     let found = search_in(
         &serde_json::from_value(lead).expect("lead query"),
         &policy,
@@ -743,4 +679,46 @@ fn a_secret_named_skipped_directory_is_served_redacted() {
     let lead = one_recovery(&body).unwrap_or_else(|| panic!("a call: {body}"));
     assert_eq!(lead["path"], serde_json::json!(root), "{body}");
     assert_eq!(lead["includeIgnored"], true, "{body}");
+}
+
+/// `include` and `exclude` hold a one-file `path` as they hold a walk: a glob
+/// that leaves the file out searches nothing and says the globs did it.
+#[test]
+fn globs_apply_to_a_one_file_path() {
+    let root = tempfile::tempdir().expect("fixture");
+    std::fs::write(root.path().join("a.rs"), "needle\n").expect("fixture");
+    let (policy, _) = policy_for(root.path());
+    let security =
+        ContentSecurity::with_limits(octocode_runtime_base::security::SourceLimits::REAL);
+    let file = root.path().join("a.rs").to_string_lossy().into_owned();
+    let run = |globs: serde_json::Value| {
+        let mut fields = json_fixture(r#"{"matchString": ["needle"], "view": "files"}"#);
+        fields["path"] = serde_json::Value::String(file.clone());
+        fields
+            .as_object_mut()
+            .expect("object")
+            .extend(globs.as_object().expect("object").clone());
+        let request = ls_query(fields, None);
+        search_in(&request, &policy, &security, None)
+            .expect("search")
+            .to_row()
+            .expect("serialize")
+    };
+    for kept in [
+        serde_json::json!({}),
+        serde_json::json!({"include": ["*.rs"]}),
+        serde_json::json!({"exclude": ["*.md"]}),
+    ] {
+        let body = run(kept.clone());
+        assert_eq!(paths(&body).len(), 1, "{kept}: {body}");
+    }
+    for dropped in [
+        serde_json::json!({"include": ["*.md"]}),
+        serde_json::json!({"exclude": ["*.rs"]}),
+    ] {
+        let body = run(dropped.clone());
+        assert!(paths(&body).is_empty(), "{dropped}: {body}");
+        assert!(!body.to_string().contains("no effect"), "{body}");
+        assert!(body.to_string().contains("glob"), "{body}");
+    }
 }

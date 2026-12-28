@@ -18,9 +18,9 @@ pub struct SourceLimits {
 impl SourceLimits {
     /// The limits every build serves.
     pub const REAL: Self = Self {
-        whole_source: octocode_engine::security::MAX_CONTENT_SIZE,
+        whole_source: octocode_security::MAX_CONTENT_SIZE,
         window: 4 * 1024 * 1024,
-        key_scan: octocode_engine::security::MAX_CONTENT_SIZE as u64,
+        key_scan: octocode_security::MAX_CONTENT_SIZE as u64,
     };
 
     /// [`Self::whole_source`] as a file length.

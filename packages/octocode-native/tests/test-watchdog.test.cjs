@@ -6,10 +6,23 @@ const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { BASE, PREFIX } = require('../scripts/test-tmpdir.cjs');
+
+const REPO = path.resolve(__dirname, '..', '..', '..');
+/** A test temp root is a repo root or its short alias; never in the OS temp dir. */
+function assertRepoRoot(root) {
+  const home = process.env.HOME || require('node:os').homedir();
+  const ok = [path.join(REPO, '.octocode', 'tmp', 't', 'rust'), path.join(home, '.octocode', 'tmp', 't') + path.sep].some(p => root.startsWith(p));
+  assert.ok(ok, root);
+  assert.ok(!root.startsWith(require('node:os').tmpdir() + path.sep) && !root.startsWith('/tmp/octocode-rust-test-'), root);
+}
+const leftovers = () => [require('node:os').tmpdir(), '/tmp'].flatMap(dir => {
+  try { return require('node:fs').readdirSync(dir).filter(n => /^(octocode-rust-test-|octocode-engine-test-)/.test(n)).map(n => path.join(dir, n)); } catch { return []; }
+});
 
 const WATCHDOG = path.join(__dirname, '..', 'scripts', 'test-watchdog.cjs');
-// With FAKE_TMPDIR_LOG set, it names its TMPDIR there and leaves what a killed test leaves.
+const { PIPE_DRAIN_MS, supervise } = require(WATCHDOG);
+// With FAKE_TMPDIR_LOG set, it names its TMPDIR there and leaves what a killed test leaves. `leaves-a-helper` starts
+// a helper that holds its stdout until it is killed, and names the helper's pid in FAKE_HELPER_PID.
 const FAKE_RUN = [
   '#!/usr/bin/env node',
   "const fs = require('node:fs');",
@@ -23,7 +36,9 @@ const FAKE_RUN = [
   "if (process.argv[2] === 'finishes') console.log('test slow ... ok');",
   "if (process.argv[2] === 'hangs') setInterval(() => {}, 1000);",
   "else if (process.argv[2] === 'leaves-a-helper') {",
-  "  require('node:child_process').spawn('sleep', ['30'], { stdio: ['ignore', 1, 'ignore'], detached: true }).unref();",
+  "  const helper = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 2 ** 30)'], { stdio: ['ignore', 1, 'ignore'], detached: true });",
+  '  helper.unref();',
+  '  fs.writeFileSync(process.env.FAKE_HELPER_PID, String(helper.pid));',
   '  process.exit(Number(process.argv[3]));',
   '} else process.exit(Number(process.argv[3]));',
 ].join('\n');
@@ -33,7 +48,16 @@ function fixture(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fake = path.join(dir, 'fake-test-binary.cjs');
   writeFileSync(fake, FAKE_RUN, { mode: 0o755 });
-  return { fake, log: path.join(dir, 'tmpdir.log') };
+  return { dir, fake, log: path.join(dir, 'tmpdir.log') };
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function run(t, ...args) {
@@ -44,10 +68,11 @@ function run(t, ...args) {
   });
 }
 
-/** The test binary ran with a private TMPDIR under BASE, gone once the watchdog exited. */
+/** The test binary ran with a private TMPDIR under the repo's .octocode/tmp/t, gone once the watchdog exited. */
 function assertRemovedRoot(log) {
   const root = readFileSync(log, 'utf8');
-  assert.ok(root.startsWith(path.join(BASE, PREFIX)), root);
+  assertRepoRoot(root);
+  assert.deepEqual(leftovers(), [], 'nothing left in the OS temp dir');
   assert.equal(existsSync(root), false, `${root} removed`);
 }
 
@@ -58,11 +83,30 @@ test('a test still unfinished past the wait fails the run and is named', t => {
   assert.match(result.stdout, /test slow has been running/);
 });
 
-test('a helper left holding the output pipe does not hold the run', t => {
-  const started = Date.now();
-  const result = run(t, 'leaves-a-helper', '7');
-  assert.equal(result.status, 7);
-  assert.ok(Date.now() - started < 30_000, 'finished before the helper did');
+// The test drives the drain wait with node:test's mock timers: the helper holds the pipe until the test kills it, so
+// `close` cannot end the run, and the binary's `exit` plus PIPE_DRAIN_MS must.
+test('a helper left holding the output pipe does not hold the run', async t => {
+  const { dir, fake } = fixture(t);
+  const helperPidFile = path.join(dir, 'helper.pid');
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const child = spawn(process.execPath, [fake, 'leaves-a-helper', '7'], {
+    cwd: dir,
+    env: { ...process.env, FAKE_HELPER_PID: helperPidFile },
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  const ended = [];
+  supervise(child, fake, code => ended.push(code), () => {});
+  await new Promise(resolve => child.once('exit', resolve));
+  const helper = Number(readFileSync(helperPidFile, 'utf8'));
+  t.after(() => {
+    if (alive(helper)) process.kill(helper, 'SIGKILL');
+  });
+  assert.ok(alive(helper), 'the helper still holds the output pipe');
+  t.mock.timers.tick(PIPE_DRAIN_MS - 1);
+  assert.deepEqual(ended, [], 'the last output gets PIPE_DRAIN_MS after the exit');
+  t.mock.timers.tick(1);
+  assert.deepEqual(ended, [7], 'then the run ends with the exit code');
+  assert.ok(alive(helper), 'finished before the helper did');
 });
 
 test('a slow test that finishes leaves the output and exit code alone', t => {

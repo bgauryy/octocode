@@ -7,10 +7,10 @@ fn mixed_sources() -> (Fixture, GraphOutput) {
             "function target() {} export function run() { target(); target(); }\n",
         ),
         ("empty.ts", "export function empty() {}\n"),
-        ("labels.asm", "target:\n call helper\n ret\n"),
+        ("labels.cfg", "target = 1\n"),
         ("quiet.py", "def quiet():\n    return 42\n"),
     ]);
-    let built = ingest_root(&dir.0, &dir.0.join("app"), None, false);
+    let built = ingest_with_callless_provider(&dir.0, &dir.0.join("app"));
     assert_eq!(built.class, ExitClass::Success, "{}", built.value);
     (dir, built)
 }
@@ -40,7 +40,7 @@ fn evidence_source_scope_distinguishes_supported_empty_unsupported_and_unknown()
     let (dir, built) = mixed_sources();
     for operation in ["witnesses", "unresolved"] {
         for (target, language, status) in [
-            ("labels.asm", "asm", "unsupported"),
+            ("labels.cfg", "TOML conformance", "unsupported"),
             ("quiet.py", "python", "supported"),
         ] {
             let out = evidence(&dir.0, operation, Some(target), None);
@@ -103,26 +103,26 @@ fn mixed_evidence_coverage_includes_sources_without_rows_and_ignores_destination
         assert_eq!(coverage["callExtraction"], "notAssessed");
         assert!(coverage.get("linkage").is_none(), "{coverage}");
         let warning = coverage["warning"].as_str().unwrap();
-        assert!(warning.contains("unsupported=[asm]"));
+        assert!(warning.contains("unsupported=[TOML conformance]"));
         assert!(warning.contains("supported=[python, typescript]"));
         assert!(warning.contains("all source languages"));
         assert!(warning.contains("destination and evidence filters do not narrow"));
         if operation == "witnesses" {
-            for destination in ["linked.ts#target", "labels.asm", "quiet.py"] {
+            for destination in ["linked.ts#target", "labels.cfg", "quiet.py"] {
                 let filtered = evidence(&dir.0, operation, None, Some(destination));
                 assert_eq!(filtered.value["coverage"], *coverage, "{}", filtered.value);
             }
         }
     }
-    let source = evidence(&dir.0, "witnesses", Some("labels.asm"), None);
+    let source = evidence(&dir.0, "witnesses", Some("labels.cfg"), None);
     let both = evidence(
         &dir.0,
         "witnesses",
-        Some("labels.asm"),
+        Some("labels.cfg"),
         Some("linked.ts#target"),
     );
     assert_eq!(both.value["coverage"], source.value["coverage"]);
-    assert_eq!(both.value["coverage"]["language"], "asm");
+    assert_eq!(both.value["coverage"]["language"], "TOML conformance");
 
     change_manifest(&built, |manifest| {
         manifest["callExtractionByLanguage"]
@@ -133,7 +133,7 @@ fn mixed_evidence_coverage_includes_sources_without_rows_and_ignores_destination
     for operation in ["witnesses", "unresolved"] {
         let out = evidence(&dir.0, operation, None, None);
         let warning = out.value["coverage"]["warning"].as_str().unwrap();
-        assert!(warning.contains("unsupported=[asm]"));
+        assert!(warning.contains("unsupported=[TOML conformance]"));
         assert!(warning.contains("notAssessed=[python]"));
         assert!(out.value["coverage"].get("linkage").is_none());
     }
@@ -148,10 +148,15 @@ fn single_language_empty_evidence_preserves_recorded_capability() {
             "python",
             "supported",
         ),
-        ("labels.asm", "target:\n ret\n", "asm", "unsupported"),
+        (
+            "labels.cfg",
+            "target = 1\n",
+            "TOML conformance",
+            "unsupported",
+        ),
     ] {
         let dir = git_app(&[(path, source)]);
-        let built = ingest_root(&dir.0, &dir.0.join("app"), None, false);
+        let built = ingest_with_callless_provider(&dir.0, &dir.0.join("app"));
         for operation in ["witnesses", "unresolved"] {
             let out = evidence(&dir.0, operation, None, None);
             assert_eq!(out.value["pagination"]["total"], 0);
@@ -231,7 +236,7 @@ fn a_warning_accompanies_only_coverage_that_changes_the_conclusion() {
             "{operation}: {}",
             supported.value
         );
-        let unsupported = evidence(&dir.0, operation, Some("labels.asm"), None);
+        let unsupported = evidence(&dir.0, operation, Some("labels.cfg"), None);
         assert!(
             unsupported.value["coverage"]["warning"].is_string(),
             "{operation}: {}",

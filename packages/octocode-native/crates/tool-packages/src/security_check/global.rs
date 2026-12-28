@@ -12,7 +12,7 @@ use super::source::{Confirmed, Source, SourceResult};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::contracts::security::security_contract;
 use octocode_runtime_base::response::paging;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 pub(super) struct Global {
     rows: Vec<SecurityAdvisory>,
@@ -154,6 +154,11 @@ impl Global {
         }
     }
 
+    /// GitHub lists the package under the name asked.
+    pub(super) fn lists_name(&self) -> bool {
+        !self.rows.is_empty()
+    }
+
     /// Merges each of GitHub's records that is the twin of an OSV record into
     /// `results`, and keeps the ids of the rest.
     pub(super) fn merge(&mut self, results: &mut Vec<SourceResult>) {
@@ -221,7 +226,7 @@ impl Global {
     /// does not list, each one ready `advisory` call away, or why the list is
     /// not whole. A withdrawn record is named, never read: it is not counted,
     /// and its read shows only the retraction.
-    pub(super) fn apply(&self, data: &mut Value, brief: &Map<String, Value>) {
+    pub(super) fn apply(&self, data: &mut Value) {
         let stopped = advisories::failure(&self.end);
         let status = match (self.answered(), self.rows.is_empty()) {
             // Asked and nothing read: it did not answer.
@@ -327,6 +332,6 @@ impl Global {
         }
         let ids = self.others.iter().map(String::as_str).collect::<Vec<_>>();
         // GitHub's records are named in warnings alone, uncounted.
-        super::answer::advisory_calls(data, "globalAdvisories", &ids, brief, true);
+        super::answer::advisory_calls(data, "globalAdvisories", &ids, true);
     }
 }

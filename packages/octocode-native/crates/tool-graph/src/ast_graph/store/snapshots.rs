@@ -18,9 +18,38 @@ pub(super) const READ_LEASE_FILE: &str = "last-read";
 const CONFIGURED_HOME_DIR: &str = "octocode-graph";
 
 /// The snapshot home of a configured `local.graphHome`
-/// ([`CONFIGURED_HOME_DIR`] inside it).
+/// (`CONFIGURED_HOME_DIR` inside it).
 pub fn configured_graph_home(configured: &Path) -> PathBuf {
     configured.join(CONFIGURED_HOME_DIR)
+}
+
+/// Why no graph snapshot home directory could be determined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphHomeError {
+    MissingWorkspace,
+}
+
+impl GraphHomeError {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingWorkspace => "no workspace: name the directory that owns .octocode/graph",
+        }
+    }
+}
+
+impl std::fmt::Display for GraphHomeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::error::Error for GraphHomeError {}
+
+impl From<GraphHomeError> for String {
+    fn from(error: GraphHomeError) -> Self {
+        error.as_str().to_owned()
+    }
 }
 
 /// The snapshot home: [`configured_graph_home`] of `configured`
@@ -28,12 +57,14 @@ pub fn configured_graph_home(configured: &Path) -> PathBuf {
 /// workspace is the caller's: the runtime names one ([`default_workspace`]
 /// of its own working directory) when the call does not, so the process
 /// directory never decides it.
-pub fn graph_home(workspace: Option<&Path>, configured: Option<&Path>) -> Result<PathBuf, String> {
+pub fn graph_home(
+    workspace: Option<&Path>,
+    configured: Option<&Path>,
+) -> Result<PathBuf, GraphHomeError> {
     if let Some(configured) = configured {
         return Ok(configured_graph_home(configured));
     }
-    let workspace =
-        workspace.ok_or("no workspace: name the directory that owns .octocode/graph")?;
+    let workspace = workspace.ok_or(GraphHomeError::MissingWorkspace)?;
     Ok(workspace.join(".octocode").join("graph"))
 }
 
@@ -87,17 +118,85 @@ pub(super) fn scope_slug(root: &Path, workspace: &Path) -> String {
 
 /// The six hex digits that tell apart roots whose names map to one slug.
 pub(super) fn root_tag(root: &Path) -> String {
-    octocode_engine::digest::sha256(root.to_string_lossy().as_bytes())[..6].to_owned()
+    octocode_engine::digest::sha256(root.to_string_lossy().as_bytes())
+        .chars()
+        .take(6)
+        .collect()
 }
 
+/// The id `home`'s `latest` names, read as every reader reads it.
+pub(super) fn latest(home: &Path) -> Option<String> {
+    octocode_io::read::read_string_limited(home.join(LATEST_FILE), 1024)
+        .ok()
+        .flatten()
+        .map(|id| id.trim().to_owned())
+}
+
+/// Debounce window (`< 1 s`) for coalescing repeated `last-read` lease writes
+/// from concurrent `graphQuery` batches reading the same snapshot.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Debounce window (< 1 s) to coalesce redundant last-read metadata writes across concurrent graphQuery batches; not a work or wait limit"
+    )
+)]
+pub(super) const LEASE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(900);
+
+static LEASE_RENEWED: octocode_tools_shared::page_memo::PageMemo<(Instant, std::time::SystemTime)> =
+    octocode_tools_shared::page_memo::PageMemo::reusable();
+
 /// Records that a reader is using the snapshot in `dir`, renewing its lease.
+/// Debounces redundant metadata writes within [`LEASE_DEBOUNCE`] when the
+/// on-disk `last-read` marker still carries the mtime this process wrote.
 pub(super) fn renew_lease(dir: &Path) -> std::io::Result<()> {
-    std::fs::OpenOptions::new()
+    renew_lease_at(dir, Instant::now()).map(|_| ())
+}
+
+/// Returns whether this request wrote the marker. Recheck after acquiring
+/// the per-snapshot turn, since a writer may have finished during the lookup.
+pub(super) fn renew_lease_at(dir: &Path, now: Instant) -> std::io::Result<bool> {
+    use octocode_tools_shared::page_memo::Turn;
+    let marker = dir.join(READ_LEASE_FILE);
+    let key = memo_key(dir);
+    let mut writer = None;
+    loop {
+        let recent = LEASE_RENEWED
+            .get(&key, "", |&(when, mtime)| (when, mtime))
+            .filter(|(when, _)| now.saturating_duration_since(*when) < LEASE_DEBOUNCE)
+            .map(|(_, mtime)| mtime);
+        if let Some(expected_mtime) = recent
+            && std::fs::metadata(&marker)
+                .and_then(|meta| meta.modified())
+                .ok()
+                == Some(expected_mtime)
+        {
+            return Ok(false);
+        }
+        if writer.is_some() {
+            break;
+        }
+        match LEASE_RENEWED.turn(&key, &|| false) {
+            Turn::Lead(guard) => writer = Some(guard),
+            Turn::Landed => continue,
+            Turn::Stopped => break,
+        }
+    }
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
-        .open(dir.join(READ_LEASE_FILE))?
-        .set_modified(std::time::SystemTime::now())
+        .open(&marker)?;
+    file.set_modified(std::time::SystemTime::now())?;
+    if let Ok(actual_mtime) = file.metadata().and_then(|meta| meta.modified()) {
+        LEASE_RENEWED.put(
+            key,
+            String::new(),
+            std::mem::size_of::<(Instant, std::time::SystemTime)>(),
+            (now, actual_mtime),
+        );
+    }
+    Ok(true)
 }
 
 /// Whether a reader used the snapshot in `dir` within
@@ -168,10 +267,212 @@ pub(super) fn utc_now() -> (String, String) {
     (iso.replace(['-', ':'], ""), iso)
 }
 
+/// One read of the whole manifest, then one parse of the slice: serde's
+/// slice parser skips unread values without the per-byte reader calls of
+/// `from_reader`.
 fn read_snapshot<T: serde::de::DeserializeOwned>(dir: &Path) -> Option<T> {
-    std::fs::File::open(dir.join(MANIFEST_FILE))
+    let bytes = octocode_io::read::read_file_limited(dir.join(MANIFEST_FILE), MANIFEST_BYTES)
         .ok()
-        .and_then(|file| serde_json::from_reader(std::io::BufReader::new(file)).ok())
+        .flatten()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// The memo key of `path`: its digest.
+fn memo_key(path: &Path) -> String {
+    let mut hasher = octocode_engine::digest::HashWriter::default();
+    hasher.update(path.as_os_str().as_encoded_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// The most manifest bytes a query parses.
+const MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Streaming SHA-256 of `path`, bounded by `limit` bytes.
+fn file_sha256_bounded(path: &Path, limit: u64) -> Option<[u8; 32]> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > limit {
+        return None;
+    }
+    let mut hasher = octocode_engine::digest::HashWriter::default();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = file.read(&mut buf).ok()?;
+        if read == 0 {
+            break;
+        }
+        total = total.checked_add(read as u64)?;
+        if total > limit {
+            return None;
+        }
+        hasher.update(&buf[..read]);
+    }
+    Some(hasher.finalize())
+}
+
+/// Guards a cached immutable snapshot entry against coarse-clock same-tick
+/// in-place tampering (e.g. Windows 15.625 ms tick or Linux coarse clock with
+/// restored `mtime`) while its stamp is still inside the settle window.
+/// Once `Proof::settled_before(settle_clock())` holds after a final byte
+/// verification, `settled` latches to `true` and future checks cost only an
+/// atomic load (plus `PageMemo`'s `Proof::holds()`).
+#[derive(Debug)]
+pub(in crate::ast_graph::store) struct SnapshotVerify {
+    proof: octocode_engine::stamp::Proof,
+    settled: std::sync::atomic::AtomicBool,
+    /// `(path, expected_sha256, max_bytes)` checked while `!settled`.
+    files: Vec<(PathBuf, [u8; 32], u64)>,
+}
+
+impl SnapshotVerify {
+    /// Captures a `Proof` (without rejecting freshly-published stamps) and
+    /// builds a matching [`SnapshotVerify`]. When already settled, hashes
+    /// nothing.
+    pub(in crate::ast_graph::store) fn capture_files(
+        entries: &[(&Path, Option<&[u8]>, u64)],
+    ) -> Option<(octocode_engine::stamp::Proof, Self)> {
+        let proof = octocode_engine::stamp::Proof::capture(
+            entries.iter().map(|(path, _, _)| (*path).to_path_buf()),
+            octocode_engine::stamp::Link::Follow,
+            None,
+        )?;
+        let verify = Self::from_proof(proof.clone(), entries)?;
+        Some((proof, verify))
+    }
+
+    /// Single-file convenience wrapper around [`Self::capture_files`].
+    pub(in crate::ast_graph::store) fn capture_single(
+        path: &Path,
+        known_bytes: Option<&[u8]>,
+        limit: u64,
+    ) -> Option<(octocode_engine::stamp::Proof, Self)> {
+        Self::capture_files(&[(path, known_bytes, limit)])
+    }
+
+    /// Builds a [`SnapshotVerify`] for an already-captured `proof`. Returns
+    /// `None` if `proof` no longer holds after hashing unsettled files.
+    pub(in crate::ast_graph::store) fn from_proof(
+        proof: octocode_engine::stamp::Proof,
+        entries: &[(&Path, Option<&[u8]>, u64)],
+    ) -> Option<Self> {
+        if proof.settled_before(octocode_engine::stamp::settle_clock()) {
+            return proof.holds().then(|| Self {
+                proof,
+                settled: std::sync::atomic::AtomicBool::new(true),
+                files: Vec::new(),
+            });
+        }
+        let mut files = Vec::with_capacity(entries.len());
+        for &(path, known_bytes, limit) in entries {
+            let digest = match known_bytes {
+                Some(bytes) => octocode_engine::digest::sha256_digest(bytes),
+                None => file_sha256_bounded(path, limit)?,
+            };
+            files.push((path.to_path_buf(), digest, limit));
+        }
+        if !proof.holds() {
+            return None;
+        }
+        Some(Self {
+            proof,
+            settled: std::sync::atomic::AtomicBool::new(false),
+            files,
+        })
+    }
+
+    /// Verifies unsettled files against their expected SHA-256 digests so
+    /// same-tick, same-size in-place tampering cannot bypass `Proof::holds()`.
+    /// Latches `settled = true` once past the settle window after a final
+    /// clean byte check.
+    pub(in crate::ast_graph::store) fn holds(&self) -> bool {
+        if self.settled.load(std::sync::atomic::Ordering::Acquire) {
+            return true;
+        }
+        let now_settled = self
+            .proof
+            .settled_before(octocode_engine::stamp::settle_clock());
+        for (path, expected, limit) in &self.files {
+            if file_sha256_bounded(path, *limit).as_ref() != Some(expected) {
+                return false;
+            }
+        }
+        if now_settled && self.proof.holds() {
+            self.settled
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        true
+    }
+
+    pub(in crate::ast_graph::store) fn weight(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(self.files.capacity().saturating_mul(std::mem::size_of::<(
+                PathBuf,
+                [u8; 32],
+                u64,
+            )>()))
+            .saturating_add(
+                self.files
+                    .iter()
+                    .map(|(path, _, _)| path.capacity())
+                    .fold(0usize, usize::saturating_add),
+            )
+    }
+}
+
+struct CachedManifest {
+    manifest: std::sync::Arc<Value>,
+    verify: SnapshotVerify,
+}
+
+/// The evidence manifest of the snapshot in `dir` ([`evidence_manifest`]):
+/// parsed once while its stamp holds, then shared by every reader (queries,
+/// and builds judging reuse) without a copy.
+pub(super) fn shared_manifest(dir: &Path) -> Option<std::sync::Arc<Value>> {
+    static MANIFESTS: octocode_tools_shared::page_memo::PageMemo<
+        octocode_tools_shared::page_memo::Proven<CachedManifest>,
+    > = octocode_tools_shared::page_memo::PageMemo::reusable();
+    let manifest_path = dir.join(MANIFEST_FILE);
+    let key = memo_key(&manifest_path);
+    if let Some(cached) = MANIFESTS.current(&key, "") {
+        if cached.verify.holds() {
+            return Some(std::sync::Arc::clone(&cached.manifest));
+        }
+        MANIFESTS.evict(&key);
+    }
+    let proof = octocode_engine::stamp::Proof::capture(
+        [manifest_path.clone()],
+        octocode_engine::stamp::Link::Follow,
+        None,
+    );
+    let bytes = octocode_io::read::read_file_limited(&manifest_path, MANIFEST_BYTES)
+        .ok()
+        .flatten()?;
+    let raw_len = bytes.len();
+    let manifest = std::sync::Arc::new(evidence_manifest(serde_json::from_slice(&bytes).ok()?)?);
+    if let Some(proof) = proof
+        && let Some(verify) = SnapshotVerify::from_proof(
+            proof.clone(),
+            &[(&manifest_path, Some(&bytes), MANIFEST_BYTES)],
+        )
+    {
+        let weight = raw_len
+            .saturating_mul(2)
+            .saturating_add(proof.weight())
+            .saturating_add(verify.weight());
+        MANIFESTS.put_proven(
+            key,
+            String::new(),
+            weight,
+            proof,
+            std::sync::Arc::new(CachedManifest {
+                manifest: std::sync::Arc::clone(&manifest),
+                verify,
+            }),
+        );
+    }
+    Some(manifest)
 }
 
 /// The complete manifest, for reuse and freshness consumers that need its
@@ -203,6 +504,20 @@ pub(super) struct SnapshotMetadata {
     file_scope: Option<String>,
     pub(super) scope: Option<String>,
     pub(super) format_version: Option<u64>,
+    pub(super) source_set: Option<String>,
+}
+
+impl SnapshotMetadata {
+    fn weight(&self) -> usize {
+        [&self.root, &self.file_scope, &self.scope, &self.source_set]
+            .into_iter()
+            .flatten()
+            .map(String::capacity)
+            .fold(
+                std::mem::size_of::<Self>() + self.kind.capacity(),
+                usize::saturating_add,
+            )
+    }
 }
 
 /// When the newest snapshot of each root in `home` was published, from one
@@ -280,16 +595,73 @@ fn snapshot_order(id: &str) -> (&str, u64) {
 
 /// Published snapshot ids, oldest first, with numeric same-second sequences.
 pub(crate) fn list_snapshots(home: &Path) -> Vec<String> {
-    let mut ids = std::fs::read_dir(home)
+    snapshot_index(home)
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// Every published snapshot of `home` with its metadata, in
+/// [`list_snapshots`] order. Each manifest is read once, and the index is
+/// kept while the home and every manifest keep their stamps: a snapshot
+/// renamed in or out restamps the home.
+pub(super) fn snapshot_index(home: &Path) -> std::sync::Arc<Vec<(String, SnapshotMetadata)>> {
+    static INDEX: octocode_tools_shared::page_memo::PageMemo<
+        octocode_tools_shared::page_memo::Proven<Vec<(String, SnapshotMetadata)>>,
+    > = octocode_tools_shared::page_memo::PageMemo::reusable();
+    let key = memo_key(home);
+    if let Some(index) = INDEX.current(&key, "") {
+        return index;
+    }
+    let names = std::fs::read_dir(home)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| !name.starts_with('.') && is_snapshot(&home.join(name)))
+        .filter(|name| !name.starts_with('.'))
         .collect::<Vec<_>>();
-    ids.sort_by(|left, right| snapshot_order(left).cmp(&snapshot_order(right)));
-    ids
+    // Stamped before the manifests are read, and only once settled: an
+    // entry or manifest written meanwhile leaves no index behind.
+    let proof = octocode_engine::stamp::Proof::capture(
+        std::iter::once(home.to_path_buf())
+            .chain(names.iter().map(|name| home.join(name).join(MANIFEST_FILE))),
+        octocode_engine::stamp::Link::Follow,
+        Some(octocode_engine::stamp::settle_clock()),
+    );
+    let mut index = names
+        .into_iter()
+        .filter_map(|name| {
+            let metadata = read_snapshot_metadata(&home.join(&name))?;
+            Some((name, metadata))
+        })
+        .collect::<Vec<_>>();
+    index.sort_by(|(left, _), (right, _)| snapshot_order(left).cmp(&snapshot_order(right)));
+    let index = std::sync::Arc::new(index);
+    if let Some(proof) = proof.filter(octocode_engine::stamp::Proof::holds) {
+        let weight = index
+            .iter()
+            .map(|(id, metadata)| id.capacity().saturating_add(metadata.weight()))
+            .fold(proof.weight(), usize::saturating_add);
+        INDEX.put_proven(
+            key,
+            String::new(),
+            weight,
+            proof,
+            std::sync::Arc::clone(&index),
+        );
+    }
+    index
+}
+
+/// Whether [`list_snapshots`] of `home` lists `id`, without listing the
+/// home: `id` is one visible directory entry holding a snapshot.
+pub(super) fn is_published(home: &Path, id: &str) -> bool {
+    let dir = home.join(id);
+    !id.starts_with('.')
+        && Path::new(id).file_name() == Some(id.as_ref())
+        && std::fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_dir())
+        && is_snapshot(&dir)
 }
 
 /// Whether the directory a snapshot scanned is gone (not merely unreadable

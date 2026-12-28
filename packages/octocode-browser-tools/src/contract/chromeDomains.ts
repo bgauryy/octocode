@@ -139,7 +139,7 @@ const entryText = ({ name, mark, note }: ChromeDomainEntry) => {
 /** The map as instruction text, rendered from the data. */
 export const chromeDomainMapText = () =>
   [
-    'CDP map: `cdp` runs one method per fresh connection (scope and enable automatic; batch multi-step overrides/events in `run`); `protocol` with `{member:"*"}` lists domains, `{member:"<Domain>"}` shows commands, enable need and playbook.',
+    'CDP map: `cdp` runs one method per fresh connection (scope and enable automatic); `protocol {member:"<Domain>"}` shows its enable need and playbook.',
     ...chromeDomainFamilies
       .filter(({ brief }) => brief)
       .map(

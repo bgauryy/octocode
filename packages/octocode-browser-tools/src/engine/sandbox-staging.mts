@@ -16,6 +16,8 @@ import { join } from 'path';
 export const RUN_DIR_MAX_AGE_DAYS = 3;
 /** Same name shape the sandbox gives a run folder and `prune` matches. */
 export const RUN_DIR_RE = /^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}(?:-\d+)?$/;
+/** Per-session folder shape under `tmp/sessions/`. */
+export const SESSION_TMP_DIR_RE = /^(?:s-\d+-[0-9a-f]{8}|port-\d+)$/;
 /** Names the stamp of the helper set staged in a helpers folder. */
 export const STAMP_FILE = '.stage-hash';
 
@@ -80,21 +82,46 @@ export function stageHelpers(
   return copied;
 }
 
+/** Ephemeral cache directories under `packageTmpDir()` pruned by age/count. */
+export const PRUNABLE_CACHE_DIRS = [
+  'adapter',
+  'api-responses',
+  'evidence-index',
+  'flow-catalog',
+  'json-pointer-index',
+  'protocol',
+  'protocol-cache',
+  'proxy-captures',
+  'plans',
+  'redacted-har',
+] as const;
+
 /** A folder's last activity: nested writes do not bump its own mtime, so take its direct entries too. */
-function newestMtimeMs(path: string) {
-  let newest = statSync(path).mtimeMs;
-  for (const entry of readdirSync(path))
+function newestMtimeMs(path: string): number | null {
+  const rootStat = statSync(path, { throwIfNoEntry: false });
+  if (!rootStat) return null;
+  let newest = rootStat.mtimeMs;
+  let entries: string[];
+  try {
+    entries = readdirSync(path);
+  } catch {
+    return newest;
+  }
+  for (const entry of entries) {
     try {
-      newest = Math.max(newest, statSync(join(path, entry)).mtimeMs);
+      const entryStat = statSync(join(path, entry), { throwIfNoEntry: false });
+      if (entryStat) newest = Math.max(newest, entryStat.mtimeMs);
     } catch {
       // An entry that vanished mid-scan does not age the folder.
     }
+  }
   return newest;
 }
 
 /**
- * Removes run folders and expired cache entries (`adapter`, `evidence-index`, `protocol`, `plans`)
- * under `runsDir` last touched more than `maxAgeMs` before `nowMs`, except `keep`.
+ * Removes run folders and expired cache entries (`adapter`, `evidence-index`, `json-pointer-index`,
+ * `protocol-cache`, `proxy-captures`, `plans`) under `runsDir` last touched more than `maxAgeMs`
+ * before `nowMs`, except `keep`.
  * Session metadata, staged helpers, and scratch root folders stay intact.
  */
 export function pruneOldRunDirs(
@@ -114,14 +141,94 @@ export function pruneOldRunDirs(
     const path = join(runsDir, name);
     if (path === keep || !RUN_DIR_RE.test(name)) continue;
     try {
-      if (nowMs - newestMtimeMs(path) <= maxAgeMs) continue;
+      const touched = newestMtimeMs(path);
+      if (touched === null || nowMs - touched <= maxAgeMs) continue;
       rmSync(path, { recursive: true, force: true });
       removed.push(path);
     } catch {
       // Best effort: `prune` reports failures; a call never fails over old folders.
     }
   }
-  for (const cacheName of ['adapter', 'evidence-index', 'protocol', 'plans']) {
+  const sessionsBase = join(runsDir, 'sessions');
+  let sessionNames: string[] = [];
+  try {
+    sessionNames = readdirSync(sessionsBase);
+  } catch {
+    sessionNames = [];
+  }
+  for (const sessionName of sessionNames) {
+    if (!SESSION_TMP_DIR_RE.test(sessionName)) continue;
+    const sessionPath = join(sessionsBase, sessionName);
+    if (keep === sessionPath || keep.startsWith(`${sessionPath}/`)) continue;
+    const sessionTouchedBefore = newestMtimeMs(sessionPath);
+    let children: string[] = [];
+    try {
+      children = readdirSync(sessionPath);
+    } catch {
+      continue;
+    }
+    for (const child of children) {
+      const childPath = join(sessionPath, child);
+      if (childPath === keep) continue;
+      if (RUN_DIR_RE.test(child)) {
+        try {
+          const touched = newestMtimeMs(childPath);
+          if (touched === null || nowMs - touched <= maxAgeMs) continue;
+          rmSync(childPath, { recursive: true, force: true });
+          removed.push(childPath);
+        } catch {
+          // Best effort.
+        }
+        continue;
+      }
+      if (
+        child === 'screencasts' ||
+        child === 'logpoints' ||
+        child === 'scratch'
+      ) {
+        let subEntries: string[] = [];
+        try {
+          subEntries = readdirSync(childPath);
+        } catch {
+          continue;
+        }
+        for (const sub of subEntries) {
+          const subPath = join(childPath, sub);
+          if (subPath === keep) continue;
+          try {
+            const info = statSync(subPath, { throwIfNoEntry: false });
+            if (!info) continue;
+            const touched = info.isDirectory()
+              ? (newestMtimeMs(subPath) ?? info.mtimeMs)
+              : info.mtimeMs;
+            if (nowMs - touched <= maxAgeMs) continue;
+            rmSync(subPath, { recursive: true, force: true });
+            removed.push(subPath);
+          } catch {
+            // Best effort.
+          }
+        }
+        try {
+          if (readdirSync(childPath).length === 0)
+            rmSync(childPath, { recursive: true, force: true });
+        } catch {
+          // Best effort.
+        }
+      }
+    }
+    try {
+      if (
+        sessionTouchedBefore !== null &&
+        nowMs - sessionTouchedBefore > maxAgeMs &&
+        readdirSync(sessionPath).length === 0
+      ) {
+        rmSync(sessionPath, { recursive: true, force: true });
+      }
+    } catch {
+      // Best effort.
+    }
+  }
+  for (const cacheName of PRUNABLE_CACHE_DIRS) {
     const cacheDir = join(runsDir, cacheName);
     let children: string[];
     try {
@@ -133,9 +240,10 @@ export function pruneOldRunDirs(
       const childPath = join(cacheDir, child);
       if (childPath === keep) continue;
       try {
-        const info = statSync(childPath);
+        const info = statSync(childPath, { throwIfNoEntry: false });
+        if (!info) continue;
         const touched = info.isDirectory()
-          ? newestMtimeMs(childPath)
+          ? (newestMtimeMs(childPath) ?? info.mtimeMs)
           : info.mtimeMs;
         if (nowMs - touched <= maxAgeMs) continue;
         rmSync(childPath, { recursive: true, force: true });

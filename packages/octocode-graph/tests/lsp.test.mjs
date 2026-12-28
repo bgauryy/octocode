@@ -5,11 +5,11 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { tempDir } from './test-tmp.mjs';
 
-async function probe(t, { mode, category, resolvedSymbol, roles = [], declarations = [], partial = '', partialIndex, sameIndex = false, calls = [], symbols = [], batchSize = 2 } = {}) {
+async function probe(t, { matches, mode, category, resolvedSymbol, roles = [], declarations = [], partial = '', partialIndex, sameIndex = false, calls = [], symbols = [], batchSize = 2 } = {}) {
   const root = tempDir('graph-lsp-pages-');
   const script = join(root, 'fake.mjs');
   // The fake CLI and the runner are fixed code; what each probe varies reaches them as data (a file, argv).
-  writeFileSync(join(root, 'probe.json'), JSON.stringify({ partial, partialIndex, resolvedSymbol, target: join(root, 'target.ts'), category: category ?? '', all: mode === 'all', sameIndex }));
+  writeFileSync(join(root, 'probe.json'), JSON.stringify({ matches, partial, partialIndex, resolvedSymbol, caller: join(root, 'source.ts'), target: join(root, 'target.ts'), category: category ?? '', all: mode === 'all', sameIndex }));
   writeFileSync(script, `import { readFileSync } from 'node:fs';
 const P = JSON.parse(readFileSync(new URL('./probe.json', import.meta.url), 'utf8'));
 const [tool,,json] = process.argv.slice(2);
@@ -20,12 +20,13 @@ const partialIndex = P.partialIndex;
 const row = (index, name = 'target') => ({index, data: {kind: 'matches', resolvedSymbol: P.resolvedSymbol, ...(reason && (partialIndex === undefined || index === partialIndex) ? {isPartial: true, partialReasons: [reason]} : {}), files: [{path: P.target, matches: [{symbolName: name, line: 1, sites: [{line: 3}]}]}]}});
 if(tool==='schema') console.log(JSON.stringify({queries:{maxItems:2}}));
 else if(input.queries?.[0]?.operation === 'documentSymbols') { console.error('outline unavailable'); process.exit(5); }
+else if (P.matches) console.log(JSON.stringify({results:input.queries.map((_,index)=>({index,data:{...(reason ? {isPartial: true, partialReasons: [reason]} : {}),files:[{path:P.caller,matches:P.matches.map(m=>m.replace('$target',P.target))}]}}))}));
 else if (P.category) console.log(JSON.stringify({results:input.queries.map((_,index)=>({index,status:'empty',data:{category:P.category,reason:'definition outside scope'}}))}));
 else if (P.all) console.log(JSON.stringify({results:input.queries.map((_, index)=>row(index))}));
 else if(input.cursor) console.log(JSON.stringify({results:[P.sameIndex ? row(0, 'other') : row(1)]}));
 else console.log(JSON.stringify({results:[row(0)], next:{kind:'continue',tool:'lspSearch',input:{cursor:'tail'}}}));
 `);
-  const D = { files: [{id:'source.ts', roles}, {id:'target.ts', roles:['test']}], symbols: [{id:'source.ts#first',file:'source.ts',name:'first',kind:'function',line:1},{id:'source.ts#second',file:'source.ts',name:'second',kind:'function',line:4},{id:'target.ts#target',file:'target.ts',name:'target',kind:'function',line:1}], calls, hubFiles:['source.ts'], coverage:{} };
+  const D = { files: [{id:'source.ts', roles}, {id:'target.ts', roles:['test']}], symbols: [{id:'source.ts#first',file:'source.ts',name:'first',kind:'function',line:1,endLine:3},{id:'source.ts#second',file:'source.ts',name:'second',kind:'function',line:4,endLine:6},{id:'target.ts#target',file:'target.ts',name:'target',kind:'function',line:1,endLine:3}], calls, hubFiles:['source.ts'], coverage:{}, snapshot:{isPartial:false} };
   D.symbols.push(...symbols);
   if (sameIndex) D.symbols.splice(1, 1);
   const source = `const [url, input] = process.argv.slice(1);
@@ -266,4 +267,100 @@ console.log(JSON.stringify({results: input.queries.map((q, index) => ({index, da
   assert.equal(result.carried, 1);
   assert.deepEqual(out.calls.map((c) => [c.source, c.target, c.via]).sort(), [['a.ts#kept', 'c.ts#helper', 'both'], ['a.ts#kept', 'c.ts#only', 'lsp']]);
   assert.deepEqual(out.symbols.filter((s) => s.probed).map((s) => s.id).sort(), ['a.ts#fresh', 'a.ts#kept']);
+});
+
+test('native compact callees confirm across files and retain same-file sites', async t => {
+  const source = 'source.ts#first';
+  const target = 'target.ts#target';
+  const { D, result } = await probe(t, {
+    calls: [{ source, target, via: 'graph' }],
+    matches: [
+      '1-1:function target (path $target, at 3:2)',
+      '4-7:function second (at 2:2|3, through Type.f at lib.ts:20)',
+      '10-10:method other (path $target, more {"sites":[{"line":2},{"line":4}],"detail":"x (at 7)"})',
+    ],
+  });
+  assert.equal(result.both, 1);
+  assert.equal(D.calls.find(c => c.source === source && c.target === target).via, 'both');
+  assert.deepEqual(D.calls.find(c => c.target === 'source.ts#second').lines, [2, 3]);
+  assert.deepEqual(D.calls.find(c => c.target === 'target.ts#other@10').lines, [2, 4]);
+});
+
+test('an unreadable native callee is never a confirmed empty probe', async t => {
+  const { result } = await probe(t, { matches: ['unknown call format'] });
+  assert.equal(result.resolved, 0);
+  assert.ok(result.unanswered.every(row => row.reasons.includes('unreadableCallee')));
+});
+
+test('an unreadable row leaves other callee evidence intact and the probe partial', async t => {
+  const { D, result } = await probe(t, {
+    matches: ['1-1:function target (path $target, at 3:2)', 'unknown call format'],
+  });
+  assert.equal(result.resolved, 0);
+  assert.equal(result.partialWithMatches, 2);
+  assert.equal(D.calls.length, 2);
+  assert.ok(D.calls.every(c => c.target === 'target.ts#target'));
+});
+
+test('a line deviation landing inside the probed declaration is its own answer; outside it or beside a rival it is movedSource', async t => {
+  // The graph's declaration starts at its decorator/template line: the server found the name lower, inside the span.
+  const inside = await probe(t, { mode: 'all', batchSize: 1, resolvedSymbol: { lineDeviation: 1, foundAtLine: 2 } });
+  // The fake reports line 2 for every probe: it is inside `first` (1-3) and `target` (1-3), outside `second` (4-6).
+  assert.equal(inside.result.resolved, 2, JSON.stringify(inside.result));
+  assert.deepEqual(inside.result.unanswered.map(x => x.id), ['source.ts#second']);
+  const outside = await probe(t, { mode: 'all', resolvedSymbol: { lineDeviation: 9, foundAtLine: 12 } });
+  assert.ok(outside.result.unanswered.length > 0 && outside.result.unanswered.every(x => x.reasons.includes('movedSource')));
+  const rival = await probe(t, { mode: 'all', resolvedSymbol: { lineDeviation: 1, foundAtLine: 2, alternatives: [{ foundAtLine: 3, lineDeviation: 2 }] } });
+  assert.ok(rival.result.unanswered.length > 0 && rival.result.unanswered.every(x => x.reasons.includes('movedSource')));
+});
+
+test('a systemic failure on a language\'s first batch stops its remaining probes and says what to do', async t => {
+  const { D, result, events } = await probe(t, { partial: 'noCompileDatabase', batchSize: 1 });
+  assert.equal(result.resolved, 0);
+  assert.equal(result.lsp, 'unanswered');
+  assert.equal(result.unanswered.length, 2);
+  assert.ok(result.unanswered.every(x => x.reasons.includes('noCompileDatabase')));
+  assert.equal(result.stopped.length, 1);
+  assert.equal(result.stopped[0].reason, 'noCompileDatabase');
+  assert.equal(result.stopped[0].skipped, 1, 'the second batch was never sent');
+  assert.match(result.stopped[0].action, /compile_commands\.json/);
+  assert.ok(events.some(e => e.type === 'note' && /compile_commands/.test(e.text)));
+  // Every probe unanswered: the saved coverage says LSP is unavailable.
+  assert.equal(D.coverage.lsp, 'unavailable');
+  assert.equal(D.coverage.isPartial, true);
+  assert.ok(D.coverage.partialReasons.includes('lspUnanswered'));
+});
+
+test('an answer with analysis errors confirms what it found but proves no absence', async t => {
+  const source = 'source.ts#first';
+  const target = 'target.ts#target';
+  const overload = 'target.ts#Other.target';
+  const { D, result } = await probe(t, {
+    partial: 'documentAnalysisErrors',
+    batchSize: 1,
+    calls: [{source, target, via:'graph'}, {source, target:overload, via:'graph'}],
+    symbols: [{id:overload, file:'target.ts', name:'target', kind:'method', line:9}],
+  });
+  // The found callee confirms the graph's edge; the unfound one is not a disagreement.
+  assert.equal(result.both, 1);
+  assert.equal(result.graphOnly, 0);
+  assert.ok(result.unanswered.every(x => x.reasons.includes('documentAnalysisErrors')));
+  assert.deepEqual(D.calls.filter(e => e.source === source).map(e => [e.target, e.via]), [[target,'both'], [overload,'graph']]);
+  // Answers that found callees are not a systemic failure: the language keeps probing.
+  assert.deepEqual(result.stopped, []);
+  assert.equal(result.probed, 2);
+  // Some probes answered, all incomplete: the saved coverage says LSP is partial.
+  assert.equal(D.coverage.lsp, 'partial');
+  assert.ok(D.coverage.isPartial && D.snapshot.isPartial);
+  assert.ok(D.coverage.partialReasons.includes('lspPartial'));
+  // Nor are empty ones: the server answered the document; its callees may all lie outside the graph.
+  const empty = await probe(t, { partial: 'documentAnalysisErrors', batchSize: 1, matches: [] });
+  assert.deepEqual(empty.result.stopped, []);
+  assert.equal(empty.result.probed, 2);
+});
+
+test('a non-systemic gap keeps probing the language', async t => {
+  const { result } = await probe(t, { partial: 'buildScriptsOff', batchSize: 1 });
+  assert.deepEqual(result.stopped, []);
+  assert.equal(result.probed, 2);
 });

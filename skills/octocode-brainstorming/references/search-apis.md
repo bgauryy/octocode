@@ -1,4 +1,4 @@
-Load when setting up or changing a search vendor's key or endpoint. What each `search.mjs` flag sends and direct calls: [search API requests](search-api-requests.md). Per-vendor endpoints, fields, costs and errors: [Tavily, Exa and Serper](search-api-vendors.md), [DeepSeek](search-api-deepseek.md). Choosing a vendor or `--kind`: [research surfaces](research.md#vendors). Search errors: [search keys](research-keys.md).
+Load when setting up or changing a search vendor's key or endpoint. What each `search.mjs` flag sends and direct calls: [search API requests](search-api-requests.md). Per-vendor endpoints, fields, costs and errors: [Tavily, Exa and Serper](search-api-vendors.md), [DeepSeek](search-api-deepseek.md). Choosing a vendor or `--kind`: [research surfaces](research-surfaces.md#vendors). Search errors: [search keys](research-keys.md).
 
 # Search APIs and their configuration
 
@@ -24,7 +24,7 @@ Load when setting up or changing a search vendor's key or endpoint. What each `s
 
 ### Set, check and remove
 
-Run from the workspace root. No command prints a key value.
+Execute key commands from the project root so `.octocode/.env` is discovered; no command prints a secret.
 
 ```bash
 node <skill-folder>/scripts/keys.mjs list TAVILY_API_KEY EXA_API_KEY SERPER_API_KEY DEEPSEEK_API_KEY   # set or missing, and the source of each

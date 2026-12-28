@@ -14,3 +14,15 @@ export function string(value: unknown, field: string): string {
     throw new Error(`Expected a nonempty string for ${field}`);
   return value;
 }
+
+// Providers of one immutable export share the file set across workers and profiles.
+const fileSets = new WeakMap<unknown[], ReadonlySet<string>>();
+export function graphFileIds(graph: Record<string, unknown>) {
+  const files = list(graph.files, 'graph files');
+  let ids = fileSets.get(files);
+  if (!ids) {
+    ids = new Set(files.map(f => string(record(f).id, 'file id')));
+    fileSets.set(files, ids);
+  }
+  return ids;
+}

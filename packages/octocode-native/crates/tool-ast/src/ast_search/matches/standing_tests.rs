@@ -70,7 +70,7 @@ fn chain(
             }
         }
         let out = run(&root.0, query.clone()).expect("page");
-        assert_row_contract(ToolId::AstSearch, &out);
+        assert_row_contract(ToolId::StructureSearch, &out);
         let listed = file_rows(&out);
         if out["warnings"]
             .to_string()
@@ -95,7 +95,7 @@ fn chain(
         };
         query = next["input"]["queries"][0].clone();
     }
-    unreachable!()
+    panic!("unexpected standing")
 }
 
 fn ranked(root: &Fixture, extra: Value) -> Value {
@@ -128,7 +128,7 @@ fn a_ranked_scan_lists_the_same_pages_in_the_same_order_whatever_the_cut() {
         json_fixture(
             r#"{
                 "sort": {"by": "matchCount", "order": "desc"},
-                "view": "files"
+                "view": "paths"
             }"#,
         ),
         json_fixture(

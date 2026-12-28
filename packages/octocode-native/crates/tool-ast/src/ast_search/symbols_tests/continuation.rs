@@ -45,14 +45,14 @@ fn names(page: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-/// The query of page 2 of the result whose first page is `first`, with
+/// The query of page 2 (from row 3) of the result whose first page is `first`, with
 /// `change` applied: a continuation the way a client builds it.
 fn second_page(
     root: &std::path::Path,
     first: &serde_json::Value,
     change: serde_json::Value,
 ) -> serde_json::Value {
-    let mut row = json!({"operation":"symbols","path":root.to_string_lossy(),"limit":3,"page":2,"snapshot":octocode_runtime_base::test_support::pinned_snapshot(first)});
+    let mut row = json!({"operation":"symbols","path":root.to_string_lossy(),"limit":3,"rowOffset":3,"snapshot":octocode_runtime_base::test_support::pinned_snapshot(first)});
     row.as_object_mut()
         .expect("object")
         .extend(change.as_object().expect("object").clone());
@@ -66,10 +66,11 @@ fn the_pages_of_a_directory_outline_are_the_whole_pass_and_parse_once() {
     let root = Fixture::new();
     settled_files(&root.0);
     let before = parses(&root.0);
-    let pages = walk(
+    let pages = walk_within(
         &root.0,
-        json!({"operation":"symbols","path":root.0,"limit":3}),
+        json!({"operation":"symbols","path":root.0}),
         names,
+        600,
     );
     // The whole pass, after the walk: a first page's outline is kept for
     // the requests after it (whatever their limit), so asked first it would
@@ -196,7 +197,7 @@ fn an_edited_file_restarts_its_continuation() {
         let page = |first: &serde_json::Value, page: u64| {
             run_lead(
                 &root.0,
-                json!({"operation":"symbols","path":file,"limit":3,"page":page,"snapshot":octocode_runtime_base::test_support::pinned_snapshot(first)}),
+                json!({"operation":"symbols","path":file,"limit":3,"rowOffset":(page - 1) * 3,"snapshot":octocode_runtime_base::test_support::pinned_snapshot(first)}),
             )
         };
         let first = run_lead(
@@ -264,7 +265,7 @@ fn a_test_scoped_file_outline_follows_its_parent_module() {
         "{first}"
     );
     let mut next = row;
-    next["page"] = json!(2);
+    next["rowOffset"] = json!(3);
     next["snapshot"] = octocode_runtime_base::test_support::pinned_snapshot(&first).clone();
     let second = run_lead(&root.0, next.clone());
     assert!(second.get("errorCode").is_none(), "{second}");
@@ -308,7 +309,7 @@ fn a_test_scoped_directory_outline_follows_a_parent_outside_its_scope() {
             "{test_code}: {first}"
         );
         let mut next = row;
-        next["page"] = json!(2);
+        next["rowOffset"] = json!(3);
         next["snapshot"] = octocode_runtime_base::test_support::pinned_snapshot(&first).clone();
         let second = run_lead(&root.0, next.clone());
         assert!(second.get("errorCode").is_none(), "{test_code}: {second}");
@@ -331,7 +332,7 @@ fn an_outline_with_no_test_code_filter_keeps_its_stored_set() {
         }
         let first = run_lead(&root.0, row.clone());
         let mut next = row;
-        next["page"] = json!(2);
+        next["rowOffset"] = json!(3);
         next["snapshot"] = octocode_runtime_base::test_support::pinned_snapshot(&first).clone();
         let parsed = parses(&root.0);
         std::fs::write(&parent, GATED).expect("gate");
@@ -412,11 +413,11 @@ fn a_later_outline_page_states_no_scan_fact_of_the_pass() {
     root.write("src/b.test.ts", numbered_functions(2));
     octocode_engine::stamp::settle_written_so_far();
     for (path, test_code) in [("src/a.ts", false), ("src", true)] {
-        let mut row = json!({"operation":"symbols","path":root.0.join(path),"limit":3});
+        let mut row = json!({"operation":"symbols","path":root.0.join(path)});
         if test_code {
             row["testCode"] = json!("exclude");
         }
-        let pages = walk(&root.0, row, symbol_rows);
+        let pages = walk_within(&root.0, row, symbol_rows, 400);
         assert!(pages.len() > 2, "{path}: {pages:?}");
         assert!(pages[0]["filesScanned"].is_u64(), "{path}: {}", pages[0]);
         assert_eq!(

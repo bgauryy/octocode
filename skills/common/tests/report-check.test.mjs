@@ -91,3 +91,63 @@ test('--check refuses output options and missing files with exit 1', (t) => {
   assert.equal(check(renderer, join(root, 'missing.md'), root).status, 1);
   assert.deepEqual(readdirSync(root), ['r.md']);
 });
+
+test('custom strict render checks the same contract as --check, preserving the last good output', t => {
+  const root = workspace(t);
+  const script = resolve(skillsRoot, 'octocode-engineer/scripts/render-report.mjs');
+  const input = join(root, 'review.md'), out = join(root, 'review.html');
+  const valid = report('Done', ['Findings', 'Decision', 'Checks']);
+  const run = () => spawnSync(process.execPath, [script, input, '--workspace', root, '--strict', '--out', out, '--json'], {encoding:'utf8'});
+  writeFileSync(input, valid);
+  assert.equal(run().status, 0);
+  const saved = readFileSync(out);
+  for (const bad of [valid.replace('Done','Invalid'), valid.replace('# Report',''), valid.replace('Answer.',''),
+      valid.replace('Evidence.', '<!-- fill me -->'), valid.replace('Evidence.', '### Empty'),
+      valid.replace('## Findings','~~~md\n## Findings'), valid.replace('## Checks','<!--\n## Checks\n-->')]) {
+    writeFileSync(input, bad);
+    const result = run();
+    assert.equal(result.status, 2, bad);
+    assert.deepEqual(JSON.parse(result.stderr).warnings, JSON.parse(check(script, input, root, '--json').stdout).warnings);
+    assert.deepEqual(readFileSync(out), saved);
+  }
+});
+
+test('skill ownership stops at workspace boundaries and ignores scratch ancestors', async t => {
+  const {buildManifest} = await import('../scripts/lib/report/render.mjs');
+  const tmp = workspace(t), dir = join(tmp,'.octocode','tmp','octocode-skills','demo');
+  mkdirSync(dir, {recursive:true});
+  const file = join(dir,'ordinary.md');
+  writeFileSync(file, '# Guide\n\nAn ordinary guide.');
+  for (const root of [tmp, dir]) {
+    const [entry] = buildManifest(file,{workspace: root}).documents;
+    assert.equal(entry.kind, null);
+    assert.equal(entry.skill, null);
+  }
+});
+
+test('custom reports in a workspace tmp directory use the invoking contract', t => {
+  const root = workspace(t), dir = join(root, 'tmp');
+  mkdirSync(dir);
+  const file = join(dir, 'answer.md');
+  const owner = join(skillsRoot,'octocode-engineer/scripts/render-report.mjs');
+  writeFileSync(file, report('Done', ['Findings','Decision','Checks']));
+  assert.equal(check(owner, file, root).status, 0);
+  writeFileSync(file, readFileSync(file,'utf8').replace('Done','Wrong'));
+  assert.match(check(owner, file, root).stdout, /"Wrong" is not one of/);
+});
+
+test('the capture path must be a directory and validation never resolves display-only links', async t => {
+  const fs = (await import('node:fs')).default;
+  const {checkReports} = await import('../scripts/lib/report/render.mjs');
+  const root = workspace(t), dir = join(root,'.octocode','octocode-skills');
+  mkdirSync(dir, {recursive:true});
+  const file = join(dir, `${today}-test.md`), ref = join(root,'ref.md');
+  writeFileSync(ref, '# Example');
+  const body = report('Ready',['Changes','Unchecked']).replace('question:', 'captures: ref.md\nquestion:');
+  writeFileSync(file, `${body}\n[Evidence](../../ref.md#example)`);
+  const read = t.mock.method(fs, 'readFileSync');
+  const result = checkReports(file,{workspace:root});
+  assert.equal(read.mock.calls.filter(c => c.arguments[0] === ref).length, 0);
+  assert.equal(result.validation, 'failed');
+  assert.match(result.warnings.join(' '), /captures.*directory/);
+});

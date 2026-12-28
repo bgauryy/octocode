@@ -29,7 +29,7 @@ fn offers(row: &Value, tool: &str) -> bool {
 
 /// `options` of a server configured to run build scripts.
 fn build_scripts_on() -> Value {
-    let mut options = octocode_engine::lsp::config::rust_analyzer_headless_options();
+    let mut options = octocode_lsp::config::rust_analyzer_headless_options();
     options["cargo"]["buildScripts"]["enable"] = json!(true);
     options
 }

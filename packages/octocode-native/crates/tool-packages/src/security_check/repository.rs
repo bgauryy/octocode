@@ -74,6 +74,17 @@ pub struct RepoFailure {
     pub why: String,
 }
 
+impl RepoFailure {
+    /// What GitHub did, as a sentence's own words: a refusal is an answer.
+    pub(super) fn fact(&self) -> &'static str {
+        match self.code {
+            ErrorCode::Authentication | ErrorCode::PermissionDenied => "GitHub refused the request",
+            ErrorCode::RateLimited => "GitHub's rate limit stopped the request",
+            _ => "GitHub did not answer",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum RepoRead {
     Found(RepoFacts),
@@ -258,8 +269,12 @@ impl RepositoryId {
         })
     }
 
+    pub(super) fn is_github(&self) -> bool {
+        self.host == GITHUB_HOST
+    }
+
     pub(super) fn on_github(&self) -> bool {
-        self.host == GITHUB_HOST && is_owner(&self.owner) && is_name(&self.name)
+        self.is_github() && is_owner(&self.owner) && is_name(&self.name)
     }
 }
 
@@ -301,6 +316,15 @@ pub(super) fn parse(text: &str) -> Result<(String, String), ArtifactError> {
 }
 
 /// `YYYY-MM-DD` of a GitHub timestamp.
+/// A timestamp in UTC whole seconds (`YYYY-MM-DDTHH:MM:SSZ`); text that is
+/// no timestamp as it stands.
+pub(super) fn whole_seconds(timestamp: &str) -> String {
+    octocode_runtime_base::civil_date::parse_rfc3339(timestamp).map_or_else(
+        || timestamp.to_owned(),
+        |(secs, _)| octocode_runtime_base::civil_date::iso8601_secs(secs),
+    )
+}
+
 pub(super) fn day(timestamp: &str) -> String {
     timestamp.chars().take(10).collect()
 }
@@ -330,7 +354,7 @@ pub(super) fn cautions(
             found.extend(caution(
                 contract,
                 "repositoryMissing",
-                format!("GitHub shows this credential no such repository, read {today}."),
+                format!("GitHub shows this call no such repository, read {today}."),
             ));
             return found;
         }
@@ -385,7 +409,7 @@ pub(super) fn repository_block(facts: &RepoFacts, today: &str) -> Value {
     let mut block = json!({
         "owner": facts.owner, "repo": facts.name,
         "stars": facts.stars, "forks": facts.forks, "archived": facts.archived,
-        "fork": facts.fork, "defaultBranch": facts.default_branch, "readOn": today,
+        "fork": facts.fork, "defaultBranch": facts.default_branch, "observedAt": today,
     });
     // The page address is stated only when it is not the one owner and name
     // already give.
@@ -398,8 +422,9 @@ pub(super) fn repository_block(facts: &RepoFacts, today: &str) -> Value {
     {
         block["url"] = json!(facts.url);
     }
+    // The push time GitHub states, in UTC whole seconds (concept 12).
     if let Some(pushed) = &facts.pushed_at {
-        block["pushedAt"] = json!(day(pushed));
+        block["pushedAt"] = json!(whole_seconds(pushed));
     }
     if let Some(license) = &facts.license {
         block["license"] = json!(license);
@@ -440,10 +465,10 @@ fn sentence(owner: &str, repo: &str, read: &RepoRead, fired: &[Value]) -> String
             }
         ),
         RepoRead::Missing => format!(
-            "{target}: GitHub has no such repository, or it is private and this credential cannot see it.{tail}"
+            "{target}: GitHub has no such repository, or it is private and this call cannot see it.{tail}"
         ),
-        RepoRead::Failed(_) => {
-            format!("{target}: GitHub did not answer, so nothing is known of it.")
+        RepoRead::Failed(failure) => {
+            format!("{target}: {}, so nothing is known of it.", failure.fact())
         }
     }
 }
@@ -485,7 +510,7 @@ pub(super) fn advisory_status(entry: &mut Value, held: usize) {
 
 /// The `sources[]` entry for a GitHub read, with its failure's code and reason.
 pub(super) fn github_source(read: &RepoRead, status: &str, today: &str) -> Value {
-    let mut source = json!({"source": "github", "status": status, "readOn": today});
+    let mut source = json!({"source": "github", "status": status, "observedAt": today});
     if let RepoRead::Failed(failure) = read {
         source["errorCode"] = json!(failure.code);
         // A refusal the rows share is the response's to state once
@@ -518,7 +543,6 @@ fn osv_failure(failed: &[(String, ArtifactError)]) -> String {
 pub(super) async fn run(
     (owner, name): (&str, &str),
     resume: Option<&str>,
-    brief: Map<String, Value>,
     view: SecurityCheckView,
     net: &Net<'_>,
 ) -> Result<Value, ArtifactError> {
@@ -537,18 +561,31 @@ pub(super) async fn run(
     };
     let mut osv_part = None;
     let mut reads_on = None;
+    let mut scorecard = None;
     if let RepoRead::Found(facts) | RepoRead::Moved(facts) = &read {
         data["repository"] = repository_block(facts, &today);
-        let listed = advisories::list(
-            owner,
-            name,
-            facts.visibility,
-            net,
-            &Selection::All,
-            from.as_ref(),
-            super::source::View::of(view),
-        )
-        .await?;
+        // The Scorecard is a fact of the repository: the page that begins the
+        // walk states it, as it states the repository's other facts.
+        let (listed, card) = tokio::join!(
+            advisories::list(
+                owner,
+                name,
+                facts.visibility,
+                net,
+                &Selection::All,
+                from.as_ref(),
+                super::source::View::of(view),
+            ),
+            async {
+                if from.is_none() {
+                    Some(super::scorecard::read(facts, net).await)
+                } else {
+                    None
+                }
+            }
+        );
+        let listed = listed?;
+        scorecard = card;
         reads_on = listed.resume.clone();
         if listed.osv_skipped {
             let reason = if facts.visibility == Visibility::Unknown {
@@ -605,6 +642,7 @@ pub(super) async fn run(
                 SecurityCheckView::Summary => rows,
                 SecurityCheckView::Details => listed.records,
             });
+            read_fixes(&mut data, owner, name, &listed.fixes_apart);
         }
         if let Some(stopped) = stopped {
             // Nothing read is a source that did not answer, not a partial one.
@@ -625,6 +663,9 @@ pub(super) async fn run(
     if let (Some(part), Some(sources)) = (osv_part, data["sources"].as_array_mut()) {
         sources.push(part);
     }
+    if let Some(scorecard) = &scorecard {
+        scorecard.apply(&mut data, &today);
+    }
     if let Some(failure) = &failure {
         super::source::state_refusal(&mut data, failure);
         super::source::source_failed(&mut data, std::slice::from_ref(&failure.why));
@@ -642,7 +683,7 @@ pub(super) async fn run(
         );
     }
     if let Some(saved) = reads_on {
-        let mut next = brief;
+        let mut next = Map::new();
         next.insert("operation".into(), json!("repository"));
         name_in(&mut next, owner, name);
         super::summary::carry(view, &mut next);
@@ -660,6 +701,27 @@ pub(super) async fn run(
     }
     octocode_runtime_base::response::result::finish_calls(&mut data);
     Ok(in_view(view, data))
+}
+
+/// Says which brief rows state no `fixedIn` though their records state fixes,
+/// each package its own, and leads to the reads that list every one: a row
+/// with no fix would otherwise read as one nobody fixed.
+fn read_fixes(data: &mut Value, owner: &str, name: &str, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
+    paging::push_warnings(
+        data,
+        [format!(
+            "{} of these advisories affect several packages with fixes of their own, so their rows state no fixedIn: related reads each one's fixes by package.",
+            ids.len()
+        )],
+    );
+    // The repository keeps its own advisory, which the global database may lack.
+    let mut fields = Map::new();
+    name_in(&mut fields, owner, name);
+    super::answer::advisory_reads(data, "readFixes", &ids, &fields, true);
 }
 
 /// The finished row as `view` states it.

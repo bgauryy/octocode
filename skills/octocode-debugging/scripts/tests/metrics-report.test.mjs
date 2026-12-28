@@ -67,3 +67,11 @@ test('the CLI runs when the skill folder is reached through a symlink', async (t
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /^Usage: node metrics-report\.mjs/);
 });
+
+test('missing counters stay unavailable through the next delta, while gauges recover immediately', () => {
+  const rows = seriesFrom(jsonl(start, { event: 'sample', elapsedMs: 10 }, sample(20, 8, 2), sample(30, 9, 3)));
+  assert.deepEqual(rows.map(r => r.gcMs), [null, null, 1]);
+  assert.deepEqual(rows.map(r => r.cpuPercent), [null, null, 10]);
+  assert.deepEqual(rows.map(r => r.rssMiB), [null, 1, 1]);
+  assert.doesNotMatch(render(rows), /NaN|Infinity/);
+});

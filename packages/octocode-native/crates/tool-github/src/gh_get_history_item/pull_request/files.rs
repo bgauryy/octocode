@@ -15,10 +15,8 @@ use serde_json::{Map, Value};
 /// What the changed-file section of a read found.
 #[derive(Default)]
 pub(in crate::gh_get_history_item) struct FileOutcome {
-    pub(super) review: Vec<String>,
     pub(in crate::gh_get_history_item) unsearched: Vec<String>,
-    /// The first unsearched path and the commit holding its text (the
-    /// base for a removed file, else the head).
+    /// Each searchable path at the revision holding its text.
     pub(in crate::gh_get_history_item) leads_unsearched: Vec<(String, Option<String>)>,
     /// `(dropped, listed)` changed files of the `matchString` filter.
     pub(in crate::gh_get_history_item) match_dropped: Option<(usize, usize)>,
@@ -38,23 +36,6 @@ pub(in crate::gh_get_history_item) struct FileOutcome {
     pub(in crate::gh_get_history_item) clipped: Vec<(String, Vec<(usize, usize)>)>,
 }
 
-/// The files the cross-tool reads below cover, as loaded (shaping consumes
-/// them): a file page's first patch window reports every file GitHub sent
-/// without a patch, so each page leads to the source of its own. A later
-/// patch window of a page repeats none of it.
-fn lead_files(query: &HistoryItemRequest, loaded: &[Value]) -> Option<Vec<Value>> {
-    if gh_get_history_item_query::char_offset(query).is_some() {
-        return None;
-    }
-    Some(
-        loaded
-            .iter()
-            .filter(|file| file.get("patch").is_none())
-            .cloned()
-            .collect(),
-    )
-}
-
 pub(super) fn shape_files_section(
     row: &mut Value,
     pagination: &mut Map<String, Value>,
@@ -65,7 +46,6 @@ pub(super) fn shape_files_section(
     plan: &PrPlan,
 ) -> FileOutcome {
     let file_filter = plan.file_filter();
-    let lead_files = lead_files(query, &loaded.items);
     let listed = loaded.state.skipped + loaded.items.len();
     let state = loaded.state;
     // An `include`/`status` scope that matched no changed file at all.
@@ -94,33 +74,16 @@ pub(super) fn shape_files_section(
         wants.has(Section::Patches),
         plan.scope.as_ref(),
     );
-    // The diff's side reads name only a file the page shows (the filter keeps
-    // more files than one patch window packs).
-    let shown = |file: &Value| {
-        file_filter.matches(file)
-            && shaped.shown.as_ref().is_none_or(|paths| {
-                paths
-                    .iter()
-                    .any(|path| Some(path.as_str()) == str_at(file, "/filename"))
-            })
-    };
-    // Source reads use the shown diff's head and base identities.
-    let side_reads = match lead_files
-        .as_deref()
-        .filter(|_| wants.has(Section::Patches))
-    {
-        None => Vec::new(),
-        Some(files) => pr_menu::change_reads(
-            gh_get_history_item_query::owner(query),
-            gh_get_history_item_query::repo(query),
-            files,
-            &pr_menu::ChangeSides {
-                new_ref: str_at(raw, "/head/sha").filter(|sha| !sha.is_empty()),
-                old_ref: str_at(raw, "/base/sha").filter(|sha| !sha.is_empty()),
-            },
-            shown,
-        ),
-    };
+    let side_reads = pr_menu::change_reads(
+        gh_get_history_item_query::owner(query),
+        gh_get_history_item_query::repo(query),
+        &shaped.recovery,
+        &pr_menu::ChangeSides {
+            new_ref: str_at(raw, "/head/sha").filter(|sha| !sha.is_empty()),
+            old_ref: str_at(raw, "/base/sha").filter(|sha| !sha.is_empty()),
+        },
+        |_| true,
+    );
     if let Some(page) = pagination.get_mut("files") {
         let changed_files = raw
             .get("changed_files")
@@ -135,13 +98,16 @@ pub(super) fn shape_files_section(
         );
     }
     FileOutcome {
-        review: shaped.review,
         unsearched: shaped.unsearched,
         leads_unsearched: shaped
             .leads_unsearched
             .into_iter()
-            .map(|(path, removed)| {
-                let side = if removed { "/base/sha" } else { "/head/sha" };
+            .map(|(path, side)| {
+                use super::super::filter::Side;
+                let side = match side {
+                    Side::New => "/head/sha",
+                    Side::Old => "/base/sha",
+                };
                 let sha = str_at(raw, side).filter(|sha| !sha.is_empty());
                 (path, sha.map(str::to_owned))
             })

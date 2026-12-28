@@ -1,9 +1,9 @@
-//! A source past the whole-read limit: every astSearch operation answers
+//! A source past the whole-read limit: every structureSearch operation answers
 //! with the shared large-source recovery and a lead the next tool serves,
 //! and never points to a tool that would refuse the same file.
-use octocode_contract_types::AstSearchQuery;
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_runtime_base::test_support::{Fixture, simple_policy};
+use octocode_tools_shared::structure_rows::CodeShape;
 use serde_json::{Value, json};
 
 /// A sparse file of `len` bytes: sized past a limit without writing it.
@@ -17,15 +17,14 @@ fn sized(root: &Fixture, name: &str, len: u64) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// The row (an error row's hints and calls) one astSearch call returns.
+/// The row (an error row's hints and calls) one structureSearch call returns.
 fn run(root: &Fixture, row: Value) -> Value {
-    let (paths, security) = simple_policy(&root.0);
-    let query: AstSearchQuery = serde_json::from_value(row).expect("typed row");
+    let (paths, _) = simple_policy(&root.0);
+    let query: CodeShape = serde_json::from_value(row).expect("typed row");
     match super::super::execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         &paths,
-        &security,
         &NeverCancel,
         None,
     ) {
@@ -127,8 +126,8 @@ fn a_source_no_local_tool_reads_offers_no_lead() {
 #[test]
 fn a_dense_file_within_the_byte_limit_is_read_as_too_large_for_a_parse() {
     let root = Fixture::new();
-    let budget = octocode_engine::structural::parse_budget();
-    let calls = budget / octocode_engine::structural::BYTES_PER_TOKEN / 5 + 1000;
+    let budget = octocode_syntax::structural::parse_budget();
+    let calls = budget / octocode_syntax::structural::BYTES_PER_TOKEN / 5 + 1000;
     let dense = root.write("min.js", format!("var a=[{}];\n", "f(1),".repeat(calls)));
     assert!(super::read_parse_source(&dense).expect("read").is_none());
     let plain = root.write("plain.js", "hit(1);\n");

@@ -3,14 +3,40 @@ mod envelope;
 mod recovery;
 mod restart;
 pub use envelope::{envelope, placeholders_per_row, warn_redacted_rows};
+pub(crate) use recovery::attach_diagnostics;
 pub use recovery::{
     ANONYMOUS_RATE_LIMIT_HINT, CANCELLED_HINT, GITHUB_AUTH_RECOVERY_HINT, GITHUB_LOGIN_COMMAND,
     GITHUB_TOKEN_GUIDE, LARGE_SOURCE_HINT, WRITE_ACCESS_HINT, attach_error_hint, error_code_hint,
     finish_error_row, note_error_hint,
 };
-pub(crate) use recovery::{attach_diagnostics, github_login_command, github_token_guide};
 pub use restart::require_restart;
 use serde_json::{Value, json};
+
+/// The shared response boundary for both agent replies and nested source
+/// reads. Whole-source judgments are reused; every other key and string is
+/// screened before paging, rendering, caching or provider forwarding.
+pub fn seal<E>(
+    tool: crate::id::ToolId,
+    rows: Vec<Value>,
+    judged: &crate::security::JudgedLeaves,
+    own: &crate::security::Admitted,
+    security: &crate::security::ContentSecurity,
+    pii: crate::security::Pii,
+    check: impl Fn() -> Result<(), E>,
+) -> Result<crate::security::Sanitized, E> {
+    let envelope = envelope(tool, rows);
+    let (mut sealed, walked) = security.seal_counted(envelope, judged, own, pii, check)?;
+    let before = walked.placeholders;
+    sealed.edit(|value| {
+        if walked.changed {
+            warn_redacted_rows(value, &before);
+        } else {
+            // Nothing was replaced: each row holds what it held.
+            envelope::flag_redacted_rows(value, &before, &before);
+        }
+    });
+    Ok(sealed)
+}
 
 #[derive(Default)]
 pub struct RowParts {

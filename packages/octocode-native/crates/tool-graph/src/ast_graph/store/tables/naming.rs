@@ -86,7 +86,7 @@ pub(super) fn ecosystem(language: &str) -> &'static str {
         "rust" => "cargo",
         "go" => "go",
         "java" | "scala" => "maven",
-        "c" | "cpp" | "cuda" => "system",
+        "c" | "cpp" | "cuda" | "asm" => "system",
         _ => "other",
     }
 }
@@ -104,12 +104,8 @@ pub(super) fn link_family(language: &str) -> &str {
 /// `(qualifier, name)` of a callee: `this.run` → `("this", "run")`,
 /// `Self::new` → `("Self", "new")`, `run` → `("", "run")`.
 pub(super) fn split_callee(callee: &str) -> (&str, &str) {
-    match callee.rfind(['.', ':']) {
-        Some(at) => {
-            let name = &callee[at + 1..];
-            let qualifier = callee[..at].trim_end_matches([':', '.']);
-            (qualifier, name)
-        }
+    match callee.rsplit_once(['.', ':']) {
+        Some((prefix, name)) => (prefix.trim_end_matches([':', '.']), name),
         None => ("", callee),
     }
 }

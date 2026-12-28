@@ -5,17 +5,15 @@ import path from 'node:path';
 import { debugArtifacts, stagedNativeArtifacts, staleArtifacts } from '../artifact-freshness.mjs';
 import { OWN_SCRIPTS, ROOT, collectInternalDependencies, getWorkspaceMap, readJson } from './workspaces.mjs';
 
-// The core layering: the interface (octocode-mcp, the MCP server and the CLI) sits on config
-// (bundled at build time) and native (loaded at runtime); config and native depend on no workspace
-// package; mcp-to-cli is a standalone library. A workspace listed here may depend on exactly the
-// packages it maps to.
+// The launcher bundles config and loads native at runtime. Config's contract
+// generator imports mcp-to-cli/presentation only during development.
 const CORE_LAYERING = {
-  '@octocodeai/mcp-to-cli': [],
-  '@octocodeai/config': [],
-  '@octocodeai/octocode-native': [],
+  '@octocodeai/mcp-to-cli': {},
+  '@octocodeai/config': { devOnly: ['@octocodeai/mcp-to-cli'] },
+  '@octocodeai/octocode-native': {},
   // It bundles native's launcher scripts and installs only the binary of its
   // platform (`optionalDependencies` on the per-platform packages).
-  'octocode-mcp': ['@octocodeai/config', '@octocodeai/octocode-native'],
+  '@octocodeai/octocode-mcp': { allowed: ['@octocodeai/config', '@octocodeai/octocode-native'] },
 };
 // Fields npm installs for a consumer; a private workspace never reaches npm.
 const RUNTIME_DEPENDENCY_FIELDS = ['dependencies', 'peerDependencies', 'optionalDependencies'];
@@ -84,12 +82,20 @@ function checkDeclaredInternalImports(workspaces) {
 function layeringFailures(workspaces) {
   const workspaceMap = getWorkspaceMap(workspaces);
   const failures = [];
-  for (const [name, allowed] of Object.entries(CORE_LAYERING)) {
+  for (const [name, { allowed = [], devOnly = [] }] of Object.entries(CORE_LAYERING)) {
     const workspace = workspaceMap.get(name);
     if (!workspace) continue;
     for (const dependency of collectInternalDependencies(workspace, workspaceMap)) {
       // Native owns its per-platform binary packages.
       if (workspaceMap.get(dependency).kind === 'native-platform') continue;
+      if (devOnly.includes(dependency)) {
+        for (const field of RUNTIME_DEPENDENCY_FIELDS) {
+          if (Object.hasOwn(workspace.packageJson[field] ?? {}, dependency)) {
+            failures.push(`${name} must not depend on ${dependency} in ${field}; use devDependencies only`);
+          }
+        }
+        continue;
+      }
       if (!allowed.includes(dependency)) {
         failures.push(`${name} must not depend on ${dependency}; allowed: ${allowed.join(', ') || 'no workspace package'}`);
       }
@@ -152,10 +158,10 @@ export function checkRequiredScripts(workspaces) {
 function nativeArtifactFailures(options) {
   const artifacts = stagedNativeArtifacts(path.join(ROOT, 'packages/octocode-native/npm'), options);
   if (artifacts.length === 0) return options.all ? [] : ['Host native binary is missing; run build:dev.'];
-  const { contractFingerprint } = readJson(path.join(ROOT, 'packages/octocode-config/contract/provenance.json'));
+  const { fingerprint } = readJson(path.join(ROOT, 'packages/octocode-config/contract/tool-contract.json'));
   const { version } = readJson(path.join(ROOT, 'packages/octocode-native/package.json'));
-  const stale = staleArtifacts(artifacts, contractFingerprint, version).map(
-    file => `${path.relative(ROOT, file)} is stale for ${version} / contract ${contractFingerprint.slice(0, 12)}; rebuild with ${options.all ? 'build:publish before publishing' : 'build:dev'}`
+  const stale = staleArtifacts(artifacts, fingerprint, version).map(
+    file => `${path.relative(ROOT, file)} is stale for ${version} / contract ${fingerprint.slice(0, 12)}; rebuild with ${options.all ? 'build:publish before publishing' : 'build:dev'}`
   );
   const debug = options.all ? debugArtifacts(artifacts).map(
     file => `${path.relative(ROOT, file)} is a debug build (build:dev stages one); rebuild with build:publish before publishing`

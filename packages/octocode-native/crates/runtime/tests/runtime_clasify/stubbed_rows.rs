@@ -24,7 +24,7 @@ async fn a_batch_whose_every_row_failed_is_failed_not_answered() {
     for row in rows {
         assert_eq!(row["status"], "error", "{out}");
         assert_eq!(
-            row["data"]["errorCode"], "classificationProviderError",
+            row["data"]["errorCode"], "invalidClassificationConfiguration",
             "{out}"
         );
         assert!(row["data"].get("answers").is_none(), "{out}");

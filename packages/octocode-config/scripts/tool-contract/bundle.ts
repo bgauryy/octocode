@@ -8,8 +8,16 @@
 import {
   buildEnforcementContractIr,
   type EnforcementContractIr,
-} from '@octocodeai/octocode-core/schema';
-import { isObject, pascal, type Json, type JsonObject } from './json.ts';
+} from '../../src/contracts/schema.ts';
+import {
+  canonical,
+  mapSchemaChildren,
+  walkSchema,
+  isObject,
+  pascal,
+  type Json,
+  type JsonObject,
+} from './json.ts';
 import { nameVariants, typeName } from './variant-names.ts';
 
 type ToolRecord = {
@@ -32,62 +40,16 @@ function jsonObject(value: unknown, what: string): JsonObject {
   throw new TypeError(`${what} is not a JSON object`);
 }
 
-/** Code-unit order, as `Array.prototype.sort` uses without a comparator. */
-const byKey = (
-  [left]: [string, unknown],
-  [right]: [string, unknown]
-): number => (left < right ? -1 : left > right ? 1 : 0);
-
-/**
- * `.describe()` on a core-registered (`.meta({ id })`) schema clones it, and
- * JSON Schema export then copies the clone inline beside its `$ref`, with the
- * registered title: the generated type is renamed or conflicts. Fail with the
- * fix instead of generating it.
- */
-function rejectInlineCopies(value: unknown, where: string): void {
-  if (Array.isArray(value)) {
-    value.forEach((item, index) =>
-      rejectInlineCopies(item, `${where}/${index}`)
-    );
-    return;
-  }
-  if (typeof value !== 'object' || value === null) return;
-  const reference: unknown = Reflect.get(value, '$ref');
-  const title: unknown = Reflect.get(value, 'title');
-  if (typeof reference === 'string' && typeof title === 'string') {
-    throw new Error(
-      `${where}: registered schema ${reference} is copied inline beside its $ref (title ${title}): .describe() on a .meta({ id }) schema clones it. In core, add the note with describedUse(schema, note) from toolContract/useSite.ts, or describe a wrapper such as .optional().`
-    );
-  }
-  for (const [key, child] of Object.entries(value))
-    rejectInlineCopies(child, `${where}/${key}`);
+/** Ignore schema documentation when comparing types, never user fields or literals. */
+function withoutNotes({
+  title: _title,
+  description: _description,
+  ...shape
+}: JsonObject): JsonObject {
+  return shape;
 }
-
-function sortKeys(value: Json): Json {
-  if (Array.isArray(value)) return value.map(sortKeys);
-  if (!isObject(value)) return value;
-  return Object.fromEntries(
-    Object.entries(value)
-      .sort(byKey)
-      .map(([key, child]) => [key, sortKeys(child)])
-  );
-}
-
-function withoutAnnotations(value: Json): Json {
-  if (Array.isArray(value)) return value.map(withoutAnnotations);
-  return isObject(value) ? objectWithoutAnnotations(value) : value;
-}
-
-function objectWithoutAnnotations(value: JsonObject): JsonObject {
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([key]) => key !== 'title' && key !== 'description')
-      .map(([key, child]) => [key, withoutAnnotations(child)])
-  );
-}
-
-const shapeKey = (value: Json): string =>
-  JSON.stringify(sortKeys(withoutAnnotations(value)));
+const shapeKey = (schema: Json): string =>
+  JSON.stringify(canonical(walkSchema(schema, withoutNotes)));
 
 class Definitions {
   readonly defs: Record<string, Json> = {};
@@ -105,14 +67,9 @@ class Definitions {
    * named by the title; use-site annotations stay at the use site.
    */
   hoistTitles(value: Json, root = true): Json {
-    if (Array.isArray(value))
-      return value.map(item => this.hoistTitles(item, false));
     if (!isObject(value)) return value;
-    const walked = Object.fromEntries(
-      Object.entries(value).map(([key, child]) => [
-        key,
-        this.hoistTitles(child, false),
-      ])
+    const walked = mapSchemaChildren(value, child =>
+      this.hoistTitles(child, false)
     );
     if (root || typeof walked.title !== 'string') return walked;
     const name = typeName(walked.title);
@@ -132,10 +89,8 @@ class Definitions {
         ? this.defs[reference.slice('#/$defs/'.length)]
         : undefined;
     const expand = (schema: Json, active = new Set<string>()): Json => {
-      if (Array.isArray(schema))
-        return schema.map(value => expand(value, active));
       if (!isObject(schema)) return schema;
-      const clean = objectWithoutAnnotations(schema);
+      const clean = withoutNotes(schema);
       const reference = clean.$ref;
       if (
         typeof reference === 'string' &&
@@ -146,17 +101,14 @@ class Definitions {
         if (resolved !== undefined)
           return expand(resolved, new Set([...active, reference]));
       }
-      return Object.fromEntries(
-        Object.entries(clean).map(([key, value]) => [
-          key,
-          expand(value, active),
-        ])
-      );
+      return mapSchemaChildren(clean, child => expand(child, active));
     };
     const query = this.defs[queryName];
     if (query === undefined)
       throw new Error(`Missing query definition: ${queryName}`);
-    const expected = shapeKey(expand(query));
+    const expandedKey = (value: Json) =>
+      JSON.stringify(canonical(expand(value)));
+    const expected = expandedKey(query);
     const visited = new Set<JsonObject>();
     const visit = (schema: Json | undefined): void => {
       if (!isObject(schema) || visited.has(schema)) return;
@@ -170,7 +122,7 @@ class Definitions {
         if (!isObject(array) || seenArrays.has(array)) return;
         seenArrays.add(array);
         if (typeof array.$ref === 'string') visitArray(resolve(array.$ref));
-        if (array.items && shapeKey(expand(array.items)) === expected)
+        if (array.items && expandedKey(array.items) === expected)
           array.items = { $ref: target };
       };
       visitArray(queries);
@@ -183,16 +135,30 @@ class Definitions {
   }
 }
 
+function rejectInlineCopy(schema: JsonObject, where: string): void {
+  const reference = schema.$ref;
+  const title = schema.title;
+  if (typeof reference === 'string' && typeof title === 'string') {
+    throw new Error(
+      `${where}: registered schema ${reference} is copied inline beside its $ref (title ${title}): .describe() on a .meta({ id }) schema clones it. In core, add the note with describedUse(schema, note) from toolContract/useSite.ts, or describe a wrapper such as .optional().`
+    );
+  }
+}
+
 /** Restore the pre-compaction schema view so generated type names stay stable. */
 function inlineGenerated(
   schema: Json,
   definitions: Readonly<Record<string, unknown>>,
-  active = new Set<string>()
+  active = new Set<string>(),
+  where = 'contract'
 ): Json {
-  if (Array.isArray(schema))
-    return schema.map(item => inlineGenerated(item, definitions, active));
   if (!isObject(schema)) return schema;
+  rejectInlineCopy(schema, where);
   const reference = schema.$ref;
+  const children = (body: JsonObject) =>
+    mapSchemaChildren(body, (child, path) =>
+      inlineGenerated(child, definitions, active, `${where}/${path}`)
+    );
   if (typeof reference === 'string') {
     const name = reference.startsWith('#/$defs/_h')
       ? reference.slice(8)
@@ -205,27 +171,14 @@ function inlineGenerated(
       const resolved = inlineGenerated(
         jsonObject(target, name),
         definitions,
-        new Set([...active, name])
+        new Set([...active, name]),
+        name
       );
-      const siblings = Object.fromEntries(
-        Object.entries(schema)
-          .filter(([key]) => key !== '$ref')
-          .map(([key, child]) => [
-            key,
-            inlineGenerated(child, definitions, active),
-          ])
-      );
-      return { ...jsonObject(resolved, name), ...siblings };
+      const { $ref: _ref, ...siblings } = schema;
+      return { ...jsonObject(resolved, name), ...children(siblings) };
     }
   }
-  return Object.fromEntries(
-    Object.entries(schema).map(([key, child]) => [
-      key,
-      ['default', 'examples', 'const', 'enum'].includes(key)
-        ? child
-        : inlineGenerated(child, definitions, active),
-    ])
-  );
+  return children(schema);
 }
 
 /**
@@ -236,14 +189,8 @@ function inlineGenerated(
  * generated names and typed fields instead of typify's generic Value fallback.
  */
 function stringConstsAsEnums(value: Json): Json {
-  if (Array.isArray(value)) return value.map(stringConstsAsEnums);
   if (!isObject(value)) return value;
-  const walked = Object.fromEntries(
-    Object.entries(value).map(([key, child]) => [
-      key,
-      stringConstsAsEnums(child),
-    ])
-  );
+  const walked = mapSchemaChildren(value, stringConstsAsEnums);
   if (walked.type === undefined) {
     const literals = Object.hasOwn(walked, 'const')
       ? [walked.const]
@@ -289,6 +236,7 @@ function registerRoot(
   name: string,
   source: JsonObject
 ): void {
+  rejectInlineCopy(source, name);
   const {
     $schema: _schema,
     $defs: inner = {},
@@ -326,7 +274,6 @@ export function buildToolTypesBundle(
   fingerprint: string;
   bundle: JsonObject;
 } {
-  rejectInlineCopies(ir, 'contract');
   const definitions = new Definitions();
   const normalize = (schema: Json, owner?: string): Json => {
     const exclusive = stringConstsAsEnums(inlineGenerated(schema, ir.$defs));
@@ -366,7 +313,11 @@ export function buildToolTypesBundle(
       $schema: 'https://json-schema.org/draft/2020-12/schema',
       $comment: `@generated by @octocodeai/config scripts/generate-tool-contract.ts from contract ${ir.fingerprint}; do not edit.`,
       title: 'OctocodeToolTypes',
-      $defs: Object.fromEntries(Object.entries(definitions.defs).sort(byKey)),
+      $defs: Object.fromEntries(
+        Object.entries(definitions.defs).sort(([a], [b]) =>
+          a < b ? -1 : a > b ? 1 : 0
+        )
+      ),
     },
   };
 }

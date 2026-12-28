@@ -69,6 +69,13 @@ impl Group {
             .any(|group| group.quota_paced() && group.bucket() == bucket)
     }
 
+    /// Whether `bucket`'s live remaining count is mirrored across processes:
+    /// quota-paced groups and `graphql`, whose reported balance gates optional
+    /// batches ([`super::KeyState::graphql_covers`]).
+    pub(super) fn shares_bucket(bucket: &str) -> bool {
+        Self::paces_bucket(bucket) || bucket == GitHubResource::Graphql.bucket()
+    }
+
     /// The quota a quota-paced bucket is assumed to hold until a response
     /// reports its real one, which replaces the assumption from the first
     /// answer on. GitHub documents 10 requests a minute for the code search
@@ -116,6 +123,13 @@ pub(crate) struct ExecutorConfig {
 }
 
 impl ExecutorConfig {
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "GitHub REST/Octokit documented rate-limit protocol spacing, reset grace, and circuit cooldown"
+        )
+    )]
     pub(crate) fn octokit() -> Self {
         Self {
             global_concurrency: 10,
@@ -144,6 +158,13 @@ impl ExecutorConfig {
     }
 
     /// How long from now until [`Self::reset_until_ms`].
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Converts server x-ratelimit-reset epoch delta into Duration"
+        )
+    )]
     pub(crate) fn reset_wait(&self, reset: u64) -> Duration {
         Duration::from_millis(self.reset_until_ms(reset).saturating_sub(now_ms()))
     }

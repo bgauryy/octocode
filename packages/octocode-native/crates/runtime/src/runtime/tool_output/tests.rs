@@ -16,7 +16,6 @@ fn shared_failures_have_recovery_across_every_tool() {
             ErrorCode::ExecutionFailed,
             ErrorCode::OutputContractViolation,
             ErrorCode::ToolUnavailable,
-            ErrorCode::SourceMismatch,
         ] {
             let mut data = json!({"errorCode":code,"error":"original cause"});
             attach_error_hint(tool.output(), &mut data, &Value::Null);
@@ -31,6 +30,47 @@ fn shared_failures_have_recovery_across_every_tool() {
             attach_error_hint(tool.output(), &mut data, &Value::Null);
             assert_eq!(data, once, "recovery is not repeated");
         }
+    }
+}
+
+#[test]
+fn structure_pattern_recovery_tracks_the_operation() {
+    let tool = ToolId::StructureSearch.output();
+    let mut listing = json!({"errorCode":ErrorCode::InvalidPattern});
+    attach_error_hint(
+        tool,
+        &mut listing,
+        &json!({"operation":"files","nameRegex":"["}),
+    );
+    let hint = listing["hints"][0].as_str().expect("filename repair");
+    assert!(
+        hint.contains("nameRegex") && !hint.contains("syntaxTree"),
+        "{listing}"
+    );
+
+    let mut pattern = json!({"errorCode":ErrorCode::InvalidPattern});
+    attach_error_hint(
+        tool,
+        &mut pattern,
+        &json!({"operation":"match","rule":{"pattern":"("}}),
+    );
+    let hint = pattern["hints"][0].as_str().expect("syntax repair");
+    assert!(
+        hint.contains("syntaxTree") && !hint.contains("nameRegex"),
+        "{pattern}"
+    );
+}
+
+#[test]
+fn glob_recovery_only_describes_the_path_filter() {
+    for tool in [ToolId::StructureSearch, ToolId::LocalSearch] {
+        let mut data = json!({"errorCode":ErrorCode::InvalidGlob});
+        attach_error_hint(tool.output(), &mut data, &Value::Null);
+        let hint = data["hints"][0].as_str().expect("glob repair");
+        assert!(
+            hint.contains("glob") && !hint.contains("regexEngine"),
+            "{tool}: {data}"
+        );
     }
 }
 
@@ -52,7 +92,7 @@ fn producer_guidance_and_explicit_no_hint_are_preserved() {
         }"#,
     );
     let original = data.clone();
-    attach_error_hint(ToolId::AstSearch.output(), &mut data, &Value::Null);
+    attach_error_hint(ToolId::StructureSearch.output(), &mut data, &Value::Null);
     assert_eq!(data, original);
 }
 
@@ -170,15 +210,11 @@ fn a_not_found_hint_fits_the_resource_and_repeats_no_caution() {
 #[test]
 fn an_expired_or_stale_cursor_gets_no_hint_that_repeats_its_message() {
     for tool in ToolId::ALL {
-        for code in ["responseSnapshotExpired", "staleSnapshot", "sourceMismatch"] {
+        for code in ["responseSnapshotExpired", "staleSnapshot"] {
             let mut data =
                 json!({"errorCode":code,"error":"Rerun the original request without cursor."});
             attach_error_hint(tool.output(), &mut data, &Value::Null);
-            let hints = data["hints"].to_string().to_lowercase();
-            assert!(!hints.contains("restart call"), "{tool} {code}: {data}");
-            if code != "sourceMismatch" {
-                assert!(data.get("hints").is_none(), "{tool} {code}: {data}");
-            }
+            assert!(data.get("hints").is_none(), "{tool} {code}: {data}");
         }
     }
 }

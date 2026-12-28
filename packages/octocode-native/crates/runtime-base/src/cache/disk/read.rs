@@ -23,8 +23,10 @@ pub(super) fn entry<V, C: DiskCodec<V>>(
     path: &Path,
     config: &CacheConfig,
 ) -> io::Result<Stored<V>> {
-    let file = crate::private_file::open_no_follow(path, false)?;
-    if file.metadata()?.len() > config.disk_bytes {
+    let (file, meta) = crate::private_file::open_no_follow_with_metadata(path, false)?;
+    #[cfg(any(test, feature = "test-support"))]
+    super::ENTRY_READS.with(|reads| reads.set(reads.get() + 1));
+    if meta.len() > config.disk_bytes {
         return Err(invalid());
     }
     let mut reader = BufReader::with_capacity(HEADER_BYTES, file);
@@ -35,18 +37,20 @@ pub(super) fn entry<V, C: DiskCodec<V>>(
         .take(HEADER_BYTES as u64)
         .read_until(b'\n', &mut header_bytes)?;
     let (header, _) = DiskHeader::split(&header_bytes).ok_or_else(invalid)?;
-    let age = header.age(reader.get_ref(), now_unix());
+    let age = header.age_at(meta.modified().ok(), now_unix());
     if !header.class.is_live(age) {
         return Err(invalid());
     }
     let remaining = config.disk_bytes.saturating_sub(header_bytes.len() as u64);
-    let body = crate::private_file::read_limited(&mut reader, remaining)?;
-    let value = C::decode(&body).ok_or_else(invalid)?;
+    // The file's length sizes the buffer once: no regrowth while reading.
+    let expected = meta.len().saturating_sub(header_bytes.len() as u64);
+    let body = crate::private_file::read_limited_sized(&mut reader, remaining, expected)?;
+    let value = C::decode(&body, config.disk_bytes).ok_or_else(invalid)?;
     Ok(Stored {
         file: reader.into_inner(),
         header,
         age,
-        bytes: header_bytes.len() + body.len(),
+        bytes: header_bytes.len() + C::decoded_bytes(&body),
         value,
     })
 }

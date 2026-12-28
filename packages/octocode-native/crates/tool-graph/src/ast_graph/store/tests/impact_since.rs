@@ -97,22 +97,25 @@ fn impact_since_reads_git_and_widens_on_config_changes() {
         "{}",
         widened.value["summary"]
     );
-    // Covered files name the manifest; the edited file stays changed.
-    let via = |id: &str| {
-        widened.value["rows"]
-            .as_array()
+    // Covered files name the manifest that reached them (no edge did); the
+    // edited file stays changed, reached by no edge either.
+    let row = |id: &str| {
+        crate::ast_graph::test_support::stated_rows(&widened.value)
             .into_iter()
-            .flatten()
             .find(|row| row["id"] == id)
-            .map(|row| (row["via"].clone(), row["config"].clone()))
     };
-    assert_eq!(
-        via("app/src/lib.ts"),
-        Some((json!("config"), json!("app/package.json"))),
-        "{}",
-        widened.value
+    let lib = row("app/src/lib.ts").expect("lib row");
+    assert_eq!(lib["config"], "app/package.json", "{}", widened.value);
+    assert!(
+        lib.get("edge").is_none() && lib.get("via").is_none(),
+        "{lib}"
     );
-    assert_eq!(via("app/src/fmt.ts").map(|v| v.0), Some(json!("changed")));
+    let fmt = row("app/src/fmt.ts").expect("fmt row");
+    assert_eq!(fmt["risk"], "changed", "{fmt}");
+    assert!(
+        fmt.get("config").is_none() && fmt.get("edge").is_none(),
+        "{fmt}"
+    );
 }
 
 /// `--since` runs git on a repository the caller controls; its config
@@ -307,5 +310,22 @@ fn impact_since_labels_unmapped_changes_and_skips_the_graph_home() {
         ),
         "{}",
         out.value
+    );
+
+    // A file removed from the index (`git rm --cached`) while still present on
+    // disk is reported as Deleted by `git diff` and Added by `git ls-files --others`;
+    // because it existed at `HEAD` and still exists now, its net change is `modified`.
+    assert!(git(&["add", "todo.md"]) && git(&["commit", "-qm", "track todo"]));
+    assert!(git(&["rm", "-q", "--cached", "todo.md"]));
+    let net = json!(summary_list(root, None, "unmapped", since));
+    assert_eq!(
+        net,
+        json_fixture(
+            r#"[
+                {"path": "notes.md", "status": "deleted"},
+                {"path": "todo.md", "status": "modified"}
+            ]"#
+        ),
+        "index-deleted + untracked-present path must be modified, not added"
     );
 }

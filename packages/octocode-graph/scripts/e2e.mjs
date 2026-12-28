@@ -16,6 +16,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -175,6 +176,7 @@ const queries = [
   'impact src/runtime/query-index.ts depth 2',
   'deps src/runtime/pipeline.ts',
   'path src/cli.ts src/runtime/query-index.ts',
+  'overview',
   'top pagerank 5',
   'critical functions 5',
   'critical points',
@@ -369,6 +371,297 @@ await check('mcp: the saved-graph tools, no engine tools', async () => {
     return list.join(',');
   } finally {
     s.close();
+  }
+});
+await check(
+  'CLI and MCP preserve measured coverage beside the base graph',
+  async () => {
+    const base = join(RUN, 'data.json');
+    const target = json(readFileSync(base, 'utf8')).files.find(
+      f => f.kind !== 'package'
+    ).id;
+    const artifact = join(scratch, 'coverage.json'),
+      manifest = join(scratch, 'manifest.json'),
+      result = join(RUN, 'measured.json');
+    writeFileSync(
+      artifact,
+      JSON.stringify({
+        type: 'llvm.coverage.json.export',
+        data: [
+          {
+            files: [
+              { filename: target, segments: [[1, 1, 1, true, true, false]] },
+            ],
+          },
+        ],
+      })
+    );
+    graph([
+      'enrich',
+      '--manifest-from',
+      base,
+      manifest,
+      '--revision',
+      'case-1',
+      '--provider',
+      'llvm-cov',
+      artifact,
+      '--test-id',
+      'example test',
+    ]);
+    graph(['enrich', base, manifest, result]);
+    const query = `evidence ${JSON.stringify(target)}`;
+    const answer = json(graph(['query', result, query, '--json']).stdout);
+    assert(
+      answer.stats.status === 'observed' &&
+        answer.rows[0].source === 'test:example test',
+      'missing coverage'
+    );
+    const s = mcp('mcp');
+    try {
+      await s.start();
+      const measured = json(
+        await s.tool('query_graph', { result, query, format: 'json' })
+      );
+      assert(
+        measured.scope.revision === 'case-1' &&
+          measured.rows[0].query === answer.rows[0].query,
+        'different export'
+      );
+      const trace = json(
+        await s.tool('query_graph', {
+          result,
+          query: measured.rows[0].query,
+          format: 'json',
+        })
+      );
+      assert(trace.rows[0].endpoint === target, 'lost coverage witness');
+      const original = json(
+        await s.tool('query_graph', { result: RUN, query, format: 'json' })
+      );
+      assert(
+        original.stats.status === 'unavailable',
+        'evidence leaked into base'
+      );
+    } finally {
+      s.close();
+    }
+  }
+);
+await check(
+  'capture a scoped Node run and compare the same dynamic import with the flag off and on',
+  () => {
+    const project = join(scratch, 'workload');
+    const src = join(project, 'src');
+    mkdirSync(src, { recursive: true });
+    const entry = join(src, 'app.mjs');
+    const feature = join(src, 'opt.mjs');
+    const marker = join(scratch, 'ran');
+    writeFileSync(feature, 'console.log("feature ran")');
+    writeFileSync(
+      entry,
+      [
+        "import {writeFileSync} from 'node:fs';",
+        'writeFileSync(process.argv[2],"ran");',
+        'const flag=process.argv[3];',
+        'if(flag==="--feature") await import("./opt.mjs");',
+        'if(flag==="--fail") process.exitCode=7;',
+        'if(flag==="--hang") setInterval(()=>{},1000);',
+        'if(flag==="--edit") writeFileSync(new URL("./opt.mjs",import.meta.url),"// edited");',
+      ].join('\n')
+    );
+    const base = join(scratch, 'capture-base');
+    graph(['build', project, '--scope', 'src', '--out', base, '--lsp', 'off']);
+    const before = readFileSync(join(base, 'data.json'), 'utf8');
+    assert(!existsSync(marker), 'build executed application');
+    function capture(name, flag, options = []) {
+      return graph(
+        [
+          'capture',
+          base,
+          '--out',
+          join(scratch, name),
+          '--workload',
+          name,
+          ...options,
+          '--',
+          entry,
+          marker,
+          flag,
+        ],
+        { ok: false }
+      );
+    }
+    for (const name of ['off', 'on']) {
+      const run = capture(name, name === 'on' ? '--feature' : '--no-feature');
+      assert(run.status === 0, run.stderr);
+      const { result, isPartial, next, fileObservations, unmappedScripts } =
+        json(run.stdout);
+      assert(
+        fileObservations === (name === 'on' ? 2 : 1) && unmappedScripts === 0,
+        'missing mapping summary'
+      );
+      assert(isPartial && next.result === result, 'lost scope or result');
+      const observed = json(
+        graph(['query', result, 'evidence src/opt.mjs', '--json']).stdout
+      );
+      assert(
+        observed.scope.isPartial &&
+          observed.stats.status === (name === 'on' ? 'observed' : 'noMatch'),
+        'wrong feature observation'
+      );
+      assert(
+        run.stderr.includes('feature ran') === (name === 'on'),
+        'marker disagrees with graph'
+      );
+      const trace = json(
+        graph(['query', result, `trace workload:${name} COVERS`, '--json'])
+          .stdout
+      );
+      assert(trace.rows.length === (name === 'on' ? 2 : 1), 'wrong file count');
+    }
+    rmSync(marker);
+    const exists = capture('on', '--feature');
+    assert(
+      exists.status !== 0 && !existsSync(marker),
+      'reused output launched app'
+    );
+    const cpu = capture('cpu', '--feature', [
+      '--mode',
+      'cpu',
+      '--stacks',
+      '--comparison-key',
+      'e2e',
+    ]);
+    assert(cpu.status === 0, cpu.stderr);
+    const profile = json(
+      graph(['query', json(cpu.stdout).result, 'hot files', '--json']).stdout
+    );
+    assert(profile.stats.unit === 'us', 'missing CPU profile');
+    let query = 'hot paths 5 --cpu --tokens 1024';
+    let sampled;
+    do {
+      const page = json(
+        graph(['query', json(cpu.stdout).result, query, '--json']).stdout
+      );
+      assert(page.ok, page.error);
+      sampled ??= page.stats?.sampled;
+      query = page.next?.query;
+    } while (query);
+    assert(
+      sampled === profile.stats.sampled,
+      'stack and file accounting disagree'
+    );
+    const heap = capture('heap', '--feature', ['--mode', 'heap', '--stacks']);
+    assert(heap.status === 0, heap.stderr);
+    const allocation = json(
+      graph(['query', json(heap.stdout).result, 'hot files --heap', '--json'])
+        .stdout
+    );
+    assert(allocation.stats.unit === 'bytes', 'missing heap profile');
+    for (const [name, flag, reason, options] of [
+      ['fail', '--fail', /exit 7/],
+      ['timeout', '--hang', /timed out/, ['--timeout-ms', '250']],
+      ['edit', '--edit', /changed/],
+    ]) {
+      const failure = capture(name, flag, options);
+      assert(
+        failure.status !== 0 && reason.test(failure.stderr),
+        failure.stderr || name
+      );
+      assert(
+        !existsSync(join(scratch, name, 'measured.json')),
+        'published a failed run'
+      );
+    }
+    rmSync(marker);
+    const stale = capture('stale', '--feature');
+    assert(
+      stale.status !== 0 && !existsSync(marker),
+      'stale graph ran the application'
+    );
+    assert(
+      before === readFileSync(join(base, 'data.json'), 'utf8'),
+      'base graph changed'
+    );
+    const changed = join(scratch, 'edited');
+    graph([
+      'build',
+      project,
+      '--scope',
+      'src',
+      '--out',
+      changed,
+      '--lsp',
+      'off',
+    ]);
+    const review = json(
+      graph(['diff', base, changed, '--quick', '--json']).stdout
+    );
+    assert(
+      review.source.first === 'src/opt.mjs' &&
+        review.source.files === 1 &&
+        review.structure.status === 'partial' &&
+        review.scope.partial &&
+        Object.values(review.structure.counts).every(
+          n => n === null || n === 0
+        ),
+      JSON.stringify(review)
+    );
+    assert(!existsSync(marker), 'review executed application');
+  }
+);
+await check('mcp builds, extends and compares scoped graphs', async () => {
+  const s = mcp('mcp');
+  const outputs = [];
+  try {
+    await s.start();
+    for (const scope of ['src/runtime/lib', 'src/runtime/commands']) {
+      const built = await s.tool('build_graph', {
+        path: values.target,
+        lsp: 'off',
+        scopes: [scope],
+        ...(outputs.length && { extend: outputs[0] }),
+      });
+      const out = /built (.+) in [0-9.]+ s:/.exec(built)[1];
+      outputs.push(out);
+      const view = json(
+        await s.tool('query_graph', {
+          result: out,
+          query: 'overview',
+          format: 'json',
+        })
+      );
+      assert(
+        view.ok && view.scope.isPartial && view.scope.scopes.includes(scope),
+        'overview lost scope'
+      );
+      const d = json(readFileSync(join(out, 'data.json'), 'utf8'));
+      assert(
+        d.snapshot.isPartial && d.coverage.scopes.length === outputs.length,
+        'scope coverage'
+      );
+      assert(
+        d.chunks.every(c => c.native?.graph),
+        'native snapshot pins'
+      );
+    }
+    const d = json(
+      await s.tool('diff_graph', {
+        before: outputs[0],
+        after: outputs[1],
+        format: 'json',
+      })
+    );
+    assert(
+      d.coverage.scopeWarning &&
+        d.summary.filesAdded === 0 &&
+        d.summary.declarationsAdded === 0,
+      'new scope counted as edited code'
+    );
+  } finally {
+    s.close();
+    for (const out of outputs) rmSync(out, { recursive: true, force: true });
   }
 });
 await check('mcp channel loop', async () => {

@@ -139,7 +139,7 @@ fn a_match_miss_lead_preserves_literal_patterns_and_smart_case() {
         octocode_runtime_base::id::ToolId::LocalSearch,
         row,
     );
-    assert_eq!(row["regexEngine"], "literal", "{next}");
+    assert!(row.get("regexEngine").is_none(), "literal text: {next}");
     assert_eq!(row["caseMode"], "smart", "{next}");
 }
 
@@ -156,8 +156,16 @@ fn a_miss_in_a_redacted_file_keeps_its_leads() {
     )
     .expect("fixture");
     let paths = Paths(t.0.clone());
+    // `regexEngine` sent: the entries are text, whatever they hold.
     let read = |query| {
-        let row = fetch(&qj(&p, query), &paths);
+        let row = execute_local_fetch_with(
+            &qj(&p, query),
+            &paths,
+            &Safe,
+            &NeverCancel,
+            (None, false),
+            &RegexFallback::Off,
+        );
         assert_eq!(row.status, ReadStatus::Empty, "{row:?}");
         assert_eq!(row.hints.len(), 1, "{row:?}");
         serde_json::to_value(row.next.as_ref().expect("next")).expect("json")
@@ -183,9 +191,14 @@ fn literal_bars_preserve_the_exact_match_in_related_searches() {
     fs::write(&file, "mod executor;\nmod other;\n").expect("source");
     let paths = Paths(root.0.clone());
     for pattern in ["executor|nothing", "absent|gone"] {
-        let result = fetch(
+        // `regexEngine` sent: the bar stays text.
+        let result = execute_local_fetch_with(
             &qj(&file, serde_json::json!({"matchString":[pattern]})),
             &paths,
+            &Safe,
+            &NeverCancel,
+            (None, false),
+            &RegexFallback::Off,
         );
         assert_eq!(result.status, ReadStatus::Empty, "{result:?}");
         let calls = serde_json::to_value(result.next.as_ref().expect("search")).expect("calls");
@@ -203,7 +216,7 @@ fn literal_bars_preserve_the_exact_match_in_related_searches() {
             octocode_runtime_base::id::ToolId::LocalSearch,
             query,
         );
-        assert_eq!(query["regexEngine"], "literal", "{calls}");
+        assert!(query.get("regexEngine").is_none(), "literal text: {calls}");
     }
 }
 
@@ -460,4 +473,21 @@ fn a_miss_in_a_file_without_an_outline_searches_its_folder() {
     let next = serde_json::to_value(row.next.as_ref().expect("next")).expect("json");
     assert!(next.get("read").is_none(), "{next}");
     assert!(next.get("findText").is_some(), "{next}");
+}
+
+/// An entry that matched nothing in a source with masked secret values may
+/// sit inside one: the warning says those values were never searched
+/// instead of a flat "matched nothing".
+#[test]
+fn an_unmatched_entry_over_masked_values_says_they_were_not_searched() {
+    let t = Fixture::new();
+    let p = t.0.join("a.txt");
+    fs::write(&p, "alpha\nvalue SECRET\n").expect("fixture");
+    let read = fetch(
+        &qj(&p, json_fixture(r#"{"matchString": ["alpha", "SECRET"]}"#)),
+        &Paths(t.0.clone()),
+    );
+    let named = unmatched_named(&read.warnings);
+    assert_eq!(named.len(), 1, "{:?}", read.warnings);
+    assert!(named[0].contains("never searched"), "{named:?}");
 }

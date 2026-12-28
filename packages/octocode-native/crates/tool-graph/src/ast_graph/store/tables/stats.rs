@@ -20,8 +20,12 @@ pub(crate) struct CallStats {
 }
 
 /// Unlinked reasons that still name a declaration in this repository.
-pub(in crate::ast_graph::store) const INTERNAL_REASONS: &[&str] =
-    &["ambiguous", "member-unknown-receiver-in-repo", "other"];
+pub(in crate::ast_graph::store) const INTERNAL_REASONS: &[&str] = &[
+    "ambiguous",
+    "arity-mismatch",
+    "member-unknown-receiver-in-repo",
+    "other",
+];
 
 impl CallStats {
     pub(crate) fn linkage_by_language(&self) -> BTreeMap<String, serde_json::Value> {
@@ -49,9 +53,10 @@ impl CallStats {
 /// the ratio. Every call site is in exactly one of `eligible`, `excluded`.
 fn linkage(linked: u64, missed: u64, excluded: u64) -> serde_json::Value {
     let eligible = linked + missed;
-    // A share, not a measurement: 4 significant digits.
+    // A share, not a measurement: 3 fraction digits (the output protocol's
+    // number format).
     let ratio =
-        (eligible != 0).then(|| super::super::detect::significant(linked as f64 / eligible as f64));
+        (eligible != 0).then(|| (linked as f64 / eligible as f64 * 1000.0).round() / 1000.0);
     serde_json::json!({"linked":linked, "eligible":eligible, "excluded":excluded,
         "sites":eligible + excluded, "ratio":ratio, "population":"syntax-call-sites"})
 }

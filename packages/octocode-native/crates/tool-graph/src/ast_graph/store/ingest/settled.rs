@@ -41,20 +41,27 @@ pub(super) fn settled_inputs(
     let proof = settled_input_stamps(paths, &built.root, tables, &read);
     let current = freshness::config_inputs(paths, &built.root, &dirs);
     let mut changed = freshness::config_changes(&read, &current).len();
-    for (file, facts) in &built.facts {
-        if let Err(error) = cancel.check() {
-            return Err(GraphOutput::error(ErrorCode::Cancelled, error));
-        }
-        let unchanged = paths
-            .validate_read(built.root.join(file))
-            .ok()
-            .and_then(|source| {
-                source_matches(&source.canonical, &facts.digest, facts.stamp.as_ref())
-            });
-        if unchanged != Some(true) {
-            changed += 1;
-        }
+    // Checked as the snapshot's freshness check will check them, so it
+    // reports each source counted here.
+    let sources = built
+        .facts
+        .iter()
+        .map(|(file, facts)| super::super::staleness::Source {
+            file,
+            digest: &facts.digest,
+            stamp: facts.stamp.as_ref(),
+        })
+        .collect::<Vec<_>>();
+    let differences = super::super::staleness::source_differences(
+        &mut super::super::staleness::Readable::new(paths, &built.root),
+        &sources,
+        false,
+        &|| cancel.check().is_err(),
+    );
+    if let Err(error) = cancel.check() {
+        return Err(GraphOutput::error(ErrorCode::Cancelled, error));
     }
+    changed += differences.len();
     let proof = proof.filter(|_| changed == 0 && !withholds_configs(&built.root, tables, &read));
     Ok(Settled {
         inputs: read,

@@ -8,6 +8,29 @@ import { spawn, execFileSync } from './helpers.ts';
 import { DatabaseSync } from 'node:sqlite';
 import type { JsonRecord } from './json-record.ts';
 import { binary, only, tempWorkspace, jsonCall } from './helpers.ts';
+import { trio } from './store-support.ts';
+
+test('committed retries can return receipts under another writer without replaying effects', async t => {
+  const f = await trio(t);
+  const request = { to: 'bob', parts: [{ text: 'Check' }], key: 'review', replyRequired: true, reasoning: 'Verify' };
+  const sent = await f.call(f.alice, 'send_message', request);
+  const reply = { message: sent.id, outcome: 'completed', reply: [{ text: 'Done' }] };
+  const result = await f.call(f.bob, 'complete', reply);
+  const other = f.open();
+  const db = f.store.db;
+  db.exec('PRAGMA busy_timeout=0');
+  const changes = db.value('SELECT total_changes()');
+  other.db.exec('BEGIN IMMEDIATE');
+  try {
+    assert.deepEqual(await f.call(f.alice, 'send_message', request), sent);
+    assert.deepEqual(await f.call(f.bob, 'complete', reply), result);
+    await assert.rejects(f.call(f.alice, 'send_message', { ...request, to: 'carol' }), /key reused/);
+    await assert.rejects(f.call(f.bob, 'complete', { ...reply, outcome: 'failed' }), /different content/);
+    assert.equal(db.value('SELECT total_changes()'), changes);
+  } finally {
+    other.db.exec('ROLLBACK');
+  }
+});
 
 function fixture(t: TestContext) {
   const workspace = tempWorkspace(t, 'communication-completion-', { real: true });
@@ -147,11 +170,50 @@ test('MCP exposes the messages family and preserves completion correlation', t =
 });
 
 
+test('an outcome with a reason still needs a recipient-facing reply', t => {
+  const f = fixture(t);
+  assert.throws(() => f.complete({ message: f.request.id, outcome: 'failed', reasoning: 'No network' }),
+    /message, outcome, reply/);
+  assert.equal(f.stamp(), null);
+  assert.deepEqual(f.cli('inbox', {}, f.sender).items, []);
+});
+
+test('completion explains inherited context without closing a request or sending an answer', t => {
+  const f = fixture(t);
+  for (const input of [{ message: f.request.id }, { messages: [f.request.id] }, f.reply]) {
+    assert.throws(() => f.complete({ ...input, contextId: 'review:1' }), /omit contextId.*inherit/i);
+  }
+  assert.equal(f.stamp(), null);
+  assert.deepEqual(f.cli('inbox', {}, f.sender).items, []);
+  f.complete(f.reply);
+  const [answer] = f.cli('inbox', {}, f.sender).items;
+  assert.equal(answer.replyTo, f.request.id);
+  assert.equal(answer.contextId, 'review:1');
+});
+
+test('ambiguous completion explains the exclusive choices without handling any messages', t => {
+  const f = fixture(t);
+  const notice = f.cli('send_message', { to: f.receiver, parts: [{ text: 'Update' }], reasoning: 'Inform' }, f.sender);
+  const ambiguous = { message: notice.id, messages: [notice.id] };
+  for (const input of [ambiguous, { ...ambiguous, outcome: 'completed' }, { ...f.reply, messages: [notice.id] }]) {
+    assert.throws(() => f.complete(input), /never combine message and messages.*notices omit outcome, reply and reasoning.*request/i);
+  }
+  assert.equal(f.stamp(), null);
+  assert.equal(only(f.db.prepare('SELECT acknowledgedAt FROM deliveries WHERE message=?').get(notice.id)).acknowledgedAt, null);
+  assert.deepEqual(f.complete({ message: notice.id }), { completed: true, count: 1 });
+});
+
 test('required answers cannot be omitted individually or through a mixed completion batch',t=>{
   const f=fixture(t);
   const notice=f.cli('send_message',{to:f.receiver,parts:[{text:'FYI'}],reasoning:'Context only'},f.sender);
-  assert.throws(()=>f.complete({message:f.request.id}));
-  assert.throws(()=>f.complete({messages:[notice.id,f.request.id]}));
+  const another = f.cli('send_message', { to: f.receiver, parts: [{ text: 'Check tests' }], replyRequired: true, reasoning: 'Verify coverage' }, f.sender);
+  assert.throws(() => f.complete({ message: f.request.id }), /message, outcome and reply/);
+  assert.throws(() => f.complete({ messages: [another.id, notice.id, f.request.id] }), (error: Error) => {
+    const hint = error.message.split('\n').find(line => line.includes('final answer')) ?? '';
+    assert.ok(hint.includes(`Messages ${f.request.id}, ${another.id} each`), 'Identify all pending requests without including notices');
+    assert.match(hint, /message, outcome and reply/);
+    return true;
+  });
   assert.equal(f.stamp(),null);
   assert.equal(only(f.db.prepare('SELECT acknowledgedAt FROM deliveries WHERE message=?').get(notice.id)).acknowledgedAt,null);
   assert.equal(only(f.db.prepare("SELECT count(*) n FROM records WHERE type='delivery.acknowledged'").get()).n,0);

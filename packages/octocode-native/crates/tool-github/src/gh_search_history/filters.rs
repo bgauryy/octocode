@@ -1,7 +1,7 @@
 //! Direct translation of canonical typed history filters into provider constraints.
 use super::GhSearchHistoryQuery as Q;
+use crate::gh_shared::ranges;
 use octocode_contract_types::GhSearchHistoryQueryPullRequestFilters;
-use octocode_tools_shared::gh_shared::ranges;
 use octocode_tools_shared::variant_field::variant_field;
 
 /// Provider-ready typed constraints.

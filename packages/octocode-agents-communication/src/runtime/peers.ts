@@ -42,11 +42,11 @@ export function peersChanged(host: StoreHost, session: string, consumer: string,
   return !jsonEqual(peerSnapshot(host, session), savedPeers(host, session, consumer, generation));
 }
 
-export function peerContext(host: StoreHost, session: string, consumer: string, generation: string): string {
-  if (!peersChanged(host, session, consumer, generation)) return '';
+export function peerContext(host: StoreHost, session: string, consumer: string, generation: string, restore = false): string {
+  if (!restore && !peersChanged(host, session, consumer, generation)) return '';
   return transaction(host.db, () => {
     const snapshot = peerSnapshot(host, session);
-    const saved = savedPeers(host, session, consumer, generation);
+    const saved = restore ? null : savedPeers(host, session, consumer, generation);
     if (jsonEqual(snapshot, saved)) return '';
     execute(host.db, 'INSERT INTO peer_views(session,consumer,generation,snapshot) VALUES(?,?,?,?) ON CONFLICT(session,consumer) DO UPDATE SET generation=excluded.generation,snapshot=excluded.snapshot', [session, consumer, generation, compact(snapshot)]);
     const previous: JsonObject = saved ?? {};

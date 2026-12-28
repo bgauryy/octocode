@@ -5,7 +5,8 @@ use octocode_test_support::json_fixture;
 
 /// A file named by a quoted string (a catalog `['late-check']` whose loader
 /// imports `./checks/${name}.js`) is mentioned, so it is no tier-100
-/// orphan; an orphan nothing names stays tier 100.
+/// orphan; the loader's computed import names its folder too. An orphan
+/// nothing names stays tier 100.
 #[test]
 fn a_file_named_by_a_quoted_string_is_mentioned_not_an_orphan() {
     let dir = git_app(&[
@@ -37,7 +38,12 @@ fn a_file_named_by_a_quoted_string_is_mentioned_not_an_orphan() {
     assert_eq!(named["tier"], 60, "{named}");
     assert_eq!(
         named["evidence"]["mentionedIn"],
-        json_fixture(r#"["app/src/catalog.ts:1"]"#),
+        json_fixture(r#"["app/src/catalog.ts:1","app/src/main.ts:2"]"#),
+        "{named}"
+    );
+    assert_eq!(
+        named["evidence"]["computedPrefixIn"],
+        json_fixture(r#"["app/src/main.ts:2"]"#),
         "{named}"
     );
     assert_eq!(row("src/lonely.ts")["tier"], 100, "{}", issues.value);

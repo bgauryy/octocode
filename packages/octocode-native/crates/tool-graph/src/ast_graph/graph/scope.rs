@@ -1,11 +1,17 @@
 //! When a scan is too broad for one snapshot, and what to ingest instead.
 use super::super::build_scope::BuildScope;
-use super::super::limits::{Limits, Tally};
+use super::super::limits::{Limits, ProcessBuildCharge, Tally};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::response::result::ToolError;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, PoisonError};
+
+/// Chunk reserved at a time from `PROCESS_MEMORY` outside the admission mutex,
+/// amortizing envelope updates across parallel parse workers while avoiding
+/// lock contention during `evict_to_fit()`. Unused headroom is shrunk back on
+/// [`Admission::take_charge`].
+const PROCESS_CHARGE_CHUNK: usize = 1 << 20;
 
 /// The snapshot refuses past its bounds only after every file is parsed; a
 /// running lower bound of what it will hold stops the scan as soon as that
@@ -21,6 +27,8 @@ pub(super) struct Admission<'a> {
     scope: BuildScope,
     limits: Limits,
     charged: Mutex<Charged>,
+    /// Signals workers waiting for an in-flight chunk refill to deposit headroom.
+    refilled: Condvar,
     walked: Vec<String>,
 }
 
@@ -31,10 +39,57 @@ struct Charged {
     tally: Tally,
     /// The build charge of every file admitted.
     bytes: usize,
+    /// Reservation against the process-wide memory envelope.
+    process_charge: ProcessBuildCharge,
+    /// True while one worker is reserving a batched chunk outside the mutex.
+    refilling: bool,
+    /// Monotonic counter incremented whenever reserved headroom is absorbed or
+    /// a chunk refill completes/unwinds, preventing a lost-refill false refusal.
+    refill_epoch: u64,
     /// The refusal of the file that first passed a bound: parallel workers
     /// admitting after it get the same one, so the answer names the files
     /// that passed it whichever worker reports first.
     refused: Option<ToolError>,
+}
+
+/// Clears `Charged::refilling` and wakes waiters even if reserving unwinds.
+struct RefillGuard<'a> {
+    admission: &'a Admission<'a>,
+    active: bool,
+}
+
+impl<'a> RefillGuard<'a> {
+    fn new(admission: &'a Admission<'a>) -> Self {
+        Self {
+            admission,
+            active: true,
+        }
+    }
+
+    fn finish_with(&mut self, charged: &mut Charged) {
+        if self.active {
+            charged.refilling = false;
+            charged.refill_epoch = charged.refill_epoch.wrapping_add(1);
+            self.active = false;
+            self.admission.refilled.notify_all();
+        }
+    }
+}
+
+impl Drop for RefillGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let mut charged = self
+                .admission
+                .charged
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            charged.refilling = false;
+            charged.refill_epoch = charged.refill_epoch.wrapping_add(1);
+            self.active = false;
+            self.admission.refilled.notify_all();
+        }
+    }
 }
 
 impl<'a> Admission<'a> {
@@ -43,11 +98,39 @@ impl<'a> Admission<'a> {
         root: &'a Path,
         entries: &[octocode_engine::types::FileSystemEntry],
     ) -> Self {
+        Self::with_charge(scan, root, entries, ProcessBuildCharge::new())
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_envelope(
+        scan: &super::GraphScan,
+        root: &'a Path,
+        entries: &[octocode_engine::types::FileSystemEntry],
+        envelope: &'static octocode_engine::memory::ProcessMemoryEnvelope,
+    ) -> Self {
+        Self::with_charge(
+            scan,
+            root,
+            entries,
+            ProcessBuildCharge::for_envelope(envelope),
+        )
+    }
+
+    fn with_charge(
+        scan: &super::GraphScan,
+        root: &'a Path,
+        entries: &[octocode_engine::types::FileSystemEntry],
+        process_charge: ProcessBuildCharge,
+    ) -> Self {
         Self {
             root,
             scope: BuildScope::of_scan(scan),
             limits: scan.limits,
-            charged: Mutex::new(Charged::default()),
+            charged: Mutex::new(Charged {
+                process_charge,
+                ..Charged::default()
+            }),
+            refilled: Condvar::new(),
             walked: entries
                 .iter()
                 .filter(|entry| entry.entry_type == octocode_engine::types::FileKind::File)
@@ -60,35 +143,148 @@ impl<'a> Admission<'a> {
     /// costing the build `bytes` ([`super::super::limits::build_charge`]);
     /// `scopeTooBroad`, naming narrower scopes, once the snapshot can no
     /// longer publish or the build would pass its memory budget.
+    ///
+    /// Never holds `self.charged` across `ProcessMemoryEnvelope::try_reserve`
+    /// or `evict_to_fit()`, so parallel parse workers do not serialize on
+    /// cache eviction.
     pub(super) fn admit(&self, declarations: usize, bytes: usize) -> Result<(), ToolError> {
-        let mut charged = self.charged.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(refused) = &charged.refused {
-            return Err(refused.clone());
+        let file_tally = Tally::file(declarations);
+        loop {
+            let (envelope, target, fallback, is_refiller, start_epoch) = {
+                let mut charged = self.charged.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(refused) = &charged.refused {
+                    return Err(refused.clone());
+                }
+                let mut next_tally = charged.tally;
+                next_tally.add(file_tally);
+                let next_bytes = charged.bytes.saturating_add(bytes);
+                if let Err(over) = self
+                    .limits
+                    .admit(&next_tally)
+                    .and_then(|()| self.limits.admit_build(next_bytes))
+                {
+                    charged.files += 1;
+                    charged.tally = next_tally;
+                    charged.bytes = next_bytes;
+                    let refused = self.too_broad(&format!(
+                        "the first {} of {} files are too many for one graph snapshot: they {over}",
+                        charged.files,
+                        self.walked.len()
+                    ));
+                    charged.refused = Some(refused.clone());
+                    return Err(refused);
+                }
+                let reserved = charged.process_charge.reserved_bytes();
+                if bytes == 0 || reserved >= next_bytes {
+                    charged.files += 1;
+                    charged.tally = next_tally;
+                    charged.bytes = next_bytes;
+                    return Ok(());
+                }
+                let deficit = next_bytes.saturating_sub(reserved);
+                let envelope = charged.process_charge.envelope();
+                let start_epoch = charged.refill_epoch;
+                if !charged.refilling {
+                    charged.refilling = true;
+                    let max_extra = self.limits.build_bytes.saturating_sub(reserved);
+                    let chunk = deficit.max(PROCESS_CHARGE_CHUNK).min(max_extra);
+                    (envelope, chunk, deficit, true, start_epoch)
+                } else {
+                    // Another worker is already reserving batched headroom;
+                    // reserve only this file's exact charge outside the lock.
+                    (envelope, bytes, bytes, false, start_epoch)
+                }
+            };
+
+            let mut refill_guard = is_refiller.then(|| RefillGuard::new(self));
+            // Reserve outside `self.charged` so `evict_to_fit()` never blocks sibling workers.
+            let reserved_guard = ProcessBuildCharge::reserve_from(envelope, target).or_else(|| {
+                (target > fallback)
+                    .then(|| ProcessBuildCharge::reserve_from(envelope, fallback))
+                    .flatten()
+            });
+
+            let mut charged = self.charged.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(ref mut guard) = refill_guard {
+                guard.finish_with(&mut charged);
+            }
+            if let Some(refused) = &charged.refused {
+                // Dropping `reserved_guard` returns its bytes to `envelope`.
+                return Err(refused.clone());
+            }
+            match reserved_guard {
+                Some(guard) => {
+                    charged.process_charge.absorb(guard);
+                    charged.refill_epoch = charged.refill_epoch.wrapping_add(1);
+                    let mut next_tally = charged.tally;
+                    next_tally.add(file_tally);
+                    let next_bytes = charged.bytes.saturating_add(bytes);
+                    if let Err(over) = self
+                        .limits
+                        .admit(&next_tally)
+                        .and_then(|()| self.limits.admit_build(next_bytes))
+                    {
+                        charged.files += 1;
+                        charged.tally = next_tally;
+                        charged.bytes = next_bytes;
+                        let refused = self.too_broad(&format!(
+                            "the first {} of {} files are too many for one graph snapshot: they {over}",
+                            charged.files,
+                            self.walked.len()
+                        ));
+                        charged.refused = Some(refused.clone());
+                        return Err(refused);
+                    }
+                    if charged.process_charge.reserved_bytes() >= next_bytes {
+                        charged.files += 1;
+                        charged.tally = next_tally;
+                        charged.bytes = next_bytes;
+                        return Ok(());
+                    }
+                    // Concurrent workers consumed the earlier headroom; loop
+                    // with our guard already absorbed into `process_charge`.
+                }
+                None => {
+                    let next_bytes = charged.bytes.saturating_add(bytes);
+                    if charged.process_charge.reserved_bytes() >= next_bytes {
+                        continue;
+                    }
+                    if !is_refiller && (charged.refilling || charged.refill_epoch != start_epoch) {
+                        // A refiller held or just landed/released envelope
+                        // headroom while our direct reserve missed; wait if
+                        // still in flight, then re-evaluate before refusing.
+                        while charged.refilling && charged.refused.is_none() {
+                            charged = self
+                                .refilled
+                                .wait(charged)
+                                .unwrap_or_else(PoisonError::into_inner);
+                        }
+                        continue;
+                    }
+                    charged.files += 1;
+                    charged.tally.add(file_tally);
+                    charged.bytes = charged.bytes.saturating_add(bytes);
+                    let over = super::super::limits::Overfill::BuildMemory {
+                        needed: charged.bytes,
+                        budget: charged.process_charge.limit(),
+                    };
+                    let refused = self.too_broad(&format!(
+                        "the first {} of {} files are too many for one graph snapshot: they {over}",
+                        charged.files,
+                        self.walked.len()
+                    ));
+                    charged.refused = Some(refused.clone());
+                    return Err(refused);
+                }
+            }
         }
-        charged.files += 1;
-        charged.tally.add(Tally::file(declarations));
-        charged.bytes = charged.bytes.saturating_add(bytes);
-        let Err(over) = self
-            .limits
-            .admit(&charged.tally)
-            .and_then(|()| self.limits.admit_build(charged.bytes))
-        else {
-            return Ok(());
-        };
-        let refused = self.too_broad(&format!(
-            "the first {} of {} files are too many for one graph snapshot: they {over}",
-            charged.files,
-            self.walked.len()
-        ));
-        charged.refused = Some(refused.clone());
-        Err(refused)
     }
 
     /// The scope's refusal for the file the build's shared memory could not
     /// hold beside the files admitted so far
-    /// ([`octocode_engine::fact_scan::ScanMemory::refused`]): it is one more
+    /// ([`octocode_syntax::fact_scan::ScanMemory::refused`]): it is one more
     /// file past the build budget, worded as [`Self::admit`] words it.
-    pub(super) fn refuse_build(&self, refusal: &octocode_engine::fact_scan::Refusal) -> ToolError {
+    pub(super) fn refuse_build(&self, refusal: &octocode_syntax::fact_scan::Refusal) -> ToolError {
         let mut charged = self.charged.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(refused) = &charged.refused {
             return refused.clone();
@@ -113,6 +309,16 @@ impl<'a> Admission<'a> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .tally
+    }
+
+    /// Transfers the live process-memory reservation to the built graph so it
+    /// stays charged until projection frees the linked facts. Any unused
+    /// batching headroom is released immediately.
+    pub(super) fn take_charge(&self) -> super::super::limits::SharedBuildCharge {
+        let mut charged = self.charged.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut charge = std::mem::take(&mut charged.process_charge);
+        charge.shrink_to(charged.bytes);
+        super::super::limits::SharedBuildCharge::new(charge)
     }
 
     fn too_broad(&self, message: &str) -> ToolError {

@@ -26,12 +26,11 @@ fn key_block_ranges_stay_bounded_and_fail_closed_past_the_cap() {
 fn split_private_key_guard_targets_only_key_markers() {
     // Body-only base64 with no key marker → guard is a no-op (must not
     // redact ordinary base64 that happens to appear in source).
-    assert!(redact_split_private_key("aGVsbG8gd29ybGQ=\nc29tZSBkYXRhIGhlcmU=", None).is_none());
+    assert!(redact_split_private_key("aGVsbG8gd29ybGQ=\nc29tZSBkYXRhIGhlcmU=").is_none());
     // A window holding only the BEGIN boundary + body (END is in the next
     // window) → the body must be redacted.
     let out = redact_split_private_key(
         "config header line\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpQIBAAKCAQEA7Yn8xK2vJ9qLmN3pQrSt",
-        None,
     )
     .expect("split private key must be redacted");
     assert!(!out.contains("MIIEpQIB"), "key body leaked: {out}");
@@ -41,7 +40,7 @@ fn split_private_key_guard_targets_only_key_markers() {
     );
     assert_eq!(out.lines().count(), 3, "line count must be preserved");
     // A public certificate boundary is not a private key → no-op.
-    assert!(redact_split_private_key("-----BEGIN CERTIFICATE-----\nMIIBpayload", None).is_none());
+    assert!(redact_split_private_key("-----BEGIN CERTIFICATE-----\nMIIBpayload").is_none());
 }
 
 #[test]

@@ -1,30 +1,45 @@
 //! Management uses generated field metadata and never returns stored secret values.
+use super::edit::{reject_symlinked_parent, replace_private_config_scoped};
 use super::resolver::{parse_candidate, workspace_file_allowed, workspace_setting_allowed};
 use super::validation::{get_path, is_http_url, url_embeds_secret, validate_field};
 use super::{
     CONFIG_FIELDS, ConfigFieldKind, ConfigFieldSpec, ConfigOutput, KNOWN_ENV, SettingSource,
     config_revision, edit_config_json, get_config_value, parse_config_json, parse_env,
-    read_private_config, replace_private_config,
+    read_private_config,
 };
 use serde_json::{Value, json};
 use std::path::Path;
-fn field_value(field: &ConfigFieldSpec, value: &Value) -> Result<(), String> {
+/// Why a setting's value cannot be saved: what to change, said for the caller.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConfigValueError(String);
+
+impl std::fmt::Display for ConfigValueError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConfigValueError {}
+
+fn field_value(field: &ConfigFieldSpec, value: &Value) -> Result<(), ConfigValueError> {
     let mut errors = Vec::new();
     validate_field(field, Some(value), &mut errors);
     if !errors.is_empty() {
-        return Err(format!(
+        return Err(ConfigValueError(format!(
             "Invalid value for {}; check its type and allowed values.",
             field.path
-        ));
+        )));
     }
     Ok(())
 }
-fn url_refusal(key: &str) -> String {
-    format!("Invalid value for {key}: use an API root without credentials, a query or a fragment.")
+fn url_refusal(key: &str) -> ConfigValueError {
+    ConfigValueError(format!(
+        "Invalid value for {key}: use an API root without credentials, a query or a fragment."
+    ))
 }
 /// Whether `value` is one a setting's variable may be saved with: one the
 /// resolver accepts. Undeclared keys are free-form.
-pub(crate) fn validate_env_value(key: &str, value: &str) -> Result<(), String> {
+pub(crate) fn validate_env_value(key: &str, value: &str) -> Result<(), ConfigValueError> {
     if let Some(known) = KNOWN_ENV.iter().find(|known| known.name == key)
         && known.kind == "url"
         && !value.trim().is_empty()
@@ -54,9 +69,9 @@ pub(crate) fn validate_env_value(key: &str, value: &str) -> Result<(), String> {
     )
     .is_none()
     {
-        return Err(format!(
+        return Err(ConfigValueError(format!(
             "Invalid value for {key}; check its type and allowed values."
-        ));
+        )));
     }
     Ok(())
 }
@@ -112,8 +127,10 @@ pub fn edit_setting(
     revision: &str,
     workspace: bool,
 ) -> std::io::Result<SettingEdit> {
-    let invalid = |message: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
-    let unknown = || invalid("Unknown configuration setting.".into());
+    fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> std::io::Error {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, error)
+    }
+    let unknown = || invalid("Unknown configuration setting.");
     let field = CONFIG_FIELDS.iter().find(|f| f.path == key);
     match (field, value) {
         (Some(field), Some(value)) => {
@@ -123,13 +140,16 @@ pub fn edit_setting(
             }
             if workspace && !workspace_setting_allowed(field, value) {
                 return Err(invalid(
-                    "This setting may only be configured in home scope.".into(),
+                    "This setting may only be configured in home scope.",
                 ));
             }
         }
         (None, Some(_)) => return Err(unknown()),
         (None, None) if declared(key) => return Err(unknown()),
         (Some(_) | None, None) => {}
+    }
+    if workspace {
+        reject_symlinked_parent(path)?;
     }
     let original = read_private_config(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::InvalidInput {
@@ -163,7 +183,7 @@ pub fn edit_setting(
             body = edit_config_json(&body, &parts[..depth], None).map_err(invalid)?;
         }
     }
-    replace_private_config(path, revision, &body, false)
+    replace_private_config_scoped(path, revision, &body, false, workspace)
         .map(|(changed, _)| match (changed, field) {
             (false, _) => SettingEdit::Unchanged,
             (true, Some(_)) => SettingEdit::Changed,
@@ -305,8 +325,23 @@ pub fn inspect_management(config: &ConfigOutput, workspace: &Path) -> Value {
             SettingSource::Default => "default",
         };
         let env_key = matches!(source, "process" | "homeEnv" | "workspaceEnv").then(|| field.env_name()).flatten();
-        let workspace_allowed=workspace_file_allowed(field);
-        let workspace_narrow_values=field.values.iter().filter(|value| !workspace_allowed && workspace_setting_allowed(field,&json!(value))).copied().collect::<Vec<_>>();
+        let workspace_allowed = workspace_file_allowed(field);
+        let workspace_narrow_values: Vec<String> = if workspace_allowed {
+            Vec::new()
+        } else if field.kind == ConfigFieldKind::Boolean {
+            [false, true]
+                .into_iter()
+                .filter(|&value| workspace_setting_allowed(field, &Value::Bool(value)))
+                .map(|value| if value { "true" } else { "false" }.to_owned())
+                .collect()
+        } else {
+            field
+                .values
+                .iter()
+                .filter(|value| workspace_setting_allowed(field, &json!(value)))
+                .map(|value| (*value).to_owned())
+                .collect()
+        };
         json!({"key":field.path,"value":shown(field,get_config_value(&config.resolved,field.path)),"homeValue":shown(field,home.cloned()),"workspaceValue":shown(field,project.cloned()),"homeSet":home_saved.is_some(),"workspaceSet":workspace_saved.is_some(),"source":source,"envKey":env_key,"workspaceAllowed":workspace_allowed,"workspaceNarrowValues":workspace_narrow_values})
     }).collect::<Vec<_>>();
     let credential_settings = CONFIG_FIELDS

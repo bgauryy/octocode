@@ -189,6 +189,23 @@ test('an agent run from the Cursor editor counts only when no agent CLI is an an
   assert.deepEqual(JSON.parse(cli.stdout).operator, { vendor: 'cursor', pid: 9001, via: 'process' });
 });
 
+test('detect recognizes Antigravity CLI (agy) and Antigravity.app editor fallback', t => {
+  const editor = { selfParent: 9001, rows: [
+    [9001, 9002, '/bin/zsh', '/bin/zsh'],
+    [9002, 1, '/Applications/Antigravity.app/Contents/MacOS/Antigravity', 'Antigravity'],
+  ] };
+  const fromApp = launch(t, [], { command: 'detect', processes: editor });
+  assert.equal(fromApp.status, 0, fromApp.stderr);
+  assert.deepEqual(JSON.parse(fromApp.stdout).operator, { vendor: 'antigravity', pid: 9002, via: 'editor' });
+  editor.rows[0] = [9001, 9002, '/Users/u/.local/bin/agy', 'agy -p test'];
+  const fromCli = launch(t, [], { command: 'detect', processes: editor });
+  assert.equal(fromCli.status, 0, fromCli.stderr);
+  assert.deepEqual(JSON.parse(fromCli.stdout).operator, { vendor: 'antigravity', pid: 9001, via: 'process' });
+  const explicit = launch(t, ['--operator-vendor', 'antigravity', '--worker-vendor', 'antigravity', '--dry-run']);
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.equal(JSON.parse(explicit.stdout).operator.vendor, 'antigravity');
+});
+
 test('detect lists each running agent session once with its workspace membership', t => {
   const result = launch(t, [], { command: 'detect', processes: dir => ({ rows: [
     [9100, 1, 'node', 'node /usr/lib/node_modules/@openai/codex/bin/codex.js'],

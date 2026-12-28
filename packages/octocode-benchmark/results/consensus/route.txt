@@ -1,0 +1,10 @@
+1. Have our reviewers reached consensus on this proposal? Which objections are still unresolved?
+2. Give five ideas for a team retreat.
+3. Three agents cite the same benchmark and one dissents. Can we call this agreement?
+4. Explain how Raft replicates a log during leader changes.
+5. Reconcile the positions of operations, sales and product. What terms could they all live with?
+6. Assign two workers to fix a cross-package build.
+7. Design a controlled experiment to compare cache sizes.
+8. We got a 3–2 vote. Did we reach consensus or do we still need signoff?
+9. Translate consensus into Greek.
+10. Facilitate agreement between two engineering teams over conflicting rollout preferences.

@@ -151,7 +151,7 @@ fn sized(path: &std::path::Path, len: u64) {
 }
 
 #[test]
-fn a_skipped_target_names_localfetch_only_where_it_reads() {
+fn a_skipped_target_suggests_direct_reading_only_where_it_works() {
     let root = workspace();
     let ceiling = octocode_engine::search::text_search::DEFAULT_MAX_LINE_SEARCH_FILE_BYTES;
     let stream = octocode_tools_shared::source_view::prepare::MAX_STREAM_SOURCE_BYTES;
@@ -164,7 +164,12 @@ fn a_skipped_target_names_localfetch_only_where_it_reads() {
         let row = search(root.path(), &path.to_string_lossy(), serde_json::json!({}));
         let hints = row["hints"].to_string();
         assert!(hints.contains("Nothing searched"), "{row}");
-        assert_eq!(hints.contains("localFetch"), reads, "{name}: {row}");
+        assert_eq!(
+            hints.contains("Inspect the file directly"),
+            reads,
+            "{name}: {row}"
+        );
+        assert!(!hints.contains("localFetch"), "{name}: {row}");
         // The skip, not the scope, explains the miss: the same search from
         // the root would skip the same file again, so no wider search leads.
         assert!(
@@ -201,4 +206,35 @@ fn a_regex_match_limit_is_named_in_partial_reasons() {
         json_fixture(r#"["regexMatchLimit"]"#),
         "{row}"
     );
+}
+
+/// A regex past its match limit, in some files or in every one, tells the
+/// caller to drop the flag that chose the engine.
+#[test]
+fn a_regex_match_limit_names_the_flag_of_the_command() {
+    let root = workspace();
+    fs::write(
+        root.path().join("narrow/runaway.txt"),
+        format!("{}!\n", "a".repeat(40)),
+    )
+    .expect("fixture");
+    let runaway = json_fixture(r#"{"matchString": ["(a+)+$"], "regexEngine": "pcre2"}"#);
+    let narrow = root.path().join("narrow").to_string_lossy().into_owned();
+    let row = search(root.path(), &narrow, runaway.clone());
+    let warnings = row["warnings"].as_array().expect("warnings");
+    let limit = warnings
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .find(|warning| warning.contains("matching limit"))
+        .unwrap_or_else(|| panic!("a match-limit warning: {row}"));
+    assert_names_the_command_flag(limit);
+
+    let only = root.path().join("narrow/runaway.txt");
+    let (policy, security) = policy_for(root.path());
+    let mut fields = runaway;
+    fields["path"] = serde_json::json!(only.to_string_lossy());
+    let error = search_in(&ls_query(fields, None), &policy, &security, None)
+        .expect_err("every file past the limit");
+    assert!(error.message.contains("matching limit"), "{error:?}");
+    assert_names_the_command_flag(&error.hints.join(" "));
 }

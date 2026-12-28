@@ -128,7 +128,7 @@ fn a_last_part_carries_its_pages_without_a_countless_line() {
             "data": {
                 "files": [],
                 "next": {
-                    "nextPage": {"tool": "astSearch", "query": {"queries": [{"page": 2}]}}
+                    "nextPage": {"tool": "structureSearch", "query": {"queries": [{"page": 2}]}}
                 },
                 "hints": {"read": {"tool": "localFetch", "query": {"path": "a"}}}
             }
@@ -149,7 +149,7 @@ fn a_first_part_keeps_its_warnings_and_no_page() {
             "data": {
                 "warnings": ["Regex trap."],
                 "files": [],
-                "next": {"nextPage": {"tool": "astSearch", "query": {"page": 2}}},
+                "next": {"nextPage": {"tool": "structureSearch", "query": {"page": 2}}},
                 "hints": {"read": {"tool": "localFetch", "query": {"path": "a"}}}
             }
         }"#,
@@ -165,7 +165,7 @@ fn a_first_part_keeps_its_warnings_and_no_page() {
         r#"{
             "index": 0,
             "data": {
-                "next": {"nextPage": {"tool": "astSearch", "query": {"page": 2}}}
+                "next": {"nextPage": {"tool": "structureSearch", "query": {"page": 2}}}
             }
         }"#,
     );

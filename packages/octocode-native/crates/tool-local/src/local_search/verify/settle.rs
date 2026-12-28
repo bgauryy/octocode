@@ -4,8 +4,8 @@
 use super::guard::RowShape;
 use super::lines::VerificationLines;
 use super::*;
-use octocode_engine::security::Edits;
 use octocode_runtime_base::security::cut::{Cut, REDACTED, exposes, placed, rendered};
+use octocode_security::Edits;
 
 /// A whole source's judgment ([`octocode_runtime_base::security::JudgedText`]): `None` when
 /// the pass replaced nothing of it, so every row shows its own bytes and the
@@ -426,6 +426,12 @@ pub(crate) fn judged_on_this_thread() -> usize {
     JUDGED.with(std::cell::Cell::get)
 }
 
+/// Accumulate `bytes` judged on a worker thread back into the caller thread's counter.
+#[cfg(test)]
+pub(crate) fn add_judged_on_this_thread(bytes: usize) {
+    JUDGED.with(|cell| cell.set(cell.get().saturating_add(bytes)));
+}
+
 /// The lines a row is judged with: `lo..=hi`, or its own when those are more than
 /// the scanner judges at once. A multi-line secret cannot be judged across such a
 /// neighbor anyway, and a row must not go with it.
@@ -510,7 +516,8 @@ pub(super) fn whole_source_scan(
 
 /// Settle `shown`, the rows of a source judged whole (`whole`), each placed
 /// by `placed`: every row is the cut of its place in that one judgment, on
-/// the page that judged the source and on every later page that reuses it.
+/// the page that judged the source and on every later page that reuses it,
+/// with the repeats of what it replaced hidden too.
 /// `lines` is how many lines the source has: a row past them is not its
 /// bytes. Each row whose value shows text the pass wrote, whether settling
 /// cut it or the search already had (a window or span of the text a read
@@ -523,6 +530,8 @@ pub(super) fn settle_judged(
     (lines, hidden): (usize, &HiddenRows),
     (source, security): (&std::path::Path, &ContentSecurity),
 ) -> Verification {
+    let repeated = whole.as_ref().and_then(|judged| judged.with_repeats());
+    let whole = repeated.as_ref().or(whole.as_deref());
     let mut verified = Verification::Verified;
     for (matched, placed) in shown.iter_mut().zip(placed) {
         let Some(RowLines { first, span }) = *placed else {

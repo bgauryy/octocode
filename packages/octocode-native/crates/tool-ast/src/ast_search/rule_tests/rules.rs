@@ -2,8 +2,8 @@
 //! core's context, field and sibling-stop rules.
 
 use super::*;
-use octocode_contract_types::AstSearchQuery;
 use octocode_test_support::json_fixture;
+use octocode_tools_shared::structure_rows::CodeShape;
 
 /// A rule object that does not decode as a rule (a bad regex, a relation
 /// key without a matcher) is
@@ -32,7 +32,7 @@ fn rule_parse_errors_carry_no_tree_lead() {
     }
     assert!(
         octocode_runtime_base::contracts::validate_query(
-            "astSearch",
+            "structureSearch",
             json!({"operation":"match","path":source,"rule":{"has":{"field":"name"}}})
         )
         .is_err()
@@ -90,7 +90,7 @@ fn a_rule_object_continues_as_written() {
     .expect("object rule");
     let continuation = object["next"]["nextPage"]["input"]["queries"][0].clone();
     assert_eq!(continuation["rule"], rule, "{object}");
-    assert!(serde_json::from_value::<AstSearchQuery>(continuation).is_ok());
+    assert!(serde_json::from_value::<CodeShape>(continuation).is_ok());
 }
 
 /// A rule is the object alone: the object runs, and neither its text nor a
@@ -117,7 +117,7 @@ fn a_rule_is_the_object_alone() {
         2,
         "{expected}"
     );
-    octocode_runtime_base::contracts::validate_built_query("astSearch", row(bare.clone()))
+    octocode_runtime_base::contracts::validate_built_query("structureSearch", row(bare.clone()))
         .expect("the rule object is in contract");
     for (spelling, rule) in [
         ("rule text", json!(bare.to_string())),
@@ -125,7 +125,7 @@ fn a_rule_is_the_object_alone() {
         ("rule-file text", json!(json!({"rule":bare}).to_string())),
     ] {
         assert!(
-            octocode_runtime_base::contracts::validate_query("astSearch", row(rule)).is_err(),
+            octocode_runtime_base::contracts::validate_query("structureSearch", row(rule)).is_err(),
             "{spelling} is not a rule"
         );
     }
@@ -185,7 +185,7 @@ fn owned_core_context_continuations_keep_the_entire_query() {
     assert_eq!(first["matchCount"], 2, "{first}");
     let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
     assert_eq!(next["rule"], rule, "{first}");
-    octocode_runtime_base::contracts::validate_built_query("astSearch", next.clone())
+    octocode_runtime_base::contracts::validate_built_query("structureSearch", next.clone())
         .expect("continuation is in contract");
     let second = crate::ast_search::test_rows::run_window(&root.0, next, 1).expect("second page");
     assert_eq!(

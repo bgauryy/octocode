@@ -104,7 +104,7 @@ pub(crate) fn get(runtime: &ToolRuntime, key: &str, json_out: bool) -> u8 {
     let shown_key = scrub_error_text(key);
     let shown = value.map(|value| {
         if masked {
-            octocode_engine::security::redaction_placeholder(&shown_key)
+            octocode_security::redaction_placeholder(&shown_key)
         } else {
             scrub_error_text(value)
         }

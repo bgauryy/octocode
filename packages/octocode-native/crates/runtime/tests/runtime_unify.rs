@@ -1,15 +1,13 @@
 //! One redaction mechanism for every tool, read from the serialized result
-//! an agent receives: a replaced span is flagged `redacted: true` and nothing
-//! else says so, a bare value after a label is a value only in a config
+//! an agent receives: a replaced span is flagged `redacted: true` and at most
+//! one note names the lines it sits on, a bare value after a label is a value only in a config
 //! file, and a shown name that several entries share is not a missing path.
 //! All secrets are fake.
 
 use crate::support::{Run as _, Workspace, call, query_path, row_data};
-use octocode_test_support::json_fixture;
 use serde_json::json;
 
 const TOKEN: &str = "ghp_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jK5";
-const OTHER: &str = "ghp_zY9xW7vU5tS3rQ1pN9mL7kJ5hG3fD1bA9zX7";
 
 fn rendered(outcome: &octocode_runtime_base::response::outcome::ToolOutcome) -> String {
     outcome.structured_content.to_string()
@@ -19,8 +17,10 @@ fn flagged(outcome: &octocode_runtime_base::response::outcome::ToolOutcome) -> b
     row_data(outcome)["redacted"] == json!(true)
 }
 
+/// A read over a key block flags its replacement and states it once: one
+/// note naming the body's lines, no wording of the key's kind.
 #[tokio::test]
-async fn a_window_over_a_key_block_carries_the_flag_and_no_notice() {
+async fn a_window_over_a_key_block_carries_the_flag_and_one_note_naming_its_lines() {
     let workspace = Workspace::new();
     let file = workspace.write(
         "k.ts",
@@ -37,7 +37,18 @@ async fn a_window_over_a_key_block_carries_the_flag_and_no_notice() {
         !text.to_lowercase().contains("redacted private-key"),
         "{text}"
     );
-    assert!(row_data(&read).get("warnings").is_none(), "{text}");
+    // The body is lines 2-3; the armor lines read as written.
+    let warnings = row_data(&read)["warnings"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(warnings.len(), 1, "{text}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .is_some_and(|note| note.contains("lines 2-3 ")),
+        "{text}"
+    );
     runtime.close().await;
 }
 
@@ -51,37 +62,48 @@ async fn a_line_past_the_streamed_bound_flags_its_replacement() {
     let found = call(
         &runtime,
         "localSearch",
-        query_path(&file, json_fixture(r#"{"matchString": ["markerone"]}"#)),
+        json!({"rgCommand": format!("rg -i markerone '{}'", file.display())}),
     )
     .await
     .expect("localSearch");
     let text = rendered(&found);
-    assert!(text.contains("markerone"), "the hit is found");
-    assert!(!text.contains(TOKEN), "{}", &text[..text.len().min(400)]);
-    assert!(text.contains("[REDACTED-"), "the secret's span is replaced");
     assert!(
         flagged(&found),
         "a replaced span is flagged: {}",
         &text[..text.len().min(400)]
     );
-    runtime.close().await;
-}
-
-#[tokio::test]
-async fn an_ambiguous_shown_name_is_named_by_localfetch_as_by_the_other_tools() {
-    let workspace = Workspace::new();
-    workspace.write(&format!("deploy-{TOKEN}.txt"), "one\n");
-    workspace.write(&format!("deploy-{OTHER}.txt"), "two\n");
-    let shown = workspace
-        .workspace
-        .join("deploy-[REDACTED-GITHUBTOKENS].txt");
-    let runtime = workspace.runtime(&[]);
-    let read = call(&runtime, "localFetch", query_path(&shown, json!({})))
-        .await
-        .expect("localFetch");
-    let text = rendered(&read);
-    assert!(text.contains("several entries show that name"), "{text}");
-    assert!(!text.contains("Path does not exist"), "{text}");
+    // The one hit's value, its parts joined over every page.
+    let mut value = String::new();
+    let mut page = found.structured_content.into_value();
+    for read in 1.. {
+        assert!(read <= 100, "the pages end");
+        let shown = page.to_string();
+        assert!(!shown.contains(TOKEN), "{}", &shown[..shown.len().min(400)]);
+        for file in page["results"][0]["data"]["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            for hit in file["matches"].as_array().into_iter().flatten() {
+                // A hit string, or the rest of one a later part continues.
+                let hit = crate::support::hit_object(hit);
+                value.push_str(hit["value"].as_str().or(hit.as_str()).unwrap_or_default());
+            }
+        }
+        let Some(next) = crate::support::next_input(&page) else {
+            break;
+        };
+        page = call(&runtime, "localSearch", next)
+            .await
+            .expect("next page")
+            .structured_content
+            .into_value();
+    }
+    assert!(value.contains("markerone"), "the hit is found");
+    assert!(
+        value.contains("[REDACTED-"),
+        "the secret's span is replaced"
+    );
     runtime.close().await;
 }
 
@@ -177,7 +199,7 @@ async fn saved_pages_keep_the_shown_name_of_a_credential_named_file() {
         .run(
             "first".into(),
             "localSearch".into(),
-            json!({"queries":[{"path":file,"matchString":["needle"]}],"responseChars":800}),
+            json!({"queries":[{"rgCommand": format!("rg -i needle '{}'", file.parent().expect("dir").display())}],"responseChars":800}),
         )
         .await
         .expect("first page")

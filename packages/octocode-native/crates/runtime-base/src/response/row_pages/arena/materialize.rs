@@ -53,6 +53,21 @@ impl FragmentArena {
         }
     }
 
+    /// Whether `fragment` builds a value whose array at `pointer` holds
+    /// items: a split's item starts on the fragment that holds it there,
+    /// not on one that shows only the empty slot (the context it sits in,
+    /// planned on a part of its own before it).
+    pub(in crate::response::row_pages) fn holds_items(
+        &self,
+        fragment: &FragmentKind,
+        pointer: &str,
+    ) -> bool {
+        self.build(fragment)
+            .pointer(pointer)
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty())
+    }
+
     fn build(&self, fragment: &FragmentKind) -> Value {
         match fragment {
             FragmentKind::Whole(index) => self.wholes[*index].clone(),

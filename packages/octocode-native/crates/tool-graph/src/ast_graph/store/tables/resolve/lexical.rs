@@ -15,7 +15,11 @@ impl Linker<'_> {
     pub(super) fn bare_scope(&self, caller: u32) -> BareScope {
         let file = self.file_of(caller);
         match self.scope.families.get(file as usize).copied() {
-            Some("pypi" | "cargo") => BareScope::Module,
+            // Require an explicit link before reaching another script or a
+            // Kotlin file. A unique name elsewhere proves no import.
+            Some("pypi" | "cargo" | "shellscript" | "powershell" | "php" | "kotlin") => {
+                BareScope::Module
+            }
             Some("go") => BareScope::Package,
             _ => BareScope::Graph,
         }

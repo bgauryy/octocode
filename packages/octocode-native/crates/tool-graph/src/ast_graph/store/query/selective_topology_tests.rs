@@ -203,7 +203,9 @@ fn a_topology_answer_reads_no_lookup_entry_and_is_not_refused_by_one() {
     // The writer's round trip (the full decode) still cross-checks the
     // lookup against the topology.
     assert_eq!(
-        super::super::format::decode(&crafted).unwrap_err(),
+        super::super::format::decode(&crafted)
+            .unwrap_err()
+            .to_string(),
         "graph lookup degree differs from topology"
     );
     // A topology answer renders nodes and edges, never a lookup entry.

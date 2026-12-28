@@ -8,49 +8,84 @@ license.workspace = true
 repository.workspace = true
 autobins = false
 autotests = false
+autoexamples = false
+autobenches = false
 description = "Command-line hosts for the Octocode runtime"
-
-# No doctests: nextest runs the tests (crates/runtime/Cargo.toml).
-[lib]
-doctest = false
 
 [[bin]]
 name = "octocode-mcp"
 path = "src/main.rs"
 
+# Its own name: `test:dev` selects this crate beside the one tested (scripts/rust-tests.cjs), and a
+# `--test` flag picks every selected crate's target of that name.
 [[test]]
-name = "integration"
+name = "cli"
 path = "tests/main.rs"
 
+[features]
+# The CLI selects the grammar inventory once for the whole dependency graph.
+default = ["octocode-native/standard-grammars"]
+all-grammars = ["octocode-native/all-grammars"]
+tree-sitter-typescript = ["octocode-native/tree-sitter-typescript"]
+tree-sitter-tsx = ["octocode-native/tree-sitter-tsx"]
+tree-sitter-javascript = ["octocode-native/tree-sitter-javascript"]
+tree-sitter-python = ["octocode-native/tree-sitter-python"]
+tree-sitter-go = ["octocode-native/tree-sitter-go"]
+tree-sitter-rust = ["octocode-native/tree-sitter-rust"]
+tree-sitter-java = ["octocode-native/tree-sitter-java"]
+tree-sitter-c = ["octocode-native/tree-sitter-c"]
+tree-sitter-asm = ["octocode-native/tree-sitter-asm"]
+tree-sitter-css = ["octocode-native/tree-sitter-css"]
+tree-sitter-scss = ["octocode-native/tree-sitter-scss"]
+tree-sitter-cpp = ["octocode-native/tree-sitter-cpp"]
+tree-sitter-c-sharp = ["octocode-native/tree-sitter-c-sharp"]
+tree-sitter-cuda = ["octocode-native/tree-sitter-cuda"]
+tree-sitter-scala = ["octocode-native/tree-sitter-scala"]
+tree-sitter-bash = ["octocode-native/tree-sitter-bash"]
+tree-sitter-php = ["octocode-native/tree-sitter-php"]
+tree-sitter-kotlin = ["octocode-native/tree-sitter-kotlin"]
+tree-sitter-powershell = ["octocode-native/tree-sitter-powershell"]
+tree-sitter-sql = ["octocode-native/tree-sitter-sql"]
+
 [dependencies]
-octocode-io = { path = "../io" }
-octocode-native = { path = "../runtime" }
+octocode-io = { path = "../io", features = ["http"] }
+octocode-native = { path = "../runtime", default-features = false }
 octocode-runtime-base = { path = "../runtime-base" }
+octocode-providers = { path = "../providers" }
 octocode-contract-types = { path = "../contract-types" }
 octocode-engine = { path = "../engine" }
+octocode-security = { path = "../security" }
+octocode-lsp = { path = "../lsp", default-features = false }
 octocode-github = { path = "../github" }
-clap = { version = "4", features = ["derive", "string"] }
+clap = { version = "4", default-features = false, features = ["std", "derive", "string", "help", "usage", "error-context", "suggestions"] }
 serde_json = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
 getrandom = { workspace = true }
 serde = { workspace = true }
-# Skill installs stage a replacement in a temporary directory beside it.
-tempfile = { workspace = true }
 toml = { workspace = true }
 futures-util = { workspace = true }
 tokio-util = { workspace = true }
 url = { workspace = true }
+crc32fast = { workspace = true }
 flate2 = { workspace = true }
-zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 reqwest = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "net", "io-util", "io-std", "time", "process"] }
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["server", "tokio"] }
+tokio = { workspace = true, features = ["rt", "macros", "signal", "net", "io-util", "io-std", "time", "process"] }
+# The C allocations of the Tree-sitter runtime go to the same allocator (`main`).
+tree-sitter = { workspace = true }
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["server", "tokio"] }
 http-body-util = "0.1"
 subtle = "2"
-# The MCP server (`octocode-mcp`, bare or `mcp`): stdio transport over the shared runtime.
-rmcp = { version = "3.9", default-features = false, features = ["server", "transport-io"] }
+
+# One allocator on every shipped target. System allocators contend when the
+# engine's rayon workers and tokio allocate heavily across threads (musl's
+# malloc serializes them on one lock), and glibc keeps per-thread arenas it
+# never trims in a long-lived server. `libmimalloc-sys` (the same build
+# `mimalloc` links) gives the C entry points: Tree-sitter's allocator hooks and
+# `mi_collect` for `engine::memory::release_freed_memory`.
+mimalloc = { version = "0.1.52", default-features = false }
+libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["extended"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -58,14 +93,16 @@ libc = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 junction = "2.1"
 
-# musl's own malloc serializes the engine's rayon and tokio threads on one lock;
-# the musl (Alpine) builds allocate through mimalloc instead.
-[target.'cfg(target_env = "musl")'.dependencies]
-mimalloc = { version = "0.1.52", default-features = false }
+[build-dependencies]
+toml = { workspace = true }
 
 [dev-dependencies]
+# `response::numbered::fixture_rows`: fixtures written in the published row form.
+octocode-runtime-base = { path = "../runtime-base", features = ["test-support"] }
 octocode-test-support = { path = "../test-support" }
+tempfile = { workspace = true }
 wiremock = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]
 workspace = true

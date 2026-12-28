@@ -79,7 +79,7 @@ impl Linker<'_> {
         } else {
             vec![(owner, strong, false)]
         };
-        let mut seen = HashMap::<u32, Confidence>::new();
+        let mut seen = HashMap::<u32, Confidence>::default();
         let mut found = BTreeMap::<u32, Confidence>::new();
         let mut inherited = false;
         let mut uncertain = skip_owner && self.bases.unresolved.contains(&owner);
@@ -143,6 +143,11 @@ impl Linker<'_> {
             term_binding: false,
             self_template: None,
             value_qualifier: false,
+            arguments: None,
+            scoped: !site
+                .receiver_type
+                .unwrap_or(site.qualifier)
+                .contains([':', '.']),
         };
         let Some((owners, _, confidence)) = self.link(&type_site) else {
             return TypedMember::Unbound;

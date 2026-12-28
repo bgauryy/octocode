@@ -66,7 +66,6 @@ fn settled(line: &str, span: Range<usize>, known: &JudgedWindows) -> String {
         match_len: u32::try_from(span.len()).expect("length"),
         value: value.into(),
         value_digest: octocode_engine::types::TextSearchMatch::digest_of(value),
-        count: None,
         rank: None,
         window_start: None,
     }];
@@ -129,7 +128,6 @@ fn a_span_past_a_key_block_without_a_whole_scan_goes_whole() {
         match_len: 0,
         value: value.into(),
         value_digest: octocode_engine::types::TextSearchMatch::digest_of(value),
-        count: None,
         rank: None,
         window_start: None,
     }];
@@ -164,7 +162,6 @@ fn settle_one(line: &str, value: &str, offset: usize) -> String {
         match_len: u32::try_from(value.len()).expect("length"),
         value: value.into(),
         value_digest: octocode_engine::types::TextSearchMatch::digest_of(value),
-        count: None,
         rank: None,
         window_start: None,
     }];

@@ -1,7 +1,7 @@
 {
   "name": "octocode-monorepo",
   "description": "Monorepo for Octocode MCP and related packages - Model Context Protocol server for advanced GitHub repository analysis and code discovery.",
-  "version": "20.2.0",
+  "version": "20.0.0",
   "author": "Guy Bary <bgauryy@octocodeai.com>",
   "bugs": "https://github.com/bgauryy/octocode/issues",
   "devDependencies": {
@@ -21,8 +21,10 @@
   "type": "module",
   "workspaces": [
     "packages/*",
+    "packages/octocode-native/npm/*",
     "skills/common",
     "skills/octocode-brainstorming",
+    "skills/octocode-hypothesis",
     "skills/octocode-scraping"
   ]
 }

@@ -3,13 +3,26 @@ use octocode_contract_types::{CaseMode, RegexEngine, TextMatchTerms};
 use octocode_engine::num::saturating_usize;
 use octocode_tools_shared::variant_field::variant_field;
 
-/// Binds `$q` to the query struct of every operation.
+/// Binds `$q` to the query struct of every operation (a workflow run's
+/// among them: it shares the identity and page fields).
 macro_rules! any_operation {
     ($query:expr, $q:ident => $value:expr) => {
         variant_field!($query, each [
             Q::PullRequest0, Q::PullRequestMatchString, Q::Issue2, Q::IssueMatchString,
             Q::Commit4, Q::CommitMatchString, Q::Compare6, Q::CompareMatchString,
+            Q::WorkflowRun,
         ] $q => $value)
+    };
+}
+
+/// Binds `$q` to the query struct of an operation with `sections` (all but
+/// a workflow run); `$other` answers for a workflow run.
+macro_rules! section_operation {
+    ($query:expr, $q:ident => $value:expr, else => $other:expr) => {
+        variant_field!($query, each [
+            Q::PullRequest0, Q::PullRequestMatchString, Q::Issue2, Q::IssueMatchString,
+            Q::Commit4, Q::CommitMatchString, Q::Compare6, Q::CompareMatchString,
+        ] $q => $value, else => $other)
     };
 }
 
@@ -35,7 +48,7 @@ macro_rules! match_operation {
 }
 
 pub(crate) fn has_sections(query: &Q) -> bool {
-    any_operation!(query, q => !q.sections.is_empty())
+    section_operation!(query, q => !q.sections.is_empty(), else => false)
 }
 pub(super) fn operation(query: &Q) -> ItemOperation {
     match query {
@@ -43,6 +56,7 @@ pub(super) fn operation(query: &Q) -> ItemOperation {
         Q::Issue2(..) | Q::IssueMatchString(..) => ItemOperation::Issue,
         Q::Commit4(..) | Q::CommitMatchString(..) => ItemOperation::Commit,
         Q::Compare6(..) | Q::CompareMatchString(..) => ItemOperation::Compare,
+        Q::WorkflowRun(..) => ItemOperation::WorkflowRun,
     }
 }
 /// What a read names, taken from its variant's own fields: the item a
@@ -52,6 +66,8 @@ pub(super) enum Subject<'a> {
     Issue(u64),
     Commit(&'a str),
     Compare { base: &'a str, head: &'a str },
+    WorkflowRun(u64),
+    JobLog(u64),
 }
 pub(super) fn subject(query: &Q) -> Subject<'_> {
     match query {
@@ -68,6 +84,10 @@ pub(super) fn subject(query: &Q) -> Subject<'_> {
         Q::CompareMatchString(q) => Subject::Compare {
             base: q.base_ref.as_str(),
             head: q.head_ref.as_str(),
+        },
+        Q::WorkflowRun(q) => match q.job_id {
+            Some(job) => Subject::JobLog(job.get()),
+            None => Subject::WorkflowRun(q.run_id.get()),
         },
     }
 }
@@ -87,6 +107,11 @@ pub(crate) fn bots(query: &Q) -> bool {
     variant_field!(query, each [Q::PullRequest0, Q::PullRequestMatchString, Q::Issue2, Q::IssueMatchString]
         q => q.bots != Some(false), else => true)
 }
+/// The literal path of an inline thread's first comment.
+pub(crate) fn review_path(query: &Q) -> Option<&str> {
+    variant_field!(query, each [Q::PullRequest0, Q::PullRequestMatchString]
+        q => q.review_path.as_ref().map(|path| path.as_str()), else => None)
+}
 pub(crate) fn reference(query: &Q) -> Option<&str> {
     variant_field!(query, each [Q::Commit4, Q::CommitMatchString]
         q => Some(q.ref_.as_str()), else => None)
@@ -102,6 +127,17 @@ pub(crate) fn head(query: &Q) -> Option<&str> {
 pub(crate) fn include_patterns(query: &Q) -> Vec<&str> {
     file_operation!(query, q => q.include.iter().map(|x| x.as_str()).collect(), else => Vec::new())
 }
+pub(crate) fn path_regex(query: &Q) -> Option<&str> {
+    file_operation!(query, q => q.path_regex.as_ref().map(|value| value.as_str()), else => None)
+}
+pub(crate) fn path_filter_name(query: &Q) -> Option<&'static str> {
+    file_operation!(query, q => match (!q.include.is_empty(), q.path_regex.is_some()) {
+        (true, true) => Some("include and pathRegex"),
+        (true, false) => Some("include"),
+        (false, true) => Some("pathRegex"),
+        (false, false) => None,
+    }, else => None)
+}
 pub(crate) fn head_sha(query: &Q) -> Option<&str> {
     variant_field!(query, each [Q::PullRequest0, Q::PullRequestMatchString]
         q => q.head_sha.as_ref().map(|x| x.as_str()), else => None)
@@ -115,7 +151,7 @@ pub(crate) fn char_offset(query: &Q) -> Option<usize> {
 pub(crate) fn has_file_filter(query: &Q) -> bool {
     file_operation!(
         query,
-        q => !q.include.is_empty() || !q.file_status.is_empty(),
+        q => !q.include.is_empty() || q.path_regex.is_some() || !q.file_status.is_empty(),
         else => false
     )
 }
@@ -144,10 +180,19 @@ pub(crate) fn match_context(query: &Q) -> (usize, usize) {
     }), else => DEFAULT)
 }
 pub(crate) fn match_options(query: &Q) -> Option<(CaseMode, RegexEngine)> {
-    match_operation!(query, q => (q.case_mode, q.regex_engine))
+    match_operation!(query, q => (q.case_mode, q.regex_engine.unwrap_or(RegexEngine::Literal)))
+}
+/// Whether the row named its `regexEngine`; an unnamed one may fall back to
+/// a regex read ([`octocode_tools_shared::source_view::regex_reading`]).
+pub(crate) fn regex_engine_named(query: &Q) -> bool {
+    match_operation!(query, q => q.regex_engine.is_some()).unwrap_or(false)
 }
 pub(crate) fn section_names(query: &Q) -> Vec<String> {
-    any_operation!(query, q => q.sections.iter().map(ToString::to_string).collect())
+    section_operation!(
+        query,
+        q => q.sections.iter().map(ToString::to_string).collect(),
+        else => Vec::new()
+    )
 }
 pub(crate) fn collection_page_size(query: &Q) -> usize {
     page_size(query)

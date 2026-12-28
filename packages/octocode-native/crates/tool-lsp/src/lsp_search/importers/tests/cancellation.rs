@@ -202,7 +202,7 @@ async fn a_cancel_mid_deep_stack_stops_its_parses() {
     let failure = blocking_cancellable(&cancel, move |_| {
         // A TypeScript file parses on the deep-stack pool (oxc).
         let parsed_before =
-            octocode_engine::signatures::extract_graph_facts(SOURCE, "/w/a.ts").is_some();
+            octocode_syntax::signatures::extract_graph_facts(SOURCE, "/w/a.ts").is_some();
         let carried = octocode_engine::deep_stack::current_stop();
         let _ = started_tx.send(());
         let bound = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -217,7 +217,7 @@ async fn a_cancel_mid_deep_stack_stops_its_parses() {
         let _ = run_tx.send(DeepStackRun {
             parsed_before,
             stop_carried: raised(),
-            parsed_after: octocode_engine::signatures::extract_graph_facts(SOURCE, "/w/a.ts")
+            parsed_after: octocode_syntax::signatures::extract_graph_facts(SOURCE, "/w/a.ts")
                 .is_some(),
         });
     })

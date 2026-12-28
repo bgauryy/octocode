@@ -1,6 +1,7 @@
-//! Package-level import linking for Go and Java.
+//! Package-level import linking for Go, Java and Kotlin.
 //!
-//! Neither language imports a file. A Go import names a package directory
+//! Kotlin imports a qualified export by its declared package, regardless
+//! of file name. A Go import names a package directory
 //! through the module path its `go.mod` declares
 //! (`github.com/prometheus/prometheus/tsdb` → `tsdb/*.go`); a Java import
 //! names a class by its package path (`com.google.common.collect.ImmutableList`
@@ -16,8 +17,9 @@
 
 use super::aliases::BareTarget;
 use super::linking::Linker;
-use super::paths::{dirname, dirs_above_within_repository};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use super::paths::{below_root, dirname, dirs_above_within_repository, root_names};
+use foldhash::fast::FixedState;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 mod go_modules;
@@ -32,26 +34,29 @@ type EnclosingGoModule = (String, String, Vec<(String, bool)>);
 pub(super) struct PackageIndex {
     /// `(module path, module dir)`, longest module path first.
     go_modules: Vec<(String, String)>,
-    files_by_dir: BTreeMap<String, Vec<String>>,
-    java_by_name: HashMap<String, Vec<String>>,
+    files_by_dir: HashMap<String, Vec<String>, FixedState>,
+    java_by_name: HashMap<String, Vec<String>, FixedState>,
+    /// Package-qualified name → defining file, or None for competing files.
+    kotlin_by_name: HashMap<String, Option<String>, FixedState>,
     /// Go files were scanned but no `go.mod` names their module, at or above
     /// the scan root: every module import is unlinkable, not external.
     go_module_missing: bool,
     /// Each Go file's package clause: the name a plain import of it binds.
-    go_package_names: HashMap<String, String>,
+    go_package_names: HashMap<String, String, FixedState>,
     /// Module paths local to the repository but not scanned: the module
     /// enclosing the scan root, a local `replace`, a `go.work` member; each
     /// with whether its directory lies outside the scan root.
     go_local_modules: Vec<(String, bool)>,
     /// Every trailing run of a scanned Java directory's components: the package
     /// paths the scan may hold (`com/acme` for `src/main/java/com/acme`).
-    java_packages: HashSet<String>,
-    /// Scan root's components, nearest first, as a Java package path may spell them.
-    java_root_names: Vec<String>,
+    java_packages: HashSet<String, FixedState>,
+    /// The scan root's named components, outermost first: a package path may
+    /// spell the root's tail (see `paths::below_root`).
+    root_names: Vec<String>,
     /// The directories above the scan root, up to the repository boundary.
     above_root: Vec<PathBuf>,
     /// Java package or class path → whether a file above the scan root spells it.
-    java_outer_hits: std::sync::Mutex<HashMap<String, bool>>,
+    java_outer_hits: std::sync::Mutex<HashMap<String, bool, FixedState>>,
 }
 
 /// How a package import resolved.
@@ -216,22 +221,17 @@ impl PackageIndex {
             ));
         }
         index.go_module_missing = has_go && index.go_modules.is_empty();
-        index.java_root_names = root
-            .components()
-            .rev()
-            .take(MAX_GO_MODULE_ANCESTORS)
-            .filter_map(|part| part.as_os_str().to_str().map(str::to_owned))
-            .collect();
+        index.root_names = root_names(root);
         if !index.java_by_name.is_empty() {
             // The scan root may itself be a package (`.../com/acme`).
-            let mut below = String::new();
-            for name in &index.java_root_names {
-                below = if below.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{name}/{below}")
-                };
-                index.java_packages.insert(below.clone());
+            let first = index
+                .root_names
+                .len()
+                .saturating_sub(MAX_GO_MODULE_ANCESTORS);
+            for start in first..index.root_names.len() {
+                index
+                    .java_packages
+                    .insert(index.root_names[start..].join("/"));
             }
         }
         index
@@ -268,6 +268,17 @@ impl PackageIndex {
         self.go_package_names.get(file).map(String::as_str)
     }
 
+    pub(super) fn kotlin_export(&mut self, path: &str, name: &str) {
+        self.kotlin_by_name
+            .entry(name.to_owned())
+            .and_modify(|target| {
+                if target.as_deref() != Some(path) {
+                    *target = None;
+                }
+            })
+            .or_insert_with(|| Some(path.to_owned()));
+    }
+
     pub(super) fn resolve(
         &self,
         lang: super::linking::Linker,
@@ -277,6 +288,11 @@ impl PackageIndex {
         match lang {
             super::linking::Linker::Go => self.resolve_go(spec),
             super::linking::Linker::Java => self.resolve_java(spec, importer),
+            Linker::Kotlin => match self.kotlin_by_name.get(spec) {
+                Some(Some(file)) => PackageLink::Files(vec![file.clone()]),
+                Some(None) => PackageLink::Unlinked(BareTarget::Internal),
+                None => PackageLink::Unlinked(BareTarget::External),
+            },
             _ => PackageLink::Unlinked(BareTarget::External),
         }
     }
@@ -339,7 +355,10 @@ impl PackageIndex {
                     }),
             );
         };
-        let rest = spec[module.len()..].trim_start_matches('/');
+        let rest = spec
+            .strip_prefix(module)
+            .unwrap_or_default()
+            .trim_start_matches('/');
         let files = self.package_files(&join(dir, rest), ".go");
         if files.is_empty() {
             PackageLink::Unlinked(BareTarget::Internal)

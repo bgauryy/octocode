@@ -341,3 +341,52 @@ fn overflowing_max_age_stays_a_lifetime_instead_of_an_accidental_zero() {
     let answer = saved(&[("cache-control", "max-age=18446744073709551616")]);
     assert_eq!(answer.reuse(false, None, answer.observed_ms), Reuse::Fresh);
 }
+
+/// What is left of the lifetime the origin stated, while it answers fresh;
+/// nothing for an answer that must be asked or confirmed.
+#[test]
+fn fresh_for_is_what_is_left_of_the_stated_lifetime() {
+    let observed = 1_000_000;
+    let aged = saved(&[("cache-control", "public, max-age=300"), ("age", "100")]);
+    assert_eq!(
+        aged.fresh_for(observed + 50_000),
+        Some(Duration::from_secs(150))
+    );
+    assert_eq!(aged.fresh_for(observed + 200_000), None);
+    for unstated in [
+        &[("etag", "\"e\"")][..],
+        &[("cache-control", "no-cache"), ("etag", "\"e\"")][..],
+        &[("cache-control", "max-age=60, no-store")][..],
+    ] {
+        assert_eq!(saved(unstated).fresh_for(observed), None, "{unstated:?}");
+    }
+}
+
+/// A search stands within its window whatever it states, past it only on
+/// its validator; nothing the origin forbids keeping, nor a redirect.
+#[test]
+fn a_search_stands_within_its_window_whatever_it_states() {
+    let observed = 1_000_000;
+    let window = Duration::from_secs(300);
+    let github = saved(&[("cache-control", "no-cache")]);
+    assert_eq!(
+        github.search_reuse(window, observed + 299_000),
+        Reuse::Window
+    );
+    assert_eq!(
+        github.search_reuse(window, observed + 300_000),
+        Reuse::Spent
+    );
+    let validated = saved(&[("cache-control", "no-cache"), ("etag", "\"e\"")]);
+    assert_eq!(
+        validated.search_reuse(window, observed + 300_000),
+        Reuse::Ask(IF_NONE_MATCH, "\"e\"".to_owned())
+    );
+    assert_eq!(
+        saved(&[("cache-control", "no-store")]).search_reuse(window, observed),
+        Reuse::Spent
+    );
+    let mut redirected = saved(&[]);
+    redirected.redirected = true;
+    assert_eq!(redirected.search_reuse(window, observed), Reuse::Spent);
+}

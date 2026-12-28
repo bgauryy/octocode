@@ -19,8 +19,8 @@ pub(super) fn coverage(
     }
     let mut by_language = Map::new();
     for (language, files) in languages {
-        let mut capabilities = octocode_engine::signatures::languages::select(language)
-            .map(octocode_engine::signatures::languages::LanguageEntry::argument_capabilities);
+        let mut capabilities = octocode_syntax::signatures::languages::select(language)
+            .map(octocode_syntax::signatures::languages::LanguageEntry::argument_capabilities);
         let capability = capabilities.next().filter(|first| {
             capabilities.all(|next| {
                 next.supported == first.supported

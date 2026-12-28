@@ -14,8 +14,26 @@ pub const RESPONSE_NEXT: &str = "next";
 pub const RESPONSE_EXPIRES_AT: &str = "expiresAt";
 pub const RESPONSE_REPLAYED: &str = "replayed";
 
+/// What the host a reply is published on can run.
 pub struct Scope<'a> {
     pub is_available: &'a dyn Fn(&str) -> bool,
+    /// Whether ghStructure's `materialize` is admitted: files can be written
+    /// here and read back.
+    pub materializes: bool,
+}
+
+/// The private mark of a related call that is one of a row's ways to do one
+/// job ([`one_of`]): [`finalize`] reads it, and it is never served.
+pub const ONE_OF_KEY: &str = "oneOf";
+
+/// `call` (a related one) as one of its row's ways to do one job. Of the
+/// calls so marked, in the row's order, a reply offers the first this host
+/// can run and follow up with `then`, and states that call's `hint` on the
+/// row: so a hint names a tool only where the server lists it.
+#[must_use]
+pub fn one_of(mut call: Value, then: ToolId, hint: &str) -> Value {
+    call[ONE_OF_KEY] = serde_json::json!({"then": then.as_str(), "hint": hint});
+    call
 }
 
 /// [`checked_input`], or a caller's copy of it that reads back what it
@@ -41,6 +59,7 @@ pub fn finalize_with(
     check: Check<'_>,
     seal: &mut dyn FnMut(ToolId, Value, Option<usize>) -> Option<String>,
 ) -> Result<(), ContractValidationError> {
+    choose_ways(structured, tool, scope)?;
     let mut positions = Vec::new();
     visit_calls(tool, structured, &mut |_, path| {
         positions.push(path.to_vec());
@@ -79,6 +98,56 @@ pub fn finalize_with(
     }
 }
 
+/// Keep the first way each row's host can run ([`one_of`]), with its hint on
+/// the row, and drop the others.
+fn choose_ways(
+    structured: &mut Value,
+    tool: ToolId,
+    scope: &Scope<'_>,
+) -> Result<(), ContractValidationError> {
+    let mut ways: Vec<(Vec<String>, bool)> = Vec::new();
+    visit_calls(tool, structured, &mut |call, path| {
+        if call.get(ONE_OF_KEY).is_some() {
+            let siblings = &path[..path.len().saturating_sub(1)];
+            let chosen = runs(call, scope)
+                && !ways
+                    .iter()
+                    .any(|(held, chosen)| *chosen && held.starts_with(siblings));
+            ways.push((path.to_vec(), chosen));
+        }
+    })?;
+    for (path, chosen) in ways.into_iter().rev() {
+        if !chosen {
+            remove_at(structured, &path);
+            continue;
+        }
+        let mark = structured
+            .pointer_mut(&crate::json_pointer::of(&path))
+            .and_then(Value::as_object_mut)
+            .and_then(|call| call.shift_remove(ONE_OF_KEY));
+        // A call is at `<row>/related/<index>`.
+        let row = &path[..path.len().saturating_sub(2)];
+        if let Some(hint) = mark.as_ref().and_then(|mark| mark["hint"].as_str())
+            && let Some(row) = structured.pointer_mut(&crate::json_pointer::of(row))
+        {
+            crate::response::result::add_hints(row, [hint]);
+        }
+    }
+    Ok(())
+}
+
+/// Whether this host runs a marked call and the tool that follows it.
+fn runs(call: &Value, scope: &Scope<'_>) -> bool {
+    let available = |tool: &Value| tool.as_str().is_some_and(scope.is_available);
+    let writes = call
+        .pointer("/input/queries")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| rows.iter().any(|row| row["materialize"] == true));
+    available(&call["tool"])
+        && available(&call[ONE_OF_KEY]["then"])
+        && (scope.materializes || !writes)
+}
+
 fn publish(
     call: &mut Value,
     scope: &Scope<'_>,
@@ -101,6 +170,7 @@ fn publish(
             ))
         };
     }
+    write_text_queries(call, target, related)?;
     let input = check(target, related, &call["input"])?;
     if related {
         return Ok(true);
@@ -109,6 +179,41 @@ fn publish(
         .ok_or_else(|| defect(&[], "Continuation storage failed; no handle was published."))?;
     call["input"] = serde_json::json!({"cursor":token});
     Ok(true)
+}
+
+/// Agents send a text-query tool's query as its text: a related call is
+/// published that way, and every nested tool query (a clasify source) is
+/// saved that way too, since that is how a caller writes it.
+fn write_text_queries(
+    call: &mut Value,
+    target: ToolId,
+    related: bool,
+) -> Result<(), ContractValidationError> {
+    contracts::text_query::write_calls(target, &mut call["input"], related)
+        .map_err(|error| defect(&["input"], &error.to_string()))
+}
+
+/// Every call of `structured` written as [`finalize`] publishes it, without
+/// sealing anything: for a reply whose continuations are cursors already.
+pub fn write_published_text(
+    structured: &mut Value,
+    tool: ToolId,
+) -> Result<(), ContractValidationError> {
+    let mut positions = Vec::new();
+    visit_calls(tool, structured, &mut |_, path| {
+        positions.push(path.to_vec());
+    })?;
+    for path in positions {
+        let Some(call) = structured.pointer_mut(&crate::json_pointer::of(&path)) else {
+            continue;
+        };
+        let Some(target) = call["tool"].as_str().and_then(ToolId::from_name) else {
+            continue;
+        };
+        let related = call["kind"] == "related";
+        write_text_queries(call, target, related)?;
+    }
+    Ok(())
 }
 
 /// The contract check every call passes before it is published: a related
@@ -144,34 +249,35 @@ fn defect(path: &[&str], message: &str) -> ContractValidationError {
     }
 }
 
-/// Whether `name` under a row's `next` is a linear walk of `tool`:
-/// `nextPage`, or a channel core declares linear (one section of a row
-/// paged by section, ghGetHistoryItem's `next.<section>`).
+/// Whether a row channel is a contract-declared linear walk.
 fn is_linear(tool: ToolId, name: &str) -> bool {
-    name == LINEAR_WALK
-        || contracts::parsed_contract()
-            .ok()
-            .and_then(|contract| {
-                contract.pointer(&format!(
-                    "/continuationChannels/{}/row/{name}",
-                    tool.as_str()
-                ))
-            })
-            .is_some_and(|kind| kind == "linear" || kind["kind"] == "linear")
+    name == LINEAR_WALK || contracts::tool_linear_row_channels(tool).contains(&name)
 }
 
-/// Where the rows of `structured` carry a linear walk: every `next.<walk>`
-/// ([`is_linear`]) at a schema-declared call position under `results`.
+/// Keep declared linear walks in document order. A scan resumes at the
+/// next window only after the current window has no page left on that row.
 pub fn linear_walks(
     tool: ToolId,
     structured: &Value,
 ) -> Result<Vec<Vec<String>>, ContractValidationError> {
     let mut walks = Vec::new();
     visit_calls(tool, structured, &mut |call, path| {
-        let linear = path.first().is_some_and(|key| key == "results")
-            && matches!(path, [.., next, name] if next == "next" && is_linear(tool, name))
-            && call["kind"] == "continue";
-        if linear {
+        let [root, .., next, name] = path else {
+            return;
+        };
+        if root != "results" || next != "next" || call["kind"] != "continue" {
+            return;
+        }
+        // Only a paged listing has a window after its last page. A paused
+        // build also declares expandScan, but has no linear page channel.
+        let window = matches!(name.as_str(), "expandScan" | "nextImporterWindow")
+            && super::collection::row_walks(tool);
+        if is_linear(tool, name)
+            || window
+                && !structured
+                    .pointer(&crate::json_pointer::of(&path[..path.len() - 1]))
+                    .is_some_and(|channels| channels[LINEAR_WALK]["kind"] == "continue")
+        {
             walks.push(path.to_vec());
         }
     })?;

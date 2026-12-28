@@ -14,6 +14,11 @@ pub(crate) trait OsvPages: Sized {
     /// status answers with that status and body as given.
     fn osv_pages(self, pages: Vec<(u16, Value)>) -> Self;
 
+    /// Answers every query as OSV does: by its package's ecosystem and exact,
+    /// case-sensitive name, and at its version the records whose `versions`
+    /// list it.
+    fn osv_records(self, records: Vec<Value>) -> Self;
+
     /// Every OSV query received, in order: the queries of each batch request.
     fn osv_queries(&self) -> Vec<Value>;
 }
@@ -59,6 +64,42 @@ impl OsvPages for RouteHttp {
             answers.push((200, json!({"results": [result]})));
         }
         http.post_sequence(answers)
+    }
+
+    fn osv_records(self, records: Vec<Value>) -> Self {
+        let http = records.iter().fold(self, |http, record| {
+            let id = record["id"].as_str().expect("a record id");
+            http.json(&format!("/v1/vulns/{id}"), record.clone())
+        });
+        http.post_answers(move |asked| {
+            let listed = |query: &Value| {
+                records
+                    .iter()
+                    .filter(|record| {
+                        record["affected"].as_array().is_some_and(|entries| {
+                            entries.iter().any(|entry| {
+                                entry["package"]["name"] == query["package"]["name"]
+                                    && entry["package"]["ecosystem"]
+                                        == query["package"]["ecosystem"]
+                                    && query.get("version").is_none_or(|version| {
+                                        entry["versions"]
+                                            .as_array()
+                                            .is_some_and(|listed| listed.contains(version))
+                                    })
+                            })
+                        })
+                    })
+                    .map(|record| json!({"id": record["id"], "modified": MODIFIED}))
+                    .collect::<Vec<_>>()
+            };
+            let results = asked["queries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|query| json!({"vulns": listed(query)}))
+                .collect::<Vec<_>>();
+            json!({ "results": results })
+        })
     }
 
     fn osv_queries(&self) -> Vec<Value> {

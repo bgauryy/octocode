@@ -2,9 +2,10 @@
 //! stated once in the envelope; each row keeps what is its own.
 //! - Warnings every row states word for word go to the envelope's
 //!   `warnings` ([`warnings`]).
-//! - Keyed facts: a later result whose `by` (a snapshot id) an earlier one
-//!   shares omits each fact equal to the one last stated for that `by`
-//!   ([`keyed`]); `by` stays on every result, so each names what it read.
+//! - Keyed facts: a later result whose `by` (a snapshot id, an item's
+//!   number in its repository) an earlier one shares omits each fact equal
+//!   to the one last stated for that `by` ([`keyed`]); `by` stays on every
+//!   result, so each names what it read.
 //! - Row fields the plan lists (identity scalars, disclosure objects) that
 //!   every row states alike go to the envelope's `shared.data`, at their row
 //!   path ([`shared`]); a verdict or evidence is never listed.
@@ -159,33 +160,64 @@ fn shared(structured: &mut Value, batch: &Batch) {
     }
 }
 
-/// Keyed facts ([`Keyed`]) over `results` in batch order.
+/// Keyed facts ([`Keyed`]) over `results` in batch order. A `*` in `by`
+/// names each item of that list (a pull request read's one row): each item
+/// is its own reading, its facts the fields at the same item. A reading is
+/// one repository's: `by` is keyed with the `owner` and `repo` the item
+/// states, else its row, so the same number in two repositories is two
+/// readings and no item takes another's fact (a `mergedAt` it lacks).
 pub(crate) fn keyed(results: &mut [Value], groups: &[Keyed]) {
     for group in groups {
-        // Per `by` value and field, the value last stated.
+        // Per reading (repository and `by` value) and field, the value last
+        // stated.
         let mut stated: Vec<(Value, &str, Value)> = Vec::new();
+        let list = group.by.split_once("/*/").map(|(list, _)| list);
         for result in results.iter_mut() {
             if result["status"] == "error" {
                 continue;
             }
-            let Some(by) = result
-                .pointer(&group.by)
-                .filter(|by| !by.is_null())
-                .cloned()
-            else {
-                continue;
+            let items = match list {
+                Some(list) => {
+                    let count = result
+                        .pointer(list)
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    (0..count).map(|at| format!("{list}/{at}")).collect()
+                }
+                None => vec![String::new()],
             };
-            for field in &group.fields {
-                let Some(value) = result.pointer(field).cloned() else {
+            for item in items {
+                let at = |pointer: &str| match list {
+                    Some(list) => pointer.replacen(&format!("{list}/*"), &item, 1),
+                    None => pointer.to_owned(),
+                };
+                let Some(read) = result
+                    .pointer(&at(&group.by))
+                    .filter(|by| !by.is_null())
+                    .cloned()
+                else {
                     continue;
                 };
-                match stated
-                    .iter_mut()
-                    .find(|(read, name, _)| *read == by && *name == field.as_str())
-                {
-                    Some((_, _, last)) if *last == value => remove_pointer(result, field),
-                    Some((_, _, last)) => *last = value,
-                    None => stated.push((by.clone(), field, value)),
+                let held = |key: &str| {
+                    result
+                        .pointer(&format!("{item}/{key}"))
+                        .or_else(|| result.pointer(&format!("/data/{key}")))
+                        .cloned()
+                };
+                let by = json!([held("owner"), held("repo"), read]);
+                for pattern in &group.fields {
+                    let field = at(pattern);
+                    let Some(value) = result.pointer(&field).cloned() else {
+                        continue;
+                    };
+                    match stated
+                        .iter_mut()
+                        .find(|(read, name, _)| *read == by && *name == pattern.as_str())
+                    {
+                        Some((_, _, last)) if *last == value => remove_pointer(result, &field),
+                        Some((_, _, last)) => *last = value,
+                        None => stated.push((by.clone(), pattern, value)),
+                    }
                 }
             }
         }
@@ -199,9 +231,16 @@ pub(crate) fn keyed(results: &mut [Value], groups: &[Keyed]) {
 /// name ("related[] in order: …"): they move only when every such row
 /// offers the same whole recovery ([`same_recovery`]), so the envelope
 /// states that one recovery once, in its order; otherwise each keeps its
-/// recovery whole, in its own order.
+/// recovery whole, in its own order. A batch of empty results without
+/// guidance has no order dependencies, so its suggestions can be batched
+/// like successful rows. Check both locations since hints can move first.
 fn related(structured: &mut Value) {
-    let recovers = rows(structured).map(guidance_in_hints).collect::<Vec<_>>();
+    let independent = structured.get("hints").is_none()
+        && rows(structured)
+            .all(|row| row["status"] == "empty" && row["data"].get("hints").is_none());
+    let recovers = rows(structured)
+        .map(|row| !independent && guidance_in_hints(row))
+        .collect::<Vec<_>>();
     let mut merged = Vec::new();
     let mut taken: Vec<(usize, usize)> = Vec::new();
     for recovery in [false, true] {
@@ -209,7 +248,7 @@ fn related(structured: &mut Value) {
             continue;
         }
         let offers = offers(structured, |row| recovers[row] == recovery);
-        merge_offers(&offers, recovery, &mut merged, &mut taken);
+        merge_offers(&offers, &mut merged, &mut taken);
     }
     if merged.is_empty() {
         return;
@@ -269,13 +308,8 @@ fn offers(structured: &Value, of: impl Fn(usize) -> bool) -> Vec<Offer> {
 
 /// [`related`] over one group of rows' `offers`: each shape two or more rows
 /// offer becomes envelope calls (pushed to `merged`, the offers it takes to
-/// `taken`); for `recovery` rows only when every row offers the same queries.
-fn merge_offers(
-    offers: &[Offer],
-    recovery: bool,
-    merged: &mut Vec<Value>,
-    taken: &mut Vec<(usize, usize)>,
-) {
+/// `taken`). The caller already checked guided recoveries as whole lists.
+fn merge_offers(offers: &[Offer], merged: &mut Vec<Value>, taken: &mut Vec<(usize, usize)>) {
     let mut shapes: Vec<&Value> = Vec::new();
     for (_, _, shape, _) in offers {
         if !shapes.contains(&shape) {
@@ -294,19 +328,6 @@ fn merge_offers(
             .and_then(crate::id::ToolId::from_name)
             .map_or(1, crate::response::result::rows_per_call);
         if from.len() < 2 || per_call < 2 {
-            continue;
-        }
-        let asked = |row: usize| {
-            let mut queries = held
-                .iter()
-                .filter(|(of, ..)| *of == row)
-                .map(|(.., query)| query.to_string())
-                .collect::<Vec<_>>();
-            queries.sort_unstable();
-            queries.dedup();
-            queries
-        };
-        if recovery && from.iter().any(|&row| asked(row) != asked(from[0])) {
             continue;
         }
         let mut queries: Vec<Value> = Vec::new();

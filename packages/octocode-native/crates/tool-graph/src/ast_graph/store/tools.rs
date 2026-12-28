@@ -142,7 +142,7 @@ fn scope(
         return Err(GraphOutput::error(
             ErrorCode::OutsideAllowedRoots,
             format!(
-                "path must be a directory inside the current workspace ({}): graph snapshots live in the workspace. Start Octocode inside that directory, or use astSearch and localSearch at it.{OUTSIDE_WORKSPACE}",
+                "path must be a directory inside the current workspace ({}): graph snapshots live in the workspace. Start Octocode inside that directory, or use structureSearch and localSearch at it.{OUTSIDE_WORKSPACE}",
                 workspace.display()
             ),
         ));
@@ -172,8 +172,9 @@ fn other_homes(home: &Path, root: &Path, paths: &PathPolicy) -> Vec<PathBuf> {
 
 const BUILD_LEAD: &str =
     "Use an existing snapshot ID, or run graphBuild for this path and use its returned ID.";
-/// For a query that sent neither `graph` nor `path`: what selects a snapshot.
-const UNSCOPED_LEAD: &str = "The query sent neither `graph` nor `path`: pass `graph` (an existing snapshot id, e.g. from .octocode/graph) or `path` (the scope a snapshot was built for), or build one.";
+/// For a query of the workspace root, the `path` the input contract fills in
+/// when none is sent: what selects a snapshot.
+const ROOT_LEAD: &str = "Pass `graph` (an existing snapshot id, e.g. from .octocode/graph) or the `path` a snapshot was built for, or build one.";
 
 fn missing_snapshot(
     message: &str,
@@ -371,10 +372,7 @@ fn options(
                 return lead;
             }
             let (error, lead) = if default_path && row.get("graph").is_none() {
-                (
-                    "no snapshot for the workspace root (no path sent)",
-                    UNSCOPED_LEAD,
-                )
+                ("no snapshot for the workspace root (path \".\")", ROOT_LEAD)
             } else {
                 ("no snapshot for this exact path", BUILD_LEAD)
             };
@@ -429,6 +427,7 @@ fn options(
     Ok(QueryOptions {
         op: text(row, "operation").unwrap_or_default(),
         path: Some(row["path"].as_str().unwrap_or(".").to_owned()),
+        scope: root.is_dir().then(|| root.clone()),
         include_provenance: row["includeProvenance"] == true,
         workspace: Some(workspace),
         home: configured.map(Path::to_path_buf),
@@ -501,9 +500,11 @@ fn build(
         workspace: Some(workspace),
         home: store.home.map(Path::to_path_buf),
         lsp: store.lsp.cloned(),
+        snapshots: store.snapshots.cloned(),
         ..IngestOptions::of_query(query, root.clone())
     };
     let mut out = ingest(&options, paths, security, context, cargo);
+    let snapshot_dir = out.value["dir"].as_str().map(PathBuf::from);
     if let Some(object) = out.value.as_object_mut() {
         // The scope sits inside the workspace: named relative to it, like every
         // local evidence path.
@@ -513,6 +514,10 @@ fn build(
             .and_then(|path| paths.workspace_relative(path))
         {
             object.insert("root".into(), Value::String(relative));
+        }
+        // The path the request sent, stated back, tells the caller nothing.
+        if object.get("root").and_then(Value::as_str) == Some(query.path.as_str()) {
+            object.remove("root");
         }
         // What a follow-up call or a coverage claim needs stays; the rest of
         // the build's measurements live in the snapshot (graphQuery stats).
@@ -536,7 +541,14 @@ fn build(
             octocode_runtime_base::response::result::attach_related(&mut out.value, lead);
         }
     }
-    if let Err(error) = skipped::note_skipped(query, &root, paths, context, &mut out.value) {
+    if let Err(error) = skipped::note_skipped(
+        query,
+        &root,
+        snapshot_dir.as_deref(),
+        paths,
+        context,
+        &mut out.value,
+    ) {
         return GraphOutput::error(error.code, error.message);
     }
     resume_paused(&mut out, query);
@@ -569,7 +581,10 @@ pub struct Store<'a> {
     pub home: Option<&'a Path>,
     /// Language-server discovery settings: where the user's consent to a
     /// SCIP index is read from (graphBuild only).
-    pub lsp: Option<&'a octocode_engine::lsp::config::LspDiscoveryOptions>,
+    pub lsp: Option<&'a octocode_lsp::config::LspDiscoveryOptions>,
+    /// The runtime's retained snapshot tables, which graphQuery reads too:
+    /// a reuse check shares their decoded topology (graphBuild only).
+    pub snapshots: Option<&'a std::sync::Arc<super::SnapshotReads>>,
 }
 
 /// One validated graphBuild row: ingest a snapshot of its path.
@@ -655,5 +670,8 @@ fn result(out: GraphOutput) -> DomainResult {
 mod pages;
 
 mod skipped;
+#[cfg(test)]
+pub(in crate::ast_graph::store) use skipped::SKIPPED_WALKS;
+pub(in crate::ast_graph::store) use skipped::collect_disclosure as skipped_disclosure;
 #[cfg(test)]
 mod tests;

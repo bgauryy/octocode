@@ -4,20 +4,18 @@
 // one small file per result, written whole and renamed into place, so concurrent builds never rewrite each other's
 // entries. Builds and refreshes register their result; readers prune entries whose result directory is gone. An
 // entry only suggests a candidate: the reader still checks that the result's own events header names the root.
+import { getOctocodeHome } from '@octocodeai/config';
 import { createHash } from 'node:crypto';
 import {
-  mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmdirSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { writeFileAtomicSync } from './out-lock.ts';
 
 /** One registered result: the project root it was built from and its directory. */
 interface Entry {
@@ -28,11 +26,7 @@ interface Entry {
 
 /** The registry directory: graph-registry in the Octocode home (OCTOCODE_HOME when set, else ~/.octocode). */
 export function registryHome(env: NodeJS.ProcessEnv = process.env) {
-  const home = env.OCTOCODE_HOME?.trim();
-  return join(
-    home ? resolve(home) : join(homedir(), '.octocode'),
-    'graph-registry'
-  );
+  return join(getOctocodeHome(env), 'graph-registry');
 }
 
 // The same directory under any spelling (a symlinked path): its real path when it exists.
@@ -93,7 +87,6 @@ export function registerRun(root: string, out: string, home = registryHome()) {
   for (const dir of list(home)) liveEntries(join(home, dir));
   const dir = join(home, key(root));
   const file = join(dir, `${key(out)}.json`);
-  const temp = `${file}.${process.pid}.tmp`;
   const entry: Entry = {
     root: resolve(root),
     out: resolve(out),
@@ -102,9 +95,7 @@ export function registerRun(root: string, out: string, home = registryHome()) {
   // Another process's prune may remove the root's directory between mkdir and write: create it again once.
   for (let attempt = 0; ; attempt++)
     try {
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(temp, `${JSON.stringify(entry)}\n`);
-      renameSync(temp, file);
+      writeFileAtomicSync(file, `${JSON.stringify(entry)}\n`);
       return;
     } catch (error) {
       const gone =

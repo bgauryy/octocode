@@ -29,10 +29,10 @@ test('activity runs through the store without joining the workspace to a databas
 });
 
 test('a publication that fails after linking the file leaves no orphan, so the name can be published again', async t => {
-  const f = fixture(t);
+  const f = fixture(t, { git: true });
   const id = await f.join('author');
   const input = { name: 'rollback.md', content: 'published after a failed attempt', reasoning: 'Verify rollback leaves no orphan file' };
-  const folder = join(f.workspace, '.octocode/communication');
+  const folder = join(f.store.coordinationScope, 'octocode-communication');
   const run = f.store.db.run;
   f.store.db.run = function (sql, ...rest) {
     if (sql.startsWith('INSERT INTO records') && rest[0]?.includes('document')) throw new Error('injected append failure');

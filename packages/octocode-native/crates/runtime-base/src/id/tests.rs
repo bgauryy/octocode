@@ -68,3 +68,42 @@ fn identity_and_policy_match_the_embedded_contract() {
         );
     }
 }
+
+/// A listing names every entry from the `path` its row states, so that path
+/// is never dropped as an echo of the request: an entry copied from a fresh
+/// reply, joined to the reply's own `path`, opens without the request.
+/// Every other owner, repo and path a row would only repeat from its
+/// request is left out alike on every tool: the reading rule takes it from
+/// the request.
+#[test]
+fn a_listing_never_drops_the_path_its_entries_are_named_from() {
+    assert_eq!(ToolId::GhStructure.echo_query_field("path", None), None);
+    for operation in ["tree", "files"] {
+        assert_eq!(
+            ToolId::StructureSearch.echo_query_field("path", Some(operation)),
+            None,
+            "{operation}"
+        );
+    }
+    for (tool, field, operation) in [
+        (ToolId::LspSearch, "path", None),
+        (ToolId::GhStructure, "owner", None),
+        (ToolId::GhStructure, "repo", None),
+        (ToolId::GhSearchRepo, "owner", None),
+        (ToolId::GhGetFileContent, "path", None),
+        // A code-shape row's path only repeats its request's.
+        (ToolId::StructureSearch, "path", Some("match")),
+        (ToolId::StructureSearch, "path", Some("symbols")),
+        (ToolId::StructureSearch, "path", Some("syntaxTree")),
+    ] {
+        assert_eq!(
+            tool.echo_query_field(field, operation),
+            Some(field),
+            "{tool:?} {field} {operation:?}"
+        );
+    }
+    assert_eq!(
+        ToolId::StructureSearch.echo_query_field("commitSha", Some("tree")),
+        Some("commitSha")
+    );
+}

@@ -184,3 +184,21 @@ fn the_test_clock_settles_earlier_writes_on_its_own_thread() {
         "handed to a worker"
     );
 }
+
+#[test]
+fn source_stamp_layout_stays_32_bytes_and_is_settled_at_matches_window() {
+    assert_eq!(
+        std::mem::size_of::<SourceStamp>(),
+        32,
+        "graph FSTM binary format depends on a 32-byte SourceStamp layout"
+    );
+    let fixture = tempfile::tempdir().expect("fixture");
+    let before = fixture.path().join("before.ts");
+    let ahead = fixture.path().join("ahead.ts");
+    let before_stamp = SourceStamp::of(&write_dated(&before, false)).expect("before stamp");
+    let ahead_stamp = SourceStamp::of(&write_dated(&ahead, true)).expect("ahead stamp");
+    settle_written_so_far();
+    let now = settle_clock();
+    assert!(before_stamp.is_settled_at(now));
+    assert!(!ahead_stamp.is_settled_at(now));
+}

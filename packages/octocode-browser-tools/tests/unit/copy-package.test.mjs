@@ -48,3 +48,19 @@ test('standalone copies retain declared artifacts without workspace caches or de
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('shipped guides resolve local files and headings without a checkout', async t => {
+  const { checkDocs } =
+    await import('../../../../skills/octocode-documentation/scripts/doc-check.mjs');
+  const work = mkdtempSync(join(tmpdir(), 'octo-package-docs-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  copyPackage(join(import.meta.dirname, '../..'), work);
+  const report = checkDocs({
+    paths: [work],
+    checks: ['links', 'anchors'],
+    cwd: work,
+  });
+  assert.ok(report.counts.links > 0);
+  assert.deepEqual(report.brokenLinks, []);
+  assert.deepEqual(report.missingAnchors, []);
+});

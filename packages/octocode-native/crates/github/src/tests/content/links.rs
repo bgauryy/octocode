@@ -14,19 +14,24 @@ const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const API: &str = "/api/v3/repos/a/b";
 
 #[derive(Default)]
-pub(super) struct Held(Mutex<HashMap<(String, String), crate::SavedAnswer>>);
+pub(super) struct Held {
+    pub(super) answers: Mutex<HashMap<(String, String), crate::SavedAnswer>>,
+    pub(super) hits: std::sync::atomic::AtomicUsize,
+}
 
 impl crate::SavedAnswers for Held {
     fn load(&self, scope: &str, request: &str) -> Option<crate::SavedAnswer> {
-        let map = self.0.lock().unwrap();
-        map.get(&(scope.to_owned(), request.to_owned())).cloned()
+        let map = self.answers.lock().unwrap();
+        let saved = map.get(&(scope.to_owned(), request.to_owned()))?;
+        self.hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(saved.clone())
     }
     fn save(&self, scope: &str, request: &str, saved: crate::SavedAnswer) {
-        let mut map = self.0.lock().unwrap();
+        let mut map = self.answers.lock().unwrap();
         map.insert((scope.to_owned(), request.to_owned()), saved);
     }
     fn forget(&self, scope: &str, request: &str) {
-        self.0
+        self.answers
             .lock()
             .unwrap()
             .remove(&(scope.to_owned(), request.to_owned()));
@@ -36,7 +41,7 @@ impl crate::SavedAnswers for Held {
 impl Held {
     /// Whether any kept answer's body holds `text`.
     fn holds(&self, text: &str) -> bool {
-        self.0
+        self.answers
             .lock()
             .unwrap()
             .values()

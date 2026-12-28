@@ -41,6 +41,7 @@ test('tokens, depth and --tests parse anywhere after the op', () => {
   assert.equal(parseArgs(['a', '--weak']).weak, true);
   assert.equal(parseArgs(['--depth=all']).depth, Infinity);
   assert.equal(runQuery(D, 'impact b/util.mjs depth 0').ok, false);
+  assert.equal(runQuery(D, 'impact b/util.mjs depth all').summary, runQuery(D, 'impact b/util.mjs').summary);
 });
 
 test('words: double quotes take backslash escapes, single quotes keep their text, an unclosed quote stays in its word', () => {
@@ -157,6 +158,11 @@ test('cycle: the strongly connected set, ordered along one ring through the file
   const none = runQuery(D, 'cycle a/x.mjs');
   assert.deepEqual([none.ok, none.rows.length], [true, 0]);
   assert.match(none.summary, /no dependency cycle/);
+  // An empty answer says what it assessed: every file and import edge of the walked graph.
+  const acyclic = runQuery({ ...D, metrics: { ...D.metrics, cycles: [] } }, 'cycle');
+  assert.match(acyclic.summary, new RegExp(`no dependency cycle in this graph; assessed ${D.files.length} files and \\d+ import edges`));
+  assert.equal(acyclic.stats.filesScanned, D.files.length);
+  assert.ok(acyclic.stats.edgesScanned > 0);
 });
 
 test('community: members by PageRank and links to other communities, by file or id', () => {
@@ -238,7 +244,7 @@ test('a strong-edge answer states what --weak would add, so it never contradicts
   const impactNone = runQuery(data, 'impact b.ts');
   assert.deepEqual(impactNone.rows, []);
   assert.equal(impactNone.stats.weakAdds, 1);
-  assert.match(impactNone.summary, /nothing depends on b\.ts; --weak adds 1 file/);
+  assert.match(impactNone.summary, /no dependents observed for b\.ts; --weak adds 1 file/);
   assert.match(runQuery(data, 'dependents b.ts').summary, /0 files depend on b\.ts within depth 1; --weak adds 1 file/);
   assert.match(runQuery(data, 'cycle b.ts').summary, /no dependency cycle; --weak finds it in a cycle of 2 files/);
   assert.match(runQuery(data, 'path a.ts b.ts').summary, /--weak finds one of 1 hop/);
@@ -398,10 +404,10 @@ test('offline stdin returns one result per question and continues after a query 
   const q = ['files x.mjs','unknown','impact x.mjs y.mjs'];
   const proc = spawnSync(process.execPath,[cli,out,'--stdin','--json'],{input:q.join('\r\n\r\n'),encoding:'utf8'});
   assert.equal(proc.status,1,proc.stderr);
-  // The CLI answers exactly as runQuery, with the stale-file warning every surface adds (withStaleness).
-  const { editedSince, withStaleness } = await import('../src/runtime/query.ts');
-  const edited = editedSince(D, join(out, 'data.json'));
-  assert.deepEqual(proc.stdout.trim().split('\n').map(s=>JSON.parse(s)),q.map(s=>withStaleness(runQuery(D,s),edited)));
+  // The CLI answers exactly as runQuery, with the source-change warning every surface adds (withStaleness).
+  const { sourceChanges, withStaleness } = await import('../src/runtime/query.ts');
+  const changes = sourceChanges(D, join(out, 'data.json'));
+  assert.deepEqual(proc.stdout.trim().split('\n').map(s=>JSON.parse(s)),q.map(s=>withStaleness(runQuery(D,s),changes)));
 });
 
 test('search ranks names by how they match, then by call sites received; every match is reachable', () => {
@@ -449,6 +455,27 @@ test('search preserves ranking while executable continuations reach every match'
   assert.ok(seen.size > 1);
   assert.deepEqual(rows, full.rows);
   assert.equal(rows.length, many.symbols.length);
+});
+
+test('a paged answer prints each row as a text row and never as raw row JSON', () => {
+  const many = { ...D, symbols: Array.from({ length: 25 }, (_, i) => ({ ...sym(`a/x.mjs#${i % 2 ? 'Router.' : ''}handler${i}${i % 4 === 0 ? '@1' : ''}`, i + 1), name: `handler${i}` })) };
+  let query = 'search handler --tokens 600';
+  let pages = 0;
+  let printed = 0;
+  while (query) {
+    const page = runQuery(many, query);
+    const lines = formatResult(page).split('\n');
+    assert.ok(!lines.some((line) => line.startsWith('  rows: ')), 'no raw row JSON');
+    assert.ok(!lines.some((line) => line.startsWith('  rows omit ')), 'no legend to rebuild fields');
+    // Each row is one text line at its location, like a short answer's.
+    const rowLines = lines.filter((line) => /^ {2}\S+:\d+ /.test(line));
+    assert.equal(rowLines.length, page.rows.length, lines.join('\n'));
+    printed += rowLines.length;
+    pages += 1;
+    query = page.next?.query;
+  }
+  assert.ok(pages > 1);
+  assert.equal(printed, many.symbols.length);
 });
 
 test('about a file: its metrics and community, direct dependencies and dependents, and its declarations', () => {
@@ -567,4 +594,167 @@ test('a callers answer is partial unless every callable was probed and every pro
   assert.equal(complete.warnings, undefined);
   all.callStats.lsp = 'partial';
   assert.equal(runQuery(all, 'callers b/p.mjs#start').isPartial, true, 'an unanswered probe leaves callers unproven');
+  const calleesOut = runQuery(multiFromFixture(), 'callees a/y.mjs#run');
+  assert.equal(calleesOut.next?.confirm?.tool, 'lspSearch');
+  assert.equal(calleesOut.next?.confirm?.input.queries[0].operation, 'callees');
+  const impactOut = runQuery(multiFromFixture(), 'impact b/p.mjs');
+  assert.equal(impactOut.next?.confirm?.tool, 'lspSearch');
+  assert.equal(impactOut.next?.confirm?.input.queries[0].operation, 'references');
+  const helpOut = runQuery(fixture(), 'help');
+  assert.equal(helpOut.ok, true);
+  assert.match(helpOut.summary, /Forms:/);
+  const formatted = formatResult({
+    ok: true,
+    op: 'path',
+    text: 'path src/deep/mod/a.ts src/deep/mod/c.ts',
+    scope: { root: null, snapshot: null, isPartial: false, partialReasons: [] },
+    nodes: [],
+    edges: [],
+    rows: [],
+    steps: [
+      { source: 'src/deep/mod/a.ts', target: 'src/deep/mod/b.ts', kind: 'import' },
+      { source: 'src/deep/mod/b.ts', target: 'src/deep/mod/c.ts', kind: 'import' },
+    ],
+    summary: '2 steps',
+  });
+  assert.match(formatted, /witness pathPrefix: src\/deep\/mod\//);
+  assert.match(formatted, /"source":"a\.ts"/);
+});
+
+function multiFromFixture() {
+  const f = fixture();
+  return {
+    ...f,
+    chunks: [{ id: 'a', path: 'a', built: true }, { id: 'b', path: 'b', built: true }],
+    callStats: { mode: 'both', lsp: 'off', scope: 'none' },
+  };
+}
+
+test('overview ranks measured communities, with an executable next question and scope', () => {
+  const data = fixture();
+  data.coverage = {
+    isPartial: true, scopes: ['a', 'b'], partialReasons: ['selectedScopes'],
+    bindingScope: 'partitioned', workspaceExternals: [{ packages: [{ name: 'external' }] }],
+  };
+  const result = runQuery(data, 'overview 1');
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.stats.files, data.files.length);
+  assert.equal(result.stats.cycles, data.metrics.stats.cycles);
+  assert.equal(result.stats.bindingScope, 'partitioned');
+  assert.match(result.summary, /1 workspace package outside/);
+  assert.equal(result.stats.communities, data.metrics.stats.communities);
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.scope.isPartial, true);
+  assert.deepEqual(result.scope.scopes, ['a', 'b']);
+  const [lead] = result.rows;
+  assert.ok(!('members' in lead));
+  const expanded = runQuery(data, lead.query);
+  assert.equal(expanded.op, 'community');
+  assert.equal(expanded.rows.length, lead.size);
+  assert.equal(expanded.rows[0].id, lead.id);
+  assert.match(formatResult(result), /community \d+/);
+  assert.deepEqual(ids(runQuery(data, 'overview all')), runQuery(data, 'overview all').nodes);
+  for (const bad of ['0', '1.5', 'no', '2 extra', '--tests', '--runtime', '--weak', '--imports']) {
+    assert.equal(runQuery(data, `overview ${bad}`).ok, false, bad);
+  }
+});
+
+test('overview distinguishes absent measurements from measured zero', () => {
+  const result = runQuery({ files: D.files }, 'overview');
+  assert.equal(result.ok, true);
+  assert.equal(result.stats.cycles, null);
+  assert.equal(result.stats.calls, null);
+  assert.match(result.summary, /unavailable/);
+  assert.match(result.summary, /search/);
+});
+
+test('overview all pages every lead once without expanding member lists', () => {
+  const data = fixture();
+  data.metrics.communities = Array.from({ length: 28 }, (_, id) => {
+    const members = [`file-${id}-b`, `file-${id}-a`];
+    for (const name of members) data.files.push({ ...file(name, 'sample'), metrics: { pagerank: 1, community: id } });
+    return { id, label: `Group ${id}`, members, size: members.length };
+  });
+  const first = runQuery(data, 'overview all --tokens 512');
+  assert.ok(first.next?.query);
+  const seen = [];
+  for (let page = first; page; page = page.next?.query ? runQuery(data, page.next.query) : null) {
+    assert.ok(page.ok, page.error);
+    seen.push(...ids(page));
+    assert.ok(seen.length <= 28);
+  }
+  assert.deepEqual(seen, data.metrics.communities.map(c => c.members[1]));
+});
+
+test('partial callers and symbol cards preserve confirmation and distinguish importers from calls', () => {
+  const d = fixture();
+  d.calls = [];
+  d.coverage = { isPartial: false, partialReasons: [] };
+  for (const op of ['callers', 'about']) {
+    const r = runQuery(d, `${op} a/y.mjs#run`);
+    assert.equal(r.scope.isPartial, false);
+    assert.equal(r.isPartial, true);
+    assert.deepEqual(r.partialReasons, ['callersNotProbed']);
+    assert.doesNotMatch(r.summary, /see warnings/);
+    assert.equal(r.next.confirm.tool, 'lspSearch');
+    if (op === 'about') assert.equal(r.next.read.tool, 'localFetch');
+    assert.equal(r.next.query, undefined);
+    assert.match(formatResult(r), /importers.*dependents/);
+    const leads = runQuery(d, r.next.importers);
+    assert.equal(leads.ok, true, leads.error);
+    assert.deepEqual(ids(leads), ['a/x.mjs']);
+    assert.equal(r.rows.some(row => row.role === 'caller'), false);
+  }
+  const withTests = runQuery(d, 'callers a/x.mjs#main --tests');
+  assert.deepEqual(ids(runQuery(d, withTests.next.importers)), ['a/x.test.mjs']);
+  assert.equal(runQuery(fixture(), 'callers a/y.mjs#run').next.importers, undefined);
+  const all = fixture();
+  all.callStats = { scope: 'all callable declarations', lsp: 'ok' };
+  const card = runQuery(all, 'about a/x.mjs#main');
+  assert.equal(card.isPartial, undefined);
+  assert.equal(card.next.importers, undefined);
+});
+
+test('saved query evidence separates an incomplete probe from a live follow-up',()=>{
+  const d=fixture();
+  d.callStats={lsp:'ok',scope:'all callable declarations',unanswered:[{reasons:['timeout']}]};
+  const r=runQuery(d,'about a/y.mjs#run');
+  assert.equal(r.isPartial,true);
+  assert.match(r.summary,/timeout/);
+  assert.match(formatResult(r),/current source/);
+  assert.equal(r.next.confirm.tool,'lspSearch');
+  const path=runQuery(d,'region a/x.mjs b/util.mjs');
+  assert.match(path.next.countercheck,/--avoid/);
+  const blocked=runQuery(d,path.next.countercheck);
+  assert.equal(blocked.ok,true,blocked.error);
+  assert.equal(blocked.rows.length,0);
+});
+
+test('symbol regions return a shortest call chain with per-hop evidence, keeping alternatives', () => {
+  const d = fixture();
+  d.calls.push(
+    call('a/x.mjs#main', 'a/z.mjs#go', { lines: [32] }),
+    call('b/p.mjs#start', 'c/util.mjs#start', { lines: [49] })
+  );
+  const r = runQuery(d, 'region a/x.mjs#main c/util.mjs#start');
+  assert.equal(r.stats.shortest, 3);
+  assert.equal(r.rows.length, 5);
+  const hops = r.rows.filter(x => x.nextCall).map(x => x.nextCall);
+  assert.equal(hops.length, 3);
+  assert.equal(hops[0].source, 'a/x.mjs#main');
+  for (let i = 0; i < 2; i++) assert.equal(hops[i].target, hops[i + 1].source);
+  assert.equal(hops[2].target, 'c/util.mjs#start');
+  assert.deepEqual(hops[2].lines, [49]);
+  assert.match(formatResult(r), /c\/util.mjs#start.*49/);
+});
+
+test('a known isolated callable reports a missing route without fabricating a call', () => {
+  const r = runQuery(fixture(), 'region a/x.mjs#main c/util.mjs#start');
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(r.rows, []);
+  assert.match(r.summary, /no modeled route/);
+  assert.equal(
+    runQuery(fixture(), 'region a/x.mjs#main c/util.mjs#unknown').ok,
+    false
+  );
 });

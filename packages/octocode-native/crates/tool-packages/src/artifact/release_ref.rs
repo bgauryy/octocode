@@ -2,7 +2,9 @@
 //! lead source only: any failure leaves the lookup without a release ref.
 use super::util::github_slug;
 use super::{ArtifactItem, RepositoryStatus, http::RegistryClient};
+use std::time::Duration;
 mod listing;
+mod manifest;
 mod shared;
 pub(crate) use listing::TagSearch;
 pub use listing::{TreeFiles, TreeFilesFuture};
@@ -35,12 +37,15 @@ pub enum CheckFailure {
     Request,
     /// GitHub answered with this failure (a rate limit, an authorization or
     /// a network failure). `resets` says when a rate limit lifts, as GitHub
-    /// stated it ("at <ISO time>" or "in N seconds"), so the row says when
+    /// stated it (`"at <ISO time>"` or `"in N seconds"`), so the row says when
     /// to ask again ([`Self::provider`]).
     Provider {
         kind: octocode_github::ProviderErrorKind,
         resets: Option<String>,
     },
+    /// GitHub refused the request's token or what it may read, in GitHub's
+    /// own words.
+    Refused(Box<str>),
     /// The GitHub services could not be built (a malformed API URL, a bad
     /// setting): every check of the call fails the same way, with this message.
     Services(String),
@@ -50,6 +55,10 @@ impl CheckFailure {
     /// The failure GitHub answered with: its kind and, for a rate limit,
     /// when it lifts (its reset, else its `retry-after`).
     pub fn provider(error: &octocode_github::ProviderError) -> Self {
+        use octocode_github::ProviderErrorKind as Kind;
+        if matches!(error.kind, Kind::Authentication | Kind::Permission) {
+            return Self::Refused(error.message.clone());
+        }
         let resets = error.rate_limit.as_deref().and_then(|limit| {
             limit
                 .reset_epoch_seconds
@@ -90,10 +99,11 @@ impl CheckFailure {
                 Some(resets) => format!("GitHub's rate limit stopped it; it resets {resets}"),
                 None => "GitHub's rate limit stopped it".to_owned(),
             },
-            Self::Provider {
-                kind: Kind::Authentication | Kind::Permission,
-                ..
-            } => "GitHub refused the credential".to_owned(),
+            Self::Refused(said) => format!(
+                "GitHub refused it: {}; `{}` signs in, but an env token overrides that login",
+                said.trim().trim_end_matches('.'),
+                octocode_runtime_base::response::rows::GITHUB_LOGIN_COMMAND
+            ),
             Self::Provider { kind, .. } => format!("GitHub failed it ({})", kind.code()),
         }
     }
@@ -105,7 +115,13 @@ impl CheckFailure {
 pub struct FailedTags(pub CheckFailure);
 
 impl ReleaseTags for FailedTags {
-    fn tag_commit<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> TagCommitFuture<'a> {
+    fn tag_commit<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: Option<Duration>,
+    ) -> TagCommitFuture<'a> {
         let failure = self.0.clone();
         Box::pin(async move { Err(failure) })
     }
@@ -134,6 +150,17 @@ impl ReleaseTags for FailedTags {
         let failure = self.0.clone();
         Box::pin(async move { Err(failure) })
     }
+
+    fn file_text<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+    ) -> FileTextFuture<'a> {
+        let failure = self.0.clone();
+        Box::pin(async move { Err(failure) })
+    }
 }
 
 /// What a commit check found, or why it could not tell: a missing commit and
@@ -156,14 +183,26 @@ pub type TagCommitsFuture<'a> = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<Vec<Option<String>>, CheckFailure>> + 'a>,
 >;
 
+/// A pending read of one file's text at a commit.
+pub type FileTextFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<String>, CheckFailure>> + 'a>>;
+
 /// Checks that a release tag or a recorded commit exists in a GitHub
 /// repository, through the configured GitHub API (its URL, the caller's
 /// credential and request budget).
 pub trait ReleaseTags: Send + Sync {
     /// The commit `tag` of `owner/repo` names (a branch of that name is not
-    /// a tag), `Ok(None)` when the repository has no such tag.
-    fn tag_commit<'a>(&'a self, owner: &'a str, repo: &'a str, tag: &'a str)
-    -> TagCommitFuture<'a>;
+    /// a tag), `Ok(None)` when the repository has no such tag. `keep_absent`:
+    /// how long GitHub's answer that the tag is missing may stand, the
+    /// lifetime of the registry answers that named the release
+    /// (the registry client's `RegistryLifetime`); `None` keeps it for no time.
+    fn tag_commit<'a>(
+        &'a self,
+        owner: &'a str,
+        repo: &'a str,
+        tag: &'a str,
+        keep_absent: Option<Duration>,
+    ) -> TagCommitFuture<'a>;
     /// Every tag of `owner/repo`, read whole.
     fn tag_refs<'a>(&'a self, owner: &'a str, repo: &'a str) -> TagRefsFuture<'a>;
     /// The commit each of `tags` (listed by [`Self::tag_refs`]) names, in
@@ -191,6 +230,17 @@ pub trait ReleaseTags: Send + Sync {
         repo: &'a str,
         commit: &'a str,
     ) -> TreeFilesFuture<'a>;
+    /// The text of the file `path` of `owner/repo` at `commit` (one
+    /// [`Self::tree_files`] listed), as a file read shows it: redacted, and
+    /// `Ok(None)` where no text may be shown (a withheld name, a binary or
+    /// oversized file, a path the commit does not have).
+    fn file_text<'a>(
+        &'a self,
+        owner: &'a str,
+        repo: &'a str,
+        commit: &'a str,
+        path: &'a str,
+    ) -> FileTextFuture<'a>;
 }
 
 /// Pins `artifact`'s source to the upstream release tag of `version` when
@@ -217,6 +267,8 @@ pub(crate) async fn pin_release_tag(
         Lookup {
             declared,
             commit: None,
+            ecosystem: artifact.artifact_type,
+            link: link_path(artifact),
         },
         client,
     )
@@ -268,7 +320,7 @@ pub(crate) async fn pin_release_tag(
             .filter(|tag| !names_version(tag, bare_version(version)))
         && let (Some(tags), Some((owner, repo))) = (client.tags, github_slug(&repository))
     {
-        found = first_existing_tag(tags, &owner, &repo, &[&[tag.to_owned()]])
+        found = first_existing_tag(tags, &owner, &repo, &[&[tag.to_owned()]], client)
             .await
             .ok()
             .flatten();
@@ -391,6 +443,8 @@ pub(crate) async fn release_tag_search(
             Lookup {
                 declared: None,
                 commit: Some(commit),
+                ecosystem: artifact.artifact_type,
+                link: link_path(artifact),
             },
             client,
         )
@@ -430,8 +484,9 @@ pub(crate) fn settle_commit_against_tag(
         }
         TagSearch::Unnamed { .. } => search.note_on(artifact, version),
         // The registry's commit stays its claim (`registryRef`), which says
-        // no tag checked it: no absence is claimed to scope.
-        TagSearch::Unchecked | TagSearch::Unlisted { .. } => {}
+        // no tag checked it: no absence is claimed to scope. (A known commit
+        // needs no manifest, so no tag is left unproven beside one.)
+        TagSearch::Unchecked | TagSearch::Unlisted { .. } | TagSearch::Unproven(_) => {}
     }
 }
 
@@ -443,12 +498,24 @@ pub struct ReleaseTag {
 }
 
 /// What a release-tag lookup knows besides the package: a release tag the
-/// package's metadata declares (a Maven `<scm><tag>`), and the commit the
-/// registry recorded for the release (npm `gitHead`, cargo's VCS info).
-#[derive(Clone, Copy, Default)]
+/// package's metadata declares (a Maven `<scm><tag>`), the commit the
+/// registry recorded for the release (npm `gitHead`, cargo's VCS info), the
+/// registry, and the path its source link gives from the link's ref on.
+#[derive(Clone, Copy)]
 pub(crate) struct Lookup<'a> {
     pub declared: Option<&'a str>,
     pub commit: Option<&'a str>,
+    pub ecosystem: octocode_contract_types::ArtifactType,
+    pub link: &'a [String],
+}
+
+/// The path of a row's source link from its ref on, while the ref's end is
+/// unsettled ([`super::link_directory`]); empty when it names none.
+fn link_path(artifact: &ArtifactItem) -> &[String] {
+    artifact
+        .link_below_ref
+        .as_ref()
+        .map_or(&[], |below| below.segments.as_slice())
 }
 
 /// The release tag of `version` in a GitHub repository, when one exists
@@ -459,8 +526,11 @@ pub(crate) struct Lookup<'a> {
 /// may be another package's release of the same number (ripgrep's `0.1.6`
 /// beside `grep-searcher-0.1.6`). With the registry's commit known, the plain
 /// tags go first and one counts only when it names that commit; without it,
-/// they come after the package's own. A tag the package's metadata declares
-/// is asked first. When no candidate names it (or a check fails), the
+/// they come after the package's own, and a tag that names no package counts
+/// only when the package's manifest at its commit names this release
+/// ([`manifest::evidence`]), else the lookup is [`TagSearch::Unproven`]. A
+/// tag the package's metadata names, by itself or in its source link, is its
+/// own claim. When no candidate names it (or a check fails), the
 /// repository's own tag list decides by what each tag's prefix names
 /// ([`listing::listed_release_tag`]); a lookup cut short is
 /// [`TagSearch::Unlisted`] with its cause and whether the candidates were
@@ -478,11 +548,14 @@ async fn github_release_tag(
         return TagSearch::Unchecked;
     };
     let bare = bare_version(version);
+    let spelling = TagSpelling::new(&owner, &repo, client);
     let Candidates { mut own, mut plain } = tag_candidates(&repo, package, directory, bare);
     let shared = !own.is_empty();
-    if let Some(tag) = lookup
+    let declared = lookup
         .declared
-        .and_then(|tag| declared_candidate(tag, bare))
+        .and_then(|tag| declared_candidate(tag, bare));
+    if let Some(tag) = declared
+        .clone()
         .filter(|tag| !own.contains(tag) && !plain.contains(tag))
     {
         if shared {
@@ -505,11 +578,37 @@ async fn github_release_tag(
     // A plain tag naming the version at another commit than the registry's:
     // the tag list decides, and this stays the answer when it cannot.
     let mut passed_over = None;
+    let names = listing::OwnNames::new(&owner, &repo, package, directory);
+    // A package its metadata places below the root shares its repository
+    // whatever its name.
+    let alone = !shared && lookup.link.len() < 2;
+    let claimed = |tag: &str| {
+        alone
+            || lookup.commit.is_some()
+            || declared.as_deref() == Some(tag)
+            || (1..lookup.link.len()).any(|end| lookup.link[..end].join("/") == tag)
+            || listing::names_package(tag, bare, &names)
+    };
+    let subject = manifest::Package {
+        ecosystem: lookup.ecosystem,
+        name: package,
+        version: bare,
+        directories: placed(directory, lookup.link),
+        stems: tag_stems(&repo, package, directory),
+    };
+    // A tag that names no package and is not shown to be this one's release,
+    // with what its commit says.
+    let mut unproven: Option<(ReleaseTag, String)> = None;
     for (round, needs_commit) in rounds {
         if round.is_empty() {
             continue;
         }
-        match first_existing_tag(tags, &owner, &repo, &[round]).await {
+        let (known, rest) = spelling.first(round, bare);
+        let found = first_existing_tag(tags, &owner, &repo, &[&known, &rest], client).await;
+        if let Ok(Some(release)) = &found {
+            spelling.learn(&release.tag, bare);
+        }
+        match found {
             Ok(Some(release))
                 if needs_commit
                     && !lookup
@@ -517,6 +616,12 @@ async fn github_release_tag(
                         .is_some_and(|commit| commit.eq_ignore_ascii_case(&release.commit)) =>
             {
                 passed_over = Some(release);
+            }
+            Ok(Some(release)) if !claimed(&release.tag) => {
+                match prove(tags, &owner, &repo, &release, &subject).await {
+                    Ok(()) => return TagSearch::Found(release),
+                    Err(said) => unproven = Some((release, said)),
+                }
             }
             Ok(Some(release)) => return TagSearch::Found(release),
             Ok(None) => {}
@@ -526,14 +631,49 @@ async fn github_release_tag(
             }
         }
     }
-    let own = listing::OwnNames::new(&repo, package, directory);
-    match (
-        listing::listed_release_tag(tags, &owner, &repo, bare, &own, shapes_checked).await,
-        passed_over,
-    ) {
-        (TagSearch::Unlisted { .. }, Some(release)) => TagSearch::Found(release),
-        (search, _) => search,
+    let listed =
+        listing::listed_release_tag(tags, &owner, &repo, bare, &names, shapes_checked).await;
+    match listed {
+        TagSearch::Unlisted { cause, .. } if let Some((_, said)) = unproven => {
+            TagSearch::Unproven(format!(
+                "{said}; its tag list could not be read ({}), so another tag may be it",
+                cause.describe()
+            ))
+        }
+        TagSearch::Unlisted { .. } if let Some(release) = passed_over => TagSearch::Found(release),
+        TagSearch::Found(release) | TagSearch::Named { release, .. } if !claimed(&release.tag) => {
+            let said = match unproven {
+                Some((asked, said)) if asked.commit == release.commit => Err(said),
+                _ => prove(tags, &owner, &repo, &release, &subject).await,
+            };
+            said.map_or_else(TagSearch::Unproven, |()| TagSearch::Found(release))
+        }
+        search => search,
     }
+}
+
+/// Whether `release`, a tag that names no package, is `subject`'s release,
+/// as the manifest at its commit says ([`manifest::evidence`]); else what the
+/// row says of the tag.
+async fn prove(
+    tags: &dyn ReleaseTags,
+    owner: &str,
+    repo: &str,
+    release: &ReleaseTag,
+    subject: &manifest::Package<'_>,
+) -> Result<(), String> {
+    use manifest::Evidence;
+    let ReleaseTag { tag, commit } = release;
+    let doubt = match manifest::evidence(tags, owner, repo, commit, subject).await {
+        Evidence::Release => return Ok(()),
+        Evidence::Another(said) => format!("is not this package's release: {said}"),
+        Evidence::Unread(why) => {
+            format!("whether it is this package's release was not checked: {why}")
+        }
+    };
+    Err(format!(
+        "tag {tag} (commit {commit}) names this version, but {doubt}"
+    ))
 }
 
 /// Whether `tag` names release `version`: it ends with the version, and the
@@ -591,21 +731,27 @@ async fn go_release_tag(
         Some(directory) => format!("{directory}/{release}"),
         None => release.to_owned(),
     };
-    first_existing_tag(tags, &owner, &repo, &[&[tag]]).await
+    first_existing_tag(tags, &owner, &repo, &[&[tag]], client).await
 }
 
 /// The first of `candidates` (rounds in order, each round's checks together,
 /// a round's candidates in order) the repository has as a tag. A failed check
 /// is no answer: nothing is remembered, and the lookup fails with its cause.
+/// A missing tag stands for as long as the registry answers `client` read
+/// do ([`RegistryClient::absent_lifetime`]).
 async fn first_existing_tag(
     tags: &dyn ReleaseTags,
     owner: &str,
     repo: &str,
     rounds: &[&[String]],
+    client: &RegistryClient<'_>,
 ) -> Result<Option<ReleaseTag>, CheckFailure> {
+    let keep_absent = client.absent_lifetime();
     for round in rounds {
         let answers = futures_util::future::join_all(
-            round.iter().map(|tag| tags.tag_commit(owner, repo, tag)),
+            round
+                .iter()
+                .map(|tag| tags.tag_commit(owner, repo, tag, keep_absent)),
         )
         .await;
         for (tag, commit) in round.iter().zip(answers) {
@@ -618,6 +764,78 @@ async fn first_existing_tag(
         }
     }
     Ok(None)
+}
+
+/// How a repository spells its release tags, as the last lookup that found
+/// one learned it: the text before the version (`v` for `v1.2.3`, `core-v`
+/// for `core-v2.50.1`). A lookup asks the candidate spelled so first, alone,
+/// and the rest only when it is missing. The spelling only orders the
+/// checks, each still GitHub's answer to this call with its own credential,
+/// so it is kept apart from any credential, under GitHub's origin.
+struct TagSpelling<'c> {
+    store: Option<&'c dyn octocode_github::SavedAnswers>,
+    scope: String,
+    identity: String,
+}
+
+impl<'c> TagSpelling<'c> {
+    fn new(owner: &str, repo: &str, client: &RegistryClient<'c>) -> Self {
+        Self {
+            store: client.answers,
+            scope: octocode_github::Partition::new(
+                "https://github.com",
+                None::<&secrecy::SecretString>,
+            )
+            .identity()
+            .to_owned(),
+            identity: format!(
+                "TAG SPELLING {}/{}",
+                owner.to_ascii_lowercase(),
+                repo.to_ascii_lowercase()
+            ),
+        }
+    }
+
+    /// `round` split into the candidate the known spelling names for
+    /// `version`, if it is one of them, and the rest.
+    fn first(&self, round: &[String], version: &str) -> (Vec<String>, Vec<String>) {
+        let known = self
+            .store
+            .and_then(|store| store.load(&self.scope, &self.identity))
+            .map(|saved| format!("{}{version}", saved.answer.body.as_str()));
+        round
+            .iter()
+            .cloned()
+            .partition(|tag| known.as_deref() == Some(tag.as_str()))
+    }
+
+    /// Remember the spelling of `tag`, found for `version`.
+    fn learn(&self, tag: &str, version: &str) {
+        let (Some(store), Some(prefix)) = (
+            self.store,
+            tag.strip_suffix(version)
+                .filter(|_| names_version(tag, version)),
+        ) else {
+            return;
+        };
+        store.save(
+            &self.scope,
+            &self.identity,
+            octocode_github::SavedAnswer {
+                answer: octocode_github::ProviderAnswer {
+                    request: self.identity.clone(),
+                    status: 200,
+                    headers: Vec::new(),
+                    body: prefix.to_owned().into(),
+                    next: None,
+                    not_found: None,
+                },
+                observed_ms: u64::try_from(octocode_runtime_base::civil_date::unix_millis())
+                    .unwrap_or(0),
+                redirected: false,
+            },
+        );
+    }
 }
 
 /// Tags a package's release may carry: its own shapes, `<stem>-v<version>`,
@@ -648,6 +866,16 @@ fn tag_candidates(repo: &str, package: &str, directory: Option<&str>, version: &
         }
     }
     Candidates { own, plain }
+}
+
+/// The directories a package's metadata may place it in: the registry's own,
+/// else its source link's path below each possible end of the link's ref
+/// (a ref may contain `/`), the longest path first.
+fn placed(directory: Option<&str>, link: &[String]) -> Vec<String> {
+    match directory {
+        Some(directory) => vec![directory.trim_matches('/').to_owned()],
+        None => (1..link.len()).map(|end| link[end..].join("/")).collect(),
+    }
 }
 
 fn tag_stems(repo: &str, package: &str, directory: Option<&str>) -> Vec<String> {
@@ -699,5 +927,7 @@ pub(crate) async fn commit_check(
     tags.commit_check(&owner, &repo, reference).await
 }
 
+#[cfg(test)]
+mod evidence_tests;
 #[cfg(test)]
 mod tests;

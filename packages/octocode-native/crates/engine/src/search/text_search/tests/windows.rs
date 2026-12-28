@@ -29,8 +29,8 @@ fn window(files: Option<u32>, resume: Option<Resume>) -> SearchWindow {
     }
 }
 
-/// Fifteen files over nested directories, with match counts that rank in
-/// another order than their paths, one without a match.
+/// Fifteen files over nested directories, with differing match counts, one
+/// without a match.
 fn tree() -> TmpDir {
     let t = TmpDir::new();
     for index in 0..15_usize {
@@ -132,11 +132,7 @@ fn a_paused_pcre2_search_resumed_to_its_end_equals_one_unpaused_search() {
         &[Some(3), None],
         &[None, Some(2)],
     ];
-    for sort in [
-        SearchSort::MatchCount,
-        SearchSort::Path,
-        SearchSort::Traversal,
-    ] {
+    for sort in [SearchSort::Path, SearchSort::Traversal] {
         let o = pcre2(t.path(), sort);
         let whole = search(o.clone()).expect("unpaused");
         assert_eq!(whole.files.len(), 12, "{sort:?}: {:?}", whole.stats);
@@ -282,7 +278,7 @@ fn a_resumed_window_holds_what_earlier_windows_kept() {
 #[test]
 fn a_kept_window_whose_files_changed_is_searched_again() {
     let t = tree();
-    let o = pcre2(t.path(), SearchSort::MatchCount);
+    let o = pcre2(t.path(), SearchSort::Path);
     let filter: Arc<dyn TextSearchPathFilter> = Arc::new(AllowAll);
     let Windowed::Paused(pause) = search_window(
         o.clone(),
@@ -311,16 +307,33 @@ fn a_kept_window_whose_files_changed_is_searched_again() {
     assert_eq!(facts(&result), facts(&search(o).expect("unpaused")));
 }
 
-/// A match no file boundary interrupts does not hold the answer: past the
-/// window's end the driver pauses after the files finished before it.
+/// Build a file whose PCRE2 scan of `(a+)+$` stays below the per-line
+/// `match_limit` (1M steps) yet takes seconds across all lines unless
+/// interrupted inline by the PCRE2 auto-callout.
+fn slow_pcre2_body() -> String {
+    // 18 'a's + '!' triggers ~2^18 (~262k) backtracking steps per line: well
+    // under the 1,000,000 match_limit so no line errors, while 2,000 lines take
+    // several seconds without callout interruption.
+    format!("{}!\n", "a".repeat(18)).repeat(2_000)
+}
+
+/// A slow PCRE2 match inside one file does not hold the answer: past the
+/// window's end the inline PCRE2 callout aborts that file and pauses cleanly
+/// after the files finished before it, leaving zero orphaned workers.
 #[test]
 fn a_window_stuck_in_one_file_pauses_at_its_end_without_waiting() {
     let t = TmpDir::new();
     for i in 0..6 {
-        t.write(&format!("f{i}.txt"), "foo\n");
+        let body = if i == 3 {
+            slow_pcre2_body()
+        } else {
+            "a\n".to_owned()
+        };
+        t.write(&format!("f{i}.txt"), &body);
     }
-    let mut o = pcre2(t.path(), SearchSort::Path);
-    hooked(&mut o, stalls_on("f3.txt", Duration::from_millis(1500)));
+    let mut o = opts(t.path(), "(a+)+$");
+    o.syntax = PatternSyntax::Pcre2;
+    o.sort = SearchSort::Path;
     let started = Instant::now();
     let ends = SearchWindow {
         ends: Some(started + Duration::from_millis(100)),
@@ -329,7 +342,8 @@ fn a_window_stuck_in_one_file_pauses_at_its_end_without_waiting() {
     let windowed = search_window(o, Arc::new(AllowAll), &|| false, ends).expect("window");
     assert!(
         started.elapsed() < Duration::from_millis(1200),
-        "the driver must not wait for the stuck worker"
+        "the inline PCRE2 callout must abort past window end, took {:?}",
+        started.elapsed()
     );
     let Windowed::Paused(pause) = windowed else {
         panic!("the window ended inside f3.txt");
@@ -342,17 +356,25 @@ fn a_window_stuck_in_one_file_pauses_at_its_end_without_waiting() {
 fn pcre2_driver_honours_cancellation_while_the_worker_is_stuck() {
     let t = TmpDir::new();
     for i in 0..4 {
-        t.write(&format!("f{i}.txt"), "needle\n");
+        let body = if i == 1 {
+            slow_pcre2_body()
+        } else {
+            "a\n".to_owned()
+        };
+        t.write(&format!("f{i}.txt"), &body);
     }
-    let mut o = opts(t.path(), "needle");
+    let mut o = opts(t.path(), "(a+)+$");
     o.syntax = PatternSyntax::Pcre2;
     o.sort = SearchSort::Path;
-    hooked(&mut o, stalls_on("f1.txt", Duration::from_millis(1500)));
     let started = Instant::now();
     let cancel = || started.elapsed() >= Duration::from_millis(100);
     let r = search_cancellable(o, Arc::new(AllowAll), &cancel).expect("ok");
-    assert!(started.elapsed() < Duration::from_millis(1200));
-    // Only the file before the stuck one is committed in walk order.
+    assert!(
+        started.elapsed() < Duration::from_millis(1200),
+        "inline PCRE2 callout must abort on cancel, took {:?}",
+        started.elapsed()
+    );
+    // Only the file before the slow one is committed in walk order.
     assert_eq!(r.files.len(), 1, "{:?}", r.stats);
     assert!(r.stats.cap_reasons.contains(&CapReason::Cancelled));
 }

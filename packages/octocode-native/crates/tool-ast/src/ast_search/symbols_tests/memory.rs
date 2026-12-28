@@ -208,16 +208,17 @@ fn a_tuple_hashes_as_the_array_of_its_fields() {
             "kind": "class"
         }"#,
     )];
-    let query =
-        serde_json::from_value::<octocode_contract_types::AstSearchQuerySymbols>(json_fixture(
+    let query = serde_json::from_value::<octocode_contract_types::StructureSearchQuerySymbols>(
+        json_fixture(
             r#"{
                 "operation": "symbols",
                 "path": "src",
                 "symbolFilter": {"terms": ["a"]},
                 "parser": "rust"
             }"#,
-        ))
-        .expect("query");
+        ),
+    )
+    .expect("query");
     let (path, none, offset) = ("src", None::<String>, 3_u32);
     assert_eq!(
         octocode_runtime_base::digest::json_sha256(&(
@@ -256,13 +257,12 @@ fn concurrent_and_repeated_first_pages_share_one_outline() {
         );
     }
     octocode_engine::stamp::settle_written_so_far();
-    let (paths, security) = octocode_runtime_base::test_support::simple_policy(&root.0);
+    let (paths, _) = octocode_runtime_base::test_support::simple_policy(&root.0);
     let row = json!({"operation":"symbols","path":root.0.join("src")});
     let run = || {
         crate::ast_search::test_rows::execute_row(
             row.clone(),
             &paths,
-            &security,
             &octocode_runtime_base::execution::cancel::NeverCancel,
         )
         .expect("outline")

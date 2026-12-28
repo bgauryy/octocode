@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -12,18 +12,21 @@ const relay = fileURLToPath(new URL('../scripts/relay.py', import.meta.url));
 const text = 'Status ✓  two  spaces\nsecond line';
 const worker = { id: 'worker-1', name: 'build-worker', vendor: 'codex' };
 
-function ask(t, args, comm = {}) {
+function setup(t, args, comm = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'octocode-proxy-ask-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(path.join(dir, 'claude'), '#!/bin/sh\necho \'{"loggedIn": true}\'\n', { mode: 0o700 });
   writeFileSync(path.join(dir, 'codex'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
   fakeProcesses(dir, { selfParent: 9001, rows: [[9001, 1, 'node', 'octocode-main-abcd1234']] });
   const state = fakeComm(dir, { peers: [worker], ...comm });
-  const result = spawnSync('python3', [relay, 'ask', '--workspace', dir, '--to', 'build-worker', '--text', text,
-    '--timeout', '20', '--ready-timeout', '300', ...args], {
-    cwd: dir, encoding: 'utf8',
-    env: { ...process.env, PATH: dir + path.delimiter + process.env.PATH, PYTHONDONTWRITEBYTECODE: '1' },
-  });
+  const argv = [relay, 'ask', '--workspace', dir, '--to', 'build-worker', '--text', text, '--timeout', '20', '--ready-timeout', '300', ...args];
+  const options = { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: dir + path.delimiter + process.env.PATH, PYTHONDONTWRITEBYTECODE: '1' } };
+  return { argv, options, state, dir };
+}
+
+function ask(t, args, comm = {}) {
+  const { argv, options, state, dir } = setup(t, args, comm);
+  const result = spawnSync('python3', argv, options);
   return { result, state: state(), dir };
 }
 
@@ -129,4 +132,21 @@ test('the proxy log is workspace scratch: named in the output, kept on failure, 
   assert.equal(passed.result.status, 0, passed.result.stderr);
   assert.equal(path.dirname(logNamed(passed.result.stderr)), logDir(passed.dir));
   assert.deepEqual(readdirSync(logDir(passed.dir)), []);
+});
+
+test('a relay killed by SIGTERM while waiting for its proxy still stops the proxy and leaves', async t => {
+  const { argv, options, state } = setup(t, [], { proxy: 'silent' });
+  const child = spawn('python3', argv, { ...options, stdio: ['ignore', 'ignore', 'pipe'] });
+  t.after(() => child.kill('SIGKILL'));
+  const closed = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
+  const deadline = Date.now() + 60_000;
+  while (state().proxyPid === undefined && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.notEqual(state().proxyPid, undefined, 'the proxy started');
+  child.kill('SIGTERM');
+  const { code, signal } = await closed;
+  assert.equal(signal, null, 'the relay ran its cleanup instead of dying on the signal');
+  assert.notEqual(code, 0);
+  const after = state();
+  assert.deepEqual(after.left, ['operator-1']);
+  assert.equal(alive(after.proxyPid), false);
 });

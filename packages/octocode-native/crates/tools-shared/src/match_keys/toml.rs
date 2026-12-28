@@ -64,7 +64,7 @@ impl Open {
         let bytes = line.as_bytes();
         while at < bytes.len() {
             if let Some(delimiter) = self.string {
-                match line[at..].find(delimiter) {
+                match memchr::memmem::find(&bytes[at..], delimiter.as_bytes()) {
                     Some(offset) => {
                         self.string = None;
                         at += offset + delimiter.len();
@@ -136,7 +136,7 @@ impl Open {
         let quote = bytes[at];
         if bytes.get(at..at + 3) == Some(&[quote; 3]) {
             let delimiter = if quote == b'"' { "\"\"\"" } else { "'''" };
-            return match line[at + 3..].find(delimiter) {
+            return match memchr::memmem::find(&bytes[at + 3..], delimiter.as_bytes()) {
                 Some(offset) => at + 3 + offset + 3,
                 None => {
                     self.string = Some(delimiter);
@@ -298,13 +298,13 @@ fn parse_key(line: &str, mut at: usize, end: u8) -> Option<(Vec<String>, usize)>
         match *bytes.get(at)? {
             b'\'' => {
                 let close = closing_quote(bytes, at + 1, b'\'')?;
-                segments.push(line[at + 1..close].to_owned());
+                segments.push(line.get(at + 1..close)?.to_owned());
                 at = close + 1;
             }
             b'"' => {
                 let close = closing_quote(bytes, at + 1, b'"')?;
                 segments.push(
-                    line[at + 1..close]
+                    line.get(at + 1..close)?
                         .replace("\\\"", "\"")
                         .replace("\\\\", "\\"),
                 );
@@ -321,7 +321,7 @@ fn parse_key(line: &str, mut at: usize, end: u8) -> Option<(Vec<String>, usize)>
                 if at == start {
                     return None;
                 }
-                segments.push(line[start..at].to_owned());
+                segments.push(line.get(start..at)?.to_owned());
             }
         }
         at = skip_blanks(bytes, at);

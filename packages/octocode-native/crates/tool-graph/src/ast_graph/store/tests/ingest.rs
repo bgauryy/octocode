@@ -304,7 +304,7 @@ fn a_language_glob_keeps_the_extraction_of_its_grammar() {
     assert_eq!(family, plain);
 }
 
-/// astSearch: a `.h` header holding C++ reads as C++ (its class is a class)
+/// structureSearch: a `.h` header holding C++ reads as C++ (its class is a class)
 /// until a glob parses it as C; every build applies the selected globs.
 #[test]
 fn ingest_language_globs_choose_the_parser() {

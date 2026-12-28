@@ -1,8 +1,8 @@
 #[test]
 fn placeholder_regex_matches_every_emitted_placeholder() {
-    let pattern = octocode_engine::security::placeholder_regex();
+    let pattern = octocode_security::placeholder_regex();
     for placeholder in [
-        octocode_engine::security::redaction_placeholder("githubTokens"),
+        octocode_security::redaction_placeholder("githubTokens"),
         "[CONTENT-REDACTED-SANITIZER-FAILURE]".to_owned(),
     ] {
         assert_eq!(

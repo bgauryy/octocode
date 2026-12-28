@@ -7,7 +7,7 @@ fn server_is_npx_latest_with_yes_flag() {
     assert_eq!(server["command"], "npx");
     assert_eq!(
         server["args"],
-        json_fixture(r#"["-y", "octocode-mcp@latest"]"#)
+        json_fixture(r#"["-y", "@octocodeai/octocode-mcp@latest"]"#)
     );
     assert_ne!(spec("codex").format, ConfigFormat::Json);
 }
@@ -20,7 +20,26 @@ fn server_uses_bunx_when_specified() {
     });
     let server = server_entry(EntryShape::Stdio, &spec);
     assert_eq!(server["command"], "bunx");
-    assert_eq!(server["args"], json_fixture(r#"["octocode-mcp@latest"]"#));
+    assert_eq!(
+        server["args"],
+        json_fixture(r#"["@octocodeai/octocode-mcp@latest"]"#)
+    );
+}
+
+#[test]
+fn native_flag_writes_bare_octocode_mcp_binary_accepted_by_valid_server() {
+    let spec = ServerSpec::native_bin("/opt/octocode/bin/octocode-mcp".to_owned());
+    for client in &mcp_clients::CLIENTS {
+        let server = server_entry(client.shape, &spec);
+        let keys = client.server_keys();
+        let rendered = mcp_manage::render_document(client, "", &keys, Some(&server)).expect("doc");
+        let root = mcp_manage::parse_document(client.format, &rendered).expect("parse");
+        assert!(
+            super::super::valid_server(client, &root, &keys),
+            "{}: {server}",
+            client.id
+        );
+    }
 }
 
 /// The module promise, held by the entry's inputs: every runner
@@ -43,7 +62,7 @@ fn every_method_in_every_shape_runs_the_npm_server() {
             );
             assert!(
                 args.iter()
-                    .any(|arg| arg.as_str() == Some("octocode-mcp@latest")),
+                    .any(|arg| arg.as_str() == Some("@octocodeai/octocode-mcp@latest")),
                 "{context}"
             );
         }
@@ -61,7 +80,7 @@ fn codex_toml_renders_mcp_servers_table_and_merges() {
     assert_eq!(
         entry["args"].as_array().expect("args is array").len(),
         2,
-        "npx -y octocode-mcp@latest"
+        "npx -y @octocodeai/octocode-mcp@latest"
     );
 
     // Merges into an existing config, preserving other servers and detecting reinstall.
@@ -146,7 +165,7 @@ fn client_specific_json_shapes_are_valid_and_preserve_other_settings() {
         if ide == "opencode" {
             assert_eq!(
                 root[key]["octocode"]["command"],
-                json_fixture(r#"["npx", "-y", "octocode-mcp@latest"]"#)
+                json_fixture(r#"["npx", "-y", "@octocodeai/octocode-mcp@latest"]"#)
             );
         }
         let written = std::fs::read_to_string(&path).expect("read");

@@ -88,16 +88,8 @@ fn assert_aligned(rule: &str, (new, fixed): (Vec<String>, Vec<String>)) {
     );
 }
 
-/// Removed by Wave 1 (non-breaking, text renderer): these rows print as
-/// indented `key: value` text, which repeats each key on every item of a
-/// list. The roast also named the history commit, the pull request and
-/// issue comments: the recorded commit and pull request now fit, and no
-/// recording holds issue comments.
-///
-/// The same holds for the commit check recorded with `view: "details"`: its
-/// advisories are a list of records with nested lists (aliases, cvss,
-/// references), the shape this printer repeats keys on.
-const LARGER_THAN_JSON: &[&str] = &["securityCheck advisory hit", "securityCheck commit hit"];
+/// Every recorded result's text stdout is no larger than its JSON.
+const LARGER_THAN_JSON: &[&str] = &[];
 
 /// Text stdout is no larger than the JSON of the same result.
 #[test]
@@ -143,7 +135,7 @@ fn recorded_stdout_alone_says_whether_the_answer_is_whole() {
 
 /// Every string under a `path` key and every number under a key that names a
 /// line (`line`, `startLine`, `lines`, `matchedLines`), at any depth; and the
-/// line a line-first row string opens with (`"15\tfunction name"`).
+/// line a line-first row string opens with (`"15:function name"`).
 fn locators(value: &Value, key: &str, paths: &mut BTreeSet<String>, lines: &mut BTreeSet<u64>) {
     match value {
         Value::Object(fields) => {
@@ -158,8 +150,10 @@ fn locators(value: &Value, key: &str, paths: &mut BTreeSet<String>, lines: &mut 
             paths.insert(text.clone());
         }
         Value::String(text) => {
-            if let Some((number, _)) = text.split_once('\t') {
-                lines.extend(number.trim_start().parse::<u64>().ok());
+            if let Some(row) =
+                octocode_runtime_base::response::numbered::numbered_row(text.trim_start())
+            {
+                lines.insert(row.line);
             }
         }
         Value::Number(number) if matches!(key, "line" | "startLine" | "lines" | "matchedLines") => {

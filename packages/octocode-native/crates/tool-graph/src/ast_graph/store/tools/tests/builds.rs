@@ -62,7 +62,8 @@ fn builds_pages_and_freshness_are_workspace_scoped() {
             .is_dir(),
         "{built}"
     );
-    assert_eq!(built["root"], "app", "{built}");
+    // The scope is the request's own path: the receipt does not restate it.
+    assert!(built.get("root").is_none(), "{built}");
     // A build of unchanged sources answers with the current snapshot; a
     // refresh publishes a new one with the same graph content. Neither
     // receipt carries a reuse flag.
@@ -79,7 +80,7 @@ fn builds_pages_and_freshness_are_workspace_scoped() {
     );
     assert_ne!(built["graph"], rebuilt["graph"], "{rebuilt}");
     assert!(rebuilt.get("reused").is_none(), "{rebuilt}");
-    for key in ["root", "counts", "linkage", "scan"] {
+    for key in ["counts", "linkage", "scan"] {
         assert!(!built[key].is_null(), "{key} missing: {built}");
         assert_eq!(built[key], rebuilt[key], "{key} differs between builds");
     }
@@ -330,7 +331,7 @@ fn a_build_of_only_skipped_files_says_why_it_is_empty() {
 }
 
 /// A build names the files of its scope that no graph grammar parses, as
-/// astSearch names the ones no AST grammar does: every one of them when the
+/// structureSearch names the ones no AST grammar does: every one of them when the
 /// build holds no file, and beside parsed files the ones of no known type by
 /// name and the rest as a count per type. Script-bearing markup is read by
 /// the build, so it is not among them.
@@ -544,4 +545,70 @@ fn a_snapshot_of_another_analysis_version_leads_to_its_rebuild() {
     );
     assert_eq!(callers["graph"]["id"], rebuilt["graph"], "{callers}");
     assert_eq!(callers["rows"][0]["id"], "app/a.ts#final", "{callers}");
+}
+
+/// A `reused: true` `graphBuild` over a settled unchanged scope performs zero
+/// repository walks (`SCOPE_WALKS` == 0 and `SKIPPED_WALKS` == 0) while
+/// preserving identical `skippedPaths` and `warnings` from `manifest.json`.
+#[test]
+fn reused_graph_build_performs_zero_repo_walks_and_preserves_skipped_disclosure() {
+    let dir = Fixture::new();
+    dir.write("app/a.ts", "export function a() { return 1; }\n");
+    dir.write("app/notes.md", "# notes\n");
+    dir.write("app/custom.unknowntype", "raw\n");
+    std::fs::create_dir_all(dir.0.join(".octocode/graph")).expect("graph home");
+    octocode_engine::stamp::settle_written_so_far();
+
+    let fresh_scope_before = crate::ast_graph::store::SCOPE_WALKS.with(std::cell::Cell::get);
+    let fresh_skipped_before =
+        crate::ast_graph::store::tools::skipped::SKIPPED_WALKS.with(std::cell::Cell::get);
+    let first = call(
+        &dir.0,
+        ToolId::GraphBuild,
+        json_fixture(r#"{"path": "app"}"#),
+    );
+    let fresh_scope_after = crate::ast_graph::store::SCOPE_WALKS.with(std::cell::Cell::get);
+    let fresh_skipped_after =
+        crate::ast_graph::store::tools::skipped::SKIPPED_WALKS.with(std::cell::Cell::get);
+    assert!(first.get("reused").is_none(), "{first}");
+    assert!(first.get("skippedPaths").is_some(), "{first}");
+    assert!(first.get("warnings").is_some(), "{first}");
+    assert_eq!(
+        fresh_scope_after - fresh_scope_before,
+        0,
+        "fresh directory graphBuild must reuse workspace_walk snapshot (0 extra scope walks)"
+    );
+    assert_eq!(
+        fresh_skipped_after - fresh_skipped_before,
+        0,
+        "fresh directory graphBuild must reuse workspace_walk snapshot (0 extra skipped walks)"
+    );
+
+    octocode_engine::stamp::settle_written_so_far();
+    let scope_before = crate::ast_graph::store::SCOPE_WALKS.with(std::cell::Cell::get);
+    let skipped_before =
+        crate::ast_graph::store::tools::skipped::SKIPPED_WALKS.with(std::cell::Cell::get);
+    let reused = call(
+        &dir.0,
+        ToolId::GraphBuild,
+        json_fixture(r#"{"path": "app"}"#),
+    );
+    let scope_after = crate::ast_graph::store::SCOPE_WALKS.with(std::cell::Cell::get);
+    let skipped_after =
+        crate::ast_graph::store::tools::skipped::SKIPPED_WALKS.with(std::cell::Cell::get);
+
+    assert_eq!(reused["graph"], first["graph"], "{reused}");
+    assert_eq!(reused["reused"], json!(true), "{reused}");
+    assert_eq!(reused["skippedPaths"], first["skippedPaths"], "{reused}");
+    assert_eq!(reused["warnings"], first["warnings"], "{reused}");
+    assert_eq!(
+        scope_after - scope_before,
+        0,
+        "reused graphBuild must do 0 scope walks"
+    );
+    assert_eq!(
+        skipped_after - skipped_before,
+        0,
+        "reused graphBuild must do 0 note_skipped walks"
+    );
 }

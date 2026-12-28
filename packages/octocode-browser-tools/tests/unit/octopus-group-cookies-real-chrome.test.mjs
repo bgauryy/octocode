@@ -123,6 +123,10 @@ test(
           await chrome.open({
             port: targetPort,
             headless: false,
+            // Synthetic cookies only. Keep the visible fixture off the login keychain.
+            ...(process.platform === 'darwin'
+              ? { launch: { chromeFlags: ['--use-mock-keychain'] } }
+              : {}),
             url: `${appOrigin}/dashboard`,
             cookies: { domains: ['localhost'], from: 'default' },
             acknowledge: true,

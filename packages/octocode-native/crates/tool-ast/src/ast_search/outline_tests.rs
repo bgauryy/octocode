@@ -1,4 +1,4 @@
-//! astSearch `symbols`: outline rows, name filters, recovered parses,
+//! structureSearch `symbols`: outline rows, name filters, recovered parses,
 //! paging and the leads an outline offers.
 use super::test_rows::*;
 use octocode_contract_types::ErrorCode;

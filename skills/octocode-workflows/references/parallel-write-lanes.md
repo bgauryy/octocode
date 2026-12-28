@@ -6,8 +6,8 @@ Partition the writing before launch: no actor edits until every changed path has
 
 | Concern | Rule |
 |---|---|
-| Ownership | Each Task contract names the paths the actor owns and the owner of each neighboring path. A fix needed outside the actor's paths goes back as a request in its return, never as an edit. Where two lanes must share a file, each makes small exact edits and re-reads the file on conflict. |
-| Shared mutable resources | Generated artifacts get one locked regenerate command. The orchestrator owns the build and the lockfile. Lanes share one build cache, never a private target or cache directory each. The [machine budget](machine-budget.md) decides when a heavy job may start. |
+| Ownership | Each Task contract names the paths the actor owns and the owner of each neighboring path. A fix needed outside the actor's paths goes back as a request in its return, never as an edit. For a shared file, send both changes to its owner or transfer ownership explicitly. Confirm the previous writer has stopped and reread the current diff before the next writer starts. |
+| Shared mutable resources | Generated artifacts get one locked regenerate command. Name one build and lockfile owner. Serialize competing writes to shared outputs and follow the project’s cache policy. The [machine budget](machine-budget.md) decides when a heavy job may start. |
 | Contract-breaking change | The orchestrator lands the upstream contract change and regenerates before lanes adapt to it. Otherwise one lane owns the change and every consumer it breaks. |
 | Half-finished neighbors | A compile or test failure in another lane's files is re-run before it is blamed. If it persists, report it with the file and line. |
 | Redirect | When evidence contradicts a lane's direction, send it the measured evidence, the new target, and what to remove. Stopping early costs less than merging the wrong design. |

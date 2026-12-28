@@ -16,6 +16,8 @@ import {
   miriInvocations,
   parseVersion,
   pinSpec,
+  requireTools,
+  toolchainInventory,
 } from './rust-quality.mjs';
 
 const manifest = loadManifest();
@@ -146,10 +148,83 @@ test('units counts what cargo rebuilt from its JSON messages, ignoring other lin
 });
 
 test('unit-diff names the units one graph has and the other lacks', () => {
-  const unit = (name, features = []) => ({ pkg_id: `p ${name}`, target: { name, kind: ['lib'] }, mode: 'build', profile: { name: 'dev' }, features });
-  const diff = diffUnitGraphs({ units: [unit('a'), unit('b', ['x'])] }, { units: [unit('a'), unit('b', ['y'])] });
-  assert.equal(diff.shared, 1);
-  assert.equal(diff.onlyA.length, 1);
-  assert.match(diff.onlyA[0], /\| x$/);
-  assert.match(diff.onlyB[0], /\| y$/);
+  const profile = (name, overrides = {}) => ({
+    name,
+    opt_level: '0',
+    debuginfo: 0,
+    debug_assertions: true,
+    overflow_checks: true,
+    lto: 'false',
+    panic: 'unwind',
+    codegen_units: null,
+    incremental: false,
+    ...overrides,
+  });
+  const unit = (name, features = [], prof = profile('dev')) => ({
+    pkg_id: `p ${name}`,
+    target: { name, kind: ['lib'] },
+    mode: 'build',
+    profile: prof,
+    features,
+  });
+  const diff = diffUnitGraphs(
+    { units: [unit('a', [], profile('dev')), unit('b', ['x'], profile('dev')), unit('c', [], profile('dev', { opt_level: '0' }))] },
+    { units: [unit('a', [], profile('test')), unit('b', ['y'], profile('test')), unit('c', [], profile('test', { opt_level: '3' }))] },
+  );
+  assert.equal(diff.shared, 1, 'dev vs test profile names share a unit when compilation flags match');
+  assert.equal(diff.onlyA.length, 2);
+  assert.equal(diff.onlyB.length, 2);
+  assert.ok(diff.onlyA.some(key => key.endsWith('| x')));
+  assert.ok(diff.onlyB.some(key => key.endsWith('| y')));
+});
+
+test('toolchain inventory checks installed channels, components and cross targets without auto-installing missing channels', () => {
+  const calls = [];
+  const fakeManifest = {
+    tools: [],
+    toolchains: {
+      stable: { channel: '1.99.1', components: ['clippy', 'rustfmt'] },
+      nightly: { channel: 'nightly-2026-10-20', components: ['miri', 'rust-src', 'llvm-tools'], install: 'rustup toolchain install nightly-2026-10-20 --component miri,rust-src,llvm-tools' },
+    },
+  };
+  const run = (command, args) => {
+    calls.push([command, ...args]);
+    const key = [command, ...args].join(' ');
+    if (key === 'rustup toolchain list') return { status: 0, stdout: '1.99.1-aarch64-apple-darwin (active, default)\n' };
+    if (key === 'rustup component list --installed --toolchain 1.99.1') return { status: 0, stdout: 'clippy-aarch64-apple-darwin\nrustfmt-aarch64-apple-darwin\n' };
+    if (key === 'rustup target list --installed --toolchain 1.99.1') return { status: 0, stdout: 'aarch64-apple-darwin\n' };
+    return { status: 1, stdout: '' };
+  };
+  const status = toolchainInventory(fakeManifest, run, ['aarch64-apple-darwin', 'x86_64-apple-darwin']);
+  assert.equal(status.stable.state, 'ok');
+  assert.deepEqual(status.stable.missingTargets, ['x86_64-apple-darwin']);
+  assert.equal(status.nightly.state, 'missing');
+  assert.ok(
+    !calls.some(call => call.includes('nightly-2026-10-20')),
+    'never probes components on an uninstalled channel (rustup would auto-download it)',
+  );
+});
+
+test('requireTools rejects a nightly toolchain whose required components are missing', () => {
+  const fakeManifest = {
+    tools: [],
+    toolchains: {
+      stable: { channel: '1.99.1', components: [] },
+      nightly: {
+        channel: 'nightly-2026-10-20',
+        components: ['miri', 'rust-src', 'llvm-tools'],
+        install: 'rustup toolchain install nightly-2026-10-20 --profile minimal --component miri,rust-src,llvm-tools',
+      },
+    },
+  };
+  const run = (command, args) => {
+    const key = [command, ...args].join(' ');
+    if (key === 'rustup toolchain list') return { status: 0, stdout: 'nightly-2026-10-20-aarch64-apple-darwin\n' };
+    if (key === 'rustup component list --installed --toolchain nightly-2026-10-20') return { status: 0, stdout: 'llvm-tools-aarch64-apple-darwin\n' };
+    return { status: 1, stdout: '' };
+  };
+  const errors = [];
+  const ok = requireTools(fakeManifest, [], true, { run, logError: message => errors.push(message), setExitCode: () => {} });
+  assert.equal(ok, false);
+  assert.match(errors.join('\n'), /miri, rust-src/);
 });

@@ -1,7 +1,7 @@
 //! PEP 440 specifiers against python-dateutil's real release list
 //! (pypi.org, 2026-10-24), with 2.8.2 marked yanked for the yanked policy.
 use super::super::query::versioned;
-use super::super::test_http::{RouteHttp, test_budget};
+use super::super::test_http::RouteHttp;
 use super::*;
 
 use serde_json::json;
@@ -48,12 +48,10 @@ fn http() -> RouteHttp {
 }
 
 async fn lookup(version: &str) -> Result<ArtifactProviderPage, ArtifactError> {
-    let http = http();
-    let budget = test_budget();
-    let client = RegistryClient::new(&http, &budget);
-    pypi(
+    super::super::test_http::execute(
+        &http(),
         &versioned(ArtifactType::Pypi, "python-dateutil", version),
-        &client,
+        None,
     )
     .await
 }
@@ -116,11 +114,74 @@ async fn invalid_specifiers_are_invalid_input_not_missing_versions() {
         "==2.9.0a1.*",
         ">2.9+local",
         "=>2",
+        // Wildcards that are not a release's last numbers.
+        "*",
+        "2.*.1",
+        "2.x.1",
+        "2.9.0a1.*",
+        "=2.9.*",
+        ">=2.x",
+        // PEP 440 takes one `.*`, and it ends the release.
+        "==2.9.*.*",
+        "2.*.*",
+        "2.*.x",
+        "2.x.*",
     ] {
         let error = lookup(invalid)
             .await
             .expect_err(&format!("{invalid} is no specifier"));
         assert_eq!(error.code, ErrorCode::InvalidInput, "{invalid}: {error:?}");
         assert!(error.message.contains("PEP 440"), "{invalid}: {error:?}");
+    }
+}
+
+/// A release ending in a wildcard has one meaning, the `==` clause pip spells
+/// it with, and resolves as that clause does: `2.8.*` lacks only the
+/// operator, and in npm's `2.8.x` and `2.x.x` an `x` stands for each number
+/// left open. The row says which clause was read, unless it was written.
+#[tokio::test]
+async fn a_bare_wildcard_release_is_read_as_its_equality_clause() {
+    for (clause, spellings) in [
+        (
+            "==2.8.*",
+            ["2.8.*", "2.8.x", "2.8.X", " 2.8.* ", "==2.8.x"].as_slice(),
+        ),
+        ("==v2.8.*", ["v2.8.*"].as_slice()),
+        // npm and Cargo pin with one `=`.
+        ("2.8.2", ["=2.8.2", "= 2.8.2"].as_slice()),
+        ("==2.*", ["2.*", "2.x", "2.x.x"].as_slice()),
+        // Ends at the dot: `2.1.*` admits no 2.10.
+        ("==2.1.*", ["2.1.*", "2.1.x"].as_slice()),
+    ] {
+        let expected = lookup(clause).await.expect("the clause resolves");
+        let read = format!("read as {clause}");
+        assert!(
+            expected.artifacts[0].disclosures.is_empty(),
+            "{clause}: {:?}",
+            expected.artifacts[0].disclosures
+        );
+        for spelling in spellings {
+            let page = lookup(spelling)
+                .await
+                .unwrap_or_else(|error| panic!("{spelling}: {error:?}"));
+            assert_eq!(
+                page.artifacts[0].version, expected.artifacts[0].version,
+                "{spelling}"
+            );
+            let said = &page.artifacts[0].disclosures;
+            assert!(
+                said.len() == 1 && said[0].contains(spelling.trim()) && said[0].contains(&read),
+                "{spelling}: {said:?}"
+            );
+        }
+    }
+    // None published: the answer names the version as it was asked.
+    for missing in ["4.*", "4.x"] {
+        let error = lookup(missing).await.expect_err("no 4.x release");
+        assert_eq!(error.code, ErrorCode::NotFound, "{error:?}");
+        assert!(
+            error.message.contains(&format!("\"{missing}\"")),
+            "{error:?}"
+        );
     }
 }

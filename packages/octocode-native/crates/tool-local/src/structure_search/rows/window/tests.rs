@@ -15,7 +15,7 @@ fn window_rows(
     sort: &StructureSearchSort,
     window: std::ops::Range<usize>,
 ) -> (Vec<Row>, usize) {
-    let mut ranking = Ranking::of(entries, lines, scope, sort);
+    let ranking = Ranking::of(entries, lines, scope, sort);
     let available = ranking.order().len();
     (ranking.rows(entries, lines, scope, window), available)
 }
@@ -83,9 +83,9 @@ fn fields(rows: &[Row]) -> Vec<String> {
             format!(
                 "{}|{}|{}|{}|{}|{}|{}|{}|{}",
                 row.dir,
-                row.entry,
-                row.ranked,
-                row.display_name,
+                row.entry(),
+                row.ranked(),
+                row.display_name(),
                 row.path,
                 row.name,
                 row.size,
@@ -117,7 +117,7 @@ fn ranked_as_rows(rows: &mut [(Row, Option<Lines>)], sort: &StructureSearchSort)
         Key::Bytes => (a.kind != EntryKind::File)
             .cmp(&(b.kind != EntryKind::File))
             .then_with(|| directed(a.size.cmp(&b.size))),
-        Key::Name => directed(a.display_name.cmp(&b.display_name)),
+        Key::Name => directed(a.display_name().cmp(b.display_name())),
         Key::Path => directed(a.path.cmp(&b.path)),
         Key::ModifiedAt => directed(a.modified.total_cmp(&b.modified)),
     });
@@ -262,10 +262,7 @@ fn name_order_ranks_by_the_delivered_name() {
             &by_name(order),
             0..names.len(),
         );
-        let shown = rows
-            .iter()
-            .map(|row| row.display_name.as_str())
-            .collect::<Vec<_>>();
+        let shown = rows.iter().map(Row::display_name).collect::<Vec<_>>();
         assert!(shown.iter().all(|name| !name.contains(TOKEN)), "{shown:?}");
         let mut sorted = shown.clone();
         sorted.sort_unstable();
@@ -273,5 +270,66 @@ fn name_order_ranks_by_the_delivered_name() {
             sorted.reverse();
         }
         assert_eq!(shown, sorted);
+    }
+}
+
+#[test]
+fn only_name_and_path_order_store_overrides_for_redacted_entries() {
+    let root = Fixture::new();
+    let (_, security) = simple_policy(&root.0);
+    let (entries, lines) = walked(&root.0);
+    for sort in sorts() {
+        let ranking = Ranking::of(&entries, &lines, (&root.0, &security), &sort);
+        let needs_paths = matches!(ranking.key, Some(Key::Name | Key::Path));
+        assert_eq!(ranking.overrides.capacity() > 0, needs_paths, "{sort:?}");
+    }
+}
+
+#[test]
+fn ranking_clean_paths_does_not_copy_the_walk() {
+    let root = Fixture::new();
+    let (_, security) = simple_policy(&root.0);
+    let entries = (0..4096)
+        .map(|at| {
+            entry(
+                &root.0,
+                &format!("src/components/navigation/views/item-{at:04}.rs"),
+                FileKind::File,
+                at,
+            )
+        })
+        .collect::<Vec<_>>();
+    for key in [Key::Name, Key::Path] {
+        let sort = sorted(key, SortOrder::Asc);
+        let rank = || Ranking::of(&entries, &[], (&root.0, &security), &sort);
+        drop(rank()); // Warm the sanitizer before counting the ranking's heap.
+        let (ranking, peak) = crate::test_heap::held_while(rank);
+        assert_eq!(ranking.order().len(), entries.len());
+        // Room for the indices, growth and sort scratch, independent of path length.
+        assert!(
+            peak <= entries.len() * 4 * size_of::<usize>(),
+            "{key:?} held {peak} bytes"
+        );
+    }
+}
+
+#[test]
+fn repeated_pages_keep_file_root_names_and_redactions() {
+    let root = Fixture::new();
+    let (_, security) = simple_policy(&root.0);
+    for name in ["plain.rs", TOKEN] {
+        let file = root.0.join(name);
+        let entries = [entry(&file, "", FileKind::File, 1)];
+        let scope = (file.as_path(), &security);
+        let ranking = Ranking::of(&entries, &[], scope, &sorted(Key::Path, SortOrder::Asc));
+        for _ in 0..2 {
+            let rows = ranking.rows(&entries, &[], scope, 0..1);
+            assert_eq!(rows[0].redacted, name == TOKEN);
+            assert!(!rows[0].path.is_empty());
+            assert!(!rows[0].path.contains(TOKEN));
+            if name != TOKEN {
+                assert_eq!(rows[0].path, name);
+            }
+        }
     }
 }

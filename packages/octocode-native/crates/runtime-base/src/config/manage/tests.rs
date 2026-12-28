@@ -319,3 +319,16 @@ fn stale_revision_cannot_overwrite() {
     );
     assert!(std::fs::read_to_string(path).unwrap().contains("/*keep*/"));
 }
+
+#[test]
+fn inspect_reports_boolean_workspace_narrow_values() {
+    let (_dir, output) = inspect_home(None, "{}");
+    let settings = output["settings"].as_array().unwrap();
+    let narrow_of = |key: &str| {
+        settings.iter().find(|s| s["key"] == key).unwrap()["workspaceNarrowValues"].clone()
+    };
+    assert_eq!(narrow_of("local.enabled"), json!(["false"]));
+    assert_eq!(narrow_of("output.redactEmails"), json!(["true"]));
+    assert_eq!(narrow_of("storage.mode"), json!(["memory"]));
+    assert_eq!(narrow_of("network.allowPrivateRegistry"), json!([]));
+}

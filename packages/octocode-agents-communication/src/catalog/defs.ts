@@ -40,7 +40,7 @@ export const ttlMsSchema = define("ttlMs", z.int().min(1000).max(86400000).descr
 
 export const reasoningSchema = define("reasoning", z.string().min(1).max(512).regex(/\S/u).describe("Purpose; ≤512 UTF-8 bytes."));
 
-export const wakeSchema = define("wake", z.enum(["action","passive"]).describe("action may wake an idle recipient; passive waits for a host boundary. Default: action for requests, passive for notices."));
+export const wakeSchema = define("wake", z.enum(["action","passive"]).describe("Requests default to action (may wake). Notices default to passive (next host event)."));
 
 export const contextIdSchema = define("contextId", z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/u).describe("Related-work ID; final replies inherit it."));
 
@@ -173,8 +173,10 @@ export const lockRefusedSchema = define("lockRefused", z.strictObject({
   }),
   owner: z.strictObject({
     id: z.string(),
+    agentId: z.string(),
     name: z.string(),
     vendor: z.string(),
+    task: z.string(),
     expiresAt: z.int(),
   }),
   retryAfterMs: z.int(),
@@ -185,13 +187,19 @@ export const lockRefusedSchema = define("lockRefused", z.strictObject({
   wait: leaseExpirySchema.optional(),
 }).describe("Nothing acquired: the blocking lease and what to do next."));
 
+export const intentSchema = define("intent", z.enum([
+  "notice", "offer", "request", "question", "answer", "proposal", "challenge", "decision",
+  "handoff", "progress", "blocker", "alert", "correction", "evidence", "summary",
+]).describe("Part label only."));
+
 export const partsSchema = define("parts", z.array(z.strictObject({
+  intent: intentSchema.optional(),
   text: z.string().min(1).regex(/\S/u).optional(),
   data: z.any().meta({}).optional(),
-  url: z.string().min(1).regex(/\S/u).describe("Reference only; never fetched automatically.").optional(),
+  url: z.string().min(1).regex(/\S/u).describe("Never auto-fetched.").optional(),
   mediaType: z.string().min(1).optional(),
   filename: z.string().min(1).optional(),
-}).meta({"oneOf":[{"required":["text"]},{"required":["data"]},{"required":["url"]}]})).min(1).describe("Ordered content. Data is opaque; no automatic actions."));
+}).meta({"oneOf":[{"required":["text"]},{"required":["data"]},{"required":["url"]}]})).min(1).describe("Optional intent labels opaque content."));
 
 export const outcomeSchema = define("outcome", z.enum(["completed","failed","rejected","canceled"]).describe("Final work outcome."));
 

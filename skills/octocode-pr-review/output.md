@@ -43,4 +43,4 @@ Before delivering or rendering a saved report, check its verdict against its own
 
 Use a [`flowchart` or `sequenceDiagram`](references/report-output.md#choose-the-format) when a verified path explains a finding, with source anchors nearby.
 
-After delivery, follow the [HTML offer](references/presentation.md#html-delivery). Use [report commands](references/report-output.md#render-and-retrieve) for accepted rendering and `--manifest` discovery.
+[Validate the final report](references/report-output.md#render-and-retrieve). Use [HTML](references/presentation.md#html-delivery) on request or acceptance.

@@ -125,7 +125,7 @@ fn each_tool_has_one_reason_with_its_variables() {
     assert_eq!(local.env_vars(), ["OCTOCODE_ENABLE_LOCAL"]);
     assert_eq!(
         local.reason_text(),
-        "it needs local.enabled (OCTOCODE_ENABLE_LOCAL)."
+        format!("it needs local.enabled (OCTOCODE_ENABLE_LOCAL). {WHERE_TO_SET}")
     );
     let listed = cli.get("ghSearchRepo").expect("known");
     assert_eq!(listed.reason_code(), Some("toolsList"));
@@ -187,7 +187,7 @@ fn clone_is_unavailable_under_memory_storage_on_every_surface() {
         assert_eq!(clone.env_vars(), ["OCTOCODE_STORAGE_MODE"]);
         assert_eq!(
             clone.reason_text(),
-            "it needs storage.mode=persistent (OCTOCODE_STORAGE_MODE)."
+            format!("it needs storage.mode=persistent (OCTOCODE_STORAGE_MODE). {WHERE_TO_SET}")
         );
         assert!(tools.is_available("ghSearchCode"));
     }
@@ -371,9 +371,21 @@ fn each_preset_lists_its_set_under_every_permutation() {
         };
         // The selectors the declaration states, over the tool contract.
         type Selector = fn(ToolId) -> bool;
-        let selectors: [(&str, Selector); 3] = [
+        let selectors: [(&str, Selector); 5] = [
             ("full", |_| true),
             ("local", |id| id.family() == ToolFamily::Local),
+            ("githubcode", |id| {
+                matches!(
+                    id,
+                    ToolId::GhSearchCode | ToolId::GhStructure | ToolId::GhGetFileContent
+                )
+            }),
+            ("githubhistory", |id| {
+                matches!(
+                    id,
+                    ToolId::GhSearchHistory | ToolId::GhGetHistoryItem | ToolId::GhGetFileContent
+                )
+            }),
             ("github", |id| {
                 id.section() == ToolSection::External && id.family() == ToolFamily::GitHub
             }),
@@ -416,7 +428,15 @@ fn the_default_preset_changes_nothing_and_the_cli_ignores_presets() {
         let unset = availability(&env, RuntimeSurface::Mcp);
         let default = availability(&with_preset(&env, "default"), RuntimeSurface::Mcp);
         let cli = availability(&env, RuntimeSurface::Cli);
-        let cli_presets = ["default", "full", "local", "github"].map(|preset| {
+        let cli_presets = [
+            "default",
+            "full",
+            "local",
+            "github",
+            "githubcode",
+            "githubhistory",
+        ]
+        .map(|preset| {
             (
                 preset,
                 availability(&with_preset(&env, preset), RuntimeSurface::Cli),

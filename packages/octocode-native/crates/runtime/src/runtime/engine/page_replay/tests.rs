@@ -50,7 +50,7 @@ async fn changed_plan_expires_disk_handles_before_execution_but_current_handles_
                 indices: vec![0, 1],
             },
             SavedWork::ResponsePage {
-                shape: super::super::cursors::PageShape::default(),
+                shape: Box::default(),
                 rows: None,
                 cursor: Cursor {
                     key: [1; 32],
@@ -255,4 +255,228 @@ fn a_refusal_states_the_lifetime_of_its_tool() {
             );
         }
     }
+}
+
+#[test]
+fn canonical_drop_nulls_replay_key_matches_canonical_json_byte_for_byte() {
+    let queries = [CheckedQuery::checked(serde_json::json!({
+        "z": 1,
+        "dropMe": null,
+        "nested": {"b": [null, {"k": "v", "n": null}], "a": true}
+    }))];
+    let expected = octocode_engine::digest::sha256_digest(
+        octocode_engine::digest::canonical_json(
+            serde_json::json!({
+                "tool": "localSearch",
+                "queries": queries,
+                "indices": [0, 2],
+                "credential": null,
+            }),
+            octocode_engine::digest::Nulls::Drop,
+        )
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(
+        page_replay_key("localSearch", &queries, &[0, 2], None),
+        expected
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn page_replay_insert_distinguishes_write_failure_from_oversized_refusal() {
+    use octocode_runtime_base::config::{FileInput, RuntimeSurface};
+    use std::collections::BTreeMap;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let cwd = temp.path().join("ws");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let input = octocode_runtime_base::config::ConfigInput {
+        env: BTreeMap::from([
+            ("OCTOCODE_HOME".into(), home.to_string_lossy().into_owned()),
+            ("OCTOCODE_STORAGE_MODE".into(), "persistent".into()),
+        ]),
+        cwd: cwd.clone(),
+        os_home: home.clone(),
+        global_env: FileInput::Missing {
+            path: home.join(".env"),
+        },
+        project_env: FileInput::Missing {
+            path: cwd.join(".octocode/.env"),
+        },
+        config_file: FileInput::Missing {
+            path: home.join(".octocoderc"),
+        },
+        project_config_file: FileInput::Missing {
+            path: cwd.join(".octocoderc"),
+        },
+        runtime_surface: RuntimeSurface::Cli,
+    };
+    let resolved = octocode_runtime_base::config::resolve_config(&input);
+    let memo = PageReplayMemo::new(&resolved, &cwd);
+
+    let make_cursor = |offset: usize| Cursor {
+        key: [7; 32],
+        digest: [offset as u8; 32],
+        length: 800,
+        offset,
+    };
+    let make_replay = |text: String| PageReplay {
+        access: [1; 32],
+        github_identity: None,
+        structured: Sanitized::scrubbed(serde_json::json!({"results": [{"data": text}]})),
+        response_query: serde_json::json!({"queries": []}),
+        failure: None,
+        pages: SavedPages::default(),
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+
+    // 1. Normal insert succeeds and creates `.lock` in `tmp/response-pages`.
+    let (_, kept) = memo
+        .insert(
+            "localSearch",
+            &make_cursor(1),
+            make_replay("small".into()),
+            deadline,
+        )
+        .expect("initial write");
+    assert!(kept);
+
+    // 2. Oversized entry (> disk_bytes) returns `Ok((_, false))` (`NotStored::Refused`).
+    let store_limit = octocode_runtime_base::cache::Directory::ResponsePages
+        .budget()
+        .disk_bytes as usize;
+    let (_, oversized_kept) = memo
+        .insert(
+            "localSearch",
+            &make_cursor(2),
+            make_replay("x".repeat(store_limit)),
+            deadline,
+        )
+        .expect("oversized entry falls back cleanly without StorageUnavailable");
+    assert!(!oversized_kept);
+
+    // 3. A filesystem write/publish fault (`NotStored::Failed`, e.g. a directory
+    //    blocking an `.entry` path during `Disk::publish`) surfaces
+    //    `Err(ExecutionError::StorageUnavailable(...))` instead of silently
+    //    claiming `Ok((_, false))`.
+    let pages_dir = octocode_runtime_base::cache::Directory::ResponsePages.path(&home);
+    let blocked_entry = octocode_runtime_base::cache::Disk::new(pages_dir.clone()).file(
+        &PageReplayMemo::key(&make_cursor(3), memo.scope_of("localSearch")),
+    );
+    std::fs::create_dir_all(&blocked_entry).unwrap();
+    let write_outcome = memo.insert(
+        "localSearch",
+        &make_cursor(3),
+        make_replay("small-2".into()),
+        deadline,
+    );
+    assert!(
+        matches!(write_outcome, Err(ExecutionError::StorageUnavailable(_))),
+        "expected StorageUnavailable on NotStored::Failed, got: {:?}",
+        write_outcome.err()
+    );
+}
+
+/// A refused cursor call is answered by the rejected-call envelope, which
+/// holds no `next`: a `restart` class there would send the caller to a
+/// `next.restart` the reply lacks. Every refusal of the cursor store and the
+/// page model is `correctInput` (fix the cursor: rerun the original request
+/// without it), its error naming the cursor (2026-12-05 truth audit: a
+/// cursor mistyped by one character got `restart` with no `next.restart`).
+#[test]
+fn every_cursor_refusal_is_correct_input_naming_the_cursor() {
+    use octocode_runtime_base::id::error_codes::{ErrorClass, as_str};
+    let class = |error: &crate::runtime::RuntimeError| {
+        octocode_runtime_base::id::error_class(as_str(error.code))
+    };
+    for persistent in [true, false] {
+        for refusal in [
+            Refusal::Malformed,
+            Refusal::NotRetained,
+            Refusal::OtherTool,
+            Refusal::OtherAccess,
+            Refusal::IdentityChanged,
+            Refusal::RequestChanged,
+        ] {
+            let error = snapshot_expired(
+                refusal,
+                RefusalScope {
+                    persistent,
+                    tool: ToolId::LocalFetch,
+                },
+            );
+            assert_eq!(class(&error), ErrorClass::CorrectInput, "{refusal:?}");
+            assert!(
+                error.message.contains("cursor"),
+                "{refusal:?}: {}",
+                error.message
+            );
+        }
+    }
+    let changed = super::source_changed();
+    assert_eq!(
+        class(&changed),
+        ErrorClass::CorrectInput,
+        "{}",
+        changed.message
+    );
+    assert!(
+        changed.message.contains("without cursor"),
+        "{}",
+        changed.message
+    );
+}
+
+/// A saved response is named by its request, content and page length: a
+/// repeat that saves the same response again restarts its lifetime and
+/// reuses the retained envelope instead of encoding and writing it anew.
+#[tokio::test]
+async fn saving_a_retained_response_again_writes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let runtime = super::super::construction_tests::runtime(
+        home.path(),
+        &[("OCTOCODE_STORAGE_MODE", "persistent")],
+    );
+    let memo = &runtime.page_replays;
+    let cursor = Cursor {
+        key: [4; 32],
+        digest: [5; 32],
+        length: 800,
+        offset: 1,
+    };
+    let replay = |access: [u8; 32]| PageReplay {
+        access,
+        github_identity: None,
+        structured: Sanitized::scrubbed(serde_json::json!({"results": [{"data": "rows"}]})),
+        response_query: serde_json::json!({"queries": [{"path": "src"}]}),
+        failure: None,
+        pages: SavedPages::default(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (first, kept) = memo
+        .insert("localSearch", &cursor, replay([1; 32]), deadline)
+        .expect("saved");
+    assert!(kept);
+    let written = memo.store.disk_writes();
+    assert_eq!(written, 1);
+    let (again, kept) = memo
+        .insert("localSearch", &cursor, replay([1; 32]), deadline)
+        .expect("saved again");
+    assert!(kept);
+    assert!(Arc::ptr_eq(&first, &again), "the retained response answers");
+    assert_eq!(memo.store.disk_writes(), written);
+    memo.store.clear_memory();
+    let (_, kept) = memo
+        .insert("localSearch", &cursor, replay([1; 32]), deadline)
+        .expect("saved after a restart");
+    assert!(kept);
+    assert_eq!(memo.store.disk_writes(), written, "found on disk");
+    // Another access identity's response is its own and is written.
+    memo.insert("localSearch", &cursor, replay([2; 32]), deadline)
+        .expect("other access");
+    assert_eq!(memo.store.disk_writes(), written + 1);
 }

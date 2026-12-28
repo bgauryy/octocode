@@ -384,3 +384,27 @@ fn a_refused_git_directory_names_the_identity_its_row_states() {
     let credential = withheld_message("x", Path::new("/w/.ssh/id_rsa"));
     assert!(!credential.contains("commitSha"), "{credential}");
 }
+
+/// Every known backup suffix may repeat; the directory-specific kubeadm
+/// rule must survive the cached walker shortcut too.
+#[test]
+fn credential_backups_keep_their_original_policy() {
+    for first in BACKUP_SUFFIXES {
+        for second in BACKUP_SUFFIXES {
+            for name in ["credentials.json", "id_rsa", "service.key", "app.env"] {
+                let path = format!("/w/project/{name}{first}{second}");
+                assert!(is_sensitive_path(Path::new(&path)), "{path}");
+            }
+            for name in KUBEADM_CONFIGS {
+                let name = format!("{name}{first}{second}");
+                let path = Path::new("/w/kubernetes").join(&name);
+                assert!(is_sensitive_path(&path), "{}", path.display());
+                assert_eq!(
+                    super::is_sensitive_under_cleared(std::ffi::OsStr::new(&name), EntryKind::File),
+                    None
+                );
+                assert!(!is_sensitive_path(&Path::new("/w/app").join(name)));
+            }
+        }
+    }
+}

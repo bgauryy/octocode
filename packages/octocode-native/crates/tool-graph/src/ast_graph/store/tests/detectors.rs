@@ -236,6 +236,63 @@ fn dead_code_detectors_judge_one_fixture() {
     );
 }
 
+/// An unreachable file is an orphan only when no import of any kind runs to
+/// it or from it: one that loads another file on call, imports only a type or
+/// only a package still imports something.
+#[test]
+fn an_orphan_file_has_no_import_of_any_kind() {
+    let dir = git_app(&[
+        ("package.json", r#"{"name":"app","main":"src/main.ts"}"#),
+        (
+            "src/main.ts",
+            "import { core } from './core';\nexport const main = () => core();\n",
+        ),
+        (
+            "src/core.ts",
+            "export type Core = number;\nexport const core = () => 1;\n",
+        ),
+        (
+            "src/lazy.ts",
+            "export const load = async () => (await import('./core')).core();\n",
+        ),
+        (
+            "src/typed.ts",
+            "import type { Core } from './core';\nexport const zero: Core = 0;\n",
+        ),
+        (
+            "src/package.ts",
+            "import React from 'react';\nexport const view = React;\n",
+        ),
+        ("src/alone.ts", "export const alone = 1;\n"),
+    ]);
+    let root = dir.0.as_path();
+    assert_eq!(ingest_fixture(root, None).class, ExitClass::Success);
+    let issues = ask(root, "issues", None, |o| {
+        o.detectors = vec!["unreachable-file".into()];
+        o.min_tier = Some(0);
+    });
+    let orphans = issues.value["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| {
+            let subject = row["subject"].as_str().expect("subject");
+            (subject, row["evidence"]["orphan"].as_bool())
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        orphans,
+        std::collections::BTreeMap::from([
+            ("app/src/alone.ts", Some(true)),
+            ("app/src/lazy.ts", Some(false)),
+            ("app/src/package.ts", Some(false)),
+            ("app/src/typed.ts", Some(false)),
+        ]),
+        "{}",
+        issues.value
+    );
+}
+
 /// An export name of any length is text-scanned: a short name loaded
 /// dynamically (`mod.run(...)`) is a text reference, not "no reference".
 #[test]

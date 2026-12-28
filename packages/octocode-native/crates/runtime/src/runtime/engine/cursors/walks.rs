@@ -28,3 +28,43 @@ impl Pending {
         Some(self.insert(tool, input, SavedWork::Rows { indices }))
     }
 }
+
+impl Pending {
+    /// Forget the handles in `handles` that `output` no longer names: the
+    /// rows' own walks a reply hoisted into one handle ([`Self::walk_handle`])
+    /// leave nothing that resumes them, so retaining them would only fill
+    /// the store.
+    pub(crate) fn forget_unnamed(&mut self, handles: &[String], output: &serde_json::Value) {
+        let mut unnamed: Vec<&str> = handles
+            .iter()
+            .map(String::as_str)
+            .filter(|handle| self.issued.contains_key(*handle))
+            .collect();
+        drop_named(output, &mut unnamed);
+        for handle in unnamed {
+            self.issued.remove(handle);
+        }
+    }
+}
+
+/// Remove from `unnamed` every handle a string of `value` names, whole or
+/// inside a longer text (a command line that resumes it).
+fn drop_named(value: &serde_json::Value, unnamed: &mut Vec<&str>) {
+    if unnamed.is_empty() {
+        return;
+    }
+    match value {
+        serde_json::Value::String(text) => unnamed.retain(|handle| !text.contains(handle)),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                drop_named(item, unnamed);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            for field in fields.values() {
+                drop_named(field, unnamed);
+            }
+        }
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
+    }
+}

@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 793" width="900" height="793" role="img" font-family="Arial, Helvetica, sans-serif">
+<title>Local tools</title><desc>First and repeat elapsed time and first-reply memory. Each column uses one scale, beginning at zero. Lower is better.</desc>
+<defs>
+<linearGradient id="v20"><stop stop-color="#12cbbf"/><stop offset="1" stop-color="#67f6c4"/></linearGradient>
+<linearGradient id="v19"><stop stop-color="#8778ff"/><stop offset="1" stop-color="#c0a9ff"/></linearGradient>
+<linearGradient id="gh"><stop stop-color="#ff9553"/><stop offset="1" stop-color="#ffca63"/></linearGradient>
+<linearGradient id="cached"><stop stop-color="#3488fe"/><stop offset="1" stop-color="#70ceff"/></linearGradient>
+<linearGradient id="night" x2="1" y2="1"><stop stop-color="#112640"/><stop offset=".5" stop-color="#0c172e"/><stop offset="1" stop-color="#191638"/></linearGradient>
+</defs>
+<rect x="0" y="0" width="900" height="793" rx="24" fill="url(#night)"/>
+<rect x="37" y="45" width="9" height="14" rx="3" fill="#67f6c4"/>
+<rect x="50" y="35" width="9" height="24" rx="3" fill="#67f6c4"/>
+<rect x="63" y="25" width="9" height="34" rx="3" fill="#67f6c4"/>
+<text x="90" y="54" font-size="30" fill="#f6f8ff" font-weight="700" text-anchor="start">Local tools</text>
+<text x="864" y="52" font-size="19" fill="#bdcbe2" font-weight="500" text-anchor="end">28 Dec   /   v20 e9d981b1d2e2</text>
+<rect x="36" y="82" width="828" height="1" rx="0" fill="#31415e"/>
+<text x="36" y="134" font-size="23" fill="#bdcbe2" font-weight="600" text-anchor="start">Task</text>
+<text x="259" y="134" font-size="22" fill="#bdcbe2" font-weight="600" text-anchor="start">First call · ms</text>
+<rect x="36" y="155" width="828" height="1" rx="0" fill="#31415e"/>
+<text x="36" y="211" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="start">localFetch</text>
+<text x="36" y="245" font-size="21" fill="#bdcbe2" font-weight="500" text-anchor="start">120 lines</text>
+<text x="259" y="193" font-size="21" fill="#67f6c4" font-weight="600" text-anchor="start">v20</text>
+<text x="441" y="193" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">12.6</text>
+<rect x="259" y="203" width="182" height="12" rx="4" fill="#263755"/><rect x="259" y="203" width="4.9" height="12" rx="4" fill="url(#v20)"/>
+<text x="259" y="250" font-size="21" fill="#c0a9ff" font-weight="600" text-anchor="start">v19</text>
+<text x="441" y="250" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">101.1</text>
+<rect x="259" y="260" width="182" height="12" rx="4" fill="#263755"/><rect x="259" y="260" width="39.38" height="12" rx="4" fill="url(#v19)"/>
+<rect x="36" y="290" width="828" height="1" rx="0" fill="#31415e"/>
+<text x="36" y="346" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="start">localSearch</text>
+<text x="36" y="380" font-size="21" fill="#bdcbe2" font-weight="500" text-anchor="start">100 files</text>
+<text x="259" y="328" font-size="21" fill="#67f6c4" font-weight="600" text-anchor="start">v20</text>
+<text x="441" y="328" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">29.7</text>
+<rect x="259" y="338" width="182" height="12" rx="4" fill="#263755"/><rect x="259" y="338" width="11.56" height="12" rx="4" fill="url(#v20)"/>
+<text x="259" y="385" font-size="21" fill="#c0a9ff" font-weight="600" text-anchor="start">v19</text>
+<text x="441" y="385" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">267.0</text>
+<rect x="259" y="395" width="182" height="12" rx="4" fill="#263755"/><rect x="259" y="395" width="104.02" height="12" rx="4" fill="url(#v19)"/>
+<rect x="36" y="425" width="828" height="1" rx="0" fill="#31415e"/>
+<text x="36" y="481" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="start">structureSearch</text>
+<text x="36" y="515" font-size="21" fill="#bdcbe2" font-weight="500" text-anchor="start">directory tree</text>
+<text x="259" y="463" font-size="21" fill="#67f6c4" font-weight="600" text-anchor="start">v20</text>
+<text x="441" y="463" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">28.2</text>
+<rect x="259" y="473" width="182" height="12" rx="4" fill="#263755"/><rect x="259" y="473" width="11.01" height="12" rx="4" fill="url(#v20)"/>
+<text x="259" y="520" font-size="21" fill="#c0a9ff" font-weight="600" text-anchor="start">v19</text>
+<text x="441" y="520" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">448.7</text>
+<rect x="259" y="530" width="182" height="12" rx="4" fill="#263755"/><rect x="259" y="530" width="174.82" height="12" rx="4" fill="url(#v19)"/>
+<rect x="36" y="560" width="828" height="1" rx="0" fill="#31415e"/>
+<text x="36" y="616" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="start">lspSearch</text>
+<text x="36" y="650" font-size="21" fill="#bdcbe2" font-weight="500" text-anchor="start">TS references</text>
+<text x="259" y="598" font-size="21" fill="#67f6c4" font-weight="600" text-anchor="start">v20</text>
+<text x="441" y="598" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">467.1</text>
+<rect x="259" y="608" width="182" height="12" rx="4" fill="#263755"/><rect x="259" y="608" width="182" height="12" rx="4" fill="url(#v20)"/>
+<text x="259" y="655" font-size="21" fill="#c0a9ff" font-weight="600" text-anchor="start">v19</text>
+<text x="441" y="655" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">369.9</text>
+<rect x="259" y="665" width="182" height="12" rx="4" fill="#263755"/><rect x="259" y="665" width="144.14" height="12" rx="4" fill="url(#v19)"/>
+<text x="469" y="134" font-size="22" fill="#bdcbe2" font-weight="600" text-anchor="start">Repeat · ms</text>
+<text x="469" y="193" font-size="21" fill="#67f6c4" font-weight="600" text-anchor="start">v20</text>
+<text x="651" y="193" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">0.8</text>
+<rect x="469" y="203" width="182" height="12" rx="4" fill="#263755"/><rect x="469" y="203" width="5.41" height="12" rx="4" fill="url(#v20)"/>
+<text x="469" y="250" font-size="21" fill="#c0a9ff" font-weight="600" text-anchor="start">v19</text>
+<text x="651" y="250" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">20.9</text>
+<rect x="469" y="260" width="182" height="12" rx="4" fill="#263755"/><rect x="469" y="260" width="149.63" height="12" rx="4" fill="url(#v19)"/>
+<text x="469" y="328" font-size="21" fill="#67f6c4" font-weight="600" text-anchor="start">v20</text>
+<text x="651" y="328" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">3.7</text>
+<rect x="469" y="338" width="182" height="12" rx="4" fill="#263755"/><rect x="469" y="338" width="26.65" height="12" rx="4" fill="url(#v20)"/>
+<text x="469" y="385" font-size="21" fill="#c0a9ff" font-weight="600" text-anchor="start">v19</text>
+<text x="651" y="385" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">19.8</text>
+<rect x="469" y="395" width="182" height="12" rx="4" fill="#263755"/><rect x="469" y="395" width="141.82" height="12" rx="4" fill="url(#v19)"/>
+<text x="469" y="463" font-size="21" fill="#67f6c4" font-weight="600" text-anchor="start">v20</text>
+<text x="651" y="463" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">1.7</text>
+<rect x="469" y="473" width="182" height="12" rx="4" fill="#263755"/><rect x="469" y="473" width="11.84" height="12" rx="4" fill="url(#v20)"/>
+<text x="469" y="520" font-size="21" fill="#c0a9ff" font-weight="600" text-anchor="start">v19</text>
+<text x="651" y="520" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">12.1</text>
+<rect x="469" y="530" width="182" height="12" rx="4" fill="#263755"/><rect x="469" y="530" width="86.18" height="12" rx="4" fill="url(#v19)"/>
+<text x="469" y="598" font-size="21" fill="#67f6c4" font-weight="600" text-anchor="start">v20</text>
+<text x="651" y="598" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">5.4</text>
+<rect x="469" y="608" width="182" height="12" rx="4" fill="#263755"/><rect x="469" y="608" width="38.54" height="12" rx="4" fill="url(#v20)"/>
+<text x="469" y="655" font-size="21" fill="#c0a9ff" font-weight="600" text-anchor="start">v19</text>
+<text x="651" y="655" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">25.5</text>
+<rect x="469" y="665" width="182" height="12" rx="4" fill="#263755"/><rect x="469" y="665" width="182" height="12" rx="4" fill="url(#v19)"/>
+<text x="679" y="134" font-size="22" fill="#bdcbe2" font-weight="600" text-anchor="start">First reply · MB</text>
+<text x="679" y="193" font-size="21" fill="#67f6c4" font-weight="600" text-anchor="start">v20</text>
+<text x="861" y="193" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">23.8</text>
+<rect x="679" y="203" width="182" height="12" rx="4" fill="#263755"/><rect x="679" y="203" width="28.35" height="12" rx="4" fill="url(#v20)"/>
+<text x="679" y="250" font-size="21" fill="#c0a9ff" font-weight="600" text-anchor="start">v19</text>
+<text x="861" y="250" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">93.7</text>
+<rect x="679" y="260" width="182" height="12" rx="4" fill="#263755"/><rect x="679" y="260" width="111.58" height="12" rx="4" fill="url(#v19)"/>
+<text x="679" y="328" font-size="21" fill="#67f6c4" font-weight="600" text-anchor="start">v20</text>
+<text x="861" y="328" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">41.4</text>
+<rect x="679" y="338" width="182" height="12" rx="4" fill="#263755"/><rect x="679" y="338" width="49.31" height="12" rx="4" fill="url(#v20)"/>
+<text x="679" y="385" font-size="21" fill="#c0a9ff" font-weight="600" text-anchor="start">v19</text>
+<text x="861" y="385" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">108.8</text>
+<rect x="679" y="395" width="182" height="12" rx="4" fill="#263755"/><rect x="679" y="395" width="129.57" height="12" rx="4" fill="url(#v19)"/>
+<text x="679" y="463" font-size="21" fill="#67f6c4" font-weight="600" text-anchor="start">v20</text>
+<text x="861" y="463" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">27.1</text>
+<rect x="679" y="473" width="182" height="12" rx="4" fill="#263755"/><rect x="679" y="473" width="32.26" height="12" rx="4" fill="url(#v20)"/>
+<text x="679" y="520" font-size="21" fill="#c0a9ff" font-weight="600" text-anchor="start">v19</text>
+<text x="861" y="520" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">107.7</text>
+<rect x="679" y="530" width="182" height="12" rx="4" fill="#263755"/><rect x="679" y="530" width="128.31" height="12" rx="4" fill="url(#v19)"/>
+<text x="679" y="598" font-size="21" fill="#67f6c4" font-weight="600" text-anchor="start">v20</text>
+<text x="861" y="598" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">76.3</text>
+<rect x="679" y="608" width="182" height="12" rx="4" fill="#263755"/><rect x="679" y="608" width="90.85" height="12" rx="4" fill="url(#v20)"/>
+<text x="679" y="655" font-size="21" fill="#c0a9ff" font-weight="600" text-anchor="start">v19</text>
+<text x="861" y="655" font-size="24" fill="#f6f8ff" font-weight="600" text-anchor="end">152.8</text>
+<rect x="679" y="665" width="182" height="12" rx="4" fill="#263755"/><rect x="679" y="665" width="182" height="12" rx="4" fill="url(#v19)"/>
+<rect x="36" y="698" width="828" height="1" rx="0" fill="#31415e"/>
+<text x="36" y="734" font-size="22" fill="#bdcbe2" font-weight="500" text-anchor="start">12 rounds per task. Timings exclude server startup.</text>
+<text x="36" y="766" font-size="22" fill="#bdcbe2" font-weight="500" text-anchor="start">Memory includes live child processes. Lower is better in each column.</text>
+</svg>

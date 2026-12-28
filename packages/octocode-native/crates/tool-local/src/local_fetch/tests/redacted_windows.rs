@@ -129,7 +129,7 @@ fn only_the_page_showing_a_redaction_warns() {
         let shows = page
             .content
             .as_deref()
-            .is_some_and(|text| text.contains(octocode_engine::security::REDACTION_PREFIX));
+            .is_some_and(|text| text.contains(octocode_security::REDACTION_PREFIX));
         assert_eq!(warned(page), shows, "page {index}: {:?}", page.warnings);
     }
     assert!(
@@ -148,7 +148,7 @@ fn a_byte_cursor_off_a_window_edge_is_refused() {
     let paths = Paths(fixture.0.clone());
     let view = redacted_view(&source, &path);
     let marker = view
-        .find(octocode_engine::security::REDACTION_PREFIX)
+        .find(octocode_security::REDACTION_PREFIX)
         .expect("a marker");
     let char_inside = view.find('é').expect("a two-byte character") + 1;
     for offset in [char_inside, marker + 3] {
@@ -272,4 +272,45 @@ fn a_match_read_states_the_masked_spans_whatever_it_matched() {
         spans(&clean, serde_json::json!({"matchString": ["one"]})),
         None
     );
+}
+
+/// What the decode changed in a source is a fact of the source, the same on
+/// every page: its first page says it.
+#[test]
+fn the_pages_after_the_first_do_not_repeat_what_the_decode_changed() {
+    let fixture = Fixture::new();
+    let text = "a line of text\n".repeat(60);
+    let utf16 = std::iter::once(0xfeff)
+        .chain(text.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    std::fs::write(fixture.0.join("utf16.txt"), utf16).expect("utf-16");
+    let paths = Paths(fixture.0.clone());
+    for path in [
+        fixture.write("bom.txt", format!("\u{feff}{text}")),
+        fixture.0.join("utf16.txt"),
+    ] {
+        let mut query = q(&path);
+        query = local_fetch_query::updated(&query, serde_json::json!({"limit": 20}))
+            .expect("a page size");
+        let mut pages = Vec::new();
+        loop {
+            let page = real(&query, &paths);
+            let next = page
+                .next
+                .as_ref()
+                .and_then(|next| next.continue_window.as_ref())
+                .map(|call| call.query.clone());
+            pages.push(page);
+            match next {
+                Some(next) => query = next,
+                None => break,
+            }
+        }
+        assert!(pages.len() > 2, "{} pages", pages.len());
+        assert_eq!(pages[0].warnings.len(), 1, "{:?}", pages[0].warnings);
+        for page in &pages[1..] {
+            assert!(page.warnings.is_empty(), "{:?}", page.warnings);
+        }
+    }
 }

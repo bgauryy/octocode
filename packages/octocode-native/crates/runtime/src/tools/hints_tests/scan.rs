@@ -339,9 +339,10 @@ fn file_templates(file: &str, src: &str) -> Vec<Template> {
 
 /// A wire field only its owner writes, and how a writer builds it raw.
 /// `response/` owns them all: `add_hints`/`prepend_hints`/`set_hints`
-/// (`hints`), `mark_partial`/`terminal_limit` (`isPartial`) and
-/// `Continuation` (`"kind":"continue"`).
-const OWNED_FIELDS: &[&str] = &["hints", "isPartial"];
+/// (`hints`), `set_partial`/`mark_partial` (`isPartial`),
+/// `set_terminal`/`terminal_limit` (`terminalLimit`) and `Continuation`
+/// (`"kind":"continue"`).
+const OWNED_FIELDS: &[&str] = &["hints", "isPartial", "terminalLimit"];
 
 /// A raw write of an owned field outside the output owner.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -362,8 +363,9 @@ fn is_written(src: &str, start: usize, end: usize) -> bool {
         || before.ends_with("entry(")
 }
 
-/// Every raw write of `hints`, `isPartial` or `"kind":"continue"` in the
-/// production source under `src_root` outside `response/`.
+/// Every raw write of `hints`, `isPartial`, `terminalLimit` or
+/// `"kind":"continue"` in the production source under `src_root` outside
+/// `response/`.
 pub(super) fn raw_writes(src_root: &Path) -> BTreeSet<RawWrite> {
     let mut out = BTreeSet::new();
     for (file, src) in production_files(src_root) {

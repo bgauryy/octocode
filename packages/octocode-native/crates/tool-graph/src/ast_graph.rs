@@ -1,11 +1,13 @@
-//! The code graph: [`graph`] links one scan's syntax facts into a
-//! [`types::BuiltGraph`]; [`store`] projects it into a persisted snapshot
+//! The code graph: `graph` links one scan's syntax facts into a
+//! `types::BuiltGraph`; [`store`] projects it into a persisted snapshot
 //! (`graphBuild`) and answers questions from it (`graphQuery`).
 mod algorithms;
 mod build_scope;
 mod cargo;
 mod classify;
+mod durable;
 mod edges;
+mod file_table;
 mod freshness;
 mod graph;
 mod hashing;
@@ -122,7 +124,30 @@ use octocode_tools_shared::import_resolution::{aliases, js_paths, paths};
 /// 52: a C# `using N;` or Scala wildcard import of a repository namespace
 /// depends on the files declaring the types of it the file uses
 /// (`namespace-use`).
-const ANALYSIS_VERSION: u32 = 53;
+/// 54: a bare name binds by the scopes around it, not to any declaration of
+/// its file: another class's member or another function's nested function no
+/// longer takes the call from the file's import.
+/// 55: a scan root inside a package path (`.../scala/cats`, `.../cute`,
+/// `.../com/acme`) still links the package's imports: Scala packages, C-family
+/// includes and Java wildcard imports match the root's tail; Scala explicit,
+/// selector and object-wildcard imports depend on the declaring file
+/// (`scala-import`).
+/// 56: a call no overload accepts is unresolved as `arity-mismatch`; C
+/// prototypes pair with their definition by arity; overload stubs collapse to
+/// the implementation; a lazy CommonJS require's binding links; reflective
+/// type literals link the named class; assembly calls link `.globl` labels.
+/// 57: module exports cover only top-level declarations (and transparent
+/// `namespace` containers) so implicitly exported Rust `pub enum` variants
+/// and `pub trait` items never shadow `pub use` re-exports; Python
+/// `from m import *` honors `__all__` (including listed `_name`s) while
+/// explicit `from m import name` still resolves any module attribute.
+/// 58: a module its language's runtime ships (`node:path`, Rust's `std`,
+/// Python's `json`) states `builtin` as its ecosystem, not a registry.
+/// 59: Rust `mod a;` links the submodule without recording a `uses` edge to an
+/// item in `a.rs` of the same name (`use a::a;` still does).
+/// 60: package-qualified Kotlin imports, literal script loads and graph
+/// coverage for Vue, Svelte and SQL change the linked snapshot.
+const ANALYSIS_VERSION: u32 = 60;
 
 /// graphBuild's and graphQuery's recovery for the shared response stages.
 pub struct Output;

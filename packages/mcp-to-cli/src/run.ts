@@ -1,6 +1,6 @@
 import { commandHelp, commandHelpJson, defaultOutput, rootHelp, rootHelpJson, stripAnsi } from './help.js';
 import { isRecord } from './json-schema.js';
-import { parseCommandInput, type CliCommand, type CliSpec, type Flag } from './spec.js';
+import { parseCommandInput, type CliCommand, type CliSpec, type Flag } from './runtime-spec.js';
 
 export interface CliIo {
   stdout: (text: string) => void;

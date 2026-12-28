@@ -111,7 +111,7 @@ pub fn probe_js(stem: &str, known: &BTreeSet<String>) -> Option<String> {
         // TypeScript resolves `./x.js` to the source or declaration that
         // `x.js` is built from, in this order.
         let (base, extension) = stem.rsplit_once('.')?;
-        return octocode_engine::signatures::languages::js_source_swaps(extension)
+        return octocode_syntax::signatures::languages::js_source_swaps(extension)
             .iter()
             .map(|swap| format!("{base}.{swap}"))
             .find(|candidate| known.contains(candidate));

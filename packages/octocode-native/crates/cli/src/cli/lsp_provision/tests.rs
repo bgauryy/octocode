@@ -6,10 +6,8 @@ use super::status::{masked_args, run_status};
 use super::upstream::{Attestation, GitHub, Upstream};
 use super::*;
 use flate2::{Compression, write::GzEncoder};
-use octocode_engine::lsp::config::LspDiscoveryOptions;
-use octocode_engine::lsp::managed::{
-    ArchiveKind, AssetIdentity, AssetLock, ManifestAsset, marker_path,
-};
+use octocode_lsp::config::LspDiscoveryOptions;
+use octocode_lsp::managed::{ArchiveKind, AssetIdentity, AssetLock, ManifestAsset, marker_path};
 mod attestation;
 mod commands;
 mod downloads;
@@ -35,7 +33,6 @@ fn locked_identity(name: &str, platform: &str) -> AssetIdentity {
 }
 
 use std::io::Write;
-use zip::write::SimpleFileOptions;
 
 fn gz(bytes: &[u8]) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -45,16 +42,65 @@ fn gz(bytes: &[u8]) -> Vec<u8> {
 
 fn zip_with(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut buf = Vec::new();
-    {
-        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
-        let opts =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        for (name, data) in entries {
-            writer.start_file(*name, opts).expect("start_file");
-            writer.write_all(data).expect("zip write");
-        }
-        writer.finish().expect("zip finish");
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let offset = u32::try_from(buf.len()).expect("zip offset fits u32");
+        let crc = crc32fast::hash(data);
+        let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(data).expect("deflate write");
+        let compressed = encoder.finish().expect("deflate finish");
+        let name_bytes = name.as_bytes();
+        let name_len = u16::try_from(name_bytes.len()).expect("name len fits u16");
+        let comp_len = u32::try_from(compressed.len()).expect("comp len fits u32");
+        let uncomp_len = u32::try_from(data.len()).expect("uncomp len fits u32");
+
+        // Local file header
+        buf.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
+        buf.extend_from_slice(&20_u16.to_le_bytes()); // version needed
+        buf.extend_from_slice(&0_u16.to_le_bytes()); // flags
+        buf.extend_from_slice(&8_u16.to_le_bytes()); // deflate
+        buf.extend_from_slice(&0_u32.to_le_bytes()); // mod time + date
+        buf.extend_from_slice(&crc.to_le_bytes());
+        buf.extend_from_slice(&comp_len.to_le_bytes());
+        buf.extend_from_slice(&uncomp_len.to_le_bytes());
+        buf.extend_from_slice(&name_len.to_le_bytes());
+        buf.extend_from_slice(&0_u16.to_le_bytes()); // extra len
+        buf.extend_from_slice(name_bytes);
+        buf.extend_from_slice(&compressed);
+
+        // Central directory header
+        central.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes()); // version made by
+        central.extend_from_slice(&20_u16.to_le_bytes()); // version needed
+        central.extend_from_slice(&0_u16.to_le_bytes()); // flags
+        central.extend_from_slice(&8_u16.to_le_bytes()); // deflate
+        central.extend_from_slice(&0_u32.to_le_bytes()); // mod time + date
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&comp_len.to_le_bytes());
+        central.extend_from_slice(&uncomp_len.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes()); // extra len
+        central.extend_from_slice(&0_u16.to_le_bytes()); // comment len
+        central.extend_from_slice(&0_u16.to_le_bytes()); // disk number
+        central.extend_from_slice(&0_u16.to_le_bytes()); // internal attrs
+        central.extend_from_slice(&0_u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
     }
+    let cd_offset = u32::try_from(buf.len()).expect("cd offset fits u32");
+    let cd_size = u32::try_from(central.len()).expect("cd size fits u32");
+    let count = u16::try_from(entries.len()).expect("entry count fits u16");
+    buf.extend_from_slice(&central);
+
+    // End of central directory
+    buf.extend_from_slice(&0x0605_4b50_u32.to_le_bytes());
+    buf.extend_from_slice(&0_u16.to_le_bytes()); // disk number
+    buf.extend_from_slice(&0_u16.to_le_bytes()); // cd start disk
+    buf.extend_from_slice(&count.to_le_bytes());
+    buf.extend_from_slice(&count.to_le_bytes());
+    buf.extend_from_slice(&cd_size.to_le_bytes());
+    buf.extend_from_slice(&cd_offset.to_le_bytes());
+    buf.extend_from_slice(&0_u16.to_le_bytes()); // comment len
     buf
 }
 
@@ -184,7 +230,7 @@ impl Upstream for Fake {
         if let Some(github) = &self.live {
             return github.live_digest(repo, tag, asset).await;
         }
-        Ok(octocode_engine::lsp::managed::manifest()
+        Ok(octocode_lsp::managed::manifest()
             .values()
             .filter(|server| server.repo == repo && server.release_tag == tag)
             .flat_map(|server| server.platforms.values())

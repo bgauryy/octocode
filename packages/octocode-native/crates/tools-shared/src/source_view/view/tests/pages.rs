@@ -1,6 +1,34 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
+/// A range widened to the enclosing declaration keeps the same selected
+/// lines on every walk, including pages wholly before or after the range.
+#[test]
+fn range_block_pages_do_not_promote_context_to_hits() {
+    let source = format!("function run() {{\n{}}}\n", filler(100));
+    let mut q = query(json!({"ranges":[{"startLine":50,"endLine":50}],"block":true}));
+    let mut selected = Vec::new();
+    let mut context_pages = 0;
+    loop {
+        let page = fetch_window(&source, &q, 700);
+        let wire = serde_json::to_value(&page).expect("page");
+        let hits = wire["matchedLines"]
+            .as_array()
+            .expect("context pages must identify hits");
+        if hits.is_empty() {
+            context_pages += 1;
+        }
+        selected.extend(hits.iter().cloned());
+        let Some(next) = page.next.and_then(|next| next.continue_window) else {
+            break;
+        };
+        assert_ne!(next.query, q);
+        q = next.query;
+    }
+    assert!(context_pages > 0);
+    assert_eq!(selected, vec![json!(50)]);
+}
+
 fn byte_query(offset: usize) -> LocalFetchQuery {
     query(json!({"readProgress":{"unit":"bytes","offset":offset}}))
 }

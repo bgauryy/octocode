@@ -1,5 +1,7 @@
-use octocode_engine::structural::FileMatches;
-use octocode_engine::structural::StructuralDiagnostic;
+use super::super::extension_filter::ExtensionFilter;
+pub(super) use super::super::extension_filter::UNSUPPORTED_LANGUAGE;
+use octocode_syntax::structural::FileMatches;
+use octocode_syntax::structural::StructuralDiagnostic;
 use octocode_tools_shared::ast_rule::GlobParsers;
 use octocode_tools_shared::leads::unparsed::Reader;
 pub(super) use octocode_tools_shared::leads::unparsed::{NAMED_EXAMPLES, NamedFiles, Unparsed};
@@ -13,7 +15,12 @@ pub(super) struct Scope {
     pub(super) language: Option<String>,
     /// The grammar observed when the discovery window holds only one.
     pub(super) inferred: Option<String>,
+    /// The extensions a directory scan parses files by: its grammars', less
+    /// those `only` leaves out.
     pub(super) extensions: Option<std::collections::BTreeSet<String>>,
+    /// The query's `extensions`: a file must have one of them, whatever
+    /// parses it.
+    pub(super) only: ExtensionFilter,
     /// `parserGlobs`: the parser of files whose names select none.
     pub(super) parsers: GlobParsers,
     /// Without `parser`: the parser extensions of the scan's own census whose
@@ -58,7 +65,7 @@ pub(super) struct ScannedFile {
     /// The file parsed with recovered syntax that could hide a match.
     pub(super) recovered: bool,
     /// Macro bodies whose re-parse could hide a match.
-    pub(super) recovered_bodies: Vec<octocode_engine::structural::RecoveredBody>,
+    pub(super) recovered_bodies: Vec<octocode_syntax::structural::RecoveredBody>,
     /// The scanned path and the digest of the bytes it was matched in:
     /// where a page rebuilds a priced file's matches.
     pub(super) source: Option<(std::path::PathBuf, String)>,
@@ -96,7 +103,7 @@ pub(super) struct Scan {
     pub(super) skips: (u32, u32, u32),
     /// Entries the walk could not read (an unreadable directory): absence
     /// below them is unproven.
-    pub(super) walk_errors: octocode_engine::structural::WalkErrors,
+    pub(super) walk_errors: octocode_syntax::structural::WalkErrors,
     pub(super) skipped_by_prefilter: u32,
     /// Every file the scan evaluated (absolute), for the memo's stamps.
     pub(super) sources: Vec<std::path::PathBuf>,
@@ -136,7 +143,7 @@ pub(super) struct Scan {
     pub(super) test_code_unread: Vec<std::path::PathBuf>,
 }
 
-/// astSearch's reading of a file no grammar parses: it was not searched.
+/// structureSearch's reading of a file no grammar parses: it was not searched.
 pub(super) const SEARCH: Reader = Reader {
     grammar: "AST grammar",
     unread: [
@@ -154,7 +161,7 @@ pub(super) struct NamedBodies {
 }
 
 impl NamedBodies {
-    pub(super) fn record(&mut self, path: &str, body: &octocode_engine::structural::RecoveredBody) {
+    pub(super) fn record(&mut self, path: &str, body: &octocode_syntax::structural::RecoveredBody) {
         self.count = self.count.saturating_add(1);
         self.examples
             .insert((path.to_owned(), body.line, body.name.clone()));
@@ -200,7 +207,8 @@ pub(super) fn recovered_bodies_notice(bodies: &NamedBodies) -> Option<String> {
 }
 
 /// The warning that names the files whose recovered parse could hide a
-/// match (see `octocode_engine::structural`'s recovery criterion): the
+/// match (see `octocode_syntax::structural`'s recovery criterion), each at
+/// its first syntax error's line (`path:line`, [`first_error_line`]): the
 /// matches listed are not all of the file's.
 pub(super) fn recovered_notice(files: &NamedFiles) -> Option<String> {
     let names = files.listed();
@@ -210,8 +218,21 @@ pub(super) fn recovered_notice(files: &NamedFiles) -> Option<String> {
         count => (count, "files"),
     };
     Some(format!(
-        "{count} {noun} parsed with syntax errors that could hide a match ({names}); astSearch syntaxTree shows where."
+        "{count} {noun} parsed with syntax errors that could hide a match ({names}); matches near those lines may be missing."
     ))
+}
+
+/// The first line of `file`, read as its matches were, that holds a syntax
+/// error (an `ERROR` node of its grammar); `None` when none is found.
+pub(super) fn first_error_line(scope: &Scope, file: &std::path::Path) -> Option<u32> {
+    let bytes = scope.parse_source(file).ok().flatten()?;
+    let text = super::super::source::parse_text(file, &bytes).ok()?;
+    let parser = super::scan::parser_extension(scope, file);
+    super::super::source::first_error_line(
+        &text,
+        file,
+        (!parser.is_empty()).then_some(parser.as_str()),
+    )
 }
 
 /// One file's row on the result page, with what its matches withheld.
@@ -231,7 +252,7 @@ pub(super) struct Group {
     /// the kinds of the innermost such rows.
     pub(super) nested: Nesting,
     /// A priced file whose rows are not built yet: its index in the scan's
-    /// files ([`super::groups::fill_page`]).
+    /// files ([`super::groups::build_files`]).
     pub(super) priced: Option<usize>,
 }
 
@@ -284,7 +305,7 @@ pub(super) struct Grouped {
 
 /// Diagnostic codes of a file the scan skipped unread.
 pub(super) const SKIP_CODES: [&str; 3] = [
-    "structural.language.unsupported",
+    UNSUPPORTED_LANGUAGE,
     "structural.file.unreadable",
     "structural.file.tooLarge",
 ];

@@ -64,3 +64,49 @@ fn failed_latest_update_reports_the_already_committed_snapshot() {
     );
     assert!(dir.path().join("committed").join(MANIFEST_FILE).is_file());
 }
+
+#[test]
+fn publish_coalesces_durable_syncs_and_preserves_commit_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+
+    // Creating a stage syncs `STAGE_MARKER` bytes once (omitting upfront
+    // directory sync barriers until `publish()`).
+    let (staged, stage_syncs) = durable::syncs_during(|| Staged::new(&home).unwrap());
+    assert_eq!(
+        stage_syncs,
+        vec![staged.path.join(STAGE_MARKER)],
+        "Staged::new must sync STAGE_MARKER once and defer dir syncs to publish(): {stage_syncs:?}"
+    );
+    assert!(staged.path.join(STAGE_MARKER).is_file());
+    let staged_dir = staged.path.clone();
+
+    std::fs::write(staged.graph(), b"complete graph").unwrap();
+    let (target, publish_syncs) = durable::syncs_during(|| {
+        staged
+            .publish(&home, "snap-1", &json_fixture(r#"{"ok": true}"#))
+            .unwrap()
+    });
+
+    // Exact coalesced commit barriers:
+    // 1. manifest.json  2. staged_dir (commits graph.bin + manifest.json)
+    // 3. home (commits rename)  4. latest  5. home (commits latest)
+    assert_eq!(
+        publish_syncs,
+        vec![
+            staged_dir.join(MANIFEST_FILE),
+            staged_dir,
+            home.clone(),
+            home.join(LATEST_FILE),
+            home.clone(),
+        ],
+        "unexpected publish sync sequence"
+    );
+    assert!(!target.join(STAGE_MARKER).exists());
+    assert_eq!(
+        std::fs::read(target.join(GRAPH_FILE)).unwrap(),
+        b"complete graph"
+    );
+    assert!(target.join(MANIFEST_FILE).is_file());
+    assert_eq!(std::fs::read(home.join(LATEST_FILE)).unwrap(), b"snap-1");
+}

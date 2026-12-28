@@ -5,27 +5,56 @@ const { constants: osConstants } = require('os');
 
 const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
+// Active signal-forwarding owners share process signal ownership so concurrent
+// callers neither strip each other's handlers nor leak handlers on out-of-order exit.
+const activeEntries = new Set();
+let savedOriginal = null;
+
+function reattachListeners(saved) {
+  for (const [signal, listeners] of saved) {
+    for (const raw of listeners) {
+      if (typeof raw.listener === 'function')
+        process.once(signal, raw.listener);
+      else process.on(signal, raw);
+    }
+  }
+}
+
 /**
- * Make `handler` the only listener for SIGINT/SIGTERM/SIGHUP until the
- * returned `restore()` runs; `restore()` puts the previous listeners back and
- * is safe to call more than once.
+ * Make active `takeSignals` handlers the only listeners for SIGINT/SIGTERM/SIGHUP
+ * until every returned `restore()` runs; `restore()` puts the previous listeners
+ * back (preserving `.once` semantics) and is safe to call more than once.
  *
  * @param {(signal: NodeJS.Signals) => void} handler
  * @returns {() => void} restore
  */
 function takeSignals(handler) {
-  const saved = FORWARDED_SIGNALS.map(signal => [signal, process.listeners(signal)]);
+  if (activeEntries.size === 0) {
+    savedOriginal = FORWARDED_SIGNALS.map(signal => [
+      signal,
+      process.rawListeners(signal),
+    ]);
+    for (const signal of FORWARDED_SIGNALS) {
+      process.removeAllListeners(signal);
+    }
+  }
+  const entry = { handler };
+  activeEntries.add(entry);
   for (const signal of FORWARDED_SIGNALS) {
-    process.removeAllListeners(signal);
     process.on(signal, handler);
   }
   let restored = false;
   return () => {
     if (restored) return;
     restored = true;
-    for (const [signal, listeners] of saved) {
+    activeEntries.delete(entry);
+    for (const signal of FORWARDED_SIGNALS) {
       process.removeListener(signal, handler);
-      for (const listener of listeners) process.on(signal, listener);
+    }
+    if (activeEntries.size === 0 && savedOriginal) {
+      const toRestore = savedOriginal;
+      savedOriginal = null;
+      reattachListeners(toRestore);
     }
   };
 }
@@ -48,9 +77,20 @@ function takeSignals(handler) {
  * @returns {Promise<number>}
  */
 function runForwardingSignals(command, args, options = {}) {
-  const child = spawn(command, [...args], { stdio: 'inherit', env: options.env ?? process.env });
+  const child = spawn(command, [...args], {
+    stdio: 'inherit',
+    env: options.env ?? process.env,
+    windowsHide: true,
+  });
   const restore = takeSignals(signal => {
-    if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+    if (signal === 'SIGINT' && process.stdin.isTTY) return;
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill(signal);
+      } catch {
+        // Child may have already exited.
+      }
+    }
   });
   return new Promise((resolve, reject) => {
     child.once('error', error => {

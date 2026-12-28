@@ -1,37 +1,32 @@
-Load when building, testing or pruning Rust, running a Rust dev tool, or pointing a launcher at a locally built binary.
-
 # Rust builds and dev tools
 
-## Cargo builds
+`NAT`=`packages/octocode-native`.
 
-- Judge speed and memory only on `build` or `--profile profiling`; `build:dev` is opt-level 0.
-- Machine-specific linker or sccache settings: copy `packages/octocode-native/.cargo/config.local.example.toml` to `config.local.toml` (gitignored).
-- Build slots live in `os.tmpdir()/octocode-build-slots/`, shared by every session and isolated copy. `build:dev`, `build`, `test:rust`, `coverage:rust`, `test:dev`, `lint:rust` (and `check`), `lint:own`, `check:features`, `mutants`, `fuzz`, `miri` and `llvm-lines` each hold one for the whole run; a dead holder's slot is reclaimed, a nested wrapper reuses its slot, `OCTOCODE_BUILD_SLOTS` overrides the count.
-- JS/TS test scripts run through `<repo>/scripts/test-tmp.mjs`: `TMPDIR` (and Chromium's `MAC_CHROMIUM_TMPDIR`) point at `.octocode/tmp/t/<package>-<pid>/`, removed when the run ends; a checkout path too long for a unix socket under it is refused. `agents-communication` and `test:rust` keep their own roots (backlog items tagged `temp-data`).
-- `test:rust`, `coverage:rust` and `test:dev` give each binary a private `TMPDIR` (`packages/octocode-native/scripts/test-tmpdir.cjs`) removed at the end, as a backstop only; a test that starts a warm server owns its socket namespace and stops it (`persistent_cli`).
-- Wrappers record the units they used in `target/.keep/` and print `deps: N entries`; a climbing count means stray selections. `$DEV prune:rust` deletes `deps/`, `.fingerprint/` and `build/` entries no recent keep record lists, plus `incremental/`, `target/rust-lint/{debug,tmp}` and copied binaries; it leaves the staged `npm/<platform>/octocode-mcp`. `$DEV clean:cache` and `$DEV clean` are full resets: coordinate first.
-- Benchmark campaigns keep a `build/` snapshot so a resumed run uses the same build; remove it when the campaign is final.
-- After a `rust-toolchain.toml` bump, `cargo sweep --toolchains <new-toolchain> .` removes the old toolchain's builds, `target/platforms/` included.
-- Another platform: `yarn workspace @octocodeai/octocode-native check:target <platform>` type-checks without linking ([PUBLISHING.md](../../../packages/octocode-native/docs/PUBLISHING.md#build)); `build:all` (via `$DEV build:publish`) is release work.
+## Cargo builds
+- Benchmark only on `build`/`--profile profiling` (`build:dev`: opt-level 0, secret scanner 2).
+- Local linker/sccache: `NAT/.cargo/config.local.example.toml`->`config.local.toml` (gitignored).
+- Slots: `os.tmpdir()/octocode-build-slots/` (shared). Held by `build:dev`,`build`,`test:rust`,`coverage:rust`,`test:dev`,`lint:rust`(`check`),`lint:own`,`check:features`,`mutants`,`fuzz`,`miri`,`llvm-lines`; dead reclaim, nested reuse, `OCTOCODE_BUILD_SLOTS` overrides.
+- JS/TS tests (`<repo>/scripts/test-tmp.mjs`): `TMPDIR`+`MAC_CHROMIUM_TMPDIR`->`.octocode/tmp/t/<package>-<pid>/` (rm on exit; a root too deep for sockets is exposed through a short `<home>/.octocode/tmp/t/` symlink, then `/tmp/octo-t-*`, else refused). `agents-communication` keeps its own root (`temp-data`).
+- `test:rust`/`coverage:rust`/`test:dev`: per-bin `TMPDIR` from the same `scripts/test-tmp.mjs` (`NAT/scripts/test-tmpdir.cjs` delegates with `outsideRepo: true`: `<home>/.octocode/tmp/t/rust<n>-<pid>` outside `<repo>/.git`, nothing in the OS temp dir); warm-server tests own/stop their socket dir (`persistent_cli`: inside `TMPDIR` when a serve socket fits, `/tmp` only under bare `cargo test`).
+- Wrappers log `target/.keep/`, print `deps: N entries` (rising=stray). `dev prune:rust` cleans unkept `deps/`,`.fingerprint/`,`build/`,`incremental/`,`target/rust-lint/{debug,tmp}`, copied bins (keeps `npm/<platform>/octocode-mcp`). `dev clean:cache`/`dev clean`: coordinate first.
+- Rm benchmark `build/` snapshots when final. Post-`rust-toolchain.toml` bump: `cargo sweep --toolchains <new-toolchain> .` (incl. `target/platforms/`).
+- Cross: `yarn workspace @octocodeai/octocode-native check:target <platform>` ([PUBLISHING.md](../../../packages/octocode-native/docs/PUBLISHING.md#build)); `build:all` (`dev build:publish`)=release only.
 
 ## Rust dev tools
-
-Versions and the dated nightly are pinned in `packages/octocode-native/dev-tools.json`; `$DEV rust:tools` prints the install command for anything missing or different and installs nothing. Package scripts run as `yarn workspace @octocodeai/octocode-native <script>`; `scripts/` in this section is `packages/octocode-native/scripts/`.
-
-- `test:rust`: one `cargo test --no-run` build, then libtest over every test binary (each under the `scripts/test-binaries.cjs` watchdog) and nextest over `PROCESS_TESTS` (`scripts/rust-tests.cjs`, which also holds the selections) at once. `scripts/test-watchdog.cjs` fails a test still running 10 minutes after libtest's slow-test line. A script test keeps `bacon.toml` and the `cargo dev-test` alias equal to the selections.
-- `shear` (unused dependencies, unlinked files; library crates set `doctest = false`, and a doctest fails it) and `deny` (`deny.toml`) run in `verify` and CI.
-- `coverage:rust [--html | --lcov --output-path lcov.info | --summary-only]`; delete `target/llvm-cov-target` afterwards.
-- `check:features` (cargo-hack) after changing `[features]` or `#[cfg(feature)]`.
-- `$DEV mutants --in-diff <diff>` or `-f <file>` (`.cargo/mutants.toml`): manual, copies and builds the tree.
-- `$DEV fuzz:smoke` (60 s per target), `$DEV fuzz` (600 s); `fuzz/` is its own workspace and commits only `fuzz/seeds/<target>`. A crash becomes a deterministic test in the crate it exercises, never a committed input.
-- `$DEV miri` runs the selections in `dev-tools.json` (what it cannot run is listed under `unsupported`); shorten a loop under `cfg!(miri)` instead of skipping the test.
-- `$DEV llvm-lines [package] [--timings]` for compile time or binary size; delete `target/llvm-lines` afterwards.
+Pins: `NAT/dev-tools.json`; `dev rust:tools` prints install cmds. Via `yarn workspace @octocodeai/octocode-native <script>`; `scripts/`=`NAT/scripts/`.
+- `test:rust`: 1 `cargo test --no-run`, parallel libtest (`scripts/test-binaries.cjs`; `scripts/test-watchdog.cjs` fails 10m post slow-test)+nextest `PROCESS_TESTS` (`scripts/rust-tests.cjs`; synced w/ `bacon.toml`/`cargo dev-test`).
+- `test:dev --crate <name>`: 1 crate w/ full features (octocode-cli keeps own test target).
+- `shear` (unused deps/files; lib `doctest = false`) & `deny` (`deny.toml`) in `verify`/CI.
+- `coverage:rust [--html | --lcov --output-path lcov.info | --summary-only]`; rm `target/llvm-cov-target`.
+- `check:features` (cargo-hack) post `[features]`/`#[cfg(feature)]`.
+- `dev mutants --in-diff <diff>`/`-f <file>` (`.cargo/mutants.toml`): manual, copies/builds tree.
+- `dev fuzz:smoke` (60s/target), `dev fuzz` (600s); `fuzz/`=own ws, commit `fuzz/seeds/<target>` only; crashes->crate tests.
+- `dev miri`: `dev-tools.json` (`unsupported` excluded); shorten loops via `cfg!(miri)`.
+- `dev llvm-lines [package] [--timings]`; rm `target/llvm-lines`.
 
 ## Development environment variables
-
-Not user settings and never read from `.octocoderc` (user settings: `<repo>/docs/CONFIGURATION.md`).
-
-| Variable | Read by | Effect |
+Ignored in `.octocoderc` (`<repo>/docs/CONFIGURATION.md`).
+|Var|Read by|Effect|
 |---|---|---|
-| `OCTOCODE_NATIVE_BIN` | `octocode-mcp` launcher | Absolute path to a native binary used instead of the platform package, honored only with `NODE_ENV` `development` or `test`. An installed `octocode-mcp` whose postinstall made its bin the native binary never reads it: run `node <package>/dist/index.js` |
-| `XDG_CONFIG_HOME` | native `octocode-mcp install` (Linux) | Locates IDE config directories (default `~/.config`); never moves the Octocode home |
+|`OCTOCODE_NATIVE_BIN`|`octocode-mcp` launcher|Abs native bin replacing platform pkg (`NODE_ENV`=`development`/`test`).|
+|`XDG_CONFIG_HOME`|native `octocode-mcp install` (Linux)|IDE config dir (default `~/.config`); doesn't move Octocode home.|

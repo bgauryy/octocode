@@ -217,6 +217,19 @@ test('trace preserves observed spans and positive per-test segments, including p
     observed.steps.map(r => r.details.durationNs),
     ['123', '123', '123']
   );
+  const result = runQuery(data, 'evidence a.c');
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.stats.status, 'observed');
+  assert.equal(result.scope.revision, revision);
+  assert.deepEqual(result.rows.map(r => [r.relation, r.artifact, r.loc.line]), [
+    ['COVERS', 'coverage.json', 2],
+    ['EXECUTES_FILE', 'trace.json', null],
+  ]);
+  assert.equal(result.rows[1].durationNs, '123');
+  assert.equal(result.rows[1].workload, 'example');
+  assert.equal(result.rows[0].source, 'test:case');
+  for (const row of result.rows) assert.ok(runQuery(data, row.query).rows.some(r => r.endpoint === 'a.c'));
+  assert.match(runQuery(data, 'overview').summary, /evidence <file>/);
   const covered = runQuery(data, 'trace test:case COVERS');
   assert.deepEqual(
     covered.steps.map(e => [e.target, e.lines, e.artifact]),
@@ -294,4 +307,31 @@ test('compiler graphs join by module bytes, function and block label across diff
   ]);
   write('module.ll', 'different module');
   await assert.rejects(run(), /module digest mismatch/);
+});
+
+test('file measurements page repeated observations once and retain partial scope', () => {
+  const graph = {
+    section: '/repo', files: [{ id: 'a.c' }],
+    coverage: { isPartial: true, scopes: ['src'] },
+    enrichment: {
+      revision: 'demo', baseSha256: 'abc', kinds: ['EXECUTES_FILE'],
+      providers: [{ format: 'otlp-json', file: 'trace.json', workload: 'job' }],
+      relations: Array.from({ length: 32 }, (_, i) => ({
+        relation: 'EXECUTES_FILE', source: `span:${i}`, target: 'a.c', path: 'a.c',
+        lines: [i + 1], artifact: 'trace.json',
+      })),
+    },
+  };
+  let page = runQuery(graph, 'evidence a.c --tokens 512');
+  assert.ok(page.next?.query);
+  const seen = [];
+  for (let i = 0; i < 100; i++) {
+    assert.equal(page.ok, true, page.error);
+    assert.equal(page.scope.isPartial, true);
+    seen.push(...page.rows.map(row => row.source));
+    if (!page.next?.query) break;
+    page = runQuery(graph, page.next.query);
+  }
+  assert.deepEqual(seen, graph.enrichment.relations.map(edge => edge.source));
+  assert.equal(runQuery(graph, 'evidence a.c --count').count, 32);
 });

@@ -1,0 +1,34 @@
+tool,scope,variant,zod,discovery,native,row_identified,repair_example_zod,diagnostic
+ghGetFileContent,per-row,symbols alone,accept,accept,accept,n/a,n/a,
+ghGetFileContent,per-row,auto narrow,accept,accept,accept,n/a,n/a,
+ghGetFileContent,per-row,compact narrow,accept,accept,accept,n/a,n/a,
+ghGetFileContent,per-row,symbols + matchString,reject,accept,reject,true,valid,"'matchString' is not allowed in this form of queries[1]; it requires view one of ""content"", ""compact"", ""auto"", or drop it."
+ghGetFileContent,per-row,symbols + ranges,reject,accept,reject,true,valid,"'ranges' is not allowed in this form of queries[1]; it requires view one of ""content"", ""compact"", ""auto"", or drop it."
+ghGetFileContent,per-row,context unusual,reject,accept,reject,true,valid,queries.1.matchString: Missing required field: matchString (contextLines needs it)
+ghGetFileContent,per-row,context alone,reject,accept,reject,true,valid,queries.1.matchString: Missing required field: matchString (contextLines needs it)
+ghGetFileContent,per-row,block alone,reject,accept,reject,true,valid,queries.1.ranges: Missing required field: ranges; or send matchString instead
+ghGetFileContent,shared repo,symbols alone,accept,accept,accept,n/a,n/a,
+ghGetFileContent,shared repo,auto narrow,accept,accept,accept,n/a,n/a,
+ghGetFileContent,shared repo,compact narrow,accept,accept,accept,n/a,n/a,
+ghGetFileContent,shared repo,symbols + matchString,reject,accept,reject,true,valid,"'matchString' is not allowed in this form of queries[1]; it requires view one of ""content"", ""compact"", ""auto"", or drop it."
+ghGetFileContent,shared repo,symbols + ranges,reject,accept,reject,true,valid,"'ranges' is not allowed in this form of queries[1]; it requires view one of ""content"", ""compact"", ""auto"", or drop it."
+ghGetFileContent,shared repo,context unusual,reject,accept,reject,true,valid,queries.1.matchString: Missing required field: matchString (contextLines needs it)
+ghGetFileContent,shared repo,context alone,reject,accept,reject,true,valid,queries.1.matchString: Missing required field: matchString (contextLines needs it)
+ghGetFileContent,shared repo,block alone,reject,accept,reject,true,valid,queries.1.ranges: Missing required field: ranges; or send matchString instead
+ghGetFileContent,shared ref,symbols alone,accept,accept,accept,n/a,n/a,
+ghGetFileContent,shared ref,auto narrow,accept,accept,accept,n/a,n/a,
+ghGetFileContent,shared ref,compact narrow,accept,accept,accept,n/a,n/a,
+ghGetFileContent,shared ref,symbols + matchString,reject,accept,reject,true,valid,"'matchString' is not allowed in this form of queries[1]; it requires view one of ""content"", ""compact"", ""auto"", or drop it."
+ghGetFileContent,shared ref,symbols + ranges,reject,accept,reject,true,valid,"'ranges' is not allowed in this form of queries[1]; it requires view one of ""content"", ""compact"", ""auto"", or drop it."
+ghGetFileContent,shared ref,context unusual,reject,accept,reject,true,valid,queries.1.matchString: Missing required field: matchString (contextLines needs it)
+ghGetFileContent,shared ref,context alone,reject,accept,reject,true,valid,queries.1.matchString: Missing required field: matchString (contextLines needs it)
+ghGetFileContent,shared ref,block alone,reject,accept,reject,true,valid,queries.1.ranges: Missing required field: ranges; or send matchString instead
+ghGetHistoryItem,per-row,context alone,reject,accept,reject,true,valid,queries.0.matchString: Missing required field: matchString (contextLines needs it)
+localFetch,local,symbols alone,accept,accept,accept,n/a,n/a,
+localFetch,local,auto narrow,accept,accept,accept,n/a,n/a,
+localFetch,local,compact narrow,accept,accept,accept,n/a,n/a,
+localFetch,local,symbols + matchString,reject,accept,reject,true,valid,"'matchString' is not allowed in this form of queries[1]; it requires view one of ""content"", ""compact"", ""auto"", or drop it."
+localFetch,local,symbols + ranges,reject,accept,reject,true,valid,"'ranges' is not allowed in this form of queries[1]; it requires view one of ""content"", ""compact"", ""auto"", or drop it."
+localFetch,local,context unusual,reject,accept,reject,true,valid,queries.1.matchString: Missing required field: matchString (contextLines needs it)
+localFetch,local,context alone,reject,accept,reject,true,valid,queries.1.matchString: Missing required field: matchString (contextLines needs it)
+localFetch,local,block alone,reject,accept,reject,true,valid,queries.1.ranges: Missing required field: ranges; or send matchString instead

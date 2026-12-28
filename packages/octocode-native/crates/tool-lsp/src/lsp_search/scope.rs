@@ -17,8 +17,8 @@
 //!
 //! clamped to the read policy: an unauthorized root becomes the outermost
 //! authorized ancestor of the file. The scope is never the process cwd.
-//! `include` is the anchor language's family globs, from the engine grammar
-//! registry. A scanned file outside the anchor declaration's reach (see
+//! `include` is the anchor language's family globs, from the server catalog
+//! or custom language fallback. A scanned file outside the anchor declaration's reach (see
 //! `reach`) is out of reach, not text-only.
 //!
 //! Which files a scan reads outlives the request while a real check proves it
@@ -27,13 +27,14 @@
 
 use super::blocking_cancellable;
 use super::failure::LspFailure;
+use foldhash::{HashMap, HashMapExt};
 use octocode_engine::search::text_search::search_cancellable;
 use octocode_engine::text::word_pattern;
 use octocode_engine::types::TextSearchOptions;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -57,11 +58,18 @@ mod scan;
 mod spelling_index;
 pub(super) use spelling_index::in_flight;
 mod text;
+#[cfg(test)]
+pub(super) use fingerprint::fingerprint as scope_fingerprint;
+#[cfg(test)]
+pub(super) fn fingerprint_walks_for(root: &Path) -> usize {
+    fingerprint::WALKS.of(root)
+}
 use fingerprint::{Fingerprint, fingerprint};
-pub(super) use fingerprint::{same_file, written_since};
+pub(super) use fingerprint::{FingerprintScope, same_file, written_since};
+pub(super) use octocode_lsp::client::WatchCapture as Walked;
+use octocode_lsp::client::WatchInputs;
 pub(super) use paths::{
-    canonical, canonical_root, canonical_uri, judged_files, widest_authorized_dir,
-    with_canonical_memo, with_judged_files,
+    canonical, canonical_root, canonical_uri, widest_authorized_dir, with_canonical_memo,
 };
 pub(super) use question::Question;
 use scan::scan_text;
@@ -160,6 +168,11 @@ pub struct Scope {
     /// Canonical files the language server's answer covers (listed, or
     /// verified as importers), recorded by the operation.
     answered: Mutex<BTreeSet<String>>,
+    /// Canonical files the answer cites whose text the read policy withheld
+    /// (outside its roots, withheld by name, or gone when the answer was
+    /// read): they cover nothing, but one removed while the page ran
+    /// unsettles its revision ([`Self::cited_removed`]).
+    withheld_citations: Mutex<BTreeSet<String>>,
     /// How a text-scan file uses a symbol (in code, only in comments or
     /// strings, or out of the declaration's reach), by symbol and canonical
     /// path; see [`Self::text_only_files`].
@@ -179,7 +192,7 @@ pub struct Scope {
     dependents: std::sync::OnceLock<Dependents>,
     /// Language server discovery of the request: what roots each scanned
     /// file's own server ([`Self::project_root_of`]).
-    discovery: octocode_engine::lsp::config::LspDiscoveryOptions,
+    pub(super) discovery: Arc<octocode_lsp::config::LspDiscoveryOptions>,
     /// What the server resolved at the anchor of an empty type answer
     /// ([`Self::note_anchor_resolved`]).
     anchor_resolved: std::sync::OnceLock<AnchorResolved>,
@@ -225,13 +238,14 @@ impl Scope {
             question: std::sync::OnceLock::new(),
             walked: Mutex::new(None),
             answered: Mutex::new(BTreeSet::new()),
+            withheld_citations: Mutex::new(BTreeSet::new()),
             code_uses: Arc::new(Mutex::new(HashMap::new())),
             site: Mutex::new(None),
             reach: Arc::new(Mutex::new(None)),
             listed: Mutex::default(),
             gaps: Mutex::new(None),
             dependents: std::sync::OnceLock::new(),
-            discovery: octocode_engine::lsp::config::LspDiscoveryOptions::default(),
+            discovery: Arc::default(),
             anchor_resolved: std::sync::OnceLock::new(),
         }
     }
@@ -305,7 +319,7 @@ impl Scope {
     }
 
     /// This request's scope fingerprint as of `observed`
-    /// ([`WalkInputs::fingerprint`]) on a blocking worker that follows
+    /// ([`capture_fingerprint`]) on a blocking worker that follows
     /// `cancel`. After a walk with no fingerprint (the request stopped it, or
     /// a file could not be stamped or digested), watched-file synchronization
     /// must refuse to accept the server's index as current.
@@ -322,10 +336,11 @@ impl Scope {
             work.walks
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        let found =
-            blocking_cancellable(cancel, move |stopped| walked.fingerprint(observed, stopped))
-                .await?
-                .flatten();
+        let found = blocking_cancellable(cancel, move |stopped| {
+            capture_fingerprint(&walked, observed, stopped)
+        })
+        .await?
+        .flatten();
         #[cfg(test)]
         if let (Some(work), Some(found)) = (&probe, &found) {
             work.stamped
@@ -334,62 +349,49 @@ impl Scope {
         Ok(found)
     }
 
+    /// The key of the canonical file `path` in this scope's fingerprint
+    /// entries.
+    pub(super) fn entry_key(&self, path: &str) -> String {
+        fingerprint::entry_key(Path::new(&self.root), Path::new(path))
+    }
+
     /// The directories the fingerprint walk covers whole.
     pub(super) fn fingerprint_roots(&self) -> Vec<PathBuf> {
         fingerprint::walked_roots(Path::new(&self.root), self.server_root.as_deref())
     }
 
     /// The owned inputs of the fingerprint walk, for a blocking worker.
-    pub(super) fn walk_inputs(&self) -> WalkInputs {
-        WalkInputs {
+    pub(super) fn walk_inputs(&self) -> WatchInputs {
+        WatchInputs {
             root: PathBuf::from(&self.root),
             server_root: self.server_root.clone(),
             include: self.include.clone(),
             cargo_caches_unloaded: self.cargo_caches_unloaded,
-            global_ignore: self.global_ignore,
+            global_ignore: self.global_ignore.clone(),
         }
     }
 }
 
-/// A scope walk: the instant it observed the scope at, and its
-/// fingerprint (`None` when the walk proved none).
-#[derive(Clone)]
-pub(super) struct Walked {
-    pub(super) observed: SystemTime,
-    pub(super) fingerprint: Option<Fingerprint>,
-}
-
-/// What the scope fingerprint walks: the scope root and its family globs.
-pub(super) struct WalkInputs {
-    root: PathBuf,
-    server_root: Option<PathBuf>,
-    include: Vec<String>,
-    cargo_caches_unloaded: bool,
-    global_ignore: octocode_engine::search::walk::GlobalIgnore,
-}
-
-impl WalkInputs {
-    /// Digest of every family and project file under the scope (relative
-    /// path, length, mtime; content too for an mtime near `observed`), so
-    /// any edit, addition, or removal changes it. `None` when the request
-    /// stopped the walk or a file could not be stamped.
-    pub(super) fn fingerprint(
-        &self,
-        observed: SystemTime,
-        stopped: &(dyn Fn() -> bool + Sync),
-    ) -> Option<Fingerprint> {
-        fingerprint(
-            &fingerprint::FingerprintScope {
-                root: &self.root,
-                server_root: self.server_root.as_deref(),
-                include: &self.include,
-                cargo_caches_unloaded: self.cargo_caches_unloaded,
-                global_ignore: self.global_ignore,
-            },
-            observed,
-            stopped,
-        )
-    }
+/// Digest of every family and project file under the scope (relative
+/// path, length, mtime; content too for an mtime near `observed`), so
+/// any edit, addition, or removal changes it. `None` when the request
+/// stopped the walk or a file could not be stamped.
+fn capture_fingerprint(
+    inputs: &WatchInputs,
+    observed: SystemTime,
+    stopped: &(dyn Fn() -> bool + Sync),
+) -> Option<Fingerprint> {
+    fingerprint(
+        &fingerprint::FingerprintScope {
+            root: &inputs.root,
+            server_root: inputs.server_root.as_deref(),
+            include: &inputs.include,
+            cargo_caches_unloaded: inputs.cargo_caches_unloaded,
+            global_ignore: inputs.global_ignore.clone(),
+        },
+        observed,
+        stopped,
+    )
 }
 
 #[cfg(test)]

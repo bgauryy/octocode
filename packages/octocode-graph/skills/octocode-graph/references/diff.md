@@ -11,7 +11,9 @@ Load when asked what a change, branch or refactor did to the structure, or to re
 
 ## Saved-graph diff
 
-`<dir>` is a run under `.octocode/octocode-graph/`. The text output leads with the review findings, high first:
+Start with `diff BEFORE AFTER --quick --json` or `diff_graph` with `view: "quick"`. Check the `partial` flag in `scope` and the separate `structure` and `source` states. Counts include additions, removals and changes. Null means unknown. The `declarationPopulation` field in `coverage` distinguishes complete declarations from call-graph membership in full results. The first recorded call can add a graph symbol that already existed. Quick IDs hash file bytes. `details.arguments` pins both inputs with `pair` (CLI `--pair HASH`). Use that request for the full structural evidence. Only `next` continues a page. Native drift needs matching scopes in the same workspace. Unknown digest coverage, absent pins and unchanged snapshot IDs cannot establish current disk contents.
+
+When directory selections differ, the saved diff compares files, declarations and internal relations only within the directories listed under `commonScopes` in the diff’s `coverage` object. This avoids counting a newly selected subtree as new code. Disjoint selections are refused. Global rankings, cycles, package comparisons and document links are unavailable across different selections. Declaration comparisons require full declaration arrays on both sides because the set of symbols participating in calls can change as coverage grows. Keep exclusions and analysis settings consistent. Partial coverage can still hide edges. The text output leads with the highest-severity review findings.
 
 | Finding | Severity | Meaning |
 |---|---|---|
@@ -24,8 +26,6 @@ Load when asked what a change, branch or refactor did to the structure, or to re
 | Cycle shrank or resolved | low | Coupling went down |
 
 Then come the dependencies added and removed (weight before → after, and whether they cross chunks), renames and files. A unique path stem with a new extension, or a unique file name moved between directories, can match a rename. Both sides must match uniquely. These are disclosed heuristics, not proof of content identity.
-
-The comparison retains the existing metrics and adds the evidence needed to inspect a change:
 
 | Result | Evidence |
 |---|---|
@@ -44,6 +44,6 @@ For source inspection steps and reproducible merge-base/head builds, follow the 
 
 For a smaller page: <!-- graph-example: cli -->`octocode-graph diff <before> <after> --json --tokens 768`.
 
-CLI text and JSON, and MCP `diff_graph`, page under a default estimated 4096-token budget (serialized JSON characters divided by four). Set CLI `--tokens N` or MCP `tokens`; use the emitted cursor through CLI `--cursor` or MCP `cursor`. Each `next` names tool `diff_graph` and its complete `arguments`: resolved saved-file `before` and `after` paths, `tokens`, `cursor` and `format: "json"`. Text also prints page progress and that executable JSON continuation. Follow it unchanged until no `next` remains.
+CLI and MCP default to 4,096 estimated tokens, measured as serialized JSON characters divided by four. Use `--tokens` or the MCP `tokens` field. Replay the `arguments` inside `next` unchanged with `diff_graph` until `next` is absent. In the CLI, pass both resolved paths, `--pair`, `--tokens` and `--cursor` from those arguments. Keep page one. It contains the full set of scalar counters and snapshot metadata. When this fixed context takes over half the budget, later structural pages set the `continuation` flag inside `pagination` and repeat only selected context, including content hashes, partial coverage flags, scope warnings and nonzero summary counters. Use page one to distinguish zero from unknown.
 
-Concatenate each nested collection across pages; stable metadata repeats. Arrays inside one evidence row remain whole, including before/after witnesses. An indivisible value exceeding the estimate is marked `pagination.oversized`. Snapshot or budget changes reject the cursor. The JavaScript `diffGraphs` and `diffFrom` APIs return the complete comparison directly.
+Merge nested objects recursively and append each collection in order. Skip the top-level `next` and `pagination` fields when reconstructing the result. Arrays within one row stay intact, including all witnesses. A page that must exceed the estimate to carry its header or a whole item sets `pagination.oversized`. Changes to snapshots or budget invalidate a cursor. The JavaScript `diffGraphs` and `diffFrom` APIs return the complete comparison directly.

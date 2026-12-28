@@ -2,28 +2,29 @@ use super::types::{FileInput, LoadConfigResult};
 use serde_json::Value;
 
 fn strip_features(content: &str) -> String {
+    let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
     let chars: Vec<char> = content.chars().collect();
     let mut out = String::new();
     let mut i = 0;
-    let mut quote = None;
+    let mut in_string = false;
     while i < chars.len() {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
-        if quote.is_none() && (c == '"' || c == '\'') {
-            quote = Some(c);
+        if !in_string && c == '"' {
+            in_string = true;
             out.push(c);
             i += 1;
             continue;
         }
-        if let Some(q) = quote {
+        if in_string {
             out.push(c);
             if let ('\\', Some(escaped)) = (c, next) {
                 out.push(escaped);
                 i += 2;
                 continue;
             }
-            if c == q {
-                quote = None;
+            if c == '"' {
+                in_string = false;
             }
             i += 1;
             continue;
@@ -35,15 +36,25 @@ fn strip_features(content: &str) -> String {
             continue;
         }
         if c == '/' && next == Some('*') {
-            i += 2;
-            while i + 1 < chars.len() {
-                if chars[i] == '*' && chars[i + 1] == '/' {
-                    i += 2;
+            let mut j = i + 2;
+            let mut closed = false;
+            while j + 1 < chars.len() {
+                if chars[j] == '*' && chars[j + 1] == '/' {
+                    i = j + 2;
+                    closed = true;
                     break;
                 }
-                i += 1;
+                j += 1;
             }
-            continue;
+            if closed {
+                continue;
+            }
+            // Leave unterminated `/*` intact so serde_json fails cleanly
+            // instead of silently swallowing the rest of the document.
+            for ch in &chars[i..] {
+                out.push(*ch);
+            }
+            break;
         }
         out.push(c);
         i += 1;
@@ -51,24 +62,24 @@ fn strip_features(content: &str) -> String {
     let chars: Vec<char> = out.chars().collect();
     let mut clean = String::new();
     let mut i = 0;
-    let mut quote = None;
+    let mut in_string = false;
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
+        if in_string {
             clean.push(c);
             if c == '\\' && i + 1 < chars.len() {
                 clean.push(chars[i + 1]);
                 i += 2;
                 continue;
             }
-            if c == q {
-                quote = None;
+            if c == '"' {
+                in_string = false;
             }
             i += 1;
             continue;
         }
-        if c == '"' || c == '\'' {
-            quote = Some(c);
+        if c == '"' {
+            in_string = true;
             clean.push(c);
             i += 1;
             continue;
@@ -103,14 +114,17 @@ pub(crate) fn load_config(input: &FileInput) -> LoadConfigResult {
             error: Some(format!("Failed to parse config file: {kind}")),
             path,
         },
-        FileInput::Read { text, .. } if text.trim().is_empty() => LoadConfigResult {
-            success: true,
-            config: Some(Value::Object(Default::default())),
-            error: None,
-            path,
-        },
         FileInput::Read { text, .. } => {
-            match serde_json::from_str::<Value>(&strip_features(text)) {
+            let trimmed = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+            if trimmed.trim().is_empty() {
+                return LoadConfigResult {
+                    success: true,
+                    config: Some(Value::Object(Default::default())),
+                    error: None,
+                    path,
+                };
+            }
+            match serde_json::from_str::<Value>(&strip_features(trimmed)) {
                 Ok(v) if v.is_object() => LoadConfigResult {
                     success: true,
                     config: Some(v),

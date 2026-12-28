@@ -5,11 +5,11 @@ home-directory resolution, `.env` policy, the configuration contract
 (Zod declaration emitting `config-contract.json`), and the generated tool contract. The CLI and MCP
 launchers, the VS Code extension, the Chrome DevTools, graph and agents-communication
 packages, and the standalone skills bundle it. The native runtime resolves
-settings from the same contract; `npx octocode-mcp config list` shows the result (inside
-this repository, `npx octocode-mcp` runs the workspace build).
+settings from the same contract; `npx @octocodeai/octocode-mcp config list` shows the result (inside
+this repository, `npx @octocodeai/octocode-mcp` runs the workspace build).
 
 The root entry uses Node builtins only. The `./schema` (research tools)
-subpath re-exports `@octocodeai/octocode-core` for interfaces.
+subpath exposes the joined tool contract for interfaces.
 
 ## The one place configuration is known
 
@@ -94,8 +94,12 @@ reference; the native build emits the resolver the runtime uses.
 Tool wire types are generated, never hand-written:
 `@octocodeai/octocode-native` embeds `contract/` (enforcement contract,
 fixtures, and Rust types) directly at build time, and TypeScript consumers use
-the core Zod schemas from `@octocodeai/config/schema`. Change the Zod schema in
-`@octocodeai/octocode-core`, pin its published release in this package, then run `node skills-dev/octocode-dev/scripts/dev.mjs contracts:regen` — that one step
+the Zod schemas from `@octocodeai/config/schema` and the instructions from
+`@octocodeai/config/mcp`. Edit the `clasify` description, preview examples and
+field guidance in `@octocodeai/octocode-core` alongside its validators.
+Both interfaces register `graphBuild` and `graphQuery` from
+`packages/octocode-graph/contract`. Change the Zod
+schema in its source (for core, pin its published release in this package), then run `node skills-dev/octocode-dev/scripts/dev.mjs contracts:regen` — that one step
 updates every consumer. See [ARCHITECTURE.md](./ARCHITECTURE.md#tool-types).
 
 See the repository [configuration reference](../../docs/CONFIGURATION.md),

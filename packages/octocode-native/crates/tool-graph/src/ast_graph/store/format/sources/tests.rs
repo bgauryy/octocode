@@ -112,7 +112,7 @@ fn all_variants_and_order_roundtrip_with_full_validation() {
     let encoded = encode(&value, &NeverCancel).unwrap();
     let decoded = decode(&encoded, &NeverCancel).unwrap();
     assert_eq!(decoded, value);
-    assert_eq!(decoded.descriptors, descriptors);
+    assert_eq!(*decoded.descriptors, descriptors);
     for (i, expected) in origins.iter().enumerate() {
         let origin = decoded
             .origin(i as u32, &mut ProjectionBudget::default(), &NeverCancel)
@@ -175,7 +175,12 @@ fn truncation_trailing_unknown_tags_and_unselected_corruption_fail() {
         })
         .collect();
     let (graph, _) = writer::assemble(sections);
-    assert!(reader::decode(&graph).unwrap_err().contains("source"));
+    assert!(
+        reader::decode(&graph)
+            .unwrap_err()
+            .to_string()
+            .contains("source")
+    );
 }
 #[test]
 fn expanded_identity_cost_is_admitted_before_selected_allocation() {

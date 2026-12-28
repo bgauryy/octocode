@@ -37,6 +37,8 @@ impl Linker<'_> {
             term_binding: false,
             self_template: None,
             value_qualifier: false,
+            arguments: None,
+            scoped: true,
         };
         let Some((owners, _, confidence)) = self.link(&type_site) else {
             return TypedMember::Unbound;
@@ -67,7 +69,7 @@ impl Linker<'_> {
     /// at or above that depth could also supply the name.
     fn method_set(&self, site: &Site, owner: u32) -> Option<(Vec<u32>, bool, bool)> {
         let mut level = vec![owner];
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut uncertain = false;
         for depth in 0..self.nodes.len() {
             let mut found = Vec::new();

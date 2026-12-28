@@ -2,11 +2,11 @@
 
 The classification transport, batching, cache, endpoint gate, and source capture are vendor-agnostic. One provider (Jev) is built in and no setting selects it. A second vendor needs one new trait implementation and a setting that chooses between the two; nothing else changes.
 
-Reference implementation: [`jev.rs`](../crates/runtime-base/src/providers/classification/jev.rs). The trait and each method's contract: [`classification.rs`](../crates/runtime-base/src/providers/classification.rs).
+Reference implementation: [`jev.rs`](../crates/providers/src/classification/jev.rs). The trait and each method's contract: [`classification.rs`](../crates/providers/src/classification.rs).
 
 ## 1. Implement the provider
 
-Create `crates/runtime-base/src/providers/classification/<vendor>.rs` with a static value that implements `ClassificationProvider`:
+Create `crates/providers/src/classification/<vendor>.rs` with a static value that implements `ClassificationProvider`:
 
 | Method | Supplies |
 |---|---|
@@ -36,5 +36,5 @@ Add an integration test that runs `clasify` against a mock of the vendor API; `c
 | Question batching | `crates/tools-shared/src/judgment/batch.rs` |
 | Request-owned dedupe of identical evaluations | `crates/tools-shared/src/judgment/shared.rs` |
 | Per-endpoint concurrency gate | `providers/classification/gate.rs` |
-| Source capture (files, GitHub, URLs, images) | `crates/tools-shared/src/source_capture/` |
+| Source capture (files, GitHub, URLs, images) | `crates/tool-clasify/src/source_capture/` |
 | The `clasify` tool | `crates/tool-clasify/src/clasify.rs` |

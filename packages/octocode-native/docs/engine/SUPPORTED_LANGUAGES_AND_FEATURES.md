@@ -1,41 +1,60 @@
 # Supported languages and features
 
-Which languages each native capability covers. Tool fields and behavior are in the [tools reference](../../../../docs/OCTOCODE_TOOLS.md); which evidence to choose is in [Text, AST, graph, and LSP](../../../../docs/OCTOCODE_TOOLS.md#text-ast-graph-and-lsp-choose-the-evidence-you-need). The shipped build prints its grammar inventory:
+Use the [tools reference](../../../../docs/OCTOCODE_TOOLS.md) to [choose the evidence you need](../../../../docs/OCTOCODE_TOOLS.md#text-ast-graph-and-lsp-choose-the-evidence-you-need). Tree-sitter is compiled into Octocode. No extra npm package or Tree-sitter CLI is required. Check the binary that will answer the request. For semantic queries, follow the [language server setup](../../../../docs/OCTOCODE_CLI.md#language-servers).
 
 ```bash
-npx octocode-mcp schema --view full | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>console.log(JSON.stringify(JSON.parse(d).grammarCapabilities,null,2)))"
+octocode-mcp schema --view full --json | node -e 'console.log(JSON.parse(require("node:fs").readFileSync(0)).grammarCapabilities)'
 ```
 
 ## Language matrix
 
-The default build registers **13 graph/search grammar entries covering 30 extensions in 12 language families**; TypeScript and TSX are separate entries. It links **15 parser grammars** in total: CSS and SCSS serve compact file reads only. The graph/search registry lives in `crates/engine/src/signatures/languages/registry.rs`, with membership checked in `signatures/languages/tests/registry.rs`. Structural match, syntax trees, symbols, signatures, graph facts, and LSP grammar adapters derive from it. Built-in language-server routes are a separate table (`crates/engine/src/lsp/config/catalog.rs`) covering **27 extensions**: Assembly has no route.
+The [standard release](../../crates/runtime/Cargo.toml) enables **9 search and graph grammars covering 18 extensions**. Development builds and releases with all optional grammars enable **17 search and graph grammars covering 42 extensions**. Additional providers contribute graph facts for two extensions in standard builds and three in all-grammar builds, for totals of **20** and **45** graph extensions respectively. TypeScript and TSX have separate parsers. CSS and SCSS add two parsers for compact reads only.
+
+The [grammar registry](../../crates/syntax/src/signatures/languages/registry.rs) and [built-in language-server routes](../../crates/lsp/src/config/catalog.rs) answer different questions. LSP routes cover **33 extensions**. They include `.c++`, which the AST registry does not select by extension, and omit all three Assembly extensions. A route still needs an available server.
 
 | Language | Extensions | Native AST search | Cross-file import linking | Built-in LSP route |
 |---|---|---|---|---|
 | C | `c` `h` | Yes; `.h` defaults to C (see [C++ headers](#c-headers)) | Quoted relative includes | `clangd` |
-| C++ | `cc` `cpp` `cxx` `hh` `hpp` `hxx` | Yes | Quoted relative includes | `clangd` |
-| CUDA | `cu` `cuh` | Yes | Quoted relative includes | `clangd` |
-| Assembly | `asm` `assembly` `s` | Yes; symbols are labels and directives | None | Custom server only |
-| C# | `cs` | Yes | None | `csharp-ls` |
+| C++ | `cc` `cpp` `cxx` `hh` `hpp` `hxx` `inl` `ipp` `tpp` `cppm` `ixx` | Optional | Quoted relative includes with the grammar | `clangd` |
+| CUDA | `cu` `cuh` | Optional | Quoted relative includes with the grammar | `clangd` |
+| Assembly | `asm` `assembly` `s` | Yes | Quoted relative `.include` paths | Custom server only |
+| Bash | `sh` `bash` | Optional | Literal top-level `source` and `.` paths | Custom server only |
+| PHP | `php` | Optional | Literal top-level `include`, `require` and their `_once` forms | Custom server only |
+| PowerShell | `ps1` `psm1` | Optional | Literal top-level dot-sourced paths | Custom server only |
+| Kotlin | `kt` `kts` | Optional | Explicit imports of top-level package functions, including aliases | Custom server only |
+| C# | `cs` | Optional | Referenced types from imported namespaces | `csharp-ls` |
 | Go | `go` | Yes | Go packages under a readable `go.mod` | `gopls` |
 | Java | `java` | Yes | Imports and same-package classes | `jdtls` |
 | Python | `py` `pyi` | Yes | Bounded absolute and relative modules | `basedpyright-langserver`, else `pyright-langserver`, else `pylsp` |
 | Rust | `rs` | Yes | Modules; optional Cargo metadata | `rust-analyzer` |
-| Scala | `sc` `sbt` `scala` | Yes | None | `metals` |
+| Scala | `sc` `sbt` `scala` | Optional | Named imports, selectors and wildcard imports | `metals` |
 | JavaScript | `js` `jsx` `mjs` `cjs` | Yes | ESM and binding-safe CommonJS | `typescript-language-server` |
 | TypeScript | `ts` `tsx` `mts` `cts` | Yes | ESM and binding-safe CommonJS | `tsgo`, else `typescript-language-server` |
 
-Cross-file links from `graphBuild` are available through `graphQuery`. A grammar does not install or guarantee a language server. Tree-sitter owns structural matching for every language, JS/TS included; OXC adds JS/TS symbols, in-file references, calls, and graph facts. Uppercase `.S` normalizes to `.s`.
+Cross-file links from `graphBuild` are available through `graphQuery`. Tree-sitter owns structural matching for every language, JS/TS included; OXC adds JS/TS symbols, in-file references, calls, and graph facts. Uppercase `.S` normalizes to `.s`.
 
-Languages outside the graph/search registry (Kotlin, PHP, CSS, SCSS, HTML, JSON, TOML, YAML, Ruby, Swift, Shell, SQL, Lua, Zig, Vue, Svelte, Dart, and others) cannot be selected as graph or AST-search parsers. CSS and SCSS do have native grammars for compact file reads; that does not enable graph facts, symbols or structural search. Grammar-dependent operations report unsupported input where an explicit parser or file is required; directory graph discovery skips extensions outside the registry. A successful graph with `filesScanned:0` does not prove those files contain no declarations. Text search, reads, GitHub/history and package lookup do not require a graph/search grammar; minification and custom LSP routes have their own support boundaries.
+Two [facts providers](../../crates/syntax/src/signatures/languages/admission.rs) can supply declarations and graph facts independently of structural search, syntax trees or rendered outlines.
+
+| Provider | Enabled by | Scope |
+|---|---|---|
+| [Vue and Svelte](../../crates/syntax/src/signatures/languages/components.rs) | JavaScript, TypeScript or TSX | One top-level inline script in a `.vue` or `.svelte` file. Source positions refer to the host file. Template expressions, external scripts and multiple script scopes are outside this extraction. |
+| [SQL](../../crates/syntax/src/signatures/graph_facts/sql.rs) | Optional `--grammar sql` | Table and view declarations in `.sql` files. The extractor records `reads_from` for literal references with one same-file target. Views containing a `WITH` clause skip this inference. A read does not count as a call. |
+
+Bash, PHP, PowerShell and Kotlin extract declarations and direct named calls. A script load records a path without running the script. Computed paths, dynamic invocations, receiver dispatch and Kotlin wildcard imports are outside this analysis. The Bash grammar also handles `.sh` files. It does not infer the shell dialect from the shebang. Extensions select these grammars automatically. With the corresponding grammar installed, use `bash`, `php`, `powershell` or `kotlin` for a single file’s `parser` or as a `parserGlobs` key. For example, `{"path":".","parserGlobs":{"bash":["scripts/*.task"]}}` selects Bash for those files in `graphBuild`. The Bash language ID `shellscript` is separate from the parser token. Check the binary’s grammar capabilities before relying on an optional parser.
+
+Languages outside the graph/search registry (CSS, SCSS, HTML, JSON, TOML, YAML, Ruby, Swift, Lua, Zig, Dart and others) cannot be selected as graph or AST-search parsers. CSS and SCSS do have native grammars for compact file reads; that does not enable graph facts, symbols or structural search. Grammar-dependent operations report unsupported input where an explicit parser or file is required; directory graph discovery skips extensions outside the registry. A successful graph with `filesScanned:0` does not prove those files contain no declarations. Text search, reads, GitHub/history and package lookup do not require a graph/search grammar; minification and custom LSP routes have their own support boundaries.
 
 ### C++ headers
 
-`.h` selects C. `astSearch` with `operation:"match"` and `parser:"cpp"` parses selected `.h` files as C++; `syntaxTree` and `symbols` accept that override for a single file. For directory `symbols` or `graphBuild`, pass `parserGlobs:{"cpp":["include/**/*.h"]}`: globs are relative to the scan root, win over the extension, carry into continuations, and report conflicting parser matches as skipped files. The override does not change clangd: for C++ header LSP, provide `compile_commands.json` or a `.clangd` fragment such as `If: { PathMatch: include/.*\.h }` with `CompileFlags: { Add: [-xc++] }` (`PathMatch` is a regular expression, not a glob).
+`.h` selects C. With C++ enabled, `structureSearch` with `operation:"match"` and `parser:"cpp"` parses selected `.h` files as C++; `syntaxTree` and `symbols` accept that override for a single file. For directory `symbols` or `graphBuild`, pass `parserGlobs:{"cpp":["include/**/*.h"]}`: globs are relative to the scan root, win over the extension, carry into continuations, and report conflicting parser matches as skipped files. The override does not change clangd: for C++ header LSP, provide `compile_commands.json` or a `.clangd` fragment such as `If: { PathMatch: include/.*\.h }` with `CompileFlags: { Add: [-xc++] }` (`PathMatch` is a regular expression, not a glob).
 
 ### Grammar features
 
-Every grammar above ships in the default build. Assembly, C++, C#, CUDA and Scala are optional engine features, all enabled by `portable-default`; a build without one returns the typed unsupported result for its extensions, and `signatures/languages/tests/registry.rs` derives the expected set from the enabled features. CUDA is the largest grammar, about 6.8 MiB per artifact ([measurement](../DEPENDENCY_AUDIT.md#footprint-interpretation)).
+Every Tree-sitter language is [independently selectable at build time](../PUBLISHING.md#optional-grammars). C++, C#, CUDA, Scala, Bash, PHP, PowerShell and Kotlin require an explicit opt-in for structural search, syntax-aware outlines and graph extraction. TypeScript and TSX share an upstream crate but have separate switches. The native Rust test profile enables all grammars.
+
+Check `grammarCapabilities[].extensions` and the capability for the requested operation. Get the exact `parser` tokens from `octocode-mcp schema structureSearch --select operation=match --json`. The schema lists permitted spellings across builds, including optional parsers. For example, TSX uses `parser:"tsx"` and language ID `typescriptreact`. C# uses `parser:"csharp"` and build flag `--grammar c-sharp`.
+
+Plain text reads and search still work for omitted languages. In a trusted local project, a compatible language server can supply a symbol outline, definitions or references. Check the route with `octocode-mcp lsp-server status src/main.cpp --live` and ask for an outline with `octocode-mcp lspSearch '{"queries":[{"path":"src/main.cpp","operation":"documentSymbols"}]}'`. A server cannot supply Octocode’s structural rules. For fetched code, use text or rebuild with the required grammar. See [server discovery and trust](LSP_SERVER_LIFECYCLE.md).
 
 The inventory reports structural search, syntax trees, signature outlines, declaration facts, graph fact families and region adapters independently. An installed grammar is not evidence that every operation is available. Unknown languages report `languageUnsupported`; a registered provider without the requested operation reports `capabilityUnavailable`. The shared registry can admit a facts provider without a Tree-sitter grammar or rendered outline. This is an internal extension boundary, not support for installing arbitrary adapters at runtime; TOML remains unshipped.
 
@@ -43,35 +62,42 @@ The inventory reports structural search, syntax trees, signature outlines, decla
 
 ## Structural matchers
 
-`astSearch match` uses Octocode's matcher (`crates/engine/src/structural/octo/`) over the shared grammar registry. It supports single and multi metavariables, repeated captures, comments and trailing commas in candidates, `kind`, `regex`, `has`/`inside` (direct by default, any depth with `stopBy: end`), and `all`/`any`/`not`. Unsupported rule keys are rejected with the supported list.
+`structureSearch match` uses Octocode's matcher (`crates/syntax/src/structural/octo/`) over the shared grammar registry. It supports single and multi metavariables, repeated captures, comments and trailing commas in candidates, `kind`, `regex`, `has`/`inside` (direct by default, any depth with `stopBy: end`), and `all`/`any`/`not`. Unsupported rule keys are rejected with the supported list.
 
 A pattern must contain one complete node. Several top-level nodes (`a(); b()`) are rejected. C calls and Java method calls receive statement context; C# member patterns receive class context; C++ function patterns handle initializer-list ambiguity. Results identify syntax, not symbol identity.
 
 ## Signatures and graph facts
 
-`localFetch view:"symbols"` outlines every registered language with Tree-sitter body queries; Markdown has a heading fallback. Graph facts are syntax-derived and vary by language; an outline does not establish complete declaration or call extraction. Assembly exposes labels as declarations and claims no calls, containment, exports, or cross-file links.
+Use `localFetch` with `view:"symbols"` for a registered syntax outline or Markdown headings. Use `structureSearch` with `operation:"symbols"` for declaration spans. A successful outline alone cannot establish complete graph coverage.
 
-All 13 entries can contribute declarations to a graph. The 12 entries other than Assembly declare call, import, export and direct argument-reference extraction. Heritage extraction is declared for 11 entries: TypeScript, TSX, JavaScript, Python, Rust, Go (embedding), Java, Scala, C++, CUDA and C#. These flags identify implemented fact families, not complete support for every construct. A `passes` relation observes an argument reference; it does not establish callback invocation or value flow. Inspect `stats.languages`, call coverage, `argumentCoverage`, diagnostics and unresolved occurrences before making absence claims. Native `graphBuild` and `graphQuery` run through the `octocode-graph` CLI, never `octocode-mcp`'s MCP server, whatever its settings or tool preset. The graph package's MCP server exposes saved-graph tools such as `build_graph` and `query_graph`; its builds use the same native grammar registry.
+All 17 structural parsers in an all-grammar build declare support for declarations, calls, imports and exports. Before tracing inheritance or embedding, check the `heritage` flag under `facts` in the grammar entry. C, Assembly, Bash, PHP, PowerShell and Kotlin omit it. Of those six, only C supports direct argument references. A `passes` edge records a reference in an argument slot. To claim callback execution, verify the invocation.
 
-Cross-file import links cover JS/TS ESM and binding-safe CommonJS, Rust modules, bounded Python absolute and relative imports, Go packages, Java imports/same-package classes, and quoted relative C/C++/CUDA includes. Explicit relative `package.json` imports become bounded metadata leaves. CommonJS links need an unshadowed literal `require`, `module.require`, or `createRequire(import.meta.url)` binding; dynamic, shadowed, or reassigned loaders, ambiguous package attributes and stub layouts stay coverage diagnostics. C/C++ system and macro includes are not linked. Assembly, C# and Scala report unsupported import linking. In-file facts and syntax candidates can still exist for C# and Scala; an import fact does not prove a resolved dependency.
+Assembly assigns a direct branch such as `call helper` or `jal ra, target_fn` to the preceding label. A register call has no static symbol target. The directives `.globl` and `.global` mark exported labels. Assembly-to-Assembly linking can resolve those symbols across files. A C call into Assembly remains outside that link family.
 
-## Minification — the compact view of file reads
+Use `octocode-graph session` for native `graphBuild` and `graphQuery` calls, or the graph MCP tools `build_graph` and `query_graph` for saved graphs. Check language counts in `stats`, call coverage, `argumentCoverage`, diagnostics and unresolved occurrences before making absence claims. See [cross-file resolution](CODE_GRAPH.md#persisted-graphs) and [per-language limits](CODE_GRAPH.md#per-language-limits).
 
-`view:"compact"` on a file read is the one consumer of `crates/engine/src/minify/`; search results are not minified. Compaction depends on a grammar: it parses the file with a Tree-sitter grammar for its extension (the registry's grammars, plus rows only the compact view uses, in `minify/grammars.rs`), removes comments and spare whitespace, and keeps strings and other literals, what the grammar could not read, and comments tools read byte for byte. Lines are never joined, and each kept line carries its source line number. Without a grammar for the extension, when no grammar reads most of the file, or when the request ends during the parse, compaction drops only blank lines and trailing whitespace and says so in `viewFallback.reason` (`whitespace-only-no-grammar`, `whitespace-only-syntax-errors`, `whitespace-only-interrupted`).
+## Minification — file reads
 
-Markdown, YAML, TOML and JSON (`md`, `markdown`, `mdx`, `yaml`, `yml`, `toml`, `json`, `jsonc`, `json5`: `STAYS_AS_IT_IS` in `minify/apply.rs`) are never compacted: their whitespace and `#` or `//` lines can be content, so a compact read serves the content view with `viewFallback.reason` `as-is-format`. Any other compact view that is no smaller than the content view of the same lines is also served as content, with reason `not-smaller`. Compaction has no input size limit of its own: a parse stops at the request's cancellation or deadline, or when its work passes the parser's linear bound, and the file sizes a read admits are the read's. `viewFallback` states the view served when it is not the one requested. `crates/engine/src/minify/compact_tests.rs` and `differential_tests.rs` cover the layouts, including multiline literal bytes and the formats that stay as they are. View semantics and defaults per tool: [tools reference](../../../../docs/OCTOCODE_TOOLS.md#localfetch).
+`localFetch` and `ghGetFileContent` accept `view:"auto"` for logic reads: layout goes, every comment stays (`compact` also drops comments that are not docs, safety notes or directives). Both choose once from the redacted selection after block expansion and before pagination. Fewer than five source lines stay exact. Larger selections need a grammar, at least one retained source row, preserved matches and at least 16 bytes of savings against numbered content. The estimate discounts empty lines and CRLF normalization. Byte windows around matches, streamed files and sources over the parse budget stay exact. Use `view:"content"` for quotations. An omitted `view` is `content` for `localFetch` and for a plain `matchString`, and `auto` for a whole file, `ranges` or `block` of `ghGetFileContent`; `output.minifyDefault: true` makes it `compact` on both.
+
+`view:"compact"` also tries short selections. The shared [renderer](../../crates/tools-shared/src/source_view/view/compact.rs) uses the [grammar registry](../../crates/syntax/src/minify/grammars.rs) plus CSS and SCSS. It removes comments and spare whitespace while protecting literals and tool directives. Kept lines retain their own source numbers. Assembly has conflicting comment conventions across assemblers. With Assembly, Bash, PHP, PowerShell, Kotlin, an unknown grammar, extensive syntax errors or an interrupted parse, explicit compact may remove blank lines and trailing whitespace only. Auto keeps the exact selection in these cases.
+
+[Markdown, YAML, TOML and JSON variants](../../crates/syntax/src/minify/apply.rs) stay exact. The reader marks compact text with `minified:true`. A requested outline or explicit compact block may report `viewFallback` with the applied view and reason. An exact auto decision requires no fallback notice. See [view selection](../../crates/tools-shared/src/source_view/view/select.rs) and the [tools reference](../../../../docs/OCTOCODE_TOOLS.md#localfetch). The separate `localSearch.minify` option controls search presentation. GitHub patch and history tools do not take source views.
 
 ## Language servers
 
-Routing order, trust, provisioning, pooling, and memory caps are in [LSP_SERVER_LIFECYCLE.md](LSP_SERVER_LIFECYCLE.md). Managed installs (`npx octocode-mcp lsp-server install`) cover `rust-analyzer` and `clangd`; every other built-in route uses an installed executable. A custom `lsp-servers.json` entry adds or replaces a route for any extension. An IDE provider or language server supplies semantic results. If a server is unavailable, a supported file can return labeled syntax candidates. [Result levels](../../../../docs/OCTOCODE_TOOLS.md#lspsearch) Use `localFetch view:"symbols"` for syntax outlines or Markdown headings without a server; Markdown LSP needs a custom server route.
+Run `octocode-mcp lsp-server status --json` to see the effective routes and their availability. A standard npm install includes the optional `tsgo` server for TypeScript on supported hosts. Managed installs cover `rust-analyzer` and `clangd`. A custom `lsp-servers.json` entry can add or replace a route, including for Markdown. See [server selection and trust](LSP_SERVER_LIFECYCLE.md).
+
+Read the [reported result level](../../../../docs/OCTOCODE_TOOLS.md#lspsearch) before relying on a binding. A syntax or text fallback supplies candidates to inspect. For missing semantic coverage, report the affected files and operation.
 
 ## Verify a build
 
-Read the grammar inventory (above), then exercise the public path. Don't infer grammar support from an LSP route.
+After reading the inventory, try a structural query on a snippet. For a trusted workspace, compare declaration spans and the server outline on the same file. Replace `src/file.ts` with an existing path.
 
 ```bash
-npx octocode-mcp astSearch '{"queries":[{"operation":"symbols","path":"src/file.ts"}]}'
-npx octocode-mcp lspSearch '{"queries":[{"operation":"documentSymbols","path":"src/file.ts"}]}'
+octocode-mcp structureSearch '{"queries":[{"operation":"match","content":"function f():void { ping(); }","parser":"typescript","rule":{"kind":"call_expression"}}]}'
+octocode-mcp structureSearch '{"queries":[{"operation":"symbols","path":"src/file.ts"}]}'
+octocode-mcp lspSearch '{"queries":[{"operation":"documentSymbols","path":"src/file.ts"}]}'
 yarn workspace @octocodeai/octocode-native test:rust
 yarn workspace @octocodeai/octocode-native test:node
 ```

@@ -12,9 +12,12 @@
 // (graph-cache.ts, namespace `search-index`) by the digest of the chunk result it was read from, so another result
 // directory whose chunks came from that cache reads no source for them.
 import { createHash } from 'node:crypto';
-import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
+import { fileStamp } from './lib/file-stamp.ts';
+import { dirname, isAbsolute, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { isSensitiveCredentialPath, safeContainedFile } from './contain.ts';
+import { writeFileAtomicSync } from './out-lock.ts';
 import {
   attachSearchIndex,
   SIDECAR_VERSION,
@@ -25,7 +28,7 @@ import { CHUNK_DATA } from './section.ts';
 import { getDerived, putDerived, type DerivedOptions } from './graph-cache.ts';
 import type { QueryData } from './query-index.ts';
 import type { FileNode } from './types.ts';
-import { absOf, prefixOf, rootOf } from '../ids.ts';
+import { prefixOf, rootOf } from '../ids.ts';
 import { attachDiskQueryReplay } from './query-replay-store.ts';
 
 /** The sidecar's file name, beside data.json. */
@@ -174,7 +177,12 @@ function docsOf(
     if (f.kind === 'package' || !root) continue;
     let source: Buffer;
     try {
-      source = readFileSync(absOf(root, f.id));
+      if (!f.id || f.id.includes('\0') || isAbsolute(f.id))
+        throw new Error('outside-root');
+      const { abs, rel } = safeContainedFile(root, f.id, 'searchable file');
+      if (isSensitiveCredentialPath(rel) || isSensitiveCredentialPath(abs))
+        throw new Error('sensitive-credential');
+      source = readFileSync(abs);
     } catch (error) {
       unread.push({
         file: f.id,
@@ -311,10 +319,8 @@ export function buildSearchIndex(
     cache
   );
   const file = join(dirname(dataPath), SEARCH_INDEX);
-  const temp = `${file}.${process.pid}.tmp`;
   try {
-    writeFileSync(temp, JSON.stringify(sidecar));
-    renameSync(temp, file);
+    writeFileAtomicSync(file, JSON.stringify(sidecar));
   } catch {
     // A result directory this process cannot write: the sidecar serves this process only.
   }
@@ -339,8 +345,8 @@ export function readSearchIndex(
 }
 
 const statKey = (path: string) => {
-  const s = statSync(path, { throwIfNoEntry: false });
-  return s ? `${s.ino}:${s.size}:${s.mtimeMs}` : null;
+  const s = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return s ? fileStamp(s) : null;
 };
 
 /**
@@ -351,17 +357,56 @@ const statKey = (path: string) => {
 export function withSearchIndex(
   D: QueryData,
   dataPath: string,
-  { cache = {} }: Pick<BuildOptions, 'cache'> = {}
+  {
+    cache = {},
+    initialBytes,
+  }: Pick<BuildOptions, 'cache'> & { initialBytes?: Buffer } = {}
 ) {
   const loaded = statKey(dataPath);
+  const sidecarPath = join(dirname(dataPath), SEARCH_INDEX);
+  let cachedSidecarKey: string | null = null;
+  let cachedSidecarBytes: Buffer | null = null;
+  let cachedDigest: string | undefined;
+
+  const readSidecarBytesOnce = (): Buffer | null => {
+    const key = statKey(sidecarPath);
+    if (!key) {
+      cachedSidecarKey = null;
+      cachedSidecarBytes = null;
+      return null;
+    }
+    if (key === cachedSidecarKey && cachedSidecarBytes)
+      return cachedSidecarBytes;
+    cachedDigest = undefined;
+    try {
+      cachedSidecarBytes = readFileSync(sidecarPath);
+      cachedSidecarKey = key;
+      return cachedSidecarBytes;
+    } catch {
+      cachedSidecarKey = null;
+      cachedSidecarBytes = null;
+      return null;
+    }
+  };
+
   const source = () => {
-    const bytes = readFileSync(dataPath);
-    if (statKey(dataPath) !== loaded)
-      return sidecarFor(dataPath, D, bytes, cache);
-    return (
-      readSearchIndex(dataPath, bytes) ??
-      buildSearchIndex(dataPath, { data: D, bytes, cache })
-    );
+    const currentKey = statKey(dataPath);
+    const bytes =
+      initialBytes && currentKey !== null && currentKey === loaded
+        ? initialBytes
+        : readFileSync(dataPath);
+    if (currentKey !== loaded) return sidecarFor(dataPath, D, bytes, cache);
+    const rawSidecar = readSidecarBytesOnce();
+    if (rawSidecar) {
+      try {
+        const found = JSON.parse(rawSidecar.toString('utf8')) as SearchSidecar;
+        if (found.version === SIDECAR_VERSION && found.data === digestOf(bytes))
+          return found;
+      } catch {
+        // Rebuilt below when unreadable or malformed.
+      }
+    }
+    return buildSearchIndex(dataPath, { data: D, bytes, cache });
   };
   attachSearchIndex(D, source);
   let observed: string | undefined;
@@ -369,15 +414,16 @@ export function withSearchIndex(
     attachDiskQueryReplay(
       D,
       tokens => {
-        if (tokens[0]?.toLowerCase() !== 'search') return '';
-        let current: string;
-        try {
-          current = createHash('sha256')
-            .update(readFileSync(join(dirname(dataPath), SEARCH_INDEX)))
-            .digest('hex');
-        } catch {
-          current = 'no-search-sidecar';
-        }
+        const op = tokens[0]?.toLowerCase();
+        if (
+          op !== 'search' &&
+          !(op === 'about' && tokens.some(t => t.includes('#')))
+        )
+          return '';
+        const rawSidecar = readSidecarBytesOnce();
+        const current = rawSidecar
+          ? (cachedDigest ??= digestOf(rawSidecar))
+          : 'no-search-sidecar';
         if (observed !== undefined && observed !== current)
           attachSearchIndex(D, source);
         observed = current;

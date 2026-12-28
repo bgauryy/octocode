@@ -14,8 +14,8 @@ use super::*;
 use crate::lsp_search::cancellable;
 use crate::lsp_search::recovery::get_locations;
 use crate::lsp_search::scope::canonical_uri;
-use octocode_engine::lsp::client::LocationRequest;
-use octocode_engine::lsp::types::LspCodeSnippet;
+use octocode_lsp::client::LocationRequest;
+use octocode_lsp::types::LspCodeSnippet;
 
 /// How a candidate's occurrence is proven a use of the anchor's symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +28,7 @@ pub(in super::super) enum SiteProof {
 
 impl SiteProof {
     pub(in super::super) fn of(language_id: Option<&str>) -> Self {
-        if octocode_engine::lsp::family::is_c_family(language_id) {
+        if octocode_lsp::family::is_c_family(language_id) {
             Self::AnchorReferences
         } else {
             Self::DefinitionChain
@@ -131,7 +131,7 @@ pub(super) fn file_verdict(file: String, sites: Vec<(Spot, SiteState)>) -> FileV
 /// Whether clangd reads a compile command for `anchor`'s directory.
 fn compile_database_found(client: &NativeLspClient, anchor: &str) -> bool {
     let directory = Path::new(anchor).parent().unwrap_or(Path::new(anchor));
-    octocode_engine::lsp::clangd_database::reads_compile_command(client.config(), directory)
+    octocode_lsp::clangd_database::reads_compile_command(client.config(), directory)
 }
 
 /// Whether `location` starts at the zero-based `line`/`character` of `file`
@@ -306,11 +306,9 @@ pub(super) async fn verify_by_references(
     for (file, spots) in parsed {
         cancel.check().map_err(LspFailure::cancelled)?;
         let code_lines = match sources.get(&file).await {
-            Some(source) => octocode_engine::lsp::resolver::code_occurrence_lines(
-                &file,
-                &source.content,
-                symbol,
-            ),
+            Some(source) => {
+                octocode_lsp::resolver::code_occurrence_lines(&file, &source.content, symbol)
+            }
             None => None,
         };
         let mut sites = Vec::with_capacity(spots.len());

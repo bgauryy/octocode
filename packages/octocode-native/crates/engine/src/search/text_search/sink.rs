@@ -4,7 +4,9 @@ use super::mode::MatchWork;
 use super::state::{Charge, Held, context_weight, match_weight, raw_weight};
 use crate::num::saturating_u32;
 use crate::search::declaration;
-use crate::search::text_parser::{FileEntry, RawMatch, strip_trailing_newline};
+use crate::search::text_parser::{
+    FileEntry, RawMatch, strip_trailing_newline, strip_trailing_newline_str,
+};
 use crate::text::interior_offset;
 use crate::text::utf8_offsets::byte_to_utf16_offset;
 use crate::types::TextSearchMatch;
@@ -20,7 +22,7 @@ mod long_line;
 mod row_window;
 #[cfg(test)]
 pub(super) use columns::stepped;
-use columns::{SpanColumns, block_text, span_value};
+use columns::{SpanColumns, block_str, block_text, span_value};
 
 /// Whether `found`, a match in a matched block's `bytes`, is an empty match
 /// past the block's last line break: the start of a line the block does not
@@ -112,17 +114,14 @@ pub(super) struct CollectSink<'a, M: Matcher> {
     pub(super) not_utf8: bool,
     /// One matcher per searched term (empty: none counted).
     pub(super) terms: &'a [M],
+    /// Optional single-pass DFA pre-gate over `terms` (`len >= 4`).
+    pub(super) term_set: Option<&'a regex::bytes::RegexSet>,
     /// Per term of `terms`: its matches (when submatches are enumerated)
     /// or the matched lines holding it.
     pub(super) term_counts: Vec<u32>,
     /// The search's test-code scope and this file's path: matched lines
     /// on the other side are left out.
     pub(super) test_code: Option<(&'a crate::types::TestCodeScope, &'a std::path::Path)>,
-    /// The search's line scope and this file's path: matched lines outside
-    /// its spans are left out.
-    pub(super) line_scope: Option<(&'a crate::types::LineScope, &'a std::path::Path)>,
-    /// This file's kept spans, read on its first matched line.
-    pub(super) scope_spans: Option<std::sync::Arc<Vec<[u32; 2]>>>,
     /// The search's deferred-line inspector and this file's path.
     pub(super) inspect_deferred: Option<(&'a crate::types::DeferredInspector, &'a std::path::Path)>,
     /// This file's test-only spans, read on its first matched line.
@@ -135,6 +134,8 @@ pub(super) struct CollectSink<'a, M: Matcher> {
     /// ([`crate::types::ServedText::written`]): a match taking any of their
     /// bytes is no match (empty for a file searched as its own bytes).
     pub(super) written: &'a [std::ops::Range<usize>],
+    /// Streaming written spans for [`crate::types::StreamedJudgeOutcome::Streamed`].
+    pub(super) streamed_written: Option<&'a crate::types::StreamedWritten>,
     /// An inverted search of a judged text ran over the text with `written`
     /// made filler, so a line whose only match is a placeholder's spelling
     /// is no match: the whole text as served, from which each line reads.
@@ -162,15 +163,15 @@ impl<'a, M: Matcher> CollectSink<'a, M> {
         Self {
             charge: Charge::new(held),
             terms,
+            term_set: None,
             term_counts: vec![0; terms.len()],
             test_code: None,
-            line_scope: None,
-            scope_spans: None,
             inspect_deferred: None,
             test_spans: None,
             test_lines_excluded: 0,
             source: None,
             written: &[],
+            streamed_written: None,
             inverted_over: None,
             matcher,
             entry: FileEntry::new(),
@@ -234,7 +235,6 @@ impl<M: Matcher> CollectSink<'_, M> {
                 match_len,
                 value_digest: TextSearchMatch::digest_of(&value),
                 value,
-                count: None,
                 rank: None,
                 window_start: None,
             };
@@ -256,7 +256,6 @@ impl<M: Matcher> CollectSink<'_, M> {
                 match_len: 0,
                 value_digest: TextSearchMatch::digest_of(&line_text),
                 value: line_text,
-                count: None,
                 rank: None,
                 window_start: None,
             };
@@ -268,29 +267,53 @@ impl<M: Matcher> CollectSink<'_, M> {
     /// The row of `bytes`, whole lines from `line_number` holding one group
     /// of matches ([`line_groups`]), its first hit covering `first_match`.
     fn line_row(&mut self, bytes: &[u8], line_number: u32, first_match: Option<(usize, usize)>) {
-        let (line_text, not_utf8) = block_text(bytes);
+        let (decoded, not_utf8) = block_str(bytes);
         self.not_utf8 |= not_utf8;
-        let line_text = strip_trailing_newline(line_text);
         let (start, end) = first_match.unwrap_or((0, 0));
-        let byte = interior_offset(bytes, start).min(line_text.len());
-        let column = saturating_u32(byte_to_utf16_offset(&line_text, byte));
-        let byte_offset = saturating_u32(byte);
-        let match_len = saturating_u32(interior_offset(bytes, end).saturating_sub(byte));
         if self.work.deferred_line {
-            let mut hit = crate::search::text_parser::line_match(
-                &line_text,
+            let line_text = strip_trailing_newline_str(&decoded);
+            let byte = if not_utf8 {
+                interior_offset(bytes, start)
+            } else {
+                start
+            }
+            .min(line_text.len());
+            let end_byte = if not_utf8 {
+                interior_offset(bytes, end)
+            } else {
+                end
+            };
+            let column = saturating_u32(byte_to_utf16_offset(line_text, byte));
+            let byte_offset = saturating_u32(byte);
+            let match_len = saturating_u32(end_byte.saturating_sub(byte));
+            let mut hit = crate::search::text_parser::line_match_deferred(
+                line_text,
                 line_number,
                 column,
                 (byte_offset, match_len),
             );
             if let Some((inspector, path)) = self.inspect_deferred {
-                (inspector.0)(path, &mut hit);
+                (inspector.0)(path, line_text, &mut hit);
             } else {
-                hit.value = String::new();
                 hit.deferred = Some(0);
             }
             self.entry.prepared.push(hit);
         } else {
+            let line_text = strip_trailing_newline(decoded.into_owned());
+            let byte = if not_utf8 {
+                interior_offset(bytes, start)
+            } else {
+                start
+            }
+            .min(line_text.len());
+            let end_byte = if not_utf8 {
+                interior_offset(bytes, end)
+            } else {
+                end
+            };
+            let column = saturating_u32(byte_to_utf16_offset(&line_text, byte));
+            let byte_offset = saturating_u32(byte);
+            let match_len = saturating_u32(end_byte.saturating_sub(byte));
             self.entry.raw_matches.push(RawMatch {
                 line_text,
                 line_number,
@@ -313,21 +336,12 @@ impl<M: Matcher> CollectSink<'_, M> {
         fits
     }
 
-    /// Whether the line scope and the test-code scope keep the matched block
-    /// at 1-based `line`; one the test-code scope leaves out is counted.
-    /// Each scope's spans are read on the file's first matched line, so a
-    /// file without hits is never parsed.
-    fn keeps_line(&mut self, line: u32, bytes: &[u8]) -> bool {
-        if let Some((scope, path)) = self.line_scope {
-            let spans = self.scope_spans.get_or_insert_with(|| (scope.spans)(path));
-            if !crate::types::LineScope::keeps(spans, line) {
-                return false;
-            }
-        }
+    /// Whether 1-based `line` is kept by the test-code scope (`true` when no
+    /// scope is active).
+    fn line_allowed_by_test_scope(&mut self, line: u32) -> bool {
         let Some((scope, path)) = self.test_code else {
             return true;
         };
-        // A test path is test code whole; any other file's spans say.
         let spans = self.test_spans.get_or_insert_with(|| {
             if (scope.test_path)(path) {
                 std::sync::Arc::new(vec![crate::types::WHOLE_FILE])
@@ -338,7 +352,24 @@ impl<M: Matcher> CollectSink<'_, M> {
         let test = spans
             .iter()
             .any(|[start, end]| (*start..=*end).contains(&line));
-        if test == scope.keep_test {
+        test == scope.keep_test
+    }
+
+    /// Whether every line in `first_line..first_line + line_count` is allowed
+    /// by the active test-code scope.
+    fn span_allowed_by_test_scope(&mut self, first_line: u32, line_count: u32) -> bool {
+        if self.test_code.is_none() {
+            return true;
+        }
+        (0..line_count.max(1))
+            .all(|delta| self.line_allowed_by_test_scope(first_line.saturating_add(delta)))
+    }
+
+    /// Whether the test-code scope keeps the matched block at 1-based
+    /// `line`; one it leaves out is counted. The scope's spans are read on
+    /// the file's first matched line, so a file without hits is never parsed.
+    fn keeps_line(&mut self, line: u32, bytes: &[u8]) -> bool {
+        if self.line_allowed_by_test_scope(line) {
             return true;
         }
         let lines = saturating_u32(bytes.split_inclusive(|&b| b == b'\n').count().max(1));
@@ -360,9 +391,10 @@ impl<M: Matcher> CollectSink<'_, M> {
     ) -> std::io::Result<()> {
         let failed = |error: M::Error| std::io::Error::other(error.to_string());
         let terms = self.terms;
+        let candidates = self.term_set.map(|set| set.matches(bytes));
         if self.work.terms_by_line {
             let lines = saturating_u32(bytes.split_inclusive(|&b| b == b'\n').count().max(1));
-            for (index, term) in terms.iter().enumerate() {
+            let mut eval_line = |index: usize, term: &M| -> std::io::Result<()> {
                 let holds = if hidden.is_empty() {
                     term.is_match(bytes).map_err(failed)?
                 } else {
@@ -371,13 +403,23 @@ impl<M: Matcher> CollectSink<'_, M> {
                 if holds {
                     self.term_counts[index] = self.term_counts[index].saturating_add(lines);
                 }
+                Ok(())
+            };
+            if let Some(matched) = &candidates {
+                for index in matched.iter() {
+                    eval_line(index, &terms[index])?;
+                }
+            } else {
+                for (index, term) in terms.iter().enumerate() {
+                    eval_line(index, term)?;
+                }
             }
             return Ok(());
         }
         // A block's terms count whole, page cut or not; only the caller's
         // cancellation ends a long line's count early.
         let (stop, cancelled) = (self.stop, self.cancelled);
-        for (index, term) in terms.iter().enumerate() {
+        let mut eval_occurrences = |index: usize, term: &M| -> std::io::Result<()> {
             let mut found: u32 = 0;
             super::written::each_own(term, bytes, hidden, |matched| {
                 if past_block_end(bytes, matched) {
@@ -392,6 +434,16 @@ impl<M: Matcher> CollectSink<'_, M> {
             })
             .map_err(failed)?;
             self.term_counts[index] = self.term_counts[index].saturating_add(found);
+            Ok(())
+        };
+        if let Some(matched) = &candidates {
+            for index in matched.iter() {
+                eval_occurrences(index, &terms[index])?;
+            }
+        } else {
+            for (index, term) in terms.iter().enumerate() {
+                eval_occurrences(index, term)?;
+            }
         }
         Ok(())
     }
@@ -464,28 +516,177 @@ impl<M: Matcher> Sink for CollectSink<'_, M> {
         // What the judge wrote in this block: a block whose every match takes
         // some of it holds no match of the source's text. An inverted search
         // already left such lines out of its matches.
-        let hidden = super::written::within(self.written, at..at.saturating_add(bytes.len()));
+        let hidden = match self.streamed_written {
+            Some(streamed) => streamed.within(at..at.saturating_add(bytes.len())),
+            None => super::written::within(self.written, at..at.saturating_add(bytes.len())),
+        };
         if self.inverted_over.is_none()
             && !hidden.is_empty()
             && own_match(self.matcher, bytes, &hidden)? == Some(false)
         {
             return Ok(true);
         }
-        if !self.keeps_line(line_number, bytes) {
-            return Ok(true);
-        }
+        let has_interior_break =
+            memchr::memchr(b'\n', bytes.strip_suffix(b"\n").unwrap_or(bytes)).is_some();
+        let total_block_lines = if has_interior_break {
+            1u32.saturating_add(saturating_u32(
+                memchr::memchr_iter(b'\n', bytes.strip_suffix(b"\n").unwrap_or(bytes)).count(),
+            ))
+        } else {
+            1
+        };
+        // For single-line blocks or multiline blocks whose lines all sit on
+        // the same side of the test-code boundary, keep/drop the block whole.
+        // When a multiline block straddles a `#[cfg(test)]` boundary, filter
+        // per line group / span so neither production nor test lines leak.
+        let mixed_test_block = if self.test_code.is_some() && has_interior_break {
+            let mut any_kept = false;
+            let mut any_excluded = false;
+            for delta in 0..total_block_lines {
+                if self.line_allowed_by_test_scope(line_number.saturating_add(delta)) {
+                    any_kept = true;
+                } else {
+                    any_excluded = true;
+                }
+                if any_kept && any_excluded {
+                    break;
+                }
+            }
+            if !any_kept {
+                self.test_lines_excluded =
+                    self.test_lines_excluded.saturating_add(total_block_lines);
+                return Ok(true);
+            }
+            any_excluded
+        } else {
+            if !self.keeps_line(line_number, bytes) {
+                return Ok(true);
+            }
+            false
+        };
         let mut count: u32 = 0;
         let mut first_start = None;
+        let mut first_match = None;
         let mut spans = Vec::new();
         let long_line = long_line::is_long(bytes);
         let (raw_rows, prepared_rows) = (self.entry.raw_matches.len(), self.entry.prepared.len());
+
+        if mixed_test_block {
+            let mut kept_lines: u32 = 0;
+            let mut excluded_lines: u32 = 0;
+            if self.work.collect_spans {
+                let prev_len = self.om_matches.len();
+                let _ = if long_line {
+                    self.collect_long_spans(bytes, line_number, (&mut first_start, &hidden))?
+                } else {
+                    self.collect_spans(bytes, line_number, (&mut first_start, &hidden))?
+                };
+                let collected = self.om_matches.split_off(prev_len);
+                let mut seen_kept_lines = std::collections::BTreeSet::new();
+                let mut seen_excluded_lines = std::collections::BTreeSet::new();
+                for span in collected {
+                    let span_lines = span
+                        .last_line
+                        .map_or(1, |last| last.saturating_sub(span.line).saturating_add(1));
+                    if self.span_allowed_by_test_scope(span.line, span_lines) {
+                        count = count.saturating_add(1);
+                        for delta in 0..span_lines {
+                            seen_kept_lines.insert(span.line.saturating_add(delta));
+                        }
+                        self.om_matches.push(span);
+                    } else {
+                        for delta in 0..span_lines {
+                            seen_excluded_lines.insert(span.line.saturating_add(delta));
+                        }
+                    }
+                }
+                kept_lines = saturating_u32(seen_kept_lines.len());
+                excluded_lines = saturating_u32(seen_excluded_lines.len());
+                self.test_lines_excluded = self.test_lines_excluded.saturating_add(excluded_lines);
+                if count == 0 {
+                    return Ok(true);
+                }
+                if !self.terms.is_empty() {
+                    self.count_terms(bytes, &hidden)?;
+                }
+                self.submatches = self.submatches.saturating_add(count);
+                self.matched_lines = self.matched_lines.saturating_add(kept_lines.max(1));
+                let rows = self.entry.raw_matches[raw_rows..]
+                    .iter()
+                    .map(raw_weight)
+                    .sum::<usize>()
+                    + self.entry.prepared[prepared_rows..]
+                        .iter()
+                        .map(match_weight)
+                        .sum::<usize>();
+                return Ok(self.hold(rows));
+            }
+            let (stop, cancelled) = (self.stop, self.cancelled);
+            super::written::each_own(self.matcher, bytes, &hidden, |matched| {
+                if past_block_end(bytes, matched) {
+                    return true;
+                }
+                if !keep_going(cancelled, stop, saturating_u32(spans.len())) {
+                    return false;
+                }
+                spans.push((matched.start(), matched.end()));
+                true
+            })
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+            let groups = line_groups(bytes, &spans);
+            for group in groups {
+                let group_bytes = bytes.get(group.bytes.clone()).unwrap_or_default();
+                let group_line = line_number.saturating_add(group.first_line);
+                let group_line_count =
+                    saturating_u32(group_bytes.split_inclusive(|&b| b == b'\n').count().max(1));
+                if !self.span_allowed_by_test_scope(group_line, group_line_count) {
+                    excluded_lines = excluded_lines.saturating_add(group_line_count);
+                    continue;
+                }
+                let group_hidden = super::written::within(&hidden, group.bytes.clone());
+                let group_matches = spans
+                    .iter()
+                    .filter(|&&(s, _)| s >= group.bytes.start && s < group.bytes.end)
+                    .count();
+                count = count.saturating_add(saturating_u32(group_matches.max(1)));
+                kept_lines = kept_lines.saturating_add(group_line_count);
+                if self.work.materialize_line {
+                    let first = group
+                        .first_match
+                        .map(|(start, end)| (start - group.bytes.start, end - group.bytes.start));
+                    if long_line::is_long(group_bytes) {
+                        self.long_line_row(group_bytes, group_line, first)?;
+                    } else if !self.window_rows(group_bytes, group_line, &group_hidden)? {
+                        self.line_row(group_bytes, group_line, first);
+                    }
+                }
+                if !self.terms.is_empty() {
+                    self.count_terms(group_bytes, &group_hidden)?;
+                }
+            }
+            self.test_lines_excluded = self.test_lines_excluded.saturating_add(excluded_lines);
+            if kept_lines == 0 {
+                return Ok(true);
+            }
+            self.submatches = self.submatches.saturating_add(count.max(1));
+            self.matched_lines = self.matched_lines.saturating_add(kept_lines);
+            let rows = self.entry.raw_matches[raw_rows..]
+                .iter()
+                .map(raw_weight)
+                .sum::<usize>()
+                + self.entry.prepared[prepared_rows..]
+                    .iter()
+                    .map(match_weight)
+                    .sum::<usize>();
+            return Ok(self.hold(rows));
+        }
 
         if self.work.collect_spans && long_line {
             count = self.collect_long_spans(bytes, line_number, (&mut first_start, &hidden))?;
         } else if self.work.collect_spans {
             count = self.collect_spans(bytes, line_number, (&mut first_start, &hidden))?;
         } else if self.work.enumerate_submatches {
-            let keeps_spans = self.work.materialize_line;
+            let keeps_spans = self.work.materialize_line && has_interior_break;
             let (stop, cancelled) = (self.stop, self.cancelled);
             super::written::each_own(self.matcher, bytes, &hidden, |matched| {
                 if past_block_end(bytes, matched) {
@@ -496,6 +697,7 @@ impl<M: Matcher> Sink for CollectSink<'_, M> {
                     return false;
                 }
                 first_start.get_or_insert(matched.start());
+                first_match.get_or_insert((matched.start(), matched.end()));
                 if keeps_spans {
                     spans.push((matched.start(), matched.end()));
                 }
@@ -503,21 +705,29 @@ impl<M: Matcher> Sink for CollectSink<'_, M> {
             })
             .map_err(|error| std::io::Error::other(error.to_string()))?;
             if self.work.materialize_line {
-                // One row per group of matches; a group that is one line
-                // past a row's bound is shown as a line of one-line mode is.
-                for group in line_groups(bytes, &spans) {
-                    let first = group
-                        .first_match
-                        .map(|(start, end)| (start - group.bytes.start, end - group.bytes.start));
-                    let hidden = super::written::within(&hidden, group.bytes.clone());
-                    let (bytes, line) = (
-                        &bytes[group.bytes],
-                        line_number.saturating_add(group.first_line),
-                    );
-                    if long_line::is_long(bytes) {
-                        self.long_line_row(bytes, line, first)?;
-                    } else if !self.window_rows(bytes, line, &hidden)? {
-                        self.line_row(bytes, line, first);
+                if !has_interior_break {
+                    if long_line {
+                        self.long_line_row(bytes, line_number, first_match)?;
+                    } else if !self.window_rows(bytes, line_number, &hidden)? {
+                        self.line_row(bytes, line_number, first_match);
+                    }
+                } else {
+                    // One row per group of matches; a group that is one line
+                    // past a row's bound is shown as a line of one-line mode is.
+                    for group in line_groups(bytes, &spans) {
+                        let first = group.first_match.map(|(start, end)| {
+                            (start - group.bytes.start, end - group.bytes.start)
+                        });
+                        let hidden = super::written::within(&hidden, group.bytes.clone());
+                        let (bytes, line) = (
+                            bytes.get(group.bytes).unwrap_or_default(),
+                            line_number.saturating_add(group.first_line),
+                        );
+                        if long_line::is_long(bytes) {
+                            self.long_line_row(bytes, line, first)?;
+                        } else if !self.window_rows(bytes, line, &hidden)? {
+                            self.line_row(bytes, line, first);
+                        }
                     }
                 }
             }
@@ -527,7 +737,13 @@ impl<M: Matcher> Sink for CollectSink<'_, M> {
             self.count_terms(bytes, &hidden)?;
         }
         self.submatches = self.submatches.saturating_add(count.max(1));
-        let lines = saturating_u32(bytes.split_inclusive(|&b| b == b'\n').count().max(1));
+        let lines = if has_interior_break {
+            1u32.saturating_add(saturating_u32(
+                memchr::memchr_iter(b'\n', bytes.strip_suffix(b"\n").unwrap_or(bytes)).count(),
+            ))
+        } else {
+            1
+        };
         self.matched_lines = self.matched_lines.saturating_add(lines);
         // The block's line row, when one was kept; its spans held as kept.
         let rows = self.entry.raw_matches[raw_rows..]

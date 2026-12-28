@@ -5,8 +5,8 @@ use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// A wrong-case path recovers to the case-corrected file, and a missing
-/// file to its nearest existing directory, never to another missing path.
+/// If the corrected path also fails, list its parent at the resolved commit.
+/// Never offer a call which just failed.
 #[tokio::test]
 async fn gh_file_read_of_a_missing_path_recovers_to_what_exists() {
     let server = MockServer::builder().start().await;
@@ -57,6 +57,7 @@ async fn gh_file_read_of_a_missing_path_recovers_to_what_exists() {
         || ResponseTemplate::new(404).set_body_json(json_fixture(r#"{"message": "Not Found"}"#));
     for missing in [
         "Tokio%2Fsrc%2Flib.rs",
+        "tokio%2Fsrc%2Flib.rs",
         "Tokio%2Fsrc",
         "Tokio",
         "tokio%2Fsrc%2Fnope.rs",
@@ -75,27 +76,15 @@ async fn gh_file_read_of_a_missing_path_recovers_to_what_exists() {
         .expect("error row");
     let data = row_data(&outcome);
     assert_eq!(data["errorCode"], "notFound", "{data}");
-    assert_eq!(
-        crate::support::checks::related_call(data, "ghGetFileContent", |_| true)["input"]["queries"]
-            [0]["path"],
-        "tokio/src/lib.rs",
-        "{data}"
-    );
-    // Recovery leads pin the commit the read resolved, not the movable ref.
-    assert_eq!(
-        crate::support::checks::related_call(data, "ghGetFileContent", |_| true)["input"]["queries"]
-            [0]["ref"],
-        sha,
-        "{data}"
-    );
-    // The case-fixed read is the one repair; no listing beside it.
+    let parent = crate::support::checks::related_call(data, "ghStructure", |_| true);
+    assert_eq!(parent["input"]["queries"][0]["path"], "tokio/src", "{data}");
+    assert_eq!(parent["input"]["queries"][0]["ref"], sha, "{data}");
     assert!(
         !data["related"]
             .as_array()
             .into_iter()
             .flatten()
-            .any(|call| call["tool"] == "ghStructure"
-                && (call["input"]["queries"][0]["operation"] != "refs")),
+            .any(|call| call["tool"] == "ghGetFileContent"),
         "{data}"
     );
     let outcome = call(&runtime, "ghGetFileContent", read("tokio/src/nope.rs"))
@@ -162,6 +151,7 @@ async fn gh_structure_of_a_missing_path_recovers_to_the_nearest_directory() {
     for missing in [
         "src%2Fnope",
         "src%2Ftools",
+        "src%2FTools",
         "no",
         "no%2Fsuch",
         "no%2Fsuch%2Fdir",
@@ -178,7 +168,7 @@ async fn gh_structure_of_a_missing_path_recovers_to_the_nearest_directory() {
         |dir: &str| json!({"operation":"tree","owner":"a","repo":"b","path":dir,"ref":"main"});
     for (requested, nearest) in [
         ("src/nope", "src"),
-        ("src/tools", "src/Tools"),
+        ("src/tools", "src"),
         ("no/such/dir", "."),
     ] {
         let outcome = call(&runtime, "ghStructure", tree(requested))
@@ -237,8 +227,7 @@ async fn gh_structure_of_a_missing_path_recovers_to_the_nearest_directory() {
 /// A missing path is located by reading its parent's tree first, matching
 /// case-insensitively there, and walking up only while a parent is missing:
 /// the commit's recursive tree (194 MB on next.js) is never read. The leads
-/// are the ones the tree gave: the case-corrected file, else the deepest
-/// existing directory.
+/// list the deepest available directory after both file reads fail.
 #[tokio::test]
 async fn a_missing_path_is_located_from_its_parent_listing_without_the_tree() {
     let server = MockServer::builder().start().await;
@@ -301,6 +290,7 @@ async fn a_missing_path_is_located_from_its_parent_listing_without_the_tree() {
     }
     for missing in [
         "Tokio%2Fsrc%2Flib.rs",
+        "tokio%2Fsrc%2Flib.rs",
         "Tokio%2Fsrc",
         "Tokio",
         "tokio%2Fsrc%2Fnope.rs",
@@ -322,9 +312,9 @@ async fn a_missing_path_is_located_from_its_parent_listing_without_the_tree() {
         .expect("error row");
     let data = row_data(&outcome);
     assert_eq!(
-        crate::support::checks::related_call(data, "ghGetFileContent", |_| true)["input"]["queries"]
-            [0]["path"],
-        "tokio/src/lib.rs",
+        crate::support::checks::related_call(data, "ghStructure", |_| true)["input"]["queries"][0]
+            ["path"],
+        "tokio/src",
         "{data}"
     );
     let before = server.received_requests().await.unwrap_or_default().len();

@@ -106,7 +106,7 @@ pub(in crate::source_view) fn outline_recovery_warning(
     redacted: &[usize],
 ) -> Option<String> {
     use octocode_engine::graph::GraphFactCode;
-    // The notes astSearch symbols shows for the same document: which lane
+    // The notes structureSearch symbols shows for the same document: which lane
     // read the file (a nesting past oxc's stack) and a parse or walk that
     // stopped before the end.
     let lanes = document

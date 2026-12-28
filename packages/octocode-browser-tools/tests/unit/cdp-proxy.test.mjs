@@ -16,6 +16,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { WebSocketServer, WebSocket as WsClient } from 'ws';
 import { freePort } from '../fixtures/free-port.mjs';
+import { updateSessionMeta } from '../../dist/engine/session-meta.mjs';
 
 const run = promisify(execFile);
 const engine = join(import.meta.dirname, '../../dist/engine/cdp-proxy.mjs');
@@ -23,8 +24,12 @@ const bin = join(import.meta.dirname, '../../bin/octocode-browser-tools.mjs');
 const LOOPBACK = ['127.0.0.1', '::1'];
 const SECRET_PARAM = 'cookie-value-that-must-never-be-logged';
 
-/** A fake browser: /json/version plus a CDP socket that echoes the method and the session it saw. */
-async function fakeBrowser() {
+/**
+ * A fake browser: /json/version plus a CDP socket that echoes the method and the session it saw.
+ * The workspace holds the consent `open` with attach and acknowledge records for it: the proxy
+ * serves a browser this package did not launch only after that.
+ */
+async function fakeBrowser(workspace) {
   const seen = [];
   const sockets = new Set();
   const http = createHttp();
@@ -71,6 +76,11 @@ async function fakeBrowser() {
     });
   });
   await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
+  updateSessionMeta(
+    http.address().port,
+    { browserEndpoint: '/devtools/browser/fake' },
+    workspace
+  );
   return {
     port: http.address().port,
     seen,
@@ -179,7 +189,7 @@ const upgradeStatus = (port, path, headers = {}) =>
 let cwd, browser, started, urlText, token;
 before(async () => {
   cwd = mkdtempSync(join(tmpdir(), 'octo-proxy-'));
-  browser = await fakeBrowser();
+  browser = await fakeBrowser(cwd);
   const result = await proxyCli(
     cwd,
     'start',
@@ -400,7 +410,7 @@ test('a second start for the same browser, a missing browser and a busy listen p
   assert.match(missing.json.message, /No browser answers/);
   const busy = createServer();
   await new Promise(r => busy.listen(0, '127.0.0.1', r));
-  const other = await fakeBrowser();
+  const other = await fakeBrowser(cwd);
   try {
     const clash = await proxyCli(
       cwd,
@@ -419,7 +429,7 @@ test('a second start for the same browser, a missing browser and a busy listen p
 });
 
 test('stop frees the port and removes the state; the proxy exits when the browser connection drops', async () => {
-  const other = await fakeBrowser();
+  const other = await fakeBrowser(cwd);
   const one = await proxyCli(cwd, 'start', '--port', String(other.port));
   const listenPort = one.json.listenPort;
   const stopped = await proxyCli(cwd, 'stop', '--port', String(other.port));

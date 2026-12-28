@@ -1,5 +1,5 @@
 //! Capped and record-delimited reads of a command's output pipes.
-use super::STDERR_BYTES;
+use super::{ReadError, STDERR_BYTES};
 use std::io::Read;
 
 /// What a capped read kept, whether more arrived, and why it stopped early.
@@ -41,10 +41,10 @@ fn read_to_cap(source: Option<impl Read>, cap: usize) -> Capped {
 pub(super) fn read_capped(
     source: Option<impl Read>,
     cap: usize,
-) -> Result<(Vec<u8>, bool), String> {
+) -> Result<(Vec<u8>, bool), ReadError> {
     let capped = read_to_cap(source, cap);
     match capped.failure {
-        Some(error) => Err(error),
+        Some(error) => Err(error.into()),
         None => Ok((capped.bytes, capped.exceeded)),
     }
 }
@@ -79,15 +79,15 @@ fn with_cut_note(capped: Capped) -> Vec<u8> {
 pub(super) fn read_nul_records(
     source: Option<impl Read>,
     cap: usize,
-    record: &mut (dyn FnMut(&[u8]) -> Result<(), String> + Send),
-) -> Result<(), String> {
+    record: &mut (dyn FnMut(&[u8]) -> Result<(), ReadError> + Send),
+) -> Result<(), ReadError> {
     let Some(mut source) = source else {
         return Ok(());
     };
     let mut pending = Vec::new();
     let mut chunk = [0_u8; 8192];
     loop {
-        let count = source.read(&mut chunk).map_err(|error| error.to_string())?;
+        let count = source.read(&mut chunk)?;
         if count == 0 {
             break;
         }
@@ -98,7 +98,7 @@ pub(super) fn read_nul_records(
             } else {
                 pending.push(*byte);
                 if pending.len() > cap {
-                    return Err(format!("record exceeded the {cap} byte output limit"));
+                    return Err(format!("record exceeded the {cap} byte output limit").into());
                 }
             }
         }
@@ -112,16 +112,14 @@ pub(super) fn read_nul_records(
 /// Hands each piece of `source` to `chunk` as it is read, keeping none.
 pub(super) fn read_chunks(
     source: Option<impl Read>,
-    chunk: &mut (dyn FnMut(&[u8]) -> Result<(), String> + Send),
-) -> Result<(), String> {
+    chunk: &mut (dyn FnMut(&[u8]) -> Result<(), ReadError> + Send),
+) -> Result<(), ReadError> {
     let Some(mut source) = source else {
         return Ok(());
     };
     let mut buffer = vec![0_u8; 64 * 1024];
     loop {
-        let count = source
-            .read(&mut buffer)
-            .map_err(|error| error.to_string())?;
+        let count = source.read(&mut buffer)?;
         if count == 0 {
             return Ok(());
         }

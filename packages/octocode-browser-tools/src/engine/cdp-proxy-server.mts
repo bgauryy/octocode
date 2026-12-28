@@ -54,7 +54,7 @@ export type ProxyOptions = {
 
 type Client = {
   id: number;
-  peer: Peer;
+  peer?: Peer;
   pending: Set<number>;
 };
 type Route = {
@@ -157,7 +157,7 @@ export async function startProxy(options: ProxyOptions): Promise<Proxy> {
   };
   const deliver = (text: string, targets: Iterable<Client>) => {
     for (const client of targets) {
-      client.peer.send(text);
+      client.peer?.send(text);
       stats.events++;
     }
   };
@@ -185,7 +185,7 @@ export async function startProxy(options: ProxyOptions): Promise<Proxy> {
       )
         own(message.result.sessionId, route.client);
       message.id = route.id;
-      route.client.peer.send(JSON.stringify(message));
+      route.client.peer?.send(JSON.stringify(message));
       return;
     }
     const sessionId: string | undefined =
@@ -237,7 +237,6 @@ export async function startProxy(options: ProxyOptions): Promise<Proxy> {
     }
     const client: Client = {
       id: nextClient++,
-      peer: undefined as unknown as Peer,
       pending: new Set(),
     };
     const peer = acceptWebSocket(req, socket, head, {
@@ -246,7 +245,7 @@ export async function startProxy(options: ProxyOptions): Promise<Proxy> {
         try {
           message = JSON.parse(text);
         } catch {
-          client.peer.send(
+          client.peer?.send(
             JSON.stringify({
               error: { code: -32700, message: 'Parse error' },
             })
@@ -254,7 +253,7 @@ export async function startProxy(options: ProxyOptions): Promise<Proxy> {
           return;
         }
         if (typeof message?.id !== 'number') {
-          client.peer.send(
+          client.peer?.send(
             JSON.stringify({
               error: {
                 code: -32600,
@@ -345,7 +344,7 @@ export async function startProxy(options: ProxyOptions): Promise<Proxy> {
     stats: () => ({ ...stats }),
     async close() {
       closing = true;
-      for (const client of clients.values()) client.peer.close(1001);
+      for (const client of clients.values()) client.peer?.close(1001);
       for (const server of servers) {
         server.closeAllConnections();
         await new Promise<void>(resolve => server.close(() => resolve()));

@@ -1,0 +1,641 @@
+[
+  {
+    "id": "stats omitted",
+    "accepted": true,
+    "data": {
+      "operation": "stats",
+      "graph": {
+        "id": "snapshot"
+      }
+    },
+    "tool": "graphQuery"
+  },
+  {
+    "id": "stats empty",
+    "accepted": true,
+    "data": {
+      "operation": "stats",
+      "languages": [],
+      "graph": {
+        "id": "snapshot"
+      }
+    },
+    "tool": "graphQuery"
+  },
+  {
+    "id": "stats current and legacy",
+    "accepted": true,
+    "data": {
+      "operation": "stats",
+      "languages": [
+        {
+          "language": "js",
+          "files": 0,
+          "linking": "relative"
+        },
+        {
+          "language": "ts",
+          "files": 1
+        }
+      ],
+      "graph": {
+        "id": "snapshot"
+      }
+    },
+    "tool": "graphQuery"
+  },
+  {
+    "id": "stats null",
+    "accepted": false,
+    "data": {
+      "operation": "stats",
+      "languages": null,
+      "graph": {
+        "id": "snapshot"
+      }
+    },
+    "tool": "graphQuery"
+  },
+  {
+    "id": "stats wrong count",
+    "accepted": false,
+    "data": {
+      "operation": "stats",
+      "languages": [
+        {
+          "language": "js",
+          "files": "1"
+        }
+      ],
+      "graph": {
+        "id": "snapshot"
+      }
+    },
+    "tool": "graphQuery"
+  },
+  {
+    "id": "stats negative count",
+    "accepted": false,
+    "data": {
+      "operation": "stats",
+      "languages": [
+        {
+          "language": "js",
+          "files": -1
+        }
+      ],
+      "graph": {
+        "id": "snapshot"
+      }
+    },
+    "tool": "graphQuery"
+  },
+  {
+    "id": "stats extra key",
+    "accepted": false,
+    "data": {
+      "operation": "stats",
+      "languages": [
+        {
+          "language": "js",
+          "files": 1,
+          "typo": true
+        }
+      ],
+      "graph": {
+        "id": "snapshot"
+      }
+    },
+    "tool": "graphQuery"
+  },
+  {
+    "id": "impact explicit and compared",
+    "accepted": true,
+    "data": {
+      "operation": "impact",
+      "summary": {
+        "changed": [
+          "a#x"
+        ],
+        "components": [
+          "app"
+        ],
+        "configChanges": [
+          {
+            "path": "package.json",
+            "scope": "."
+          },
+          {
+            "path": "pkg/package.json",
+            "scope": "pkg",
+            "seeded": false,
+            "keys": [
+              "name"
+            ]
+          }
+        ]
+      },
+      "graph": {
+        "id": "snapshot"
+      }
+    },
+    "tool": "graphQuery"
+  },
+  {
+    "id": "impact invalid key",
+    "accepted": false,
+    "data": {
+      "operation": "impact",
+      "summary": {
+        "configChanges": [
+          {
+            "path": "package.json",
+            "scope": ".",
+            "keys": [
+              false
+            ]
+          }
+        ]
+      },
+      "graph": {
+        "id": "snapshot"
+      }
+    },
+    "tool": "graphQuery"
+  },
+  {
+    "id": "invalid import",
+    "accepted": false,
+    "data": {
+      "operation": "dependents",
+      "summary": {
+        "unlinkedPathImports": [
+          {
+            "path": "a",
+            "line": "2",
+            "message": "missing"
+          }
+        ]
+      },
+      "graph": {
+        "id": "snapshot"
+      }
+    },
+    "tool": "graphQuery"
+  },
+  {
+    "id": "resolved id",
+    "accepted": true,
+    "data": {
+      "operation": "issues",
+      "baseline": {
+        "resolvedFindings": [
+          {
+            "id": "fixed"
+          }
+        ]
+      },
+      "graph": {
+        "id": "snapshot"
+      }
+    },
+    "tool": "graphQuery"
+  },
+  {
+    "id": "missing resolved id",
+    "accepted": false,
+    "data": {
+      "operation": "issues",
+      "baseline": {
+        "resolvedFindings": [
+          {}
+        ]
+      },
+      "graph": {
+        "id": "snapshot"
+      }
+    },
+    "tool": "graphQuery"
+  },
+  {
+    "id": "mixed alternatives",
+    "tool": "lspSearch",
+    "accepted": true,
+    "data": {
+      "matches": [
+        {
+          "line": 1,
+          "column": 1
+        }
+      ],
+      "resolvedSymbol": {
+        "alternatives": [
+          {
+            "occurrence": 0,
+            "foundAtColumn": 2,
+            "symbolName": "obj.x"
+          },
+          {
+            "foundAtLine": 3,
+            "foundAtColumn": 1,
+            "lineDeviation": 2
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "null anchor",
+    "tool": "lspSearch",
+    "accepted": false,
+    "data": {
+      "matches": [
+        {
+          "line": 1,
+          "column": 1
+        }
+      ],
+      "resolvedSymbol": {
+        "alternatives": [
+          null
+        ]
+      }
+    }
+  },
+  {
+    "id": "missing occurrence",
+    "tool": "lspSearch",
+    "accepted": false,
+    "data": {
+      "matches": [
+        {
+          "line": 1,
+          "column": 1
+        }
+      ],
+      "resolvedSymbol": {
+        "alternatives": [
+          {
+            "foundAtColumn": 2
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "zero column",
+    "tool": "lspSearch",
+    "accepted": false,
+    "data": {
+      "matches": [
+        {
+          "line": 1,
+          "column": 1
+        }
+      ],
+      "resolvedSymbol": {
+        "alternatives": [
+          {
+            "occurrence": 0,
+            "foundAtColumn": 0,
+            "symbolName": "obj.x"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "mixed anchor",
+    "tool": "lspSearch",
+    "accepted": false,
+    "data": {
+      "matches": [
+        {
+          "line": 1,
+          "column": 1
+        }
+      ],
+      "resolvedSymbol": {
+        "alternatives": [
+          {
+            "occurrence": 0,
+            "foundAtColumn": 1,
+            "symbolName": "obj.x",
+            "foundAtLine": 3,
+            "lineDeviation": 2
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "map declarations",
+    "tool": "graphQuery",
+    "accepted": true,
+    "data": {
+      "operation": "map",
+      "graph": {
+        "id": "snapshot"
+      },
+      "rows": [
+        {
+          "path": "src/a.ts",
+          "declarations": [
+            {
+              "symbolName": "run",
+              "kind": "function",
+              "line": 2,
+              "params": "(x)",
+              "refs": 3
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "bad declaration",
+    "tool": "graphQuery",
+    "accepted": false,
+    "data": {
+      "operation": "map",
+      "graph": {
+        "id": "snapshot"
+      },
+      "rows": [
+        {
+          "declarations": [
+            {
+              "symbolName": "run",
+              "kind": "function",
+              "line": "x"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "cycle hops",
+    "tool": "graphQuery",
+    "accepted": true,
+    "data": {
+      "operation": "cycles",
+      "graph": {
+        "id": "snapshot"
+      },
+      "rows": [
+        {
+          "nodes": [
+            "a",
+            "b"
+          ],
+          "witness": [
+            {
+              "from": "a",
+              "line": 1
+            },
+            {
+              "from": "b"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "invalid node",
+    "tool": "graphQuery",
+    "accepted": false,
+    "data": {
+      "operation": "cycles",
+      "graph": {
+        "id": "snapshot"
+      },
+      "rows": [
+        {
+          "nodes": [
+            false
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "drift files",
+    "tool": "graphQuery",
+    "accepted": true,
+    "data": {
+      "operation": "drift",
+      "graph": {
+        "id": "snapshot"
+      },
+      "rows": [
+        {
+          "category": "cycle",
+          "change": "resolved",
+          "files": [
+            "a",
+            "b"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "issue evidence",
+    "tool": "graphQuery",
+    "accepted": true,
+    "data": {
+      "operation": "issues",
+      "graph": {
+        "id": "snapshot"
+      },
+      "rows": [
+        {
+          "evidence": {
+            "members": [
+              "a",
+              "b"
+            ],
+            "dirs": [
+              "lib"
+            ],
+            "exports": [
+              "x"
+            ],
+            "witness": [
+              {
+                "from": "lib",
+                "to": "src",
+                "via": {
+                  "from": "a",
+                  "to": "b"
+                }
+              }
+            ],
+            "suggestedCuts": [
+              {
+                "from": "a",
+                "to": "b",
+                "line": 1
+              }
+            ],
+            "mentionedIn": {
+              "x": [
+                "a.ts:3"
+              ]
+            },
+            "textMentions": {
+              "x": [
+                {
+                  "path": "a.ts",
+                  "line": 3
+                },
+                {
+                  "id": 0,
+                  "sourceOrigin": "identity"
+                }
+              ]
+            },
+            "sites": [
+              {
+                "path": "a"
+              },
+              {
+                "message": "missing",
+                "lines": [
+                  1,
+                  2
+                ]
+              },
+              {
+                "from": "a",
+                "to": "b",
+                "line": null
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "bad issue evidence",
+    "tool": "graphQuery",
+    "accepted": false,
+    "data": {
+      "operation": "issues",
+      "graph": {
+        "id": "snapshot"
+      },
+      "rows": [
+        {
+          "evidence": {
+            "sites": [
+              {
+                "lines": [
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "issue notes",
+    "tool": "graphQuery",
+    "accepted": true,
+    "data": {
+      "graph": {
+        "id": "snapshot"
+      },
+      "operation": "issues",
+      "summary": {
+        "notes": [
+          "legacy",
+          {
+            "detectors": [
+              "a"
+            ],
+            "skipped": "missing context"
+          },
+          {
+            "filter": "minTier",
+            "explanation": "filtered"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "diagnostic location",
+    "tool": "lspSearch",
+    "accepted": true,
+    "data": {
+      "matches": [
+        {
+          "message": "example",
+          "relatedInformation": [
+            {
+              "message": "elsewhere",
+              "location": {
+                "path": "b.ts",
+                "line": 3,
+                "column": 1
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "snippet indices",
+    "tool": "structureSearch",
+    "accepted": true,
+    "data": {
+      "files": [
+        {
+          "path": "a.ts",
+          "matches": [
+            {
+              "line": 1,
+              "value": "a",
+              "matchIndices": [
+                {
+                  "start": 0,
+                  "end": 1,
+                  "lineOffset": 0
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "bad snippet indices",
+    "tool": "structureSearch",
+    "accepted": false,
+    "data": {
+      "files": [
+        {
+          "path": "a.ts",
+          "matches": [
+            {
+              "line": 1,
+              "value": "a",
+              "matchIndices": [
+                false
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

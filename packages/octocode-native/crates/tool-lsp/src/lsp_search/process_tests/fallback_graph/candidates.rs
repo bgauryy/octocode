@@ -8,7 +8,7 @@ use super::*;
 /// candidate pages reach the last one. No limit is terminal.
 #[test]
 fn a_deeper_type_past_one_candidate_window_resumes_and_reaches_every_candidate() {
-    let cap = crate::lsp_search::walk::MAX_HIERARCHY_NODES;
+    let cap = crate::lsp_search::walk::HierarchyBounds::for_window(16_000).max_nodes;
     let mut content = "export class Base {}\nexport class Other {}\nexport class Mid extends Base {}\nexport class First extends Mid {}\n".to_owned();
     for index in 1..cap {
         content.push_str(&format!("export class Leaf{index} extends Other {{}}\n"));

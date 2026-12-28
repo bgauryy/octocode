@@ -1,4 +1,5 @@
-import { connectionOverrideNote } from '../cdp-policy.mjs';
+import { connectionOverrideNote, tabLastingNote } from '../cdp-policy.mjs';
+import { persistentAction } from '../chrome-host-client.mjs';
 import { redactPlanForEvidence } from './plan-redact.mjs';
 import {
   readFileSync,
@@ -9,8 +10,10 @@ import {
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { run as monitor } from './live-har-monitor.mjs';
+import { beforeWindow } from './capture-window.mjs';
 import {
   startPlanDownloads,
+  downloadedFilesOf,
   type CapturedDownloadRow,
 } from './downloads-capture.mjs';
 import { startHarReplay, type HarReplaySummary } from './har-replay.mjs';
@@ -43,6 +46,11 @@ import {
 } from '../cdp-connection.mjs';
 import { chromeEndpoint } from '../cdp-runner-targets.mjs';
 import {
+  DEVTOOLS_PROBE_MS,
+  devtoolsPageRefusal,
+} from '../cdp-runner-guard.mjs';
+import { DEFAULT_PORT } from '../session-registry.mjs';
+import {
   originAndPath,
   originViolation,
   readSessionMeta,
@@ -64,6 +72,8 @@ import type {
 type FailureDiagnostics = {
   exceptions?: { text: string; source?: string }[];
   consoleErrors?: string[];
+  /** Exceptions and console errors stamped before this run began (Chrome replays them on enable). */
+  beforeWindow?: string[];
   failedRequests?: {
     status?: number;
     method?: string;
@@ -100,6 +110,50 @@ const protocolErrorOf = (error: unknown) =>
   error instanceof Error && 'protocolError' in error
     ? error.protocolError
     : undefined;
+
+/** Ops that run no page JS: they navigate, read protocol streams or wait for CDP events. */
+const NO_PAGE_JS = new Set([
+  'goto',
+  'history',
+  'reload',
+  'listen',
+  'waitEvent',
+  'readStream',
+  'protocol',
+]);
+
+/** Raw protocol methods that run code in the document (now or in its later loads). */
+const CODE_METHODS = new Set([
+  'Runtime.evaluate',
+  'Runtime.callFunctionOn',
+  'Runtime.compileScript',
+  'Runtime.runScript',
+  'Debugger.evaluateOnCallFrame',
+  'Debugger.setScriptSource',
+  'Page.addScriptToEvaluateOnNewDocument',
+  'Page.addScriptToEvaluateOnLoad',
+]);
+
+/** True for a step that runs JS in its document: every op but the JS-free ones; a `cdp` op only for a code-running method. */
+const runsPageJs = (step: { op: string; method?: unknown }) =>
+  step.op === 'cdp'
+    ? CODE_METHODS.has(String(step.method))
+    : !NO_PAGE_JS.has(step.op);
+
+/**
+ * The URL of the document a step runs JS in: none on the browser target, an inline frame's own
+ * URL, else the scope's target as Chrome reports it now (a page navigated by earlier JS reports
+ * where it went), else the URL known at selection.
+ */
+async function scopeUrl(target: PlanScope): Promise<unknown> {
+  // The browser target itself has no document; JS reaches a page only through a scoped session.
+  if (target.targetInfo.type === 'browser') return undefined;
+  if (target.targetInfo.frameId) return target.targetInfo.url;
+  const live = await target
+    .send<{ targetInfo?: { url?: string } }>('Target.getTargetInfo')
+    .catch(() => null);
+  return live?.targetInfo?.url || target.targetInfo.url;
+}
 
 /** What each plan event listener saw, for the run result. */
 const eventCoverage = (streams: Map<string, EventStream>) =>
@@ -244,8 +298,11 @@ const clipDiag = (s: string, max = 160) =>
 /**
  * Passive ring buffer of uncaught exceptions, console/log errors, and 4xx/5xx/failed requests
  * observed on the page target so failed `run` steps explain *why* an action/wait failed in 1 turn.
+ * Entries Chrome stamped before the run began (replayed from earlier loads when Runtime or Log is
+ * enabled) are kept apart under `beforeWindow`.
  */
 function createDiagnosticsObserver(isPage: boolean, autoEnable: boolean) {
+  const startedAt = Date.now();
   type RawExc = {
     text: string;
     scriptId?: string;
@@ -255,6 +312,7 @@ function createDiagnosticsObserver(isPage: boolean, autoEnable: boolean) {
   };
   const exceptions: RawExc[] = [];
   const consoleErrors: string[] = [];
+  const earlier: string[] = [];
   const reqMethods = new Map<string, { method: string; url: string }>();
   const failedRequests: NonNullable<FailureDiagnostics['failedRequests']> = [];
   let bound: Session | null = null;
@@ -274,6 +332,7 @@ function createDiagnosticsObserver(isPage: boolean, autoEnable: boolean) {
         : typeof details.text === 'string'
           ? details.text
           : 'Uncaught exception';
+    if (beforeWindow(startedAt, p)) return pushBounded(earlier, clipDiag(desc));
     const trace = details.stackTrace as
       { callFrames?: Record<string, unknown>[] } | undefined;
     const top = trace?.callFrames?.[0];
@@ -322,7 +381,11 @@ function createDiagnosticsObserver(isPage: boolean, autoEnable: boolean) {
       .filter(Boolean)
       .join(' ')
       .trim();
-    if (text) pushBounded(consoleErrors, clipDiag(text));
+    if (text)
+      pushBounded(
+        beforeWindow(startedAt, p) ? earlier : consoleErrors,
+        clipDiag(text)
+      );
   };
 
   const onLog = (p: Payload) => {
@@ -330,7 +393,10 @@ function createDiagnosticsObserver(isPage: boolean, autoEnable: boolean) {
     if (entry?.level !== 'error' || typeof entry.text !== 'string') return;
     // Skip browser-generated "Failed to load resource" lines when Network already records them.
     if (/Failed to load resource/i.test(entry.text)) return;
-    pushBounded(consoleErrors, clipDiag(entry.text));
+    pushBounded(
+      beforeWindow(startedAt, p) ? earlier : consoleErrors,
+      clipDiag(entry.text)
+    );
   };
 
   const onReq = (p: Payload) => {
@@ -408,12 +474,14 @@ function createDiagnosticsObserver(isPage: boolean, autoEnable: boolean) {
     resetStep() {
       exceptions.length = 0;
       consoleErrors.length = 0;
+      earlier.length = 0;
       failedRequests.length = 0;
     },
     async collect(session: Session): Promise<FailureDiagnostics | undefined> {
       if (
         !exceptions.length &&
         !consoleErrors.length &&
+        !earlier.length &&
         !failedRequests.length
       ) {
         return undefined;
@@ -448,6 +516,7 @@ function createDiagnosticsObserver(isPage: boolean, autoEnable: boolean) {
           ? { exceptions: resolvedExceptions }
           : {}),
         ...(consoleErrors.length ? { consoleErrors: [...consoleErrors] } : {}),
+        ...(earlier.length ? { beforeWindow: [...earlier] } : {}),
         ...(failedRequests.length
           ? { failedRequests: [...failedRequests] }
           : {}),
@@ -629,6 +698,8 @@ export async function run(connection: CheckSession, input?: unknown) {
       : []
   );
   const scopes: FrameScopes = new Map();
+  /** Which loopback host:port answered as a DevTools browser, probed once per run. */
+  const devtoolsVerdicts = new Map<string, Promise<boolean>>();
   const passivePageEligible =
     connection.targetInfo.type === 'page' &&
     Boolean(connection.targetInfo.webSocketDebuggerUrl) &&
@@ -721,7 +792,7 @@ export async function run(connection: CheckSession, input?: unknown) {
           ? request.catch((error: unknown) => {
               throw errorMessage(error).startsWith('CDP timeout')
                 ? new Error(
-                    `Browser step budget exhausted during ${method} (${Math.round(remaining)}ms left); raise timeoutMs`,
+                    `Browser step budget exhausted during ${method}: no reply within the step's remaining ${Math.round(remaining)}ms (command limit ${commandMs}ms); the page or browser did not answer, so check it is reachable, or raise timeoutMs if it is only slow`,
                     { cause: error }
                   )
                 : error;
@@ -998,6 +1069,17 @@ export async function run(connection: CheckSession, input?: unknown) {
           };
           if (target.targetInfo.sessionId)
             row.sessionId = target.targetInfo.sessionId;
+          // A URL built at run time can take the page to another browser's DevTools endpoint:
+          // no JS runs in such a document (see devtoolsPageRefusal).
+          if (runsPageJs(step)) {
+            const refusal = await devtoolsPageRefusal(
+              await scopeUrl(target),
+              explicitPort ?? DEFAULT_PORT,
+              devtoolsVerdicts,
+              Math.min(timeout, DEVTOOLS_PROBE_MS)
+            );
+            if (refusal) throw new Error(refusal);
+          }
           const current = { step, index, timeout, row, target };
           if (step.op === 'webmcp') {
             await executeWebMcpStep(state, current, () =>
@@ -1059,8 +1141,16 @@ export async function run(connection: CheckSession, input?: unknown) {
       // A last step that only set per-connection state leaves nothing behind for the next call.
       const last = plan.steps.at(-1);
       const note =
-        !failure && last?.op === 'cdp' && connectionOverrideNote(last.method);
+        !failure &&
+        last?.op === 'cdp' &&
+        last.method &&
+        !persistentAction(last.method, last.scope) &&
+        connectionOverrideNote(last.method);
       if (note) log(note);
+      const lasting = tabLastingNote(
+        plan.steps.map(step => (step.op === 'cdp' ? step.method : undefined))
+      );
+      if (lasting) log(lasting);
     } finally {
       originGuard.dispose();
     }
@@ -1142,6 +1232,14 @@ export async function run(connection: CheckSession, input?: unknown) {
       ...(fedcmPrompts.length ? { fedcmPrompts } : {}),
       ...(webmcpTools.length ? { webmcpTools } : {}),
       ...(capturedDownloads.length ? { downloads: capturedDownloads } : {}),
+      ...(downloadedFilesOf(capturedDownloads, cdp.outputDir).length
+        ? {
+            downloadedFiles: downloadedFilesOf(
+              capturedDownloads,
+              cdp.outputDir
+            ),
+          }
+        : {}),
       ...(harReplaySummary ? { harReplay: harReplaySummary } : {}),
       coverage: {
         executedSteps: results.length,

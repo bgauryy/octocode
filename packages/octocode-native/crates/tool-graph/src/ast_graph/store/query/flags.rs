@@ -1,7 +1,7 @@
 //! Parsing and range-checking the query flags.
 use super::*;
 
-/// The call confidence floor a query without `confidence` admits.
+/// The binding confidence floor a query without `confidence` admits.
 pub(super) const DEFAULT_CONFIDENCE: Confidence = Confidence::High;
 
 /// The parsed query flags.
@@ -66,6 +66,9 @@ impl Flags {
         let weakest = match options.confidence.as_deref() {
             Some("low") => Confidence::Low,
             Some("medium") => Confidence::Medium,
+            // A blast radius over-approximates: every binding may carry the
+            // change unless the caller asks for the sure ones.
+            None if options.op == "impact" => Confidence::Low,
             None => DEFAULT_CONFIDENCE,
             Some("high") => Confidence::High,
             Some(other) => {
@@ -74,10 +77,13 @@ impl Flags {
                 )));
             }
         };
-        let listed = matches!(options.op.as_str(), "witnesses" | "unresolved" | "symbols");
+        let listed = matches!(
+            options.op.as_str(),
+            "witnesses" | "unresolved" | "symbols" | "map"
+        );
         if !options.targets.is_empty() && !listed {
             return Err(invalid(format!(
-                "`{}` takes one target; several apply to witnesses, unresolved and symbols",
+                "`{}` takes one target; several apply to witnesses, unresolved, symbols and map",
                 options.op
             )));
         }

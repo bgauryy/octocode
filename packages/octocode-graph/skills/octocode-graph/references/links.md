@@ -7,7 +7,7 @@ A build reads every Markdown file, `package.json`, `Cargo.toml`, `tsconfig` and 
 | Rule | From | Links when | Otherwise (`links --unresolved`) |
 |---|---|---|---|
 | `md-link` | `[text](<path>#anchor)`, images, reference definitions | The file or directory exists relative to the doc; `#anchor` matches a heading; `#L10-L20` is in range | `no-such-file`, `no-such-anchor`, `line-out-of-range` |
-| `md-path` | A backticked path (`src/a.ts`, `a.ts`) | One file, trying in order: the doc's folder, its package, the root, then a unique suffix | `ambiguous` (candidates), or `no-such-file` when the path starts in this tree |
+| `md-path` | A backticked path (`src/cli.ts`, `cli.ts`) | One file, trying in order: the doc's folder, its package, the root, then a unique suffix | `ambiguous` (candidates), or `no-such-file` when the path starts in this tree |
 | `md-cite` | A backticked `path:line[-end]` | The file exists and the lines are in range. A refresh marks it `stale` when the cited lines changed under an unchanged doc line | `line-out-of-range`, `no-such-file` |
 | `md-symbol` | A backticked code-shaped name (camelCase, snake_case, `Type::member`, `f()`) | Its section names the declaring file; or the name is qualified and declared once in the doc's package | `unconfirmed` or `ambiguous`, with candidates. Plain words are never mentions |
 | `manifest`, `tsconfig` | `bin`, `main`, `exports`, `imports`; `[lib]`/`[[bin]] path`, `build`; `extends`, `references` | The named file exists | `build-output`: a `dist/` or `out/` path, with same-named sources as candidates. The source of a build output is never guessed |

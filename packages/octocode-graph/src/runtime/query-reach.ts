@@ -14,7 +14,7 @@ import {
   evidenceLine,
   evidenceOf,
   importLine,
-  indexOf,
+  withLoad,
   resolveFile,
   type QueryIndex,
 } from './query-index.ts';
@@ -174,8 +174,8 @@ export function reach(I: QueryIndex, q: QueryArgs): OpResult {
     throw new QueryError('--forbid needs files, directories or pkg:<name>');
   const eagerOnly = I.load === 'eager';
   const mode = eagerOnly ? 'eager' : 'runtime';
-  const R = indexOf(I.D, { tests: I.tests, load: mode });
-  const E = eagerOnly ? R : indexOf(I.D, { tests: I.tests, load: 'eager' });
+  const R = withLoad(I, mode);
+  const E = eagerOnly ? R : withLoad(I, 'eager');
   const seeds = [...new Set(entries.flatMap(arg => entryFiles(R, arg)))];
   const maxDepth = q.depth ?? Infinity;
   const all = walk(R, seeds, { dir: 'out', maxDepth });
@@ -368,7 +368,7 @@ export function reach(I: QueryIndex, q: QueryArgs): OpResult {
     .toSorted((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0));
   const packageBytesTotal = measured.reduce((a, p) => a + (p.bytes ?? 0), 0);
   const label = seeds.join(', ');
-  const what = eagerOnly ? 'loads at startup' : 'loads';
+  const what = eagerOnly ? 'can load at startup' : 'can load';
   const split =
     eagerOnly || !lazyIds.length
       ? ''
@@ -409,6 +409,7 @@ export function reach(I: QueryIndex, q: QueryArgs): OpResult {
     ...(forbid.length && { violations }),
     ...(violations.length && { failed: true }),
     stats: {
+      basis: 'modeled',
       load: mode,
       files,
       bytes,
@@ -426,7 +427,7 @@ export function reach(I: QueryIndex, q: QueryArgs): OpResult {
       unsettled: unsettled.length,
       entryBytes: sum(seeds.map(s => bytesOf(R, s))),
     },
-    summary: `${broken}${label} ${what} ${plural(files, 'file')} ${formatBytes(bytes)}${split}${own.length ? `; own code: ${own.join(', ')}` : ''}; ${plural(external.length + workspace.length, 'imported package')} (${external.length} external, ${workspace.length} workspace)${builtins.length ? ` plus ${plural(builtins.length, 'builtin module')}` : ''}${notes.length ? `; ${notes.join('; ')}` : ''}`,
+    summary: `${broken}Load model · ${label} ${what} ${plural(files, 'file')} ${formatBytes(bytes)}${split}${own.length ? `; own code: ${own.join(', ')}` : ''}; ${plural(external.length + workspace.length, 'imported package')} (${external.length} external, ${workspace.length} workspace)${builtins.length ? ` plus ${plural(builtins.length, 'builtin module')}` : ''}${notes.length ? `; ${notes.join('; ')}` : ''}`,
   };
 }
 
@@ -476,7 +477,7 @@ export function why(I: QueryIndex, q: QueryArgs): OpResult {
       'why needs an entry file and a target: why <entry> <file|pkg:name> [--eager]'
     );
   const mode: LoadMode = I.load === 'eager' ? 'eager' : 'runtime';
-  const R = indexOf(I.D, { tests: I.tests, load: mode });
+  const R = withLoad(I, mode);
   const entry = resolveFile(R, q.args[0]);
   const arg = q.args[1];
   const external = arg.startsWith('pkg:') && !R.file.has(arg);
@@ -503,14 +504,14 @@ export function why(I: QueryIndex, q: QueryArgs): OpResult {
   const at = mode === 'eager' ? ' at startup' : ' at run time';
   if (!found.length) {
     // Over every edge (type-only imports too) a route may exist that never runs: say so.
-    const anyEdge = routesIn(indexOf(I.D, { tests: I.tests }), null).length;
+    const anyEdge = routesIn(withLoad(I, null), null).length;
     return {
       found: false,
       rows: [],
       edges: [],
       nodes: [entry, ...(external ? [] : [target])],
-      stats: { load: mode, routes: 0 },
-      summary: `${entry} does not load ${target}${at}${anyEdge ? `; it reaches it only through imports that ${mode === 'eager' ? 'do not run at startup (import(), import type)' : 'never run (import type)'}: path ${entry} ${target} shows that route` : ''}`,
+      stats: { basis: 'modeled', load: mode, routes: 0 },
+      summary: `No modeled route from ${entry} to ${target}${at}${anyEdge ? `; it reaches it only through imports that ${mode === 'eager' ? 'do not run at startup (import(), import type)' : 'never run (import type)'}: path ${entry} ${target} shows that route` : ''}`,
     };
   }
   const chains = found.map(r => chainHops(R, r.path));
@@ -539,7 +540,7 @@ export function why(I: QueryIndex, q: QueryArgs): OpResult {
     rows,
     edges,
     nodes: [...new Set(found.flatMap(r => files(r.path)))],
-    stats: { load: mode, routes: found.length },
-    summary: `${entry} loads ${target}${at} through ${plural(found.length, 'distinct first hop')}; strongest route: ${hopsText(chainHops(R, strongest.path))}; each row is the strongest route through one first hop, each hop with its import line and kinds`,
+    stats: { basis: 'modeled', load: mode, routes: found.length },
+    summary: `Load model · ${entry} can load ${target}${at} through ${plural(found.length, 'distinct first hop')}; strongest route: ${hopsText(chainHops(R, strongest.path))}; each row is the strongest route through one first hop, each hop with its import line and kinds`,
   };
 }

@@ -1,7 +1,8 @@
-//! `evaluate` with `resources` end to end: each resource
-//! judged whole with every question, one provider request per resource, a
-//! failure kept with its resource, and a glob expanded to one resource per
-//! file whose keys never take another key.
+//! `evaluate` with `resources` end to end: each resource judged with every
+//! question, the resources judged in units sharing their provider requests
+//! (the first states their usage, the others none, so the usage sums to
+//! what was sent), a failure kept with its resource, and a glob expanded to
+//! one resource per file whose keys never take another key.
 
 use super::sources::window_provider;
 use super::{clasify, noul, provider, sent};
@@ -28,11 +29,20 @@ fn resources(out: &Value) -> (&serde_json::Map<String, Value>, Vec<&str>) {
     (map, map.keys().map(String::as_str).collect())
 }
 
-/// Three files, one missing: two answers, one `notFound`, and exactly
-/// one provider request per file read; the row validates as served.
+/// The provider requests the row's resources state: the shared requests on
+/// the first packed resource, none on the others.
+fn stated_calls(map: &serde_json::Map<String, Value>) -> u64 {
+    map.values()
+        .filter_map(|resource| resource["usage"]["calls"].as_u64())
+        .sum()
+}
+
+/// Three files, one missing: two answers, one `notFound`; the two read
+/// files' units share one request, stated once, so the resources' usage
+/// sums to what was sent; the row validates as served.
 #[tokio::test]
 async fn each_resource_is_judged_once_and_a_missing_one_keeps_its_error() {
-    let server = provider(2).await;
+    let server = provider(1).await;
     let workspace = Workspace::new();
     workspace.write("a.toml", "a = 1\n");
     workspace.write("b.toml", "b = 2\n");
@@ -49,22 +59,27 @@ async fn each_resource_is_judged_once_and_a_missing_one_keeps_its_error() {
     assert_eq!(keys, ["a", "gone", "b"], "{out:#}");
     for key in ["a", "b"] {
         assert_eq!(map[key]["answers"]["set"]["noul"], 0.9, "{out:#}");
-        assert_eq!(map[key]["usage"]["calls"], 1, "{out:#}");
     }
     assert_eq!(map["gone"]["errorCode"], "notFound", "{out:#}");
     assert!(map["gone"].get("answers").is_none(), "{out:#}");
     assert_eq!(out["results"][0]["data"]["model"], "jev-1.13.0", "{out:#}");
-    assert_eq!(sent(&server).await.len(), 2, "one request per file read");
+    let sent = sent(&server).await.len();
+    assert_eq!(stated_calls(map), sent as u64, "{out:#}");
+    assert_eq!(map["a"]["usage"]["requestsPlanned"], sent, "{out:#}");
+    assert!(
+        (1..2).contains(&sent),
+        "the two files share their request: {out:#}"
+    );
     runtime.close().await;
 }
 
 /// A glob is one resource per matching file, `<key>/<path>`, in walk
-/// order, each judged by its own request; a caller's own key is never taken
+/// order, every file's units judged in shared requests; a caller's own key is never taken
 /// by an expanded one (`d/a.md` beside the glob `d` keeps its file, and the
 /// glob's `a.md` takes `d/a.md-2`).
 #[tokio::test]
 async fn a_glob_is_one_judged_resource_per_file_and_never_takes_a_callers_key() {
-    let server = provider(3).await;
+    let server = provider(1).await;
     let workspace = Workspace::new();
     workspace.write("docs/a.md", "short\n");
     workspace.write("docs/b.md", "also short\n");
@@ -87,7 +102,12 @@ async fn a_glob_is_one_judged_resource_per_file_and_never_takes_a_callers_key() 
         "{out:#}"
     );
     assert_eq!(chars("d/a.md-2"), "short\n".len() as u64, "{out:#}");
-    assert_eq!(sent(&server).await.len(), 3, "one request per file");
+    let sent = sent(&server).await.len();
+    assert_eq!(stated_calls(map), sent as u64, "{out:#}");
+    assert!(
+        (1..map.len()).contains(&sent),
+        "the files share their requests: {out:#}"
+    );
     runtime.close().await;
 }
 
@@ -214,8 +234,8 @@ async fn credential_files_a_glob_sends_carry_no_secret_to_the_provider() {
     runtime.close().await;
 }
 
-/// A resource past the provider's windows is answered from its sections, as
-/// a `source` is; a sibling keeps its own answer and captured source read.
+/// A resource past the provider's windows is answered from its units, as a
+/// `source` is; a sibling keeps its own answer and captured source read.
 #[tokio::test]
 async fn a_resource_too_large_for_the_window_is_answered_from_its_sections() {
     let server = window_provider(100_000, 100_000).await;
@@ -238,7 +258,10 @@ async fn a_resource_too_large_for_the_window_is_answered_from_its_sections() {
     assert_eq!(map["big"]["answers"]["set"]["noul"], 0.9, "{out:#}");
     let sections = map["big"]["coverage"]["totalSections"].as_u64().unwrap();
     assert!(sections > 1, "{out:#}");
-    assert_eq!(map["big"]["usage"]["calls"], json!(sections + 1), "{out:#}");
+    // Its units ride packed: fewer requests than units, none refused.
+    let calls = map["big"]["usage"]["calls"].as_u64().expect("calls");
+    assert!(calls < sections, "{out:#}");
+    assert!(map["big"]["usage"].get("refused").is_none(), "{out:#}");
     assert_eq!(map["ok"]["answers"]["set"]["noul"], 0.9, "{out:#}");
     for key in ["big", "ok"] {
         assert_eq!(map[key]["next"]["read"]["tool"], "localFetch", "{out:#}");

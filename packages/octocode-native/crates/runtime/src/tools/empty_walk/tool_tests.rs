@@ -3,11 +3,14 @@
 //! rule or directory, and its related request lifts exactly the
 //! causes that held matches and runs to the match. When nothing sits behind
 //! the skipped paths there is no lead.
-use octocode_contract_types::{AstSearchQuery, LocalSearchQuery, StructureSearchQuery};
+use octocode_contract_types::LocalSearchQuery;
 use octocode_runtime_base::execution::cancel::NeverCancel;
+use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::test_support::{Fixture, simple_policy};
 use octocode_test_support::json_fixture;
 use octocode_tools_shared::empty_walk::Cause;
+use octocode_tools_shared::structure_rows::CodeShape;
+use octocode_tools_shared::structure_rows::ListingRow;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -65,6 +68,7 @@ const SCENARIOS: &[Scenario] = &[
 /// One walking tool, driven through its own public entry.
 struct Tool {
     name: &'static str,
+    id: ToolId,
     /// Causes the tool's default walk skips by.
     skips: &'static [Cause],
     /// The query row over `root` that looks for `needle`.
@@ -73,12 +77,12 @@ struct Tool {
     /// The run found the needle.
     found: fn(&Value) -> bool,
     /// How the tool's lead lifts `cause` for `scenario`, if it does.
-    lifts: fn(&Value, Cause, &Path, &Scenario) -> bool,
+    lifts: fn(ToolId, &Value, Cause, &Path, &Scenario) -> bool,
 }
 
 /// A lead that spells walk flags as fields lifts `cause` by setting its flag.
-fn by_flag(lead: &Value, cause: Cause, _: &Path, _: &Scenario) -> bool {
-    let (field, value) = cause.flag();
+fn by_flag(tool: ToolId, lead: &Value, cause: Cause, _: &Path, _: &Scenario) -> bool {
+    let (field, value) = cause.flag(tool);
     lead.get(field) == Some(&value)
 }
 
@@ -98,6 +102,7 @@ fn local_search() -> Tool {
     use octocode_tool_local::local_search::execute_local_search;
     Tool {
         name: "localSearch",
+        id: ToolId::LocalSearch,
         skips: &FLAGGED,
         query: |root| row(root, json_fixture(r#"{"matchString": ["needle"]}"#)),
         run: |root, query| {
@@ -122,7 +127,8 @@ fn local_search() -> Tool {
 
 fn ast_match() -> Tool {
     Tool {
-        name: "astSearch match",
+        name: "structureSearch match",
+        id: ToolId::StructureSearch,
         skips: &FLAGGED,
         query: |root| {
             row(
@@ -144,24 +150,24 @@ fn ast_match() -> Tool {
 
 fn run_ast(root: &Path, query: &Value) -> Value {
     use octocode_tool_ast::ast_search::execute_ast;
-    let (paths, security) = simple_policy(root);
-    let query: AstSearchQuery = serde_json::from_value(query.clone()).expect("query");
+    let (paths, _) = simple_policy(root);
+    let query: CodeShape = serde_json::from_value(query.clone()).expect("query");
     execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         &paths,
-        &security,
         &NeverCancel,
         None,
     )
-    .expect("astSearch")
+    .expect("structureSearch")
 }
 
 /// `symbols` honors `.gitignore` and hides dot entries like `match`;
 /// `includeIgnored`, `includeHidden` and `defaultExcludes:false` lift them.
 fn ast_symbols() -> Tool {
     Tool {
-        name: "astSearch symbols",
+        name: "structureSearch symbols",
+        id: ToolId::StructureSearch,
         skips: &[Cause::Ignored, Cause::Hidden, Cause::DefaultExcluded],
         query: |root| {
             row(
@@ -180,6 +186,12 @@ fn ast_symbols() -> Tool {
     }
 }
 
+/// Whether a run is a structureSearch code-shape row (match, symbols),
+/// not one of its listings.
+fn code_shape(name: &str) -> bool {
+    matches!(name, "structureSearch match" | "structureSearch symbols")
+}
+
 fn structure(operation: &'static str, skips: &'static [Cause]) -> Tool {
     Tool {
         name: if operation == "tree" {
@@ -187,6 +199,7 @@ fn structure(operation: &'static str, skips: &'static [Cause]) -> Tool {
         } else {
             "structureSearch files"
         },
+        id: ToolId::StructureSearch,
         skips,
         query: if operation == "tree" {
             |root| {
@@ -206,7 +219,7 @@ fn structure(operation: &'static str, skips: &'static [Cause]) -> Tool {
         run: |root, query| {
             use octocode_tool_local::structure_search::execute_structure;
             let (paths, security) = simple_policy(root);
-            let query: StructureSearchQuery = serde_json::from_value(query.clone()).expect("query");
+            let query: ListingRow = serde_json::from_value(query.clone()).expect("query");
             execute_structure(&query, &paths, &security, &NeverCancel, None).expect("structure")
         },
         found: |out| non_empty(out, "files"),
@@ -246,9 +259,12 @@ fn prose(out: &Value) -> String {
 fn skipped_query(out: &Value) -> Option<Value> {
     let call = out["related"].as_array()?.iter().find(|call| {
         let row = &call["input"]["queries"][0];
+        let Some(tool) = call["tool"].as_str().and_then(ToolId::from_name) else {
+            return false;
+        };
         call["kind"] == "related"
             && FLAGGED.iter().any(|cause| {
-                let (field, value) = cause.flag();
+                let (field, value) = cause.flag(tool);
                 row.get(field) == Some(&value)
             })
     })?;

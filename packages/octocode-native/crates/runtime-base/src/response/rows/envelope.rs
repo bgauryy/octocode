@@ -45,6 +45,11 @@ pub fn placeholders_per_row(envelope: &Value) -> Vec<usize> {
 /// mark alone never flags it), and drops any lead that holds a placeholder.
 pub fn warn_redacted_rows(envelope: &mut Value, before: &[usize]) {
     let after = placeholders_per_row(envelope);
+    flag_redacted_rows(envelope, before, &after);
+}
+
+/// [`warn_redacted_rows`] of rows known to hold `after` placeholders.
+pub(super) fn flag_redacted_rows(envelope: &mut Value, before: &[usize], after: &[usize]) {
     let Some(rows) = envelope["results"].as_array_mut() else {
         return;
     };
@@ -69,7 +74,7 @@ pub fn warn_redacted_rows(envelope: &mut Value, before: &[usize]) {
                 leads.retain(|lead| {
                     !lead
                         .to_string()
-                        .contains(octocode_engine::security::REDACTION_PREFIX)
+                        .contains(octocode_security::REDACTION_PREFIX)
                 });
                 if leads.is_empty()
                     && let Some(fields) = row["data"].as_object_mut()

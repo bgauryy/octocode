@@ -217,3 +217,10 @@ test('stderr with only port-selection banners yields to flow.failure or [POLICY]
     /^Failed: \[CDP_CLI\] \[POLICY\] Input\.dispatchMouseEvent/
   );
 });
+
+test('the visible profile banner never hides a launch failure', () => {
+  const error =
+    '[BROWSER] Visible isolated profile (pass --profile <name> for the real profile, after approval)\n' +
+    '[BROWSER] Launching Chrome: headless=false\nNavigation timed out';
+  assert.equal(failureSummary({ error }), 'Failed: Navigation timed out');
+});

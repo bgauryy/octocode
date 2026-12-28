@@ -1,11 +1,11 @@
 use super::{Captured, Input, Row, Target};
+use crate::source_capture;
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::id::{
     error_class,
     error_codes::{self, ErrorClass},
 };
-use octocode_tools_shared::source_capture;
 use serde_json::{Value, json};
 
 /// What cuts an image row the provider window rejects: each image question
@@ -18,7 +18,7 @@ const GLOB_SOURCE_HINT: &str = "A source reads one file; a glob goes in resource
 /// What a fresh read larger than one response needs
 /// ([`Captured::read_pages`]): the runtime that runs it pages it, which a
 /// command that exits after one call refuses.
-const PAGED_READ_HINT: &str = "This source is larger than one response, so reading it needs paging: use storage.mode persistent, or one running MCP server.";
+pub(super) const PAGED_READ_HINT: &str = "This source is larger than one response, so reading it needs paging: use storage.mode persistent, or one running MCP server.";
 
 /// Says on `row` that the read `captured` offers pages, when it does.
 pub(super) fn disclose_paged_read(row: &mut Value, captured: &Captured) {
@@ -179,13 +179,11 @@ pub(super) fn sections_over(
         });
         // Two rows may show one key for different sources: the later one
         // takes the first free `<key>-<n>`.
-        let key = octocode_tools_shared::source_capture::glob::free_key(&wanted, |key| {
-            resources.contains_key(key)
-        });
+        let key = crate::source_capture::glob::free_key(&wanted, |key| resources.contains_key(key));
         resources.insert(key, source);
     }
     let mut call = json!({"operation":"sections","resources":resources,"questions":questions});
-    super::rows::carry_brief(row, &mut call);
+    super::rows::carry_background(row, &mut call);
     if let Some(model) = &row.model {
         call["model"] = json!(model);
     }
@@ -209,7 +207,7 @@ pub(super) fn rerun_resource(row: &Row, key: &str, source: &Value) -> Option<Val
     let mut resources = serde_json::Map::new();
     resources.insert(key.to_owned(), source.clone());
     let mut call = json!({"operation":"evaluate","resources":resources,"questions":questions});
-    super::rows::carry_brief(row, &mut call);
+    super::rows::carry_background(row, &mut call);
     if let Some(model) = &row.model {
         call["model"] = json!(model);
     }

@@ -9,7 +9,7 @@ import { getOctocodeHome } from '@octocodeai/config';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { databasePath } from './config.js';
+import { isDefaultDatabase } from './config.js';
 import { LEASE_TTL_MAX_MS, now } from './timing.js';
 import { compact } from './json-text.js';
 
@@ -127,5 +127,5 @@ export class Registration {
 
 /** A Registration when `database` is not the default file (which readers find without it), else null. */
 export function register(database: string): Registration | null {
-  return resolve(database) === databasePath() ? null : new Registration(database);
+  return isDefaultDatabase(database) ? null : new Registration(resolve(database));
 }

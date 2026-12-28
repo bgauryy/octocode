@@ -19,21 +19,21 @@ pub(crate) fn attach_diagnostics(
 
 /// The guide's URL as a literal, so texts that embed it `concat!` the one
 /// spelling instead of copying it.
+#[macro_export]
 macro_rules! github_token_guide {
     () => {
         "https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md#github-token-for-mcp"
     };
 }
-pub(crate) use github_token_guide;
 
 /// The sign-in command as a literal, for the same reason: it runs with or
 /// without a global install, so every notice and hint gives this one form.
+#[macro_export]
 macro_rules! github_login_command {
     () => {
-        "npx -y octocode-mcp auth login"
+        "npx -y @octocodeai/octocode-mcp auth login"
     };
 }
-pub(crate) use github_login_command;
 
 /// The guide to giving Octocode a GitHub token: [`GITHUB_LOGIN_COMMAND`], or
 /// a token in the MCP server's `env`. Every notice and hint about a missing
@@ -65,7 +65,7 @@ pub const CANCELLED_HINT: &str = "Retry only if the result is still needed and w
 
 /// The recovery of a source too large to read or analyse whole: valid only
 /// where localSearch and localFetch ranges still serve it.
-pub const LARGE_SOURCE_HINT: &str = "Locate a bounded region with localSearch, then read it with localFetch: ranges for many lines, matchString with a rare literal for a few huge (minified) lines. Full-file structural analysis may remain unavailable.";
+pub const LARGE_SOURCE_HINT: &str = "Read a bounded range or search for a rare literal on very long lines. Full-file structural analysis may remain unavailable.";
 
 /// The recovery of a `fileAccessFailed` whose failing operation was a write
 /// under the home (a graph snapshot, a clone, a materialized tree): the
@@ -217,7 +217,7 @@ pub fn error_code_hint(
             "Check httpStatus and the message; this status is not a network failure."
         }
         ErrorCode::PathPolicyDenied => crate::policy::discovery::WITHHELD_HINT,
-        ErrorCode::InvalidGlob => "Correct the glob named in the error; globs select paths, while regexEngine selects text-pattern syntax. Do not change the intended scope.",
+        ErrorCode::InvalidGlob => "Correct the path glob named in the error. Keep the intended scope.",
         code => {
             if let Some(hint) = tool.error_hint(code, query) {
                 hint
@@ -237,7 +237,7 @@ fn shared_execution_hint(code: ErrorCode) -> Option<&'static str> {
 fn source_hint(code: ErrorCode) -> Option<&'static str> {
     Some(match code {
         ErrorCode::BinaryFileUnsupported => {
-            "Use a reader for this file format or inspect its metadata with structureSearch; text and AST tools cannot read binary content."
+            "Inspect file metadata or use a reader for this binary format."
         }
         ErrorCode::FileAccessFailed | ErrorCode::FileReadFailed => {
             "Verify the exact path, read permissions and text encoding; retry only after correcting the cause."
@@ -252,10 +252,7 @@ fn source_hint(code: ErrorCode) -> Option<&'static str> {
         ErrorCode::StaleSnapshot | ErrorCode::ResponseSnapshotExpired => {
             crate::response::output::NO_HINT
         }
-        ErrorCode::SourceMismatch => {
-            "Restart the original request without its cursor; never invent or edit a cursor."
-        }
-        ErrorCode::InvalidPagination | ErrorCode::UnsupportedResponsePagination => {
+        ErrorCode::InvalidPagination => {
             "Copy the emitted continuation input unchanged. If it is no longer valid, restart the original request."
         }
         _ => return None,
@@ -268,10 +265,10 @@ fn execution_hint(code: ErrorCode) -> Option<&'static str> {
             "Refresh tool discovery and check availability. Use an available tool that answers the same question, or report the missing capability."
         }
         ErrorCode::MissingConfiguration => {
-            "Correct the missing configuration named in the error, then retry; report unavailable coverage until it is configured."
+            "Set the missing configuration named in the error (inspect with octocode-mcp config --json); until then report coverage unavailable. Do not retry unchanged."
         }
         ErrorCode::CapabilityUnavailable | ErrorCode::LanguageUnsupported => {
-            "Use localFetch for exact text or document outlines and localSearch for text candidates; these do not verify semantic identity."
+            "Check the source or document outline. Text matches alone cannot verify semantic identity."
         }
         // One text for any resource, on every tool's `notFound` row that does
         // not state a recovery of its own. That a miss is no absence
@@ -299,9 +296,7 @@ fn execution_hint(code: ErrorCode) -> Option<&'static str> {
 
 fn provider_hint(code: ErrorCode) -> Option<&'static str> {
     Some(match code {
-        ErrorCode::ProviderError
-        | ErrorCode::ClassificationProviderError
-        | ErrorCode::ClassificationProviderUnavailable => TRANSIENT_HINT,
+        ErrorCode::ProviderError | ErrorCode::ClassificationProviderUnavailable => TRANSIENT_HINT,
         ErrorCode::ClassificationQuotaExhausted => {
             "Restore provider quota before retrying classification, or inspect the original sources without classification."
         }
@@ -313,15 +308,11 @@ fn provider_hint(code: ErrorCode) -> Option<&'static str> {
         }
         ErrorCode::ClassificationContextEmpty
         | ErrorCode::ClassificationContextFailed
-        | ErrorCode::ClassificationContextUnavailable
-        | ErrorCode::CandidateIneligible => {
+        | ErrorCode::ClassificationContextUnavailable => {
             "Inspect the source acquisition error and use an emitted source read. Unavailable or unjudged evidence is not irrelevant."
         }
         ErrorCode::ClassificationContextTooLarge | ErrorCode::ClassificationStateTooLarge => {
             "Narrow the classification source scope, or inspect bounded source ranges directly; preserve unknown candidates as a coverage gap."
-        }
-        ErrorCode::InvalidClassificationView => {
-            "Choose a supported evidence view or inspect the source without classification."
         }
         ErrorCode::GitUnavailable => "Install or expose git on PATH before retrying the clone.",
         ErrorCode::CheckoutDirty => {
@@ -330,7 +321,7 @@ fn provider_hint(code: ErrorCode) -> Option<&'static str> {
         ErrorCode::CommitMismatch => {
             "Verify the requested revision and checkout commit; do not substitute a different revision as evidence."
         }
-        ErrorCode::CacheUnavailable | ErrorCode::PersistentStorageDisabled => {
+        ErrorCode::PersistentStorageDisabled => {
             "Check storage configuration and access; use GitHub read tools when a persistent local checkout is unavailable."
         }
         ErrorCode::GitFailed => {
@@ -348,9 +339,9 @@ fn provider_hint(code: ErrorCode) -> Option<&'static str> {
         ErrorCode::Policy => {
             "The refusal follows the user's configuration: use an authorized source, and leave any opt-in it names to the user."
         }
-        ErrorCode::InvalidGraphQuery => {
-            "Inspect the graphQuery schema and correct the rejected operation or fields; do not retry the same query unchanged."
-        }
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod tests;

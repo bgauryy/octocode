@@ -2,36 +2,10 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
-/// The read a combined row attaches for its `answers` object; `capture` is
-/// a URL capture's whole read.
-fn deciding_read(
-    source: &Value,
-    pin: Option<&str>,
-    answers: &Value,
-    can_resume: bool,
-    capture: &Value,
-) -> Option<Value> {
-    let lines = read_lines(answers.as_object()?.values());
-    lines_read(source, pin, &lines, can_resume, capture)
-}
-
-/// A URL capture's read of its whole saved file, as the capture issues it.
-fn capture_read() -> Value {
-    octocode_tools_shared::source_capture::read_lead(
-        ToolId::LocalFetch,
-        &json_fixture(
-            r#"{
-                "path": "/cache/capture/url/d1/source.txt",
-                "ranges": [{"startLine": 1, "endLine": 220}]
-            }"#,
-        ),
-        Some(&"a1".repeat(32)),
-    )
-}
-
 fn section(start: u64, end: u64, cells: Vec<Value>) -> JudgedSection {
     JudgedSection {
         target: json!({"lines":{"startLine":start,"endLine":end}}),
+        kind: None,
         cells: cells
             .into_iter()
             .map(|answer| Some(json!({"status":"answered","answer":answer})))
@@ -53,11 +27,10 @@ fn noul_is_the_highest_section_and_names_its_lines() {
     );
 }
 
-/// An absent fact answered low in every section: the highest section's lines
-/// are stated (a summary drops them), and with no yes the read cites them,
-/// the nearest miss, so the negative is checked where it came closest.
+/// An absent fact answered low in every part: the highest part's lines
+/// are stated (a summary drops them), and no part is read: none is a yes.
 #[test]
-fn a_noul_no_states_its_highest_section_and_the_read_cites_it() {
+fn a_noul_no_states_its_highest_section_and_nothing_is_read() {
     let sections = [
         section(1, 428, vec![json_fixture(r#"{"noul": 0.02}"#)]),
         section(429, 853, vec![json_fixture(r#"{"noul": 0.01}"#)]),
@@ -68,36 +41,72 @@ fn a_noul_no_states_its_highest_section_and_the_read_cites_it() {
         answer,
         json_fixture(r#"{"noul": 0.49, "lines": {"startLine": 854, "endLine": 900}}"#)
     );
-    let source = json_fixture(r#"{"tool": "localFetch", "query": {"path": "big.log"}}"#);
-    let answers = json!({"payments":answer});
-    let read = deciding_read(&source, None, &answers, true, &Value::Null).expect("a read");
-    assert_eq!(
-        read["input"]["queries"][0]["ranges"],
-        json_fixture(r#"[{"startLine": 854, "endLine": 900}]"#)
-    );
-    // A yes elsewhere decides the read alone.
-    let decided =
-        json!({"payments":answer,"refunds":{"noul":0.9,"lines":{"startLine":1,"endLine":428}}});
-    let read = deciding_read(&source, None, &decided, true, &Value::Null).expect("a read");
-    assert_eq!(
-        read["input"]["queries"][0]["ranges"],
-        json_fixture(r#"[{"startLine": 1, "endLine": 428}]"#)
-    );
+    let row = rows(&sections);
+    assert!(bands(&row).yes.is_empty(), "{row:#}");
 }
 
-fn pick(label: &str, confidence: f64) -> Value {
-    json!({"choice":label,"confidence":confidence})
+/// A row over `sections` with one `noul` question, as [`answered`] builds it.
+fn rows(sections: &[JudgedSection]) -> Value {
+    json!({"sections": sections
+        .iter()
+        .map(|section| json!({"target": section.target, "answers": {"q": section.cells[0]}}))
+        .collect::<Vec<_>>()})
+}
+
+/// A part's `choice` answer as the provider gives it: its label, its
+/// confidence, and the model's probability of every label of `labels`,
+/// the chosen one holding `confidence` and the rest sharing what is left.
+fn pick(label: &str, confidence: f64, labels: &[&str]) -> Value {
+    let others = labels.iter().filter(|other| **other != label).count();
+    let rest = if others == 0 {
+        0.0
+    } else {
+        (1.0 - confidence) / others as f64
+    };
+    let probabilities = labels
+        .iter()
+        .map(|other| {
+            let probability = if *other == label { confidence } else { rest };
+            ((*other).to_owned(), json!(probability))
+        })
+        .collect::<Map<_, _>>();
+    json!({"choice":label,"confidence":confidence,"probabilities":probabilities})
+}
+
+/// The combined answer of a choice is the deciding part's answer: its
+/// `probabilities` are the model's, never a share of the parts' votes,
+/// and they agree with its `confidence`.
+fn assert_decided_by(answer: &Value, deciding: &Value) {
+    assert_eq!(answer["choice"], deciding["choice"], "{answer:#}");
+    assert_eq!(answer["confidence"], deciding["confidence"], "{answer:#}");
+    assert_eq!(
+        answer["probabilities"], deciding["probabilities"],
+        "{answer:#}"
+    );
+    let label = answer["choice"].as_str().unwrap();
+    assert_eq!(
+        answer["probabilities"][label], answer["confidence"],
+        "the chosen label's probability is the stated confidence: {answer:#}"
+    );
 }
 
 /// One section holds the evidence and the rest do not: the sections
-/// that chose `unknown` abstain, so the one that knows decides, and the
-/// shares still show how many abstained.
+/// that chose `unknown` abstain, so the one that knows decides, with its
+/// own probabilities.
 #[test]
 fn one_knowing_section_is_not_outvoted_by_abstaining_ones() {
+    let labels = ["rocksdb", "sqlite", "unknown"];
     let mut sections: Vec<JudgedSection> = (0..18)
-        .map(|at| section(at * 10 + 1, at * 10 + 10, vec![pick("unknown", 0.95)]))
+        .map(|at| {
+            section(
+                at * 10 + 1,
+                at * 10 + 10,
+                vec![pick("unknown", 0.95, &labels)],
+            )
+        })
         .collect();
-    sections.insert(7, section(500, 520, vec![pick("rocksdb", 0.8)]));
+    let knowing = pick("rocksdb", 0.8, &labels);
+    sections.insert(7, section(500, 520, vec![knowing.clone()]));
     let question = json_fixture(
         r#"{
             "type": "choice",
@@ -109,27 +118,24 @@ fn one_knowing_section_is_not_outvoted_by_abstaining_ones() {
         }"#,
     );
     let answer = combine(&question, &sections, 0).unwrap();
-    assert_eq!(answer["choice"], "rocksdb");
-    assert_eq!(answer["confidence"], 0.8);
+    assert_decided_by(&answer, &knowing);
     assert_eq!(
         answer["lines"],
         json_fixture(r#"{"startLine": 500, "endLine": 520}"#)
     );
-    assert_eq!(
-        answer["probabilities"],
-        json_fixture(r#"{"rocksdb": 0.05, "sqlite": 0.0, "unknown": 0.95}"#)
-    );
 }
 
 /// Sections that give different substantive labels: the most confident
-/// section decides, whatever the count, and each label's share stays.
+/// section decides, whatever the count, with its own probabilities.
 #[test]
 fn conflicting_substantive_sections_take_the_most_confident() {
+    let labels = ["types", "logic", "unknown"];
+    let deciding = pick("logic", 0.9, &labels);
     let sections = [
-        section(1, 10, vec![pick("types", 0.6)]),
-        section(11, 20, vec![pick("logic", 0.9)]),
-        section(21, 30, vec![pick("types", 0.7)]),
-        section(31, 40, vec![pick("unknown", 1.0)]),
+        section(1, 10, vec![pick("types", 0.6, &labels)]),
+        section(11, 20, vec![deciding.clone()]),
+        section(21, 30, vec![pick("types", 0.7, &labels)]),
+        section(31, 40, vec![pick("unknown", 1.0, &labels)]),
     ];
     let question = json_fixture(
         r#"{
@@ -138,25 +144,52 @@ fn conflicting_substantive_sections_take_the_most_confident() {
         }"#,
     );
     let answer = combine(&question, &sections, 0).unwrap();
-    assert_eq!(answer["choice"], "logic");
-    assert_eq!(answer["confidence"], 0.9);
-    assert_eq!(
-        answer["probabilities"],
-        json_fixture(r#"{"types": 0.5, "logic": 0.25, "unknown": 0.25}"#)
-    );
+    assert_decided_by(&answer, &deciding);
     assert_eq!(
         answer["lines"],
         json_fixture(r#"{"startLine": 11, "endLine": 20}"#)
     );
 }
 
-/// Every section abstained: the answer is `unknown`, and it decides no
-/// lines to read.
+/// Decisive parts that disagree (the measured case: three parts at 0.99,
+/// 0.91 and 1.0 on three labels) keep the deciding part's probabilities:
+/// a vote share (a third each) under `probabilities` contradicted its
+/// confidence of 1.0.
+#[test]
+fn decisive_disagreeing_parts_never_state_vote_shares_as_probabilities() {
+    let labels = ["crates_io", "git", "other"];
+    let deciding = pick("other", 1.0, &labels);
+    let sections = [
+        section(1, 93, vec![pick("crates_io", 0.99, &labels)]),
+        section(94, 267, vec![pick("git", 0.91, &labels)]),
+        section(268, 348, vec![deciding.clone()]),
+    ];
+    let question = json_fixture(
+        r#"{
+            "type": "choice",
+            "criteria": {"crates_io": "c", "git": "g", "other": "o"}
+        }"#,
+    );
+    let answer = combine(&question, &sections, 0).unwrap();
+    assert_decided_by(&answer, &deciding);
+    let total: f64 = answer["probabilities"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(Value::as_f64)
+        .sum();
+    assert!((total - 1.0).abs() < 1e-9, "{answer:#}");
+}
+
+/// Every part abstained: the answer is `unknown`, and it opens no lines to
+/// read.
 #[test]
 fn all_abstaining_sections_answer_unknown_without_lines() {
+    let labels = ["yes", "no", "Unknown"];
+    let deciding = pick("Unknown", 0.9, &labels);
     let sections = [
-        section(1, 10, vec![pick("Unknown", 0.7)]),
-        section(11, 20, vec![pick("Unknown", 0.9)]),
+        section(1, 10, vec![pick("Unknown", 0.7, &labels)]),
+        section(11, 20, vec![deciding.clone()]),
     ];
     let question = json_fixture(
         r#"{
@@ -165,16 +198,10 @@ fn all_abstaining_sections_answer_unknown_without_lines() {
         }"#,
     );
     let answer = combine(&question, &sections, 0).unwrap();
-    assert_eq!(answer["choice"], "Unknown");
-    assert_eq!(answer["confidence"], 0.9);
-    assert_eq!(
-        answer["probabilities"],
-        json_fixture(r#"{"yes": 0.0, "no": 0.0, "Unknown": 1.0}"#)
-    );
+    assert_decided_by(&answer, &deciding);
     assert!(answer.get("lines").is_none());
-    let source = json_fixture(r#"{"tool": "localFetch", "query": {"path": "big.rs"}}"#);
-    let answers = json!({"kind":answer});
-    assert!(deciding_read(&source, None, &answers, false, &Value::Null).is_none());
+    let row = json!({"sections": [], "answers": {"kind": answer}});
+    assert!(bands(&row).yes.is_empty(), "{row:#}");
 }
 
 #[test]
@@ -212,10 +239,12 @@ fn failed_sections_are_counted_and_never_answer() {
         section(1, 10, vec![json_fixture(r#"{"noul": 0.8}"#)]),
         JudgedSection {
             target: json!({"lines": json_fixture(r#"{"startLine": 11, "endLine": 20}"#)}),
+            kind: None,
             cells: vec![Some(failed.clone())],
         },
         JudgedSection {
             target: json!({"lines": json_fixture(r#"{"startLine": 21, "endLine": 30}"#)}),
+            kind: None,
             cells: vec![None],
         },
     ];
@@ -234,57 +263,105 @@ fn failed_sections_are_counted_and_never_answer() {
     assert_eq!(answer["noul"], 0.8);
     let none = [JudgedSection {
         target: json!({"lines": json_fixture(r#"{"startLine": 1, "endLine": 2}"#)}),
+        kind: None,
         cells: vec![Some(failed)],
     }];
     assert!(combine(&json_fixture(r#"{"type": "noul"}"#), &none, 0).is_none());
 }
 
-/// The read holds the yes sections and every choice or score section,
-/// merged; beside them a `noul` no adds nothing to read.
+/// Parts fall in the band of their highest `noul`: yes at 0.7 or more, no
+/// below 0.3, unsettled between; each band's parts are their own ranges
+/// (adjacent ones merged), never the parts between them. A row that asks no
+/// `noul` has the parts its answers name as its yes.
 #[test]
-fn the_read_covers_the_deciding_lines_only() {
-    let source = json_fixture(r#"{"tool": "localFetch", "query": {"path": "big.rs"}}"#);
-    let answers = json_fixture(
+fn parts_fall_in_the_documented_bands() {
+    let sections = [
+        section(1, 10, vec![json_fixture(r#"{"noul": 0.9}"#)]),
+        section(11, 20, vec![json_fixture(r#"{"noul": 0.7}"#)]),
+        section(21, 30, vec![json_fixture(r#"{"noul": 0.1}"#)]),
+        section(31, 40, vec![json_fixture(r#"{"noul": 0.95}"#)]),
+        section(41, 50, vec![json_fixture(r#"{"noul": 0.69}"#)]),
+        section(51, 60, vec![json_fixture(r#"{"noul": 0.3}"#)]),
+        section(61, 70, vec![json_fixture(r#"{"noul": 0.29}"#)]),
+    ];
+    let banded = bands(&rows(&sections));
+    assert_eq!(banded.yes, vec![(1, 20), (31, 40)]);
+    assert_eq!(banded.unsettled, vec![(41, 60)]);
+    assert_eq!(banded.no, 2);
+    let chosen = json_fixture(
         r#"{
-            "yes": {"noul": 0.9, "lines": {"startLine": 11, "endLine": 20}},
-            "no": {"noul": 0.1},
-            "kind": {
-                "choice": "types",
-                "lines": {"startLine": 21, "endLine": 30}
-            }
+            "sections": [{"target": {"lines": {"startLine": 1, "endLine": 9}}, "answers": {"kind": {"choice": "a"}}}],
+            "answers": {"kind": {"choice": "a", "lines": {"startLine": 1, "endLine": 9}}}
         }"#,
     );
-    let read = deciding_read(&source, None, &answers, false, &Value::Null).unwrap();
-    assert_eq!(
-        read["input"]["queries"][0]["ranges"],
-        json_fixture(r#"[{"startLine": 11, "endLine": 30}]"#)
-    );
-    let none = json_fixture(r#"{"no": {"noul": 0.1}}"#);
-    assert!(deciding_read(&source, None, &none, false, &Value::Null).is_none());
+    assert_eq!(bands(&chosen).yes, vec![(1, 9)]);
 }
 
-/// A URL capture's deciding lines are lines of its saved file: the read is
-/// that file's read, at its snapshot, over exactly them.
 #[test]
-fn a_url_capture_reads_its_deciding_lines() {
-    let page = json_fixture(r#"{"url": "https://example.com/a"}"#);
-    let answers =
-        json_fixture(r#"{"yes": {"noul": 0.9, "lines": {"startLine": 11, "endLine": 20}}}"#);
-    let whole = capture_read();
-    let read = deciding_read(&page, None, &answers, true, &whole).expect("a line read");
-    let (row, saved) = (&read["input"]["queries"][0], &whole["input"]["queries"][0]);
+fn combined_sections_keep_the_original_cells_in_stable_rank_order() {
+    let rows = super::super::rows::parse_rows(
+        &[json!({
+            "operation":"evaluate", "content":"input",
+            "questions":{"q":{"type":"noul","instructions":"Is it?"}}
+        })],
+        None,
+    );
+    let sections = [0.2, 0.9, 0.9]
+        .into_iter()
+        .enumerate()
+        .map(|(i, score)| {
+            let line = u64::try_from(i).unwrap() + 1;
+            section(line, line, vec![json!({"noul":score})])
+        })
+        .collect::<Vec<_>>();
+    let status = sections[1].cells[0].as_ref().unwrap()["status"]
+        .as_str()
+        .unwrap()
+        .as_ptr();
+    let output = answered(&rows[0], sections).unwrap();
+    let shown = output["sections"].as_array().unwrap();
     assert_eq!(
-        row["ranges"],
-        json_fixture(r#"[{"startLine": 11, "endLine": 20}]"#)
+        shown
+            .iter()
+            .map(|part| part["target"]["lines"]["startLine"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [2, 3, 1]
     );
     assert_eq!(
-        (&read["tool"], &row["path"]),
-        (&whole["tool"], &saved["path"])
+        shown[0]["answers"]["q"]["status"]
+            .as_str()
+            .unwrap()
+            .as_ptr(),
+        status
     );
-    assert_eq!(
-        row["snapshot"], saved["snapshot"],
-        "pinned as the capture: {read}"
+}
+
+/// A row whose requests reused answers says so, and a fresh one stays silent.
+#[test]
+fn a_combined_row_that_reused_an_answer_warns() {
+    use crate::clasify::units::UnitSpend;
+    let finish = |reused_after| {
+        Combined {
+            output: json!({}),
+            spent: Some(Spent {
+                spends: vec![UnitSpend {
+                    identity: None,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    calls: 0,
+                    request_ids: Vec::new(),
+                    reused_after,
+                }],
+                refused: 0,
+                price: None,
+            }),
+        }
+        .finish()
+    };
+    assert!(finish(None).get("warnings").is_none());
+    let reused = finish(Some(std::time::Duration::from_secs(3)));
+    assert!(
+        reused["warnings"].to_string().contains("reused"),
+        "{reused}"
     );
-    let none = json_fixture(r#"{"no": {"noul": 0.1}}"#);
-    assert!(deciding_read(&page, None, &none, true, &whole).is_none());
 }

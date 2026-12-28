@@ -3,9 +3,9 @@
 //! one repository read; an existing repository keeps the item's failure.
 use super::*;
 use crate::gh_get_history_item::OR_REPOSITORY;
+use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use octocode_runtime_base::security::scan::Passthrough;
 use octocode_test_support::json_fixture;
-use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -104,7 +104,7 @@ async fn a_missing_repository_leads_to_a_repository_search_beside_a_summary_coun
         );
         assert_eq!(
             failure.message,
-            octocode_tools_shared::gh_shared::repository_not_found_message("a", "b"),
+            crate::gh_shared::repository_not_found_message("a", "b"),
             "{row}"
         );
         let calls = failure.calls.as_deref().expect("leads");
@@ -157,7 +157,7 @@ async fn a_missing_owner_is_named_and_no_lead_asks_for_it() {
         let failure = fail(&server, row.clone()).await;
         assert_eq!(
             failure.message,
-            octocode_tools_shared::gh_shared::owner_not_found_message("a"),
+            crate::gh_shared::owner_not_found_message("a"),
             "{row}"
         );
         let calls = failure.calls.as_deref().cloned().unwrap_or_default();

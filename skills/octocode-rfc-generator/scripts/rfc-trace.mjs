@@ -63,7 +63,7 @@ const SECTIONS = {
 const REQUIRED = [SECTIONS.features, SECTIONS.tasks, SECTIONS.validation, SECTIONS.sources];
 const TABLE_SECTION = { P: SECTIONS.prerequisites, F: SECTIONS.features, T: SECTIONS.tasks, V: SECTIONS.validation };
 const ID_SHAPE = /^[PFDTVQ]\d+$/;
-const ID_TOKEN = /\b([PFDTVQ])(\d+)(?:(?:\s*[–—-]\s*|\s+(?:to|through)\s+)\1(\d+))?\b/g;
+const ID_TOKEN = /\b([PFDTVQ])(\d+)(?:(?:\s*[–—-]\s*|\s+(?:to|through)\s+)\1(\d+))?\b(?!\.[a-zA-Z0-9])/g;
 // Emphasis and code marks around a label are one character class: each run of them matches one way only.
 const LABEL_START = /^ {0,3}(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)?[*_`]*([DQV]\d+)(?:\s*\([^)]*\))?[*_`]*\s*(?:[:.—–]|-\s|\s+(?:Blocking|Non-blocking)\b)/;
 const LIST_ITEM = /^(\s*)(?:[-*+]|\d+[.)])\s/;

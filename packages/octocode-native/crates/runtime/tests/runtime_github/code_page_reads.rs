@@ -300,7 +300,8 @@ async fn a_page_reads_only_the_files_it_shows_and_the_walk_reads_each_once() {
 /// Whatever the window, the part a page cuts fits it as published, the
 /// response envelope and the saved page's `responsePagination` included: the
 /// pager never cuts that part again, so the page reads no file it does not
-/// show.
+/// show past its first batch, which reads one GraphQL request's worth
+/// (`FILES_PER_REQUEST`) in one round trip whatever the window shows.
 #[tokio::test]
 async fn every_window_publishes_the_whole_part_its_page_read() {
     let names = files(50, |n| format!("src/f{n:03}.rs"));
@@ -326,7 +327,7 @@ async fn every_window_publishes_the_whole_part_its_page_read() {
             "responseChars {chars}: the pager cut the page's part again: {output}"
         );
         assert!(
-            !shown.is_empty() && reads.len() <= shown.len(),
+            !shown.is_empty() && reads.len() <= shown.len().max(octocode_github::FILES_PER_REQUEST),
             "responseChars {chars}: read {} files to show {}: {reads:?}",
             reads.len(),
             shown.len()

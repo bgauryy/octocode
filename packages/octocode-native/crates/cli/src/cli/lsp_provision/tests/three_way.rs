@@ -2,7 +2,7 @@
 //! here by a local HTTP fixture through the real API client), and the hash of
 //! the downloaded bytes.
 use super::*;
-use octocode_engine::lsp::managed::ManifestServer;
+use octocode_lsp::managed::ManifestServer;
 
 const PLATFORM: &str = "linux-x64";
 
@@ -217,7 +217,7 @@ async fn an_unreachable_api_installs_from_the_lock_and_says_so() {
 async fn an_immutable_release_verifies_its_attestation() {
     let download = gz(b"rust-analyzer-binary");
     let (mut server, asset) = locked_to(&download);
-    server.release_lock = Some(octocode_engine::lsp::managed::ReleaseLock { immutable: true });
+    server.release_lock = Some(octocode_lsp::managed::ReleaseLock { immutable: true });
     let cases = [
         (Attestation::Verified, Ok("release attestation verified")),
         (

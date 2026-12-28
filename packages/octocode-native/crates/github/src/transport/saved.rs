@@ -5,10 +5,12 @@
 //! origin's own statement of how long an answer stands. Past that, a validator
 //! (`ETag`, `Last-Modified`) asks whether it still stands: GitHub answers 304
 //! without charging its rate limit. Only an answer with none of these and no
-//! `no-cache` (a GraphQL read, a code search) falls back to a short window the
-//! caller names ([`super::SEARCH_REUSE_WINDOW`] for searches); repository
-//! search states `no-cache` and no validator, so it is always asked again.
-//! That reuse, and any
+//! `no-cache` (a GraphQL read of a pull request) falls back to a short window
+//! the caller names. A search is the one exception the caller decides whole
+//! ([`SavedAnswer::search_reuse`]): GitHub states no validator for any search,
+//! and `no-cache` on repository, issue and commit searches, so no origin rule
+//! would ever answer a repeat; every search answers again within
+//! [`super::SEARCH_REUSE_WINDOW`] instead. That reuse, and any
 //! answer served because the origin rate-limited the asking, are each disclosed
 //! by the time the answer was observed; reuse within the origin's own `max-age`
 //! is not, since the origin stands behind it.
@@ -109,6 +111,48 @@ impl SavedAnswer {
         Reuse::Spent
     }
 
+    /// How long ago, at `now_ms`, the origin last stood behind this answer.
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Converts the recorded receipt timestamp in Unix milliseconds, not a work limit"
+        )
+    )]
+    fn age(&self, now_ms: u64) -> Duration {
+        Duration::from_millis(now_ms.saturating_sub(self.observed_ms))
+    }
+
+    /// How much longer this answer stands, at `now_ms`, on the lifetime its
+    /// origin stated (`max-age`) and nothing else; `None` when it must be
+    /// asked again now ([`Reuse::Fresh`] answers it only while this is some).
+    pub fn fresh_for(&self, now_ms: u64) -> Option<Duration> {
+        if self.reuse(false, None, now_ms) != Reuse::Fresh {
+            return None;
+        }
+        let age = self.age(now_ms);
+        stated_lifetime(&self.answer.headers, self.observed_ms)?
+            .checked_sub(age)
+            .filter(|left| !left.is_zero())
+    }
+
+    /// What this search answer can do for a repeat at `now_ms`: answer as it
+    /// is within `window` of being observed, whatever freshness it states
+    /// (GitHub marks repository, issue and commit searches `no-cache` with no
+    /// validator), disclosed as a reuse ([`Reuse::Window`]); past it, its
+    /// validator asks, if it has one. An answer the origin forbids keeping
+    /// (`no-store`, `Vary: *`) or that came through a redirect never answers.
+    pub fn search_reuse(&self, window: Duration, now_ms: u64) -> Reuse {
+        if forbids_reuse(&self.answer.headers) {
+            return Reuse::Spent;
+        }
+        if !self.redirected && self.age(now_ms) < window {
+            return Reuse::Window;
+        }
+        validator(&self.answer.headers)
+            .map_or(Reuse::Spent, |(name, value)| Reuse::Ask(name, value))
+    }
+
     /// The conditional header that asks the origin to confirm this answer,
     /// whatever lifetime it stated: what proves it still stands now.
     pub(super) fn revalidation(&self) -> Option<(HeaderName, String)> {
@@ -170,14 +214,39 @@ pub fn worth_keeping(headers: &[(String, String)], pinned: bool, window: Option<
 }
 
 /// A wildcard Vary never matches another request (RFC 9111 section 4.1).
-/// Decline retention as well as reuse, including validators and stale fallback.
+/// A scope restriction invalidates older evidence even without organization IDs.
 pub(super) fn forbids_reuse(headers: &[(String, String)]) -> bool {
-    has_directive(headers, "no-store")
-        || headers
-            .iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case("vary"))
-            .flat_map(|(_, value)| super::headers::list(value, ','))
-            .any(|member| member == "*")
+    headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("x-github-sso")
+            || (name.eq_ignore_ascii_case("cache-control") && no_store(value))
+            || (name.eq_ignore_ascii_case("vary") && wildcard(value))
+    })
+}
+
+fn wildcard(value: &str) -> bool {
+    super::headers::list(value, ',').any(|member| member == "*")
+}
+
+fn no_store(value: &str) -> bool {
+    super::headers::list(value, ',')
+        .any(|member| directive_name(member).eq_ignore_ascii_case("no-store"))
+}
+
+impl super::ResponsePage {
+    /// Consult policy headers in place, including every repeated field.
+    pub(super) fn forbids_reuse(&self) -> bool {
+        self.headers.contains_key("x-github-sso")
+            || self
+                .headers
+                .get_all("cache-control")
+                .iter()
+                .any(|v| v.to_str().map_or(true, no_store))
+            || self
+                .headers
+                .get_all("vary")
+                .iter()
+                .any(|v| v.to_str().map_or(true, wildcard))
+    }
 }
 
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -194,34 +263,62 @@ fn directives(headers: &[(String, String)]) -> impl Iterator<Item = &str> {
         .flat_map(|(_, value)| super::headers::list(value, ','))
 }
 
+fn directive_name(directive: &str) -> &str {
+    directive
+        .split_once('=')
+        .map_or(directive, |(key, _)| key)
+        .trim()
+}
+
 pub(super) fn has_directive(headers: &[(String, String)], name: &str) -> bool {
-    directives(headers).any(|directive| {
-        directive
-            .split_once('=')
-            .map_or(directive, |(key, _)| key)
-            .trim()
-            .eq_ignore_ascii_case(name)
-    })
+    directives(headers).any(|member| directive_name(member).eq_ignore_ascii_case(name))
 }
 
 /// The `max-age` an answer states, in seconds, when it allows reuse at all.
-pub(super) fn stated_max_age(headers: &[(String, String)]) -> Option<u64> {
-    if has_directive(headers, "no-cache") || forbids_reuse(headers) {
+fn stated_max_age(headers: &[(String, String)]) -> Option<u64> {
+    if forbids_reuse(headers) {
         return None;
     }
-    let mut lifetimes = directives(headers).filter_map(|directive| {
-        let (name, value) = directive.split_once('=')?;
-        name.trim().eq_ignore_ascii_case("max-age").then(|| {
-            octocode_io::http::parse_delta_seconds(value.trim().trim_matches('"')).unwrap_or(0)
-        })
-    });
-    let lifetime = lifetimes.next()?;
-    // Conflicting freshness values are stale (RFC 9111 section 4.2.1).
-    Some(if lifetimes.any(|other| other != lifetime) {
-        0
-    } else {
-        lifetime
-    })
+    max_age(directives(headers))
+}
+
+impl super::ResponsePage {
+    /// Learning a PR's lifetime needs only the response headers. A large
+    /// files page need not be copied or scanned for valid UTF-8 here.
+    pub(super) fn stated_max_age(&self) -> Option<u64> {
+        if self.forbids_reuse() {
+            return None;
+        }
+        max_age(
+            self.headers
+                .get_all("cache-control")
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|v| super::headers::list(v, ',')),
+        )
+    }
+}
+
+fn max_age<'a>(directives: impl Iterator<Item = &'a str>) -> Option<u64> {
+    let mut lifetime = None;
+    for directive in directives {
+        if directive_name(directive).eq_ignore_ascii_case("no-cache") {
+            return None;
+        }
+        let Some((name, value)) = directive.split_once('=') else {
+            continue;
+        };
+        if name.trim().eq_ignore_ascii_case("max-age") {
+            let seconds =
+                octocode_io::http::parse_delta_seconds(value.trim().trim_matches('"')).unwrap_or(0);
+            // Conflicting freshness values are stale (RFC 9111 section 4.2.1).
+            lifetime = Some(match lifetime {
+                Some(previous) if previous != seconds => 0,
+                _ => seconds,
+            });
+        }
+    }
+    lifetime
 }
 
 /// Freshness remaining at receipt: max-age minus the larger of apparent age

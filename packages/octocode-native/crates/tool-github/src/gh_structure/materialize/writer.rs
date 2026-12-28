@@ -83,6 +83,7 @@ impl MaterializeWriter<'_> {
                 if error.reason == Some(ProviderErrorReason::BinaryFile) {
                     self.skips.binary.push(entry.path.clone());
                 } else {
+                    self.skips.retryable |= error.retryable;
                     self.skips
                         .unreadable
                         .push((entry.path.clone(), error.message.to_string()));
@@ -92,7 +93,7 @@ impl MaterializeWriter<'_> {
             Acquired::Read(Err(error)) => return Err(error),
         };
         self.cursor += 1;
-        if !octocode_tools_shared::gh_shared::is_repo_relative(&entry.path) {
+        if !crate::gh_shared::is_repo_relative(&entry.path) {
             self.skips.unreadable.push((
                 entry.path.clone(),
                 "the provider path leaves the materialize root or names a git directory".to_owned(),
@@ -132,11 +133,15 @@ pub(in crate::gh_structure) struct MaterializeSkips {
     pub(in crate::gh_structure) read_limit: usize,
     pub(in crate::gh_structure) oversized: Vec<(String, usize)>,
     pub(in crate::gh_structure) unreadable: Vec<(String, String)>,
+    /// A transient read on this pass. Restored skips precede the cursor.
+    pub(in crate::gh_structure) retryable: bool,
     /// Not text: nothing a local text tool could read is missing.
     pub(in crate::gh_structure) binary: Vec<String>,
     /// Credential-named files, withheld by policy: the local tools would not
     /// read them either.
     pub(in crate::gh_structure) withheld: Vec<String>,
+    /// Links not written, judged anew by each call that ends the walk.
+    pub(in crate::gh_structure) links: Vec<links::SkippedLink>,
 }
 
 impl MaterializeSkips {
@@ -193,12 +198,18 @@ impl MaterializeSkips {
     }
 
     pub(in crate::gh_structure) fn is_empty(&self) -> bool {
-        self.binary.is_empty() && self.withheld.is_empty() && !self.leaves_a_gap()
+        self.binary.is_empty()
+            && self.withheld.is_empty()
+            && self.links.is_empty()
+            && !self.leaves_a_gap()
     }
 
-    /// Whether a skipped file holds text the checkout now lacks.
+    /// Whether a skipped file holds, or a skipped link leads to, text the
+    /// checkout now lacks.
     pub(in crate::gh_structure) fn leaves_a_gap(&self) -> bool {
-        !self.oversized.is_empty() || !self.unreadable.is_empty()
+        !self.oversized.is_empty()
+            || !self.unreadable.is_empty()
+            || self.links.iter().any(|link| link.gap)
     }
 
     pub(in crate::gh_structure) fn paths(&self) -> Vec<&str> {
@@ -236,6 +247,16 @@ impl MaterializeSkips {
                 "Skipped {} unreadable file(s) (location.skipped): {}.",
                 self.unreadable.len(),
                 errors.join("; ")
+            ));
+        }
+        let outside = self
+            .links
+            .iter()
+            .filter(|link| link.gap && link.target.is_some())
+            .count();
+        if outside > 0 {
+            warnings.push(format!(
+                "Skipped {outside} link(s) whose target this selection leaves out (location.skipped): select the target too, or read the link's own path with ghGetFileContent."
             ));
         }
         warnings

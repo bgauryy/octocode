@@ -22,6 +22,23 @@ fn run(files: &[(&str, &str)], fields: serde_json::Value) -> serde_json::Value {
     search_fixture(files, ls_query(fields, None))
 }
 
+/// A file type no file of the path has is what left the walk empty: the hint
+/// names the type, not the dot and ignored entries alone.
+#[test]
+fn a_file_type_that_leaves_no_file_is_named_not_blamed_on_hidden_files() {
+    let out = run(
+        &[("a.rs", "x\n")],
+        json_fixture(r#"{"matchString": ["x"], "fileType": "go"}"#),
+    );
+    let text = out.to_string();
+    assert!(text.contains("no file of type go under path"), "{out}");
+    let untyped = run(
+        &[("a.rs", "y\n")],
+        json_fixture(r#"{"matchString": ["x"]}"#),
+    );
+    assert!(!untyped.to_string().contains("of type"), "{untyped}");
+}
+
 /// An empty directory's empty result says no file was there to search.
 #[test]
 fn an_empty_directory_says_nothing_was_searched() {
@@ -31,6 +48,12 @@ fn an_empty_directory_says_nothing_was_searched() {
             .contains("Nothing searched: no file under path"),
         "{out}"
     );
+    // The way out is written as the command writes it: each walk switch
+    // by its flag, never by the field the flag sets.
+    for (field, flag) in octocode_runtime_base::contracts::rg_command::WALK_SWITCHES {
+        assert!(out.to_string().contains(flag), "{flag}: {out}");
+        assert!(!out.to_string().contains(field), "{field}: {out}");
+    }
     let missed = run(
         &[("a.txt", "y\n")],
         json_fixture(r#"{"matchString": ["x"]}"#),

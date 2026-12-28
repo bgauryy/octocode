@@ -103,6 +103,8 @@ const KINDS: &[(&str, Load)] = &[
     ("java-same-package", Load::CompileTime),
     // A type a C# `using` or Scala wildcard import brings into scope.
     ("namespace-use", Load::CompileTime),
+    // A Scala import naming the file that declares its type.
+    ("scala-import", Load::CompileTime),
     ("c-include", Load::CompileTime),
     (RUST_MODULE, Load::ModuleTree),
     (RUST_INCLUDE, Load::CompileTime),

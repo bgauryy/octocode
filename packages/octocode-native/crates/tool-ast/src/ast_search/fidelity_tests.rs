@@ -146,7 +146,7 @@ fn a_pair_a_page_boundary_splits_keeps_its_columns_on_both_pages() {
         .iter()
         .flat_map(|page| {
             let served = octocode_runtime_base::test_support::published(
-                octocode_runtime_base::id::ToolId::AstSearch,
+                octocode_runtime_base::id::ToolId::StructureSearch,
                 page,
             );
             served["results"][0]["data"]["files"]

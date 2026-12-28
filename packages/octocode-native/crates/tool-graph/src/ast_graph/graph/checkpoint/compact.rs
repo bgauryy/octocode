@@ -733,7 +733,7 @@ impl<'de> Decoder<'de> {
             .checked_add(len)
             .filter(|end| *end <= self.input.len())
             .ok_or_else(|| Error("record ends inside a string".into()))?;
-        let text = std::str::from_utf8(&self.input[self.at..end])
+        let text = simdutf8::basic::from_utf8(&self.input[self.at..end])
             .map_err(|_| Error("record holds a string that is not UTF-8".into()))?;
         self.at = end;
         Ok(text)

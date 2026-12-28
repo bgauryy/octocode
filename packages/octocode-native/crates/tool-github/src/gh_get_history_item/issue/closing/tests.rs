@@ -105,7 +105,7 @@ fn a_node_with_an_invalid_number_is_dropped() {
             }"#,
         ),
         Value::Null,
-        json_fixture(r#"{"number": 5, "state": "CLOSED"}"#),
+        json_fixture(r#"{"number": 5, "state": "MERGED"}"#),
     ]);
     assert_eq!(
         prs.iter()
@@ -123,93 +123,111 @@ fn a_node_with_an_invalid_number_is_dropped() {
     assert!(none["calls"]["readPullRequest"].is_null(), "{none}");
 }
 
-/// A pull request closed without merging only declared a fix: it is no
-/// closer, nor is an open one once the issue was closed some other way. A
-/// closed issue that no listed pull request closed leads to the search.
-#[test]
-fn only_a_merged_pull_request_closed_the_issue() {
-    let linked = || {
-        ClosingReferences::linked(map_closing_pull_requests(&[
-            json_fixture(r#"{"number": 21, "state": "CLOSED", "mergedAt": null}"#),
-            json_fixture(r#"{"number": 22, "state": "OPEN", "mergedAt": null}"#),
-        ]))
-    };
-    let numbers = |closing: &ClosingReferences| {
-        closing
-            .rows()
-            .iter()
-            .map(|row| row["number"].clone())
-            .collect::<Vec<_>>()
-    };
-    let closed = linked().closers(true);
-    assert!(numbers(&closed).is_empty());
-    assert_eq!((closed.listed, closed.settled().is_none()), (0, true));
-    let lead = leads(&closed, true);
-    assert!(lead["calls"]["readPullRequest"].is_null(), "{lead}");
-    assert_eq!(lead["calls"]["findPullRequest"]["tool"], "ghSearchHistory");
-    assert_eq!(numbers(&linked().closers(false)), [json!(22)]);
-    let merged = ClosingReferences::linked(map_closing_pull_requests(&[
-        json_fixture(r#"{"number": 21, "state": "CLOSED", "mergedAt": null}"#),
-        json_fixture(
-            r#"{
-                "number": 23,
-                "state": "MERGED",
-                "mergedAt": "2026-09-11T15:55:40Z"
-            }"#,
-        ),
-    ]))
-    .closers(true);
-    assert_eq!(numbers(&merged), [json!(23)]);
-    assert_eq!(
-        leads(&merged, true)["calls"]["readPullRequest"]["input"]["queries"][0]["number"],
-        23
-    );
-}
-
 fn closed_event(closer: Value, reason: &str) -> Value {
     json!({"__typename":"ClosedEvent","createdAt":"2026-11-10T18:28:25Z",
         "stateReason":reason,"actor":{"login":"maintainer"},"closer":closer})
 }
 
-/// The last close names its commit closer, in its own repository when that
-/// is not the issue's; a pull-request closer or none names no commit, and
-/// an issue reopened since has no closer. A known commit settles the fix
-/// even when the linked pull requests closed nothing.
-#[test]
-fn the_latest_close_names_a_commit_closer() {
-    let commit = |name: &str| json!({"__typename":"Commit","oid":"c".repeat(40),"repository":{"nameWithOwner":name}});
-    let row = |event: &Value| commit_closer(event, "o", "r").map(|closer| closer.row);
-    assert_eq!(
-        row(&closed_event(commit("O/R"), "COMPLETED")),
-        Some(json!({"commitSha":"c".repeat(40)}))
-    );
-    assert_eq!(
-        row(&closed_event(commit("fork/r"), "COMPLETED")),
-        Some(json!({"commitSha":"c".repeat(40),"owner":"fork","repo":"r"}))
-    );
-    let pull = json_fixture(r#"{"__typename": "PullRequest", "number": 4}"#);
-    assert_eq!(row(&closed_event(pull, "COMPLETED")), None);
-    assert_eq!(row(&closed_event(Value::Null, "NOT_PLANNED")), None);
-    assert_eq!(
-        row(&json_fixture(
-            r#"{"__typename": "ReopenedEvent", "createdAt": "t"}"#
-        )),
-        None
-    );
+fn linked(nodes: &[Value]) -> ClosingReferences {
+    ClosingReferences::linked(map_closing_pull_requests(nodes))
+}
 
-    let with_commit = || {
-        let mut closing = ClosingReferences::linked(map_closing_pull_requests(&[json_fixture(
-            r#"{"number": 21, "state": "CLOSED", "mergedAt": null}"#,
-        )]));
-        closing.commit = commit_closer(&closed_event(commit("o/r"), "COMPLETED"), "o", "r");
+fn read_number(closing: &ClosingReferences, closed: bool) -> Value {
+    leads(closing, closed)["calls"]["readPullRequest"]["input"]["queries"][0]["number"].clone()
+}
+
+/// A link states no closer, in whatever state its pull request is. It leads
+/// to a read where it may hold the fix: it merged, or the issue is open and
+/// it still can; a closed issue whose links hold none leads to the search.
+#[test]
+fn a_linked_pull_request_is_a_lead_not_a_closer() {
+    let closed = json_fixture(r#"{"number": 21, "state": "CLOSED", "mergedAt": null}"#);
+    let open = json_fixture(r#"{"number": 22, "state": "OPEN", "mergedAt": null}"#);
+    let merged =
+        json_fixture(r#"{"number": 23, "state": "MERGED", "mergedAt": "2026-09-11T15:55:40Z"}"#);
+    for (nodes, issue_closed, read) in [
+        (vec![&closed, &open], true, None),
+        (vec![&closed, &open], false, Some(22)),
+        (vec![&closed, &merged], true, Some(23)),
+        (vec![&closed], false, None),
+    ] {
+        let nodes = nodes.into_iter().cloned().collect::<Vec<_>>();
+        let closing = linked(&nodes).closers(issue_closed);
+        assert!(closing.rows().is_empty(), "{nodes:?}");
+        let note = closing
+            .linked_note(issue_closed)
+            .expect("the links are named");
+        for node in &nodes {
+            assert!(note.contains(&format!("#{} (", node["number"])), "{note}");
+        }
+        assert_eq!(
+            read_number(&closing, issue_closed),
+            json!(read),
+            "{nodes:?}"
+        );
+        let searched = leads(&closing, issue_closed)["calls"]["findPullRequest"].is_object();
+        assert_eq!(searched, issue_closed && read.is_none(), "{nodes:?}");
+    }
+}
+
+/// The last close names its closer, in its own repository when that is not
+/// the issue's: a commit or a pull request. One made by hand names none, and
+/// an issue reopened since has none. A known closer is the fix whatever else
+/// is linked.
+#[test]
+fn the_latest_close_names_its_closer() {
+    let commit = |name: &str| json!({"__typename":"Commit","oid":"c".repeat(40),"repository":{"nameWithOwner":name}});
+    let pull = |name: &str| {
+        json!({"__typename":"PullRequest","number":4,"state":"MERGED",
+        "mergedAt":"2026-11-10T18:28:24Z","repository":{"nameWithOwner":name}})
+    };
+    let with = |event: &Value| {
+        let mut closing = linked(&[
+            json_fixture(
+                r#"{"number": 21, "state": "MERGED", "mergedAt": "2026-09-11T15:55:40Z"}"#,
+            ),
+            json_fixture(
+                r#"{"number": 4, "state": "MERGED", "mergedAt": "2026-11-10T18:28:24Z",
+                    "repository": {"nameWithOwner": "o/r"}}"#,
+            ),
+        ]);
+        closing.closer = closer(event, "o", "r");
         closing
     };
-    let closed = with_commit().closers(true);
-    assert_eq!(closed.rows(), [json!({"commitSha":"c".repeat(40)})]);
-    assert!(closed.settled().is_some());
-    let lead = leads(&closed, true);
-    assert!(lead.get("calls").is_none(), "{lead}");
-    assert!(with_commit().closers(false).rows().is_empty());
+    let sha = "c".repeat(40);
+    let merged = json!({"number":4,"state":"merged","mergedAt":"2026-11-10T18:28:24Z"});
+    let mut elsewhere = merged.clone();
+    elsewhere["owner"] = json!("fork");
+    elsewhere["repo"] = json!("r");
+    for (named, row, read) in [
+        // A commit has no pull request to read: the merged link stays the lead.
+        (commit("O/R"), json!({"commitSha":sha}), Some(21)),
+        (
+            commit("fork/r"),
+            json!({"commitSha":sha,"owner":"fork","repo":"r"}),
+            Some(21),
+        ),
+        (pull("O/R"), merged, Some(4)),
+        (pull("fork/r"), elsewhere, Some(4)),
+    ] {
+        let closing = with(&closed_event(named.clone(), "COMPLETED")).closers(true);
+        assert_eq!(closing.rows(), [row], "{named}");
+        assert_eq!(read_number(&closing, true), json!(read), "{named}");
+        assert!(leads(&closing, true)["calls"]["findPullRequest"].is_null());
+        assert!(
+            with(&closed_event(named, "COMPLETED"))
+                .closers(false)
+                .rows()
+                .is_empty()
+        );
+    }
+    for event in [
+        closed_event(Value::Null, "NOT_PLANNED"),
+        json_fixture(r#"{"__typename": "ReopenedEvent", "createdAt": "t"}"#),
+        Value::Null,
+    ] {
+        assert!(with(&event).closers(true).rows().is_empty(), "{event}");
+    }
 }
 
 /// Each close and reopen is one row: GitHub's reason lowercased as REST
@@ -257,8 +275,20 @@ fn state_events_name_each_transition_and_its_closer() {
     let mut closing = ClosingReferences::linked(Vec::new());
     closing.events = rows[..1].to_vec();
     assert!(
+        closing.state_events().is_some(),
+        "one close by hand says who closed it"
+    );
+    closing.closer = closer(
+        &closed_event(
+            json_fixture(r#"{"__typename": "PullRequest", "number": 4}"#),
+            "COMPLETED",
+        ),
+        "o",
+        "r",
+    );
+    assert!(
         closing.state_events().is_none(),
-        "one close lists no events"
+        "one close with a closer lists no events"
     );
     closing.events = rows;
     assert_eq!(

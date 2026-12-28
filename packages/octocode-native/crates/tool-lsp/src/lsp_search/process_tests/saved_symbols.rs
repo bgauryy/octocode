@@ -8,12 +8,12 @@
 
 use super::*;
 use crate::lsp_search::SavedSymbols;
-use crate::lsp_search::symbol_cache::{OUTLINE_SAVED, WORKSPACE_SAVED};
+use crate::lsp_search::symbol_cache::{DEFINITION_SAVED, OUTLINE_SAVED, WORKSPACE_SAVED};
 use octocode_runtime_base::execution::cancel::NeverCancel;
 
 /// How long the server takes to answer `initialize` once `slow` exists
 /// beside it.
-const SLOW: Duration = Duration::from_secs(4);
+const SLOW: Duration = Duration::from_secs(2);
 
 /// A server whose outline is one symbol per non-empty line of the text it
 /// holds, and whose workspace symbols are one per `.ts` file under `src`
@@ -21,7 +21,11 @@ const SLOW: Duration = Duration::from_secs(4);
 /// exists beside it. Each start is logged in `spawns.txt`; it answers
 /// `initialize` after the milliseconds `slow` holds, when it exists, and,
 /// once `busy` exists beside it, keeps a `$/progress` load open from
-/// `initialized` on.
+/// `initialized` on. Once `busy-after` exists beside it, its first
+/// definition begins work it never ends, announced before the answer (as
+/// rust-analyzer begins its later indexing and check phases once it
+/// answers), so the client holds that work open by the time the answer
+/// arrives.
 const SYMBOL_SERVER: &str = r#"#!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
@@ -30,6 +34,7 @@ fs.appendFileSync(__dirname + '/spawns.txt', process.pid + '\n');
 const slowFile = __dirname + '/slow';
 const slow = fs.existsSync(slowFile) ? Number(fs.readFileSync(slowFile, 'utf8')) : 0;
 const texts = new Map();
+let later = false;
 let buf = Buffer.alloc(0);
 function send(m) {
   const s = JSON.stringify(m);
@@ -55,7 +60,8 @@ function handle(msg) {
   const p = msg.params || {};
   if (msg.method === 'initialize') {
     setTimeout(() => send({ jsonrpc: '2.0', id: msg.id, result: { capabilities: {
-      documentSymbolProvider: true, workspaceSymbolProvider: true, textDocumentSync: 1 } } }), slow);
+      documentSymbolProvider: true, workspaceSymbolProvider: true, definitionProvider: true,
+      textDocumentSync: 1 } } }), slow);
   } else if (msg.method === 'initialized') {
     if (fs.existsSync(__dirname + '/busy')) {
       send({ jsonrpc: '2.0', id: 'busy', method: 'window/workDoneProgress/create', params: { token: 'load' } });
@@ -67,6 +73,14 @@ function handle(msg) {
     texts.set(p.textDocument.uri, p.contentChanges[p.contentChanges.length - 1].text);
   } else if (msg.method === 'textDocument/documentSymbol') {
     send({ jsonrpc: '2.0', id: msg.id, result: outline(texts.get(p.textDocument.uri) || '') });
+  } else if (msg.method === 'textDocument/definition') {
+    if (fs.existsSync(__dirname + '/busy-after') && !later) {
+      later = true;
+      send({ jsonrpc: '2.0', id: 'later', method: 'window/workDoneProgress/create', params: { token: 'later' } });
+      send({ jsonrpc: '2.0', method: '$/progress', params: { token: 'later', value: { kind: 'begin', title: 'Indexing' } } });
+    }
+    const target = path.join(__dirname, 'src/b.ts');
+    send({ jsonrpc: '2.0', id: msg.id, result: [{ uri: pathToFileURL(target).href, range: at(0, 4) }] });
   } else if (msg.method === 'workspace/symbol') {
     send({ jsonrpc: '2.0', id: msg.id, result: workspace() });
   } else if (msg.method === 'exit') {
@@ -108,7 +122,7 @@ impl Workspace {
         let home = Fixture::new();
         let workspace = Self {
             _dir: dir,
-            store: home.0.join("cache/lsp-symbols-v2"),
+            store: octocode_runtime_base::cache::Directory::LspSymbols.path(&home.0),
             _home: home,
             root,
         };
@@ -221,7 +235,7 @@ fn warns(row: &serde_json::Value, warning: &str) -> bool {
 /// Wait until `pool` holds a started server: the background start a saved
 /// answer began.
 fn wait_started(pool: &LspClientPool) {
-    let deadline = Instant::now() + SLOW * 5;
+    let deadline = Instant::now() + SLOW * 10;
     while pool.is_empty() {
         assert!(
             Instant::now() < deadline,
@@ -232,7 +246,7 @@ fn wait_started(pool: &LspClientPool) {
 }
 
 /// A live outline is saved; on a fresh pool whose server takes seconds to
-/// start, the unchanged file's outline answers in well under a second with
+/// start, the unchanged file's outline answers before that start ends with
 /// the same rows and the saved-outline warning, and starts the server in the
 /// background; once it is ready it answers live. An edited file misses and
 /// waits for the server.
@@ -258,10 +272,7 @@ fn an_unchanged_outline_answers_from_disk_while_its_server_starts() {
     let cold = fake_server_pool();
     let spawned = workspace.spawns();
     let (saved, took) = timed(&runtime, &cold, &workspace, &execution, &query);
-    assert!(
-        took < Duration::from_secs(1),
-        "answered at once: {took:?} / {saved}"
-    );
+    assert!(took < SLOW, "answered at once: {took:?} / {saved}");
     assert!(warns(&saved, OUTLINE_SAVED), "{saved}");
     assert_eq!(rows(&saved), rows(&live), "the same rows");
     assert!(
@@ -293,6 +304,133 @@ fn an_unchanged_outline_answers_from_disk_while_its_server_starts() {
         2,
         "the edited file's outline is saved too"
     );
+}
+
+/// A host that serves later calls writes a live outline after its reply:
+/// the reply returns while the write still waits, and the write lands once
+/// it may. A one-shot host replies after its write (the test above).
+#[test]
+fn a_serving_host_writes_the_outline_after_its_reply() {
+    if !require_node() {
+        return;
+    }
+    let workspace = Workspace::new(&[("src/a.ts", "alpha\nbeta\n")]);
+    let (open, saved_symbols) = SavedSymbols::new(Some(workspace.store.clone()))
+        .writing_after_reply(true)
+        .gated(SLOW);
+    let execution = crate::lsp_search::LspExecutionConfig {
+        saved_symbols,
+        ..workspace.execution(None)
+    };
+    let query = serde_json::json!({
+        "operation": "documentSymbols",
+        "path": workspace.root.join("src/a.ts").to_string_lossy(),
+    });
+    let runtime = tokio::runtime::Runtime::new().expect("rt");
+    let pool = fake_server_pool();
+    let (live, _) = timed(&runtime, &pool, &workspace, &execution, &query);
+    assert!(!warns(&live, OUTLINE_SAVED), "{live}");
+    assert_eq!(workspace.saved(), 0, "the reply came before the write");
+    open.send(()).expect("open");
+    runtime.block_on(pool.clear_all());
+    // A runtime's shutdown waits for its blocking work: the write.
+    drop(runtime);
+    assert_eq!(workspace.saved(), 1, "the write landed after the reply");
+}
+
+/// A live definition is saved; on a fresh pool whose server takes seconds
+/// to start, the unchanged workspace's definition answers at once with the
+/// same rows and the saved-definition warning. An edit anywhere the
+/// workspace fingerprint covers misses and waits for the server.
+#[test]
+fn an_unchanged_definition_answers_from_disk_while_its_server_starts() {
+    if !require_node() {
+        return;
+    }
+    let workspace = Workspace::new(&[("src/a.ts", "beta\n"), ("src/b.ts", "beta\n")]);
+    let execution = workspace.execution(Some(workspace.store.clone()));
+    let query = serde_json::json!({
+        "operation": "definition",
+        "path": workspace.root.join("src/a.ts").to_string_lossy(),
+        "symbolName": "beta",
+        "line": 1,
+    });
+    let runtime = tokio::runtime::Runtime::new().expect("rt");
+    let live_pool = fake_server_pool();
+    let (live, _) = timed(&runtime, &live_pool, &workspace, &execution, &query);
+    runtime.block_on(live_pool.clear_all());
+    assert!(!warns(&live, DEFINITION_SAVED), "{live}");
+    assert_eq!(workspace.saved(), 1, "the live definition is saved: {live}");
+    let live_rows = location_rows(&live);
+    assert_eq!(live_rows.len(), 1, "{live}");
+
+    workspace.slow_start(true);
+    let cold = fake_server_pool();
+    let (saved, took) = timed(&runtime, &cold, &workspace, &execution, &query);
+    assert!(took < SLOW, "answered at once: {took:?} / {saved}");
+    assert!(warns(&saved, DEFINITION_SAVED), "{saved}");
+    assert_eq!(location_rows(&saved), live_rows, "the same rows");
+    wait_started(&cold);
+    runtime.block_on(cold.clear_all());
+
+    // Another file of the workspace changed: the saved answer misses.
+    workspace.write("src/c.ts", "gamma\n");
+    let edited_pool = fake_server_pool();
+    let (edited, took) = timed(&runtime, &edited_pool, &workspace, &execution, &query);
+    runtime.block_on(edited_pool.clear_all());
+    assert!(took >= SLOW, "an edit waits for the server: {took:?}");
+    assert!(!warns(&edited, DEFINITION_SAVED), "{edited}");
+
+    // Memory storage saves and reads nothing.
+    workspace.slow_start(false);
+    let memory = workspace.execution(None);
+    let cold = fake_server_pool();
+    let (unsaved, _) = timed(&runtime, &cold, &workspace, &memory, &query);
+    runtime.block_on(cold.clear_all());
+    assert!(!warns(&unsaved, DEFINITION_SAVED), "{unsaved}");
+}
+
+/// A server that waited out its load of a request's file answers that
+/// request live, as it answered it before, while work it begins later is
+/// open (rust-analyzer's indexing and check phases after its first
+/// answers): what answers does not depend on when that work begins. The
+/// store still holds the answer for a server that has not loaded the file.
+#[test]
+fn a_server_that_loaded_the_file_answers_live_while_later_work_runs() {
+    if !require_node() {
+        return;
+    }
+    let workspace = Workspace::new(&[("src/a.ts", "beta\n"), ("src/b.ts", "beta\n")]);
+    let execution = workspace.execution(Some(workspace.store.clone()));
+    let file = workspace.root.join("src/a.ts");
+    let definition = serde_json::json!({
+        "operation": "definition",
+        "path": file.to_string_lossy(),
+        "symbolName": "beta",
+        "line": 1,
+    });
+    let runtime = tokio::runtime::Runtime::new().expect("rt");
+    let live_pool = fake_server_pool();
+    let _ = timed(&runtime, &live_pool, &workspace, &execution, &definition);
+    runtime.block_on(live_pool.clear_all());
+    assert_eq!(workspace.saved(), 1, "the live definition is saved");
+
+    std::fs::write(workspace.root.join("busy-after"), "").expect("busy-after");
+    let pool = fake_server_pool();
+    // The outline starts the server and opens the file without the load
+    // wait a definition pays.
+    let outline =
+        serde_json::json!({"operation": "documentSymbols", "path": file.to_string_lossy()});
+    let _ = timed(&runtime, &pool, &workspace, &execution, &outline);
+    let (first, _) = timed(&runtime, &pool, &workspace, &execution, &definition);
+    assert!(!warns(&first, DEFINITION_SAVED), "answered live: {first}");
+    let (again, _) = timed(&runtime, &pool, &workspace, &execution, &definition);
+    assert!(
+        !warns(&again, DEFINITION_SAVED),
+        "the server that loaded the file answers live with work open: {again}"
+    );
+    assert_eq!(again, first, "the same answer");
+    runtime.block_on(pool.clear_all());
 }
 
 /// Several saved answers on a cold pool start its server once, as a
@@ -336,7 +474,7 @@ fn repeated_saved_answers_start_their_server_once() {
     ) else {
         panic!("the file has a server");
     };
-    let key = octocode_engine::lsp::pool::canonical_lsp_key(&target.config).expect("key");
+    let key = octocode_lsp::pool::canonical_lsp_key(&target.config).expect("key");
     assert!(
         execution
             .prewarm_state
@@ -451,10 +589,7 @@ fn unchanged_workspace_symbols_answer_from_disk_and_a_source_edit_misses() {
     workspace.slow_start(true);
     let cold = fake_server_pool();
     let (saved, took) = timed(&runtime, &cold, &workspace, &execution, &query);
-    assert!(
-        took < Duration::from_secs(1),
-        "answered at once: {took:?} / {saved}"
-    );
+    assert!(took < SLOW, "answered at once: {took:?} / {saved}");
     assert!(warns(&saved, WORKSPACE_SAVED), "{saved}");
     assert_eq!(rows(&saved), rows(&live), "the same rows");
     wait_started(&cold);

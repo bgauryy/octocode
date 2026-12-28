@@ -24,14 +24,14 @@ fn row(path: &std::path::Path, rule: Value) -> Value {
     json!({"operation":"match","path":path,"rule":rule})
 }
 
-/// The row of the related astSearch call whose rule `accepts`, checked
+/// The row of the related structureSearch call whose rule `accepts`, checked
 /// against the query contract.
 fn repair_row(out: &Value, accepts: impl Fn(&Value) -> bool) -> Value {
-    let call = checks::related_call(out, "astSearch", |input| {
+    let call = checks::related_call(out, "structureSearch", |input| {
         accepts(&input["queries"][0]["rule"])
     });
     let lead = call["input"]["queries"][0].clone();
-    octocode_runtime_base::contracts::validate_query("astSearch", lead.clone())
+    octocode_runtime_base::contracts::validate_query("structureSearch", lead.clone())
         .expect("a valid repair row");
     lead
 }
@@ -146,7 +146,7 @@ fn a_sigil_with_no_exact_rewrite_is_named_without_a_call() {
         1,
         "{out}"
     );
-    let rewritten = checks::find_related_call(&out, "astSearch", |input| {
+    let rewritten = checks::find_related_call(&out, "structureSearch", |input| {
         input["queries"][0]["rule"]["pattern"]
             .as_str()
             .is_some_and(|pattern| pattern != "f(search_$X)")

@@ -9,6 +9,14 @@ import { loadOf, type Load } from './loads.ts';
 // or a call with full evidence (LSP-resolved or high confidence) backs it: reachability questions walk strong edges.
 // Test-only edges (every witness is test code) are kept for display and left out of the production graph.
 // `load` (loads.ts) says when the strongest import of the pair takes effect: walks that ask what runs read it.
+/** Callable declarations remain queryable even when no call was bound. */
+export const isCallableKind = (kind: string) =>
+  kind === 'function' || kind === 'method' || kind === 'constructor';
+
+/** Declarations the saved call graph keeps: callables, and assembly labels (the targets of its jumps and calls). */
+export const isCallGraphKind = (kind: string) =>
+  isCallableKind(kind) || kind === 'label';
+
 export interface Witness {
   source: string;
   target: string;

@@ -34,10 +34,10 @@ pub(in super::super) fn read_catalog(
     let descriptors = catalog::read(&mut input).map_err(invalid)?;
     input.finish().map_err(invalid)?;
     check_catalog(&descriptors, cancel).map_err(invalid)?;
-    Ok(SourceTable {
-        descriptors,
-        origins: pool::OriginPool::sparse(origins),
-    })
+    Ok(SourceTable::sparse(
+        std::sync::Arc::new(descriptors),
+        origins,
+    ))
 }
 
 /// Sorted, unique descriptor ids and a valid catalog.
@@ -107,7 +107,7 @@ pub(super) fn decode_admitted(
         }
     };
     Ok(SourceTable {
-        descriptors,
+        descriptors: std::sync::Arc::new(descriptors),
         origins,
     })
 }

@@ -397,7 +397,7 @@ async fn a_graphql_secondary_message_on_a_spent_bucket_still_cools_the_key() {
 /// none is sent back to back with the answer before it.
 #[tokio::test]
 async fn a_secondary_limit_with_a_zero_retry_after_still_backs_off() {
-    use octocode_contract_base::ClientWaitKind;
+    use crate::ClientWaitKind;
     let server = MockServer::builder().start().await;
     let limited = Sequence::new(vec![
         secondary_limit(Some("0")),

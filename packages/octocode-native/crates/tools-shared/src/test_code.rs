@@ -494,7 +494,7 @@ fn declaration_parses() -> usize {
 /// parse reads it as): it depends on the text alone, so every request, page
 /// and path holding the same text reads it once while the store keeps it.
 static FACTS: crate::page_memo::PageMemo<Arc<rust_scan::Scanned>> =
-    crate::page_memo::PageMemo::new();
+    crate::page_memo::PageMemo::reusable();
 
 /// Test spans kept across requests under the proof of every path the
 /// verdicts read (each file, parent, `#[path]` declarer, crate manifest and
@@ -508,7 +508,7 @@ struct KeptSpans {
 
 /// Kept spans by policy, against the one process budget.
 static KEPT_SPANS: crate::page_memo::PageMemo<crate::page_memo::Proven<KeptSpans>> =
-    crate::page_memo::PageMemo::new();
+    crate::page_memo::PageMemo::reusable();
 
 /// Kept spans need no second key: the policy is the key.
 const KEPT_KEY: &str = "test-code spans";

@@ -155,7 +155,7 @@ fn more_cases(dir: &str) -> Vec<Case> {
             ),
         ),
         (
-            ToolId::AstSearch,
+            ToolId::StructureSearch,
             json!({"queries":[{"path":format!("{dir}/follow.rs"),"operation":"symbols"}]}),
             one(json_fixture(
                 r#"{
@@ -193,12 +193,12 @@ fn more_cases(dir: &str) -> Vec<Case> {
             )),
         ),
         (
-            ToolId::AstSearch,
+            ToolId::StructureSearch,
             json!({"queries":[{"path":format!("{dir}/follow.rs"),"operation":"syntaxTree"}]}),
             one(
                 json!({"nodes":[{"node":"0 source_file 1:1-133:1"},{"node":"1 use_declaration 1:1-1:18 ^0"},
                 {"node":"2 argument:scoped_identifier 1:5-1:17 ^1"}],
-                "next":next("astSearch","cursor2.tree-nodes")}),
+                "next":next("structureSearch","cursor2.tree-nodes")}),
             ),
         ),
         (
@@ -237,7 +237,7 @@ fn more_cases(dir: &str) -> Vec<Case> {
                     ]
                 }"#,
             ),
-            one(json_fixture(
+            one(published(json_fixture(
                 r#"{
                     "operation": "references",
                     "files": [
@@ -250,7 +250,7 @@ fn more_cases(dir: &str) -> Vec<Case> {
                         }
                     ]
                 }"#,
-            )),
+            ))),
         ),
         (
             ToolId::LocalFetch,
@@ -260,7 +260,7 @@ fn more_cases(dir: &str) -> Vec<Case> {
                 }"#,
             ),
             one(
-                json!({"content":"4\tmod advisories;\n5\tmod answer;\n6\tmod commit;","totalLines":411,
+                json!({"content":fixture_rows("4\tmod advisories;\n5\tmod answer;\n6\tmod commit;"),"totalLines":411,
                 "pagination":{"unit":"lines","offset":0,"length":3},
                 "next":next("localFetch","cursor2.fetch-page")}),
             ),
@@ -359,11 +359,11 @@ pub(super) fn commands(value: &Value, out: &mut Vec<(String, bool)>) {
     visit(value, false, out);
 }
 
-/// How many page states (`follow::is_page`) `value` holds.
+/// How many page states (`text::is_page`) `value` holds.
 pub(super) fn page_states(value: &Value) -> usize {
     match value {
         Value::Object(fields) => {
-            usize::from(follow::is_page(fields)) + fields.values().map(page_states).sum::<usize>()
+            usize::from(text::is_page(fields)) + fields.values().map(page_states).sum::<usize>()
         }
         Value::Array(items) => items.iter().map(page_states).sum(),
         _ => 0,
@@ -377,7 +377,7 @@ fn evidence(value: &Value, out: &mut Vec<String>) {
         Value::Object(fields) if fields.contains_key("tool") && fields.contains_key("input") => {}
         Value::Object(fields) => fields
             .iter()
-            .filter(|(key, value)| !(*key == "offset" && **value == 0 && follow::is_page(fields)))
+            .filter(|(key, value)| !(*key == "offset" && **value == 0 && text::is_page(fields)))
             .for_each(|(_, value)| evidence(value, out)),
         Value::Array(items) => items.iter().for_each(|item| evidence(item, out)),
         Value::String(text) => out.extend(
@@ -403,19 +403,18 @@ pub(super) fn roots(text: &str) -> Vec<&str> {
 }
 
 /// Whether `leaf` is printed: as it is, as a path relative to a stated root,
-/// or a numbered source line (`N<TAB>text`) as the hit `N:text` or the
-/// context `N-text`.
+/// or a numbered source line (`N:text` a hit, `N-text` its context) as the
+/// hit `N:text` or the context `N-text`.
 fn printed(leaf: &str, text: &str) -> bool {
     text.contains(leaf)
         || roots(text).iter().any(|root| {
             leaf.strip_prefix(&format!("{root}/"))
                 .is_some_and(|relative| text.contains(relative))
         })
-        || leaf.split_once('\t').is_some_and(|(n, source)| {
-            n.bytes().all(|byte| byte.is_ascii_digit())
-                && [':', '-']
-                    .iter()
-                    .any(|sep| text.contains(&format!("{n}{sep}{source}")))
+        || octocode_runtime_base::response::numbered::numbered_row(leaf).is_some_and(|row| {
+            [':', '-']
+                .iter()
+                .any(|sep| text.contains(&format!("{}{sep}{}", row.line, row.text)))
         })
 }
 

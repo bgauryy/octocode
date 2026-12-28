@@ -232,3 +232,24 @@ fn a_default_pruned_directory_is_disclosed_and_obj_is_scanned() {
             .any(|diagnostic| diagnostic.file == "obj")
     );
 }
+
+#[test]
+fn grammar_recovery_cpp_output_headers_follow_their_own_repository_ignores() {
+    let tmp = octocode_runtime_base::test_support::Fixture::new();
+    tmp.write(".git/HEAD", "ref: refs/heads/main\n");
+    tmp.write(".gitignore", "output/\n");
+    tmp.write("lib/.git/HEAD", "ref: refs/heads/main\n");
+    tmp.write("lib/.gitignore", "generated/\n");
+    tmp.write(
+        "lib/include/detail/output/encoder.hpp",
+        "inline void encode() {}\n",
+    );
+    tmp.write("lib/generated/ignore.hpp", "inline void ignored() {}\n");
+    let graph = fixture_graph(&tmp.0.join("lib"), &[]);
+    assert!(
+        graph
+            .facts
+            .contains_key("include/detail/output/encoder.hpp")
+    );
+    assert_eq!(graph.facts.len(), 1);
+}

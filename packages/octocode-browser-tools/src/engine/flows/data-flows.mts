@@ -88,6 +88,8 @@ const indexedDbDump: FlowDefinition = {
           securityOrigin: '{{origin}}',
           databaseName: ref(2, '/databaseNames/0'),
         },
+        // No database: the listing is the whole answer.
+        optional: 'break',
         save: 'idb-database.json',
       },
       {
@@ -110,7 +112,7 @@ const indexedDbDump: FlowDefinition = {
   },
   expects: [
     'saved/idb-databases.json lists the database names, saved/idb-database.json its object stores and indexes, saved/idb-data.json one page of records (hasMore tells whether more exist); only the first database and first store are read, splice more steps for others',
-    'An origin without a database fails the later steps; the values are raw site data and may hold secrets',
+    'An origin without a database ends after saved/idb-databases.json (an empty databaseNames); the values are raw site data and may hold secrets',
     FRAGMENT,
   ],
 };
@@ -144,13 +146,15 @@ const cacheStorageDump: FlowDefinition = {
           skipCount: 0,
           pageSize: '{{pageSize}}',
         },
+        // No cache: the listing is the whole answer.
+        optional: 'break',
         save: 'cache-entries.json',
       },
     ],
   },
   expects: [
     'saved/cache-names.json lists the caches, saved/cache-entries.json one page of entries (request URL, status, headers) of the first cache; returnCount is the cache total',
-    'An origin without a cache fails the second step',
+    'An origin without a cache ends after saved/cache-names.json (an empty caches list)',
     FRAGMENT,
   ],
 };
@@ -337,6 +341,139 @@ const storageQuota: FlowDefinition = {
   ],
 };
 
+const saveStorageState: FlowDefinition = {
+  name: 'save-storage-state',
+  area: 'inspection',
+  sensitive: true,
+  description:
+    'Save this browser cookies (HttpOnly included) and the page origin localStorage as Playwright storage-state files that open { cookies: { from: { storageState } } } restores in another browser. Sensitive: needs acknowledge true.',
+  params: {
+    acknowledge: acknowledge(
+      'writing every cookie value and the page localStorage to saved files is intended'
+    ),
+  },
+  plan: {
+    steps: [
+      {
+        op: 'cdp',
+        method: 'Storage.getCookies',
+        acknowledge: '{{acknowledge}}',
+        scope: 'browser',
+        save: 'storage-state.json',
+      },
+      {
+        op: 'evaluate',
+        expression:
+          '(() => ({ cookies: [], origins: [{ origin: location.origin, localStorage: Object.entries(localStorage).map(([name, value]) => ({ name, value })) }] }))()',
+        save: 'local-storage-state.json',
+      },
+    ],
+  },
+  expects: [
+    'saved/storage-state.json ({ cookies: [...] }, every cookie of the browser) and saved/local-storage-state.json (the page origin localStorage in storage-state origins form) are written with mode 0600; pass either path as open cookies.from.storageState with acknowledge true; the reply does not echo the values',
+    'open cookies.urls narrows the restored cookies to chosen sites',
+    FRAGMENT,
+  ],
+};
+
+const clipboardRead: FlowDefinition = {
+  name: 'clipboard-read',
+  area: 'permissions',
+  sensitive: true,
+  description:
+    'Read the page clipboard text (grants clipboard permission first). Sensitive: needs acknowledge true.',
+  params: {
+    origin: {
+      type: 'string',
+      pattern: '^https?://',
+      description:
+        'http(s) origin to grant clipboard access, e.g. https://example.com (optional; all origins when absent)',
+    },
+    acknowledge: acknowledge('reading the clipboard is intended'),
+  },
+  plan: {
+    steps: [
+      {
+        op: 'cdp',
+        method: 'Browser.grantPermissions',
+        acknowledge: '{{acknowledge}}',
+        params: {
+          permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'],
+          origin: '{{origin}}',
+        },
+      },
+      {
+        op: 'evaluate',
+        expression: 'navigator.clipboard.readText()',
+      },
+    ],
+  },
+  expects: [
+    'The evaluate step result is the clipboard text; the page must be focused and at the granted origin',
+    FRAGMENT,
+  ],
+};
+
+const clipboardWrite: FlowDefinition = {
+  name: 'clipboard-write',
+  area: 'permissions',
+  sensitive: true,
+  description:
+    'Write text to the page clipboard (grants clipboard permission first). Sensitive: needs acknowledge true.',
+  params: {
+    text: {
+      type: 'string',
+      required: true,
+      description: 'Text to place on the clipboard',
+    },
+    origin: {
+      type: 'string',
+      pattern: '^https?://',
+      description:
+        'http(s) origin to grant clipboard access (optional; all origins when absent)',
+    },
+    acknowledge: acknowledge('writing the clipboard is intended'),
+  },
+  plan: {
+    steps: [
+      {
+        op: 'cdp',
+        method: 'Browser.grantPermissions',
+        acknowledge: '{{acknowledge}}',
+        params: {
+          permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'],
+          origin: '{{origin}}',
+        },
+      },
+      // The text travels as a call argument, never spliced into script source.
+      {
+        op: 'cdp',
+        method: 'Runtime.evaluate',
+        acknowledge: '{{acknowledge}}',
+        params: { expression: 'globalThis' },
+      },
+      {
+        op: 'cdp',
+        method: 'Runtime.callFunctionOn',
+        acknowledge: '{{acknowledge}}',
+        params: {
+          objectId: ref(2, '/result/objectId'),
+          functionDeclaration:
+            'function (text) { return navigator.clipboard.writeText(text).then(() => ({ writtenChars: text.length })); }',
+          arguments: [{ value: '{{text}}' }],
+          awaitPromise: true,
+          returnByValue: true,
+        },
+        save: 'clipboard-write.json',
+      },
+    ],
+  },
+  expects: [
+    'saved/clipboard-write.json holds result.value.writtenChars; clipboard-read returns the text',
+    FRAGMENT,
+  ],
+};
+
 export const dataFlows: FlowDefinition[] = [
   domSnapshot,
   indexedDbDump,
@@ -346,4 +483,7 @@ export const dataFlows: FlowDefinition[] = [
   blockUrls,
   systemInfo,
   storageQuota,
+  saveStorageState,
+  clipboardRead,
+  clipboardWrite,
 ];

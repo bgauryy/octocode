@@ -27,6 +27,14 @@ pub(crate) struct Linker<'r> {
     /// `macro_rules!`): the only targets of a macro invocation, and never of a
     /// call. A C-family `#define` is not one: a call reaches it.
     pub(crate) is_macro: &'r dyn Fn(u32) -> bool,
+    /// The scope a definition writes before its name (`Widget` of C++
+    /// `int Widget::paint() {}`), by declaration node.
+    pub(crate) owners: &'r HashMap<u32, &'r str>,
+    /// C-family nodes whose scope the parse does not settle: a file parsed
+    /// past a syntax error, where a declaration may sit in a scope it was not
+    /// written in, and a function a macro declares (`TEST_F(Fixture, name) {}`),
+    /// which may expand to a member.
+    pub(crate) unsettled: &'r HashSet<u32>,
     /// Data members whose written type is a function type
     /// (`GraphFactDeclaration::function_typed`), by declaration node.
     pub(crate) function_typed: &'r HashSet<u32>,
@@ -84,6 +92,12 @@ pub(crate) struct Site<'s> {
     /// namespace, even when an imported module shares its name
     /// (`driver.events.f()` beside `use crate::driver`).
     pub(crate) value_qualifier: bool,
+    /// The name is written bare at `caller`, so the scopes around it bind it.
+    /// Not for a name cut from a written path, or one another scope wrote.
+    /// The written argument count of a syntax-looked-up call: it breaks a tie
+    /// among same-name candidates of one scope, never widens or narrows the scope.
+    pub(crate) arguments: Option<u32>,
+    pub(crate) scoped: bool,
 }
 
 impl Site<'_> {
@@ -188,11 +202,17 @@ impl Linker<'_> {
         self.global(site, head)
     }
 
-    /// A declaration of the caller's own file; receiver calls prefer members
-    /// of the caller's own container.
+    /// A declaration of the caller's own file: the one a bare name's enclosing
+    /// scopes bind, or, for a receiver no enclosing type settled, one of the
+    /// name, members of the caller's own container first.
     fn local(&self, site: &Site) -> Option<Linked> {
-        let receiver = site.receiver();
-        if site.typed() || !(site.qualifier.is_empty() || receiver) {
+        if site.typed() {
+            return None;
+        }
+        if site.qualifier.is_empty() {
+            return self.enclosing(site);
+        }
+        if !site.receiver() {
             return None;
         }
         let local = site.accepted(site.index.by_name.get(site.name)?.iter().copied());
@@ -206,9 +226,7 @@ impl Linker<'_> {
         let siblings = local
             .iter()
             .copied()
-            .filter(|id| {
-                receiver && container != NONE && self.nodes[*id as usize].parent == container
-            })
+            .filter(|id| container != NONE && self.nodes[*id as usize].parent == container)
             .collect::<Vec<_>>();
         let targets = if siblings.is_empty() { local } else { siblings };
         let confidence = confidence_for(&targets, Confidence::High);
@@ -252,7 +270,11 @@ impl Linker<'_> {
     /// through a re-export of a glob's module.
     pub(crate) fn glob_hops(&self, bindings: &FileBindings, name: &str, dst: u32) -> bool {
         bindings.wildcards.iter().any(|glob| {
-            let (found, hopped) = self.resolver.exported(glob, name);
+            let (found, hopped) = if bindings.star_public_only {
+                self.resolver.exported_star(glob, name)
+            } else {
+                self.resolver.exported(glob, name)
+            };
             hopped && found.contains(&dst)
         })
     }
@@ -277,9 +299,12 @@ impl Linker<'_> {
                 return None;
             }
             uncertain |= site.bindings.unknown_wildcard;
-            let private = site.bindings.star_public_only && site.name.starts_with('_');
-            for target in site.bindings.wildcards.iter().filter(|_| !private) {
-                let resolved = self.resolver.resolved(target, site.name);
+            for target in &site.bindings.wildcards {
+                let resolved = if site.bindings.star_public_only {
+                    self.resolver.resolved_star(target, site.name)
+                } else {
+                    self.resolver.resolved(target, site.name)
+                };
                 uncertain |= resolved.uncertain;
                 targets.extend(site.accepted(resolved.targets));
             }

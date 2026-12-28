@@ -93,7 +93,7 @@ impl crate::search::text_search::TextSearchPathFilter for AllowAll {
 /// in exactly the files where the predicate finds a whole word.
 #[test]
 fn file_search_with_word_pattern_agrees_with_the_predicate() {
-    let root = crate::test_support::TmpDir::new();
+    let root = octocode_test_support::TmpDir::new();
     let cases = [
         "foo",
         "$foo",

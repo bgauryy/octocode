@@ -28,7 +28,7 @@ async fn classified_rows(
     sites: &[(&str, usize)],
 ) -> Vec<Value> {
     let path = root.write(file, source);
-    let uri = octocode_engine::lsp::uri::path_to_uri(&path.to_string_lossy()).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&path.to_string_lossy()).expect("uri");
     let mut rows = sites
         .iter()
         .map(|(needle, nth)| row(&uri, source, needle, *nth))
@@ -175,7 +175,7 @@ async fn a_range_over_the_arguments_is_still_a_call() {
     let root = Fixture::new();
     let source = "class Use {\n  int useIt() {\n    return Lib.compute(\n      1,\n      2);\n  }\n  int field = Lib.value;\n}\n";
     let path = root.write("Use.java", source);
-    let uri = octocode_engine::lsp::uri::path_to_uri(&path.to_string_lossy()).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&path.to_string_lossy()).expect("uri");
     let site = |start: (u32, u32), end: (u32, u32)| {
         json!({"uri": uri, "range": {
             "start": {"line": start.0, "character": start.1},
@@ -240,8 +240,7 @@ async fn a_later_page_reads_each_files_kept_declarations() {
     let source = "package a\n\nfunc NewHead() {}\n\nfunc use() {\n\tNewHead()\n}\n";
     let path = root.write("head.go", source);
     // The path the rows' uri names, as roles read it.
-    let file =
-        uri_to_path(&octocode_engine::lsp::uri::path_to_uri(&path.to_string_lossy()).expect("uri"));
+    let file = uri_to_path(&octocode_lsp::uri::path_to_uri(&path.to_string_lossy()).expect("uri"));
     let sites = [("NewHead", 0), ("NewHead", 1)];
     for _page in 0..2 {
         assert_eq!(
@@ -288,7 +287,7 @@ async fn without_a_parse_the_servers_outline_names_declarations() {
     let root = Fixture::new();
     let source = "public func f(_ x: Int) -> Int { x + 1 }\nfunc g() -> Int { f(2) }\n";
     let path = root.write("lib.swift", source);
-    let uri = octocode_engine::lsp::uri::path_to_uri(&path.to_string_lossy()).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&path.to_string_lossy()).expect("uri");
     let site = |line: u32, character: u32| {
         json!({"uri": uri, "range": {
             "start": {"line": line, "character": character},

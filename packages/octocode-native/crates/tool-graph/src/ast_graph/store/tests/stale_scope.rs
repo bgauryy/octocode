@@ -27,7 +27,19 @@ fn proven() -> Fixture {
 
 #[test]
 fn an_equal_listing_proof_walks_nothing() {
+    let before_build = SCOPE_WALKS.with(std::cell::Cell::get);
+    let before_skipped = super::tools::SKIPPED_WALKS.with(std::cell::Cell::get);
     let dir = proven();
+    let build_walks = SCOPE_WALKS.with(std::cell::Cell::get) - before_build;
+    let skipped_walks = super::tools::SKIPPED_WALKS.with(std::cell::Cell::get) - before_skipped;
+    assert_eq!(
+        build_walks, 0,
+        "settled_scope_proof reuses the scan's workspace_walk snapshot with 0 extra scope walks"
+    );
+    assert_eq!(
+        skipped_walks, 0,
+        "skipped_disclosure reuses the scan's workspace_walk snapshot with 0 extra skipped walks"
+    );
     let before = SCOPE_WALKS.with(std::cell::Cell::get);
     assert_eq!(stale_rows(dir.0.as_path()), json!([]));
     assert_eq!(SCOPE_WALKS.with(std::cell::Cell::get), before);

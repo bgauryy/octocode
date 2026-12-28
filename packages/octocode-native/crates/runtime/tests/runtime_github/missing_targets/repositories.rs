@@ -150,7 +150,7 @@ async fn gh_file_read_on_a_missing_repository_reports_repository_access() {
     assert_eq!(data["errorCode"], "notFound", "{data}");
     assert_eq!(
         data["error"],
-        "Repository ghost/nope not found, or private and not accessible to this token",
+        "Repository ghost/nope not found, or private and not accessible to this call",
         "{data}"
     );
     assert!(
@@ -298,7 +298,7 @@ async fn a_missing_repository_row_is_the_same_on_every_repository_tool() {
         );
         assert_eq!(
             data["error"],
-            "Repository ghost/nope not found, or private and not accessible to this token",
+            "Repository ghost/nope not found, or private and not accessible to this call",
             "{tool}: {data}"
         );
         assert_eq!(
@@ -376,7 +376,7 @@ async fn a_missing_owner_row_is_the_same_on_every_repository_tool() {
         assert_eq!(data["errorCode"], "notFound", "{tool} {input}: {data}");
         assert_eq!(
             data["error"],
-            octocode_tools_shared::gh_shared::owner_not_found_message("ghost"),
+            octocode_tool_github::gh_shared::owner_not_found_message("ghost"),
             "{tool} {input}: {data}"
         );
         for lead in data["related"].as_array().into_iter().flatten() {

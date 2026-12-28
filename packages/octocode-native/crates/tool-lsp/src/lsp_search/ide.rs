@@ -19,9 +19,10 @@
 use super::failure::LspFailure;
 use super::level::Level;
 use super::{LspExecutionConfig, LspSearchQuery, Op, anchor, locations, lsp_search_query, receipt};
+use crate::editor_lock as lock;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
-use octocode_tools_shared::editor_lock as lock;
+use octocode_runtime_base::security::ContentSecurity;
 use serde_json::{Value, json};
 
 mod client;
@@ -54,24 +55,29 @@ impl From<LspFailure> for Fault {
 }
 
 /// One page, asked of the editor.
-pub(super) struct Request<'a> {
+pub(super) struct Request<'a, 'p> {
     pub(super) query: &'a LspSearchQuery,
     /// Canonical file (or workspace-root directory) of the request.
     pub(super) path: &'a str,
+    /// Pre-resolved workspace root from `Target` when available.
+    pub(super) workspace: Option<&'a str>,
     pub(super) paths: &'a PathPolicy,
+    pub(super) sources: &'a mut super::SourceCache<'p>,
     pub(super) cancel: &'a dyn CancellationCheck,
     pub(super) execution_config: &'a LspExecutionConfig,
     pub(super) response_window: Option<usize>,
 }
 
-impl Request<'_> {
+impl Request<'_, '_> {
     /// The editor's answer: `Ok(None)` where the rung does not apply (no
     /// editor, or a request the bridge cannot express or a policy refuses).
     pub(super) async fn answer(self) -> Result<Option<Value>, Fault> {
         let Self {
             query,
             path,
+            workspace: known_workspace,
             paths,
+            sources,
             cancel,
             execution_config,
             response_window,
@@ -79,42 +85,50 @@ impl Request<'_> {
         let Some(home) = execution_config.octocode_home.as_deref() else {
             return Ok(None);
         };
-        // No lock directory (no editor ever ran the extension): nothing below
-        // is worth its cost.
-        if !lock::may_apply(home) {
+        // Inspect `<home>/ide` once: skip early with 0 workspace work when
+        // absent/empty, and pass the listing into `editor_lock_from_directory`.
+        let dir = lock::inspect_directory(home);
+        if matches!(&dir, lock::Directory::Absent)
+            || matches!(&dir, lock::Directory::Files(files) if files.is_empty())
+        {
             return Ok(None);
         }
         let operation = lsp_search_query::op(query);
         let root_only = std::path::Path::new(path).is_dir();
         // The bridge asks about a file; only a workspace search needs none.
-        // It has no `includeDeclaration` either: leaving the declaration
-        // out is the server's to do.
-        if (root_only && operation != Op::WorkspaceSymbol)
-            || (operation == Op::References
-                && lsp_search_query::include_declaration(query) == Some(false))
-        {
+        if root_only && operation != Op::WorkspaceSymbol {
             return Ok(None);
         }
-        // The editor answers in the first half of what the request has left;
-        // the server and syntax rungs get the rest.
-        let ends = octocode_runtime_base::execution::cancel::halfway(cancel);
-        let discovery = execution_config.discovery().for_one_request();
-        let Ok((workspace, _)) = super::resolve_workspace(query, path, paths, &discovery) else {
+        // Bound the IDE bridge to the tightest of: cancel's halfway share,
+        // Tokio task-local `CALLER_DEADLINE` halfway share (MCP reply budget),
+        // and the 3 s loopback call cap — eliminating 300 s hung-IDE stalls.
+        let ends = effective_deadline(cancel);
+        let discovery = execution_config.discovery_for_request();
+        let workspace = match known_workspace {
+            Some(workspace) => workspace.to_owned(),
+            None => match super::resolve_workspace(query, path, paths, &discovery) {
+                Ok((workspace, _)) => workspace,
+                Err(_) => return Ok(None),
+            },
+        };
+        let lock = match lock::editor_lock_from_directory(
+            &discovery,
+            dir,
+            path,
+            &workspace,
+            lock::Hints::of_process,
+        ) {
+            lock::Discovery::Absent => return Ok(None),
+            lock::Discovery::Refused(reason) => return Err(Fault::Fallback(reason)),
+            lock::Discovery::Found(lock) => lock,
+        };
+        let Ok(uri) = octocode_lsp::uri::path_to_uri(path) else {
             return Ok(None);
         };
-        let lock =
-            match lock::editor_lock(&discovery, home, path, &workspace, lock::Hints::of_process) {
-                lock::Discovery::Absent => return Ok(None),
-                lock::Discovery::Refused(reason) => return Err(Fault::Fallback(reason)),
-                lock::Discovery::Found(lock) => lock,
-            };
-        let bridge = Bridge::of(&lock, ends);
-        let Ok(uri) = octocode_engine::lsp::uri::path_to_uri(path) else {
-            return Ok(None);
-        };
-        let mut sources = super::SourceCache::new(paths);
         let document = if root_only {
             None
+        } else if let Some(cached) = sources.cached(path) {
+            Some(cached)
         } else {
             // A document the server rung cannot read is its typed row to give.
             match super::read_bounded_source_async(std::path::PathBuf::from(path)).await {
@@ -122,6 +136,10 @@ impl Request<'_> {
                 Err(_) => return Ok(None),
             }
         };
+        let anchor_sha256 = document
+            .as_deref()
+            .map(|source| octocode_engine::digest::sha256(source.content.as_bytes()));
+        let bridge = Bridge::of(&lock, ends, anchor_sha256);
         let started = octocode_engine::stamp::settle_clock();
         let scope = super::scope::Scope::resolve(
             path,
@@ -142,7 +160,7 @@ impl Request<'_> {
         let mut row = ops::Question {
             bridge: &bridge,
             query,
-            sources: &mut sources,
+            sources,
             cancel,
             scope: &scope,
             path,
@@ -157,7 +175,15 @@ impl Request<'_> {
         if row.get("errorCode").is_some() {
             return Ok(Some(row));
         }
-        note_empty_answer(&mut row, query, &bridge, path, anchor.line, cancel).await?;
+        note_empty_answer(
+            &mut row,
+            query,
+            &bridge,
+            (path, anchor.line),
+            (sources, &execution_config.security),
+            cancel,
+        )
+        .await?;
         receipt_of(
             &mut row,
             query,
@@ -171,10 +197,28 @@ impl Request<'_> {
         if lsp_search_query::snapshot(query).is_none()
             && super::continuations::declares_continuation(&mut row)?
         {
-            super::seal_scope_revision(query, &scope, document.as_deref(), started, cancel).await?;
+            // The editor answered from its own buffer, not this read.
+            super::seal_scope_revision(query, &scope, document.as_deref(), None, started, cancel)
+                .await?;
         }
         Ok(Some(row))
     }
+}
+
+/// Compute the bounded deadline for an IDE bridge call: the minimum of
+/// `now + IDE_CALL_CAP` (3 s), `cancel::halfway(cancel)`, and half of any
+/// remaining Tokio task-local `CALLER_DEADLINE` (MCP's reply budget).
+pub(super) fn effective_deadline(cancel: &dyn CancellationCheck) -> std::time::Instant {
+    let now = std::time::Instant::now();
+    let mut ends = now + client::IDE_CALL_CAP;
+    if let Some(halfway) = octocode_runtime_base::execution::cancel::halfway(cancel) {
+        ends = ends.min(halfway);
+    }
+    if let Some(caller_deadline) = octocode_lsp::caller_wait_deadline() {
+        let remaining = caller_deadline.saturating_duration_since(tokio::time::Instant::now());
+        ends = ends.min(now + remaining / 2);
+    }
+    ends
 }
 
 /// An empty anchored answer carries what the document's diagnostics held, as
@@ -185,8 +229,8 @@ async fn note_empty_answer(
     row: &mut Value,
     query: &LspSearchQuery,
     bridge: &Bridge,
-    path: &str,
-    anchor_line: u32,
+    (path, anchor_line): (&str, u32),
+    (sources, security): (&mut super::SourceCache<'_>, &ContentSecurity),
     cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
 ) -> Result<(), Fault> {
     let anchored = !matches!(
@@ -202,7 +246,14 @@ async fn note_empty_answer(
             Ok(report) => Some(super::ops::diagnostic_items(Some(report))),
             Err(_) => None,
         };
-    super::analysis_context::annotate_diagnostics(row, query, report.as_ref(), anchor_line + 1);
+    super::analysis_context::annotate_judged(
+        row,
+        query,
+        report,
+        (path, anchor_line + 1),
+        (sources, security),
+    )
+    .await;
     Ok(())
 }
 

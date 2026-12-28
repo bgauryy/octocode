@@ -4,8 +4,8 @@
 //! that spelling on another symbol.
 
 use super::*;
-use octocode_engine::lsp::client::LspClientOptions;
-use octocode_engine::lsp::pool::{LspClientPool, LspPoolOptions};
+use octocode_lsp::client::LspClientOptions;
+use octocode_lsp::pool::{LspClientPool, LspPoolOptions};
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_test_support::json_fixture;
 use serde_json::Value;

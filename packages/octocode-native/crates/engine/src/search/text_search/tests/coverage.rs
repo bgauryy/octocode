@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// File bytes with the NUL past the first block ([`crate::text::SNIFF_BYTES`]):
+/// a NUL inside it makes a file binary from its leading bytes, so a cut that
+/// leaves text unread needs the NUL further in.
+fn late_nul(before: &str, after: &str) -> Vec<u8> {
+    let filler = "filler line\n".repeat(crate::text::SNIFF_BYTES / 12 + 1);
+    format!("{before}\n{filler}\0{after}\n").into_bytes()
+}
+
 #[test]
 fn collection_errors_do_not_report_complete_absence() {
     let t = TmpDir::new();
@@ -72,7 +80,11 @@ fn binary_quit_file_is_flagged_not_silently_absent() {
     // A file quit as binary (NUL byte) is reflected in a diagnostic, and
     // an ordinary text file still matches.
     let t = TmpDir::new();
-    t.write("data.bin", "needle before\u{0}needle after\n");
+    fs::write(
+        t.0.join("data.bin"),
+        late_nul("needle before", "needle after"),
+    )
+    .expect("bin");
     t.write("text.txt", "needle plain\n");
     let r = search(opts(t.path(), "needle")).expect("ok");
     assert!(r.files.iter().any(|f| f.path.ends_with("text.txt")));
@@ -146,7 +158,7 @@ fn binary_quit_keeps_matches_before_the_nul() {
     let t = TmpDir::new();
     fs::write(
         t.0.join("mixed.txt"),
-        b"alpha before\0alpha after\nalpha before\n",
+        late_nul("alpha before", "alpha after"),
     )
     .expect("fixture");
     let r = search(opts(t.path(), "alpha")).expect("ok");
@@ -210,7 +222,11 @@ fn a_printable_magic_before_a_leading_nul_is_opaque_binary() {
 #[test]
 fn text_lines_before_a_nul_stay_a_coverage_gap() {
     let t = TmpDir::new();
-    fs::write(t.0.join("log.txt"), b"first line\nsecond line\n\0needle\n").expect("log");
+    fs::write(
+        t.0.join("log.txt"),
+        late_nul("first line\nsecond line", "needle"),
+    )
+    .expect("log");
     let r = search(opts(t.path(), "needle")).expect("ok");
     assert!(r.files.is_empty(), "{:?}", r.files);
     assert_eq!(r.stats.cap_reasons, [CapReason::BinaryQuit]);
@@ -223,16 +239,25 @@ fn text_lines_before_a_nul_stay_a_coverage_gap() {
     );
 }
 
-/// A match before the NUL is evidence from a file the search could not
-/// finish, so even a short single-line prefix keeps the file a named gap.
+/// A match before a NUL inside the first block is no hit: ripgrep's rule
+/// makes the file binary, so it is skipped and counted, never a gap.
 #[test]
-fn a_match_before_a_leading_nul_keeps_the_file_a_gap() {
+fn a_match_before_a_nul_in_the_first_block_is_skipped_binary() {
     let t = TmpDir::new();
     fs::write(t.0.join("a.woff2"), b"wOF2\0\x01\0\0").expect("woff2");
+    fs::write(
+        t.0.join("log.txt"),
+        b"first line\nsecond line\nneedle\n\0tail\n",
+    )
+    .expect("log");
     let r = search(opts(t.path(), "wOF2")).expect("ok");
-    assert_eq!(r.files.len(), 1, "{:?}", r.files);
-    assert_eq!(r.stats.cap_reasons, [CapReason::BinaryQuit]);
-    assert_eq!(r.stats.skipped_binary_count, None, "{:?}", r.stats);
+    assert!(r.files.is_empty(), "{:?}", r.files);
+    assert_eq!(r.stats.cap_reasons, [], "{:?}", r.stats);
+    let r = search(opts(t.path(), "needle")).expect("ok");
+    assert!(r.files.is_empty(), "{:?}", r.files);
+    assert_eq!(r.stats.cap_reasons, [], "{:?}", r.stats);
+    assert_eq!(r.stats.skipped_binary_count, Some(2), "{:?}", r.stats);
+    assert_eq!(r.stats.binary_files, None, "{:?}", r.stats);
 }
 
 /// A long run of text before a NUL is not a format header, line break or
@@ -240,7 +265,7 @@ fn a_match_before_a_leading_nul_keeps_the_file_a_gap() {
 #[test]
 fn a_long_text_run_before_a_nul_stays_a_gap() {
     let t = TmpDir::new();
-    let mut body = "x".repeat(4096).into_bytes();
+    let mut body = "x".repeat(crate::text::SNIFF_BYTES + 1).into_bytes();
     body.extend_from_slice(b"\0needle\n");
     fs::write(t.0.join("bundle.js"), body).expect("bundle");
     let r = search(opts(t.path(), "needle")).expect("ok");
@@ -253,7 +278,7 @@ fn binary_prefix_counts_matches_across_earlier_lines() {
     let t = TmpDir::new();
     fs::write(
         t.0.join("mixed.txt"),
-        b"alpha one\nbeta\nalpha two\0alpha three\n",
+        late_nul("alpha one\nbeta\nalpha two", "alpha three"),
     )
     .expect("fixture");
     let r = search(opts(t.path(), "alpha")).expect("ok");

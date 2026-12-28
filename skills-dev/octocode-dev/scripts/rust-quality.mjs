@@ -12,11 +12,18 @@
 //                                                    `cargo build --unit-graph -Z unstable-options` files
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { isMainModule } from './lib/entrypoint.mjs';
 import { ROOT } from './lib/workspaces.mjs';
 
 export const NATIVE = path.join(ROOT, 'packages', 'octocode-native');
+const require = createRequire(import.meta.url);
+
+function defaultTargets() {
+  const { PLATFORMS } = require(path.join(NATIVE, 'bin', 'platform.cjs'));
+  return [...new Set(Object.values(PLATFORMS).map(entry => entry.triple))];
+}
 
 export function loadManifest(file = path.join(NATIVE, 'dev-tools.json')) {
   return JSON.parse(readFileSync(file, 'utf8'));
@@ -103,8 +110,27 @@ export function countUnits(text) {
   return { units: artifacts.length, fresh: artifacts.length - rebuilt.length, rebuilt: rebuilt.length, rebuiltUnits: rebuilt.map(label).toSorted() };
 }
 
-/** One identity per unit of a `--unit-graph` file: package, target, mode, profile and features. */
-const unitKey = unit => [unit.pkg_id, unit.target?.name, (unit.target?.kind ?? []).join(','), unit.mode, unit.profile?.name, (unit.features ?? []).toSorted().join(',')].join(' | ');
+const profileFlags = profile => [
+  profile?.opt_level ?? '',
+  profile?.debuginfo ?? '',
+  profile?.debug_assertions ?? '',
+  profile?.overflow_checks ?? '',
+  profile?.lto ?? '',
+  profile?.panic ?? '',
+  profile?.codegen_units ?? '',
+  profile?.incremental ?? '',
+  profile?.test ? 'test' : 'notest',
+].join(':');
+
+/** One identity per unit of a `--unit-graph` file: package, target, mode, compilation flags and features. */
+const unitKey = unit => [
+  unit.pkg_id,
+  unit.target?.name,
+  (unit.target?.kind ?? []).join(','),
+  unit.mode,
+  profileFlags(unit.profile),
+  (unit.features ?? []).toSorted().join(','),
+].join(' | ');
 
 /** Unit keys only in graph A, only in B, and how many both share (build vs test sharing proof). */
 export function diffUnitGraphs(a, b) {
@@ -169,23 +195,83 @@ function execute({ command, args, env }, timeoutSeconds) {
   return result.status ?? 1;
 }
 
-/** Exit code 2 with the install commands when a needed tool or the nightly is absent. */
-function requireTools(manifest, names, needsNightly) {
-  const missing = inventory({ ...manifest, tools: manifest.tools.filter(tool => names.includes(tool.name)) })
+/**
+ * Inspect installed rustup channels, required components and cross-compilation targets without
+ * triggering rustup's auto-install on an absent channel.
+ */
+export function toolchainInventory(manifest, run = probe, expectedTargets = defaultTargets()) {
+  const listed = run('rustup', ['toolchain', 'list']);
+  const installedChannels = listed.status === 0
+    ? listed.stdout.split('\n').map(line => line.trim().split(/\s+/)[0]).filter(Boolean)
+    : [];
+  const hasChannel = channel => installedChannels.some(entry => entry === channel || entry.startsWith(`${channel}-`));
+
+  const inspect = (spec, wantTargets = []) => {
+    if (!spec?.channel) return null;
+    if (!hasChannel(spec.channel)) {
+      return {
+        channel: spec.channel,
+        state: 'missing',
+        missingComponents: [...(spec.components ?? [])],
+        missingTargets: [...wantTargets],
+      };
+    }
+    let missingComponents = [];
+    if ((spec.components ?? []).length > 0) {
+      const comps = run('rustup', ['component', 'list', '--installed', '--toolchain', spec.channel]);
+      const lines = comps.status === 0 ? comps.stdout.split('\n').map(line => line.trim()).filter(Boolean) : [];
+      missingComponents = spec.components.filter(comp => !lines.some(line => line === comp || line.startsWith(`${comp}-`)));
+    }
+    let missingTargets = [];
+    if (wantTargets.length > 0) {
+      const targets = run('rustup', ['target', 'list', '--installed', '--toolchain', spec.channel]);
+      const lines = new Set(targets.status === 0 ? targets.stdout.split('\n').map(line => line.trim()).filter(Boolean) : []);
+      missingTargets = wantTargets.filter(triple => !lines.has(triple));
+    }
+    return {
+      channel: spec.channel,
+      state: missingComponents.length === 0 ? 'ok' : 'incomplete',
+      missingComponents,
+      missingTargets,
+    };
+  };
+
+  return {
+    stable: inspect(manifest.toolchains?.stable, expectedTargets),
+    nightly: inspect(manifest.toolchains?.nightly, []),
+  };
+}
+
+/** Exit code 2 with the install commands when a needed tool or the nightly (and its components) is absent. */
+export function requireTools(
+  manifest,
+  names,
+  needsNightly,
+  { run = probe, logError = console.error, setExitCode = code => { process.exitCode = code; } } = {},
+) {
+  const missing = inventory({ ...manifest, tools: manifest.tools.filter(tool => names.includes(tool.name)) }, run)
     .filter(row => row.state !== 'ok')
     .map(row => `${row.name} ${row.have ?? 'missing'} (want ${row.want}): ${row.install}`);
-  const { channel, install } = manifest.toolchains.nightly;
-  if (needsNightly && spawnSync('rustup', ['run', channel, 'rustc', '--version'], { stdio: 'ignore' }).status !== 0) {
-    missing.push(`${channel} toolchain missing: ${install}`);
+  if (needsNightly && manifest.toolchains?.nightly) {
+    const { channel, install } = manifest.toolchains.nightly;
+    const { nightly: state } = toolchainInventory(manifest, run, []);
+    if (state?.state === 'missing') {
+      missing.push(`${channel} toolchain missing: ${install}`);
+    } else if (state?.missingComponents.length > 0) {
+      missing.push(
+        `${channel} missing components (${state.missingComponents.join(', ')}): rustup component add --toolchain ${channel} ${state.missingComponents.join(' ')}`,
+      );
+    }
   }
   if (missing.length === 0) return true;
-  console.error(`rust-quality: install first (nothing installs automatically):\n  ${missing.join('\n  ')}`);
-  process.exitCode = 2;
+  logError(`rust-quality: install first (nothing installs automatically):\n  ${missing.join('\n  ')}`);
+  setExitCode(2);
   return false;
 }
 
 function tools(manifest, options) {
   const rows = inventory(manifest);
+  const channels = toolchainInventory(manifest);
   if (options.json) {
     console.log(JSON.stringify(rows, null, 2));
   } else {
@@ -195,9 +281,27 @@ function tools(manifest, options) {
       console.log(`${flag} ${row.name.padEnd(17)} want ${row.want.padEnd(8)} have ${(row.have ?? '-').padEnd(8)} ${row.use}${fix}`);
     }
     const { stable, nightly: pinned } = manifest.toolchains;
-    console.log(`toolchains: stable ${stable.channel} (${stable.pinnedBy}); nightly ${pinned.channel} (${pinned.usedBy.join(', ')})`);
+    const stableState = channels.stable?.state ?? 'unknown';
+    const nightlyState = channels.nightly?.state ?? 'unknown';
+    console.log(
+      `toolchains: stable ${stable.channel} [${stableState}] (${stable.pinnedBy}); nightly ${pinned.channel} [${nightlyState}] (${pinned.usedBy.join(', ')})`,
+    );
+    if (channels.stable?.state === 'missing') {
+      console.log(`  → rustup toolchain install ${stable.channel} --component ${(stable.components ?? []).join(',')}`);
+    } else if (channels.stable?.missingComponents.length > 0) {
+      console.log(`  → rustup component add --toolchain ${stable.channel} ${channels.stable.missingComponents.join(' ')}`);
+    }
+    if (channels.stable?.missingTargets.length > 0) {
+      console.log(`  cross targets not installed (${channels.stable.missingTargets.length}): rustup target add --toolchain ${stable.channel} ${channels.stable.missingTargets.join(' ')}`);
+    }
+    if (channels.nightly?.state === 'missing') {
+      console.log(`  → ${pinned.install}`);
+    } else if (channels.nightly?.missingComponents.length > 0) {
+      console.log(`  → rustup component add --toolchain ${pinned.channel} ${channels.nightly.missingComponents.join(' ')}`);
+    }
   }
-  return rows.some(row => row.state !== 'ok' && !row.optional) ? 1 : 0;
+  const toolchainFailed = channels.stable?.state !== 'ok' || channels.nightly?.state !== 'ok';
+  return rows.some(row => row.state !== 'ok' && !row.optional) || toolchainFailed ? 1 : 0;
 }
 
 function pins(manifest, options) {

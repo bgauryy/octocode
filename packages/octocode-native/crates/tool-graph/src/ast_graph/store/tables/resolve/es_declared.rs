@@ -41,7 +41,7 @@ impl<'r> DeclaredTypes<'r> {
                 })
             })
             .collect();
-        let mut globals: HashMap<String, Vec<u32>> = HashMap::new();
+        let mut globals: HashMap<String, Vec<u32>> = HashMap::default();
         for (unit, facts) in units {
             for declared in facts
                 .declared_types
@@ -84,7 +84,7 @@ impl Linker<'_> {
         declared: &GraphDeclaredType,
     ) -> Option<Linked> {
         let file = self.file_of(site.caller);
-        let mut expanding = HashSet::new();
+        let mut expanding = HashSet::default();
         let owners = self.settle(
             Reached::Written(declared, file, Confidence::High),
             &mut expanding,
@@ -208,6 +208,8 @@ impl Linker<'_> {
             term_binding: false,
             self_template: None,
             value_qualifier: false,
+            arguments: None,
+            scoped: false,
         };
         // A type the file neither declares nor imports is not a same-named
         // declaration a name match picks (`unique-name`, `same-package`,

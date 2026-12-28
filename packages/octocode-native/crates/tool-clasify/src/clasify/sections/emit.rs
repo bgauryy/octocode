@@ -3,13 +3,13 @@
 //! repeated on a later batch only when it gains sections or its coverage or
 //! status changed: unchanged rows are duplicate metadata, not evidence.
 use super::{Outcome, Resource, Runtime, Session};
+use crate::judgment::stats::ClassificationUsage;
 use octocode_contract_types::{
     ClasifyChannel, ClasifyQuery, ClasifyQuerySectionsAssessment,
     ClasifyQuerySectionsAssessmentOperation,
 };
 use octocode_runtime_base::execution::ExecutionContext;
 use octocode_runtime_base::response::result::{Continuation, insert_next};
-use octocode_tools_shared::judgment::stats::ClassificationUsage;
 use serde_json::{Value, json};
 
 pub(super) fn terminal_saved(
@@ -99,18 +99,15 @@ pub(super) fn attach_continuations(output: &mut Value, session: &Session) -> Hel
     // Reads first, over every section this batch emitted, quiet ones too.
     attach_hit_reads(output, session);
     let held = hold_back_quiet(output, session);
-    if !held.0.is_empty() {
-        let batch = session.batches.len();
-        let Ok(assessment) = super::quiet_token(&session.id, batch).try_into() else {
-            unreachable!("a quiet token is a valid assessment token");
-        };
+    if !held.0.is_empty()
+        && let Ok(assessment) = super::quiet_token(&session.id, session.batches.len()).try_into()
+    {
         let query = ClasifyQuery {
             subtype_0: None,
             subtype_1: None,
             subtype_2: None,
             subtype_3: Some(ClasifyQuerySectionsAssessment {
                 assessment,
-                main_goal: None,
                 operation: ClasifyQuerySectionsAssessmentOperation::Sections,
                 view: None,
             }),
@@ -339,8 +336,13 @@ pub(super) fn emit(
     if let Some(model) = &session.resolved_model {
         output["model"] = json!(model);
     }
-    if let Some(notice) = usage.long_context_notice() {
-        octocode_runtime_base::response::paging::push_warnings(&mut output, [notice]);
+    let notices: Vec<String> = usage
+        .long_context_notice()
+        .into_iter()
+        .chain(usage.reuse_notice())
+        .collect();
+    if !notices.is_empty() {
+        octocode_runtime_base::response::paging::push_warnings(&mut output, notices);
     }
     output
 }
@@ -351,7 +353,9 @@ fn is_hit(section: &Value) -> bool {
     section["answers"].as_object().is_some_and(|answers| {
         answers.values().any(|cell| {
             cell["status"] == "answered"
-                && cell["answer"]["noul"].as_f64().is_some_and(|p| p >= 0.5)
+                && cell["answer"]["noul"]
+                    .as_f64()
+                    .is_some_and(|p| p >= super::super::combined::YES)
         })
     })
 }
@@ -384,10 +388,11 @@ fn attach_hit_reads(output: &mut Value, session: &Session) {
 /// One read per resource of exactly the lines of its yes-sections in this
 /// batch (adjacent or overlapping ones merged), pinned to the judged snapshot:
 /// confirming an answer costs the lines it names, not the whole source the
-/// resource's own `read` returns. When those lines are the lines that `read`
+/// resource's own `read` returns. More ranges than one reader call holds
+/// split into further reads of the resource. When those lines are the lines that `read`
 /// names, the two are one read and the resource's own states it. A URL capture's section lines are lines of
 /// its saved file: its read is that file's own `read` narrowed to them
-/// ([`octocode_tools_shared::source_capture::narrowed_read`]). `pin` names
+/// ([`crate::source_capture::narrowed_read`]). `pin` names
 /// the snapshot or commit each resource key was judged at.
 fn hit_reads<'a>(
     resources: &serde_json::Map<String, Value>,
@@ -396,7 +401,7 @@ fn hit_reads<'a>(
     resources
         .iter()
         .filter(|(_, resource)| resource["status"] == "ready")
-        .filter_map(|(key, resource)| {
+        .flat_map(|(key, resource)| {
             let tool = resource["source"]["tool"]
                 .as_str()
                 .and_then(octocode_runtime_base::id::ToolId::from_name)
@@ -409,14 +414,15 @@ fn hit_reads<'a>(
                 });
             let capture = resource["source"].get("url").is_some();
             if tool.is_none() && !capture {
-                return None;
+                return Vec::new();
             }
             // Every resource with a yes section gets a top-level read, also
             // one whose every section said yes: a page of many resources
             // names each one to read without its rows being searched.
-            let all = resource["sections"].as_array()?;
-            let mut lines = all
-                .iter()
+            let mut lines = resource["sections"]
+                .as_array()
+                .into_iter()
+                .flatten()
                 .filter(|section| is_hit(section))
                 .filter_map(|section| {
                     let target = &section["target"]["lines"];
@@ -431,36 +437,35 @@ fn hit_reads<'a>(
                     _ => merged.push((start, end)),
                 }
             }
-            if merged.is_empty() {
-                return None;
-            }
-            let ranges: Value = merged
-                .iter()
-                .map(|(start, end)| json!({"startLine":start,"endLine":end}))
-                .collect();
+            let range_rows = |batch: &[(u64, u64)]| -> Value {
+                batch
+                    .iter()
+                    .map(|(start, end)| json!({"startLine":start,"endLine":end}))
+                    .collect()
+            };
             // The resource's own `read` is the same reader, source and pin:
             // with the same lines it is this read, already on the page.
-            if resource["read"]["input"]["queries"][0]["ranges"] == ranges {
-                return None;
+            if merged.is_empty()
+                || resource["read"]["input"]["queries"][0]["ranges"] == range_rows(&merged)
+            {
+                return Vec::new();
             }
-            let Some(tool) = tool else {
-                return octocode_tools_shared::source_capture::narrowed_read(
-                    &resource["read"],
-                    &merged,
-                );
-            };
-            let mut query = resource["source"]["query"].clone();
-            query["ranges"] = ranges;
-            Some(octocode_tools_shared::source_capture::read_lead(
-                tool,
-                &query,
-                pin(key),
-            ))
+            merged
+                .chunks(octocode_runtime_base::id::MAX_INPUT_ARRAY_ITEMS)
+                .filter_map(|batch| {
+                    let Some(tool) = tool else {
+                        return crate::source_capture::narrowed_read(&resource["read"], batch);
+                    };
+                    let mut query = resource["source"]["query"].clone();
+                    query["ranges"] = range_rows(batch);
+                    Some(crate::source_capture::read_lead(tool, &query, pin(key)))
+                })
+                .collect::<Vec<_>>()
         })
         .collect()
 }
 
-pub(super) fn answered_cell(mut answer: Value) -> Value {
+pub(in crate::clasify) fn answered_cell(mut answer: Value) -> Value {
     if let Some(fields) = answer.as_object_mut() {
         if fields.get("type").and_then(Value::as_str) == Some("score") {
             fields.remove("legend");
@@ -472,3 +477,6 @@ pub(super) fn answered_cell(mut answer: Value) -> Value {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod read_tests;

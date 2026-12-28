@@ -117,3 +117,17 @@ fn a_span_copy_within_the_budget_is_held_until_the_result_drops() {
     drop(found);
     assert_eq!(budget.used(), 0);
 }
+
+#[test]
+fn comparing_match_views_preserves_lines_spelling_and_multiplicity() {
+    let query = literal("é");
+    let source = "  é é\n\n é\n";
+    assert!(same_matches(&query, source, "é é\n\né", Some(3)));
+    for changed in ["é\n\né", "é é\né\n", "É é\n\né"] {
+        assert!(!same_matches(&query, source, changed, Some(3)));
+    }
+    let budget = test_budget!(SPAN * 3);
+    let _scope = SpanBudgetOverride::of(budget);
+    assert!(same_matches(&query, source, source, Some(3)));
+    assert!(!same_matches(&query, source, "é é\n\né é", Some(3)));
+}

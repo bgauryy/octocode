@@ -1,0 +1,17 @@
+model,arm,tool,calls,medianMs,p95Ms,queries,errors,notFound,empty,warnings,partial,retry,duplicate,bytes
+Astra,MCP,artifactSearch,3,379,640,3,0,0,0,0,0,0,0,3321
+Astra,MCP,ghGetFileContent,2,383.5,399,4,0,0,0,0,0,0,0,5731
+Astra,MCP,ghGetHistoryItem,1,330,330,3,0,0,0,0,0,0,0,9945
+Astra,MCP,ghSearchHistory,1,408,408,1,0,0,0,0,0,0,0,590
+Astra,MCP,ghStructure,1,323,323,1,0,0,0,0,0,0,0,187
+Astra,gh,gh,5,787,983,0,0,0,0,0,0,0,0,10842
+Astra,gh,gh+npm,1,260,260,0,1,0,0,0,0,0,0,228
+Astra,gh,npm,2,549.5,879,0,0,0,0,0,0,0,0,901
+Sol,MCP,artifactSearch,3,440,628,3,0,0,0,0,0,0,0,3321
+Sol,MCP,ghGetFileContent,3,430,443,8,0,0,0,0,0,0,0,18021
+Sol,MCP,ghGetHistoryItem,2,472.5,637,3,0,0,0,2,0,0,0,10820
+Sol,MCP,ghSearchHistory,1,461,461,2,0,0,1,0,0,0,0,1869
+Sol,MCP,ghStructure,1,875,875,3,1,1,1,0,0,0,0,1412
+Sol,gh,gh,3,1542,1647,0,0,0,0,0,0,0,0,19245
+Sol,gh,gh+npm,2,1678.5,1978,0,0,0,0,0,0,0,0,7602
+Sol,gh,npm,2,588.5,707,0,0,0,0,0,0,0,0,1682

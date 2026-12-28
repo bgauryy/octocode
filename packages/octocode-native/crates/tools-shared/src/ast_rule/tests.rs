@@ -1,3 +1,13 @@
+#[test]
+fn unsupported_grammar_advice_works_with_structure_search_alone() {
+    let text =
+        super::diagnostic_recovery("structural.language.unsupported", None).expect("recovery");
+    assert!(
+        text.contains("parser") && !text.contains("localSearch"),
+        "{text}"
+    );
+}
+
 /// A syntax-tree budget stop is terminal: its recovery names no
 /// continuation field (syntaxTree pages by `page`/`snapshot`, never an
 /// offset) and leads to the tools that reach the unlisted nodes.
@@ -5,7 +15,12 @@
 fn a_tree_budget_recovery_names_no_offset_field() {
     let text = super::diagnostic_recovery("syntaxTree.budget.deadline", None).expect("recovery");
     assert!(!text.contains("nextOffset"), "{text}");
-    assert!(text.contains("localFetch"), "{text}");
+    assert!(
+        text.contains("match pattern")
+            && text.contains("read their lines")
+            && !text.contains("localFetch"),
+        "{text}"
+    );
 }
 
 /// The grammar census counts the files the walk's flags admit: an `include`

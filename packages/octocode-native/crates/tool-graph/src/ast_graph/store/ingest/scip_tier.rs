@@ -1,10 +1,10 @@
 //! The opt-in SCIP tier of a build: with the user's consent
-//! ([`octocode_engine::lsp::config::scip_consent`]) one `rust-analyzer scip`
+//! ([`octocode_lsp::config::scip_consent`]) one `rust-analyzer scip`
 //! run per cargo workspace and input state feeds the call linker a precise
 //! index. Any failure leaves the build with its syntax-only edges.
 use super::*;
 use crate::ast_graph::store::scip::{ScipIndex, ScipInput};
-use octocode_engine::lsp::scip_run::{ScipError, ScipPlan, scip_plan};
+use octocode_lsp::scip_run::{ScipError, ScipPlan, scip_plan};
 
 enum Tier {
     /// No consent, or no cargo workspace: nothing is spawned.
@@ -180,7 +180,10 @@ fn varint(bytes: &[u8], at: &mut usize) -> Result<u64, String> {
     let mut value = 0_u64;
     for shift in (0..70).step_by(7) {
         let byte = *bytes.get(*at).ok_or("truncated SCIP index")?;
-        *at += 1;
+        *at = at.checked_add(1).ok_or("SCIP offset overflow")?;
+        if shift == 63 && byte > 1 {
+            return Err("bad varint".into());
+        }
         value |= u64::from(byte & 0x7f)
             .checked_shl(shift)
             .ok_or("bad varint")?;
@@ -214,12 +217,11 @@ fn fields(bytes: &[u8]) -> Result<Vec<Field<'_>>, String> {
                 varint(bytes, &mut at)?;
                 at
             }
-            1 => at + 8,
-            5 => at + 4,
+            1 => at.checked_add(8).ok_or("truncated SCIP index")?,
+            5 => at.checked_add(4).ok_or("truncated SCIP index")?,
             2 => {
                 let len = usize::try_from(varint(bytes, &mut at)?).map_err(|e| e.to_string())?;
-                at += len;
-                at
+                at.checked_add(len).ok_or("truncated SCIP index")?
             }
             _ => return Err("unsupported wire type".into()),
         };
@@ -253,7 +255,8 @@ fn rebase(index: &[u8], prefix: &str) -> Result<Vec<u8>, String> {
         // `value` holds the length prefix and the document message.
         let mut at = 0;
         let len = usize::try_from(varint(value, &mut at)?).map_err(|e| e.to_string())?;
-        let document = value.get(at..at + len).ok_or("truncated SCIP index")?;
+        let end = at.checked_add(len).ok_or("truncated SCIP index")?;
+        let document = value.get(at..end).ok_or("truncated SCIP index")?;
         let mut rebased = Vec::with_capacity(document.len());
         let mut inside = true;
         for (doc_field, doc_wire, doc_value) in fields(document)? {
@@ -261,10 +264,13 @@ fn rebase(index: &[u8], prefix: &str) -> Result<Vec<u8>, String> {
                 let mut path_at = 0;
                 let path_len =
                     usize::try_from(varint(doc_value, &mut path_at)?).map_err(|e| e.to_string())?;
-                let path = doc_value
-                    .get(path_at..path_at + path_len)
+                let path_end = path_at
+                    .checked_add(path_len)
                     .ok_or("truncated SCIP index")?;
-                match std::str::from_utf8(path)
+                let path = doc_value
+                    .get(path_at..path_end)
+                    .ok_or("truncated SCIP index")?;
+                match simdutf8::basic::from_utf8(path)
                     .ok()
                     .and_then(|path| path.strip_prefix(&scope))
                 {

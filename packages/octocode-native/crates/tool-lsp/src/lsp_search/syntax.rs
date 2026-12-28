@@ -15,7 +15,7 @@ use super::level::{Level, install_hint};
 use super::locations::{items_payload, locations, public_hover, public_workspace_symbol};
 use super::scope::Scope;
 use super::*;
-use octocode_engine::lsp::types::LspCodeSnippet;
+use octocode_lsp::types::LspCodeSnippet;
 use std::collections::BTreeSet;
 
 mod callable;
@@ -25,40 +25,69 @@ mod hierarchy;
 pub(super) use callable::non_callable;
 use facts::File;
 
-/// Whether the syntax rung answers for `failed`: no server was found, none
-/// started, or the repository's toolchain was refused. A policy refusal or
-/// any other failure stays terminal.
+/// Whether the syntax rung answers for `failed`:
+/// - `ServerUnavailable` (no server found, start failed, repo toolchain refused)
+/// - `CapabilityUnavailable` (server lacks the requested provider, e.g. `pylsp`)
+/// - `MissingConfiguration` (no compile database / project config)
+/// - `ServerCrashed` (server exited or hit memory cap)
+/// - `Timeout` or `still_indexing` (`category == "languageServerIndexing"`)
+/// - `Policy` ONLY for fetched-code roots (`FETCHED_CODE_REFUSAL`)
+///
+/// NEVER takes over on `Cancelled`, `InvalidInput`, `WorkspaceRootInvalid`,
+/// `FileTooLarge`, `BinaryFileUnsupported`, `FileReadFailed`, `NotFound`, or
+/// general `PathPolicy` denials.
 pub(super) fn takes_over(failed: &Value) -> bool {
-    failed.get("errorCode") == Some(&json!(ErrorCode::ServerUnavailable))
+    if failed.get("category").and_then(Value::as_str) == Some("languageServerIndexing") {
+        return true;
+    }
+    let Some(code) = failed.get("errorCode") else {
+        return false;
+    };
+    if *code == json!(ErrorCode::ServerUnavailable)
+        || *code == json!(ErrorCode::CapabilityUnavailable)
+        || *code == json!(ErrorCode::MissingConfiguration)
+        || *code == json!(ErrorCode::ServerCrashed)
+        || *code == json!(ErrorCode::Timeout)
+    {
+        return true;
+    }
+    *code == json!(ErrorCode::Policy)
+        && failed.get("error").and_then(Value::as_str)
+            == Some(octocode_lsp::config::FETCHED_CODE_REFUSAL)
 }
 
 /// One request the server rung could not answer.
-pub(super) struct Request<'a> {
+pub(super) struct Request<'a, 'p> {
     pub(super) query: &'a LspSearchQuery,
     pub(super) path: &'a str,
     pub(super) paths: &'a PathPolicy,
+    pub(super) sources: &'a mut SourceCache<'p>,
     pub(super) cancel: &'a dyn CancellationCheck,
     pub(super) budget: usize,
     pub(super) security: &'a octocode_runtime_base::security::ContentSecurity,
     /// The request's language server discovery, which roots the anchor's project.
-    pub(super) discovery: &'a octocode_engine::lsp::config::LspDiscoveryOptions,
+    pub(super) discovery: &'a std::sync::Arc<octocode_lsp::config::LspDiscoveryOptions>,
 }
 
 /// The anchor file and the scope the syntax answer reads.
 struct Site {
     file: File,
+    document: std::sync::Arc<source::Source>,
     scope: Scope,
     line: u32,
+    resolved_symbol: Option<Value>,
+    warning: Option<String>,
+    related: Vec<Value>,
 }
 
-impl Request<'_> {
+impl Request<'_, '_> {
     /// The syntax row for `failed`, or `failed` itself (the text rung) when
     /// the file has no grammar or the request names a directory.
     ///
     /// This rung proves the revision a continuation pins, as the server and
     /// IDE rungs do: a later page re-derives the answer from the source, and
     /// a scope that changed since the first page answers `staleSnapshot`.
-    pub(super) async fn answer(self, failed: Value) -> Result<Value, Exit> {
+    pub(super) async fn answer(mut self, failed: Value) -> Result<Value, Exit> {
         // Before any read of the request's sources: a file written after it
         // may be read by this page before the write.
         let started = octocode_engine::stamp::settle_clock();
@@ -66,31 +95,60 @@ impl Request<'_> {
             return Err(Exit::Row(failed));
         };
         let query = self.query;
-        let document =
-            SourceCache::new(self.paths).insert(&site.file.path, site.file.content.clone());
-        if !scope_responses(query, &site.scope, Some(&document), self.cancel).await? {
+        if !scope_responses(query, &site.scope, Some(&site.document), self.cancel).await? {
             return Ok(locations::snapshot_changed(query));
         }
-        let row = self.row(&site).await?;
-        let mut row = with_next(query, label(row, &failed));
+        let mut row = self.row(&site).await?;
+        if let Some(symbol) = site.resolved_symbol
+            && row.get("status").and_then(Value::as_str) != Some("empty")
+            && row.get("status").and_then(Value::as_str) != Some("error")
+        {
+            row["resolvedSymbol"] = symbol;
+        }
+        let mut row = label(row, &failed);
+        super::anchor::Anchor::disclose(&mut row, site.warning, site.related);
+        let mut row = with_next(query, row);
+        continuations::pin_provider(continuations::PinnedProvider::Syntax);
         if lsp_search_query::snapshot(query).is_none()
             && continuations::declares_continuation(&mut row)?
         {
-            seal_scope_revision(query, &site.scope, Some(&document), started, self.cancel).await?;
+            // The syntax answer parsed this very text.
+            seal_scope_revision(
+                query,
+                &site.scope,
+                Some(&site.document),
+                Some(&site.file.path),
+                started,
+                self.cancel,
+            )
+            .await?;
         }
         Ok(row)
     }
 
-    async fn site(&self) -> Option<Site> {
-        if Path::new(self.path).is_dir() {
-            return None;
-        }
-        let content = read_bounded_source_async(self.path.into()).await.ok()?.text;
+    async fn site(&mut self) -> Option<Site> {
+        let probe_path = if Path::new(self.path).is_dir() {
+            if lsp_search_query::op(self.query) != Op::WorkspaceSymbol {
+                return None;
+            }
+            let workspace = lsp_search_query::workspace_root(self.query).unwrap_or(self.path);
+            octocode_lsp::config::directory_representative(self.path, workspace)?
+        } else {
+            self.path.to_owned()
+        };
+        let document = if let Some(cached) = self.sources.cached(&probe_path) {
+            cached
+        } else {
+            let read = read_bounded_source_async(probe_path.clone().into())
+                .await
+                .ok()?;
+            self.sources.insert(&probe_path, read)
+        };
         let file = File {
-            path: self.path.to_owned(),
-            uri: octocode_engine::lsp::uri::path_to_uri(self.path).ok()?,
-            content,
-            language_id: octocode_engine::lsp::config::detect_language_id(self.path),
+            path: probe_path.clone(),
+            uri: octocode_lsp::uri::path_to_uri(&probe_path).ok()?,
+            content: document.content.clone(),
+            language_id: octocode_lsp::config::detect_language_id(&probe_path),
         };
         file.outline()?;
         let anchor =
@@ -98,17 +156,17 @@ impl Request<'_> {
         let (workspace, _) =
             resolve_workspace(self.query, self.path, self.paths, self.discovery).ok()?;
         let scope = Scope::resolve(
-            self.path,
+            &probe_path,
             &workspace,
             lsp_search_query::workspace_root(self.query),
             self.paths,
             file.language_id.as_deref(),
             self.discovery,
         );
-        scope.anchor_site(self.path, anchor.line, anchor.character);
+        scope.anchor_site(&probe_path, anchor.line, anchor.character);
         scope.asks(
             scope::Question::of(lsp_search_query::op(self.query)).at_anchor(
-                self.path,
+                &probe_path,
                 Some(&file.content),
                 (anchor.line, anchor.character),
                 lsp_search_query::symbol_name(self.query).unwrap_or_default(),
@@ -116,8 +174,12 @@ impl Request<'_> {
         );
         Some(Site {
             file,
+            document,
             scope,
             line: anchor.line,
+            resolved_symbol: anchor.resolved_symbol,
+            warning: anchor.warning,
+            related: anchor.related,
         })
     }
 
@@ -148,7 +210,7 @@ impl Request<'_> {
             })
     }
 
-    async fn row(&self, site: &Site) -> Result<Value, Exit> {
+    async fn row(&mut self, site: &Site) -> Result<Value, Exit> {
         let query = self.query;
         let name = lsp_search_query::symbol_name(query)
             .unwrap_or_default()
@@ -237,27 +299,27 @@ impl Request<'_> {
     /// Location rows of `found`; references rows carry each site's `role`, as
     /// a server's do, so the declaration occurrence reads `declaration`, and
     /// `includeDeclaration: false` leaves those rows out, as a server does.
-    async fn locations(&self, op: Op, found: Vec<LspCodeSnippet>) -> Result<Value, Exit> {
-        let mut sources = SourceCache::new(self.paths);
+    async fn locations(&mut self, op: Op, found: Vec<LspCodeSnippet>) -> Result<Value, Exit> {
         let provider = receipt::provider_for_operation(op.name()).unwrap_or_default();
         let mut found = found
             .into_iter()
             .map(|snippet| serde_json::to_value(snippet).unwrap_or(Value::Null))
             .collect::<Vec<_>>();
         if op == Op::References {
-            super::roles::assign_roles(&mut found, &mut sources, self.cancel, None).await?;
+            super::roles::assign_roles(&mut found, self.sources, self.cancel, None).await?;
             if lsp_search_query::include_declaration(self.query) == Some(false) {
                 found.retain(|row| row["role"] != "declaration");
             }
         }
         Ok(locations(
             self.query,
-            &mut sources,
+            self.sources,
             op.name(),
             provider,
             found,
             self.budget,
             self.security,
+            self.cancel,
         )
         .await)
     }
@@ -298,10 +360,40 @@ impl Request<'_> {
     }
 }
 
+/// Choose the cause-specific `PartialReason` for a syntax takeover row so
+/// downstream consumers (such as `octocode-graph`'s `SYSTEMIC` detector) can
+/// distinguish transient indexing (`languageServerIndexing`) and missing
+/// compile databases (`noCompileDatabase`) from hard server failures
+/// (`serverUnanswered`).
+fn partial_reason_for(failed: &Value) -> octocode_runtime_base::response::paging::PartialReason {
+    use octocode_runtime_base::response::paging::PartialReason;
+    let is_indexing = failed.get("category").and_then(Value::as_str)
+        == Some("languageServerIndexing")
+        || failed
+            .get("partialReasons")
+            .and_then(Value::as_array)
+            .is_some_and(|reasons| {
+                reasons
+                    .iter()
+                    .any(|reason| reason.as_str() == Some("languageServerIndexing"))
+            });
+    if is_indexing {
+        return PartialReason::LanguageServerIndexing;
+    }
+    if failed.get("errorCode") == Some(&json!(ErrorCode::MissingConfiguration)) {
+        return PartialReason::NoCompileDatabase;
+    }
+    if failed.get("errorCode") == Some(&json!(ErrorCode::Timeout)) {
+        return PartialReason::Deadline;
+    }
+    PartialReason::ServerUnanswered
+}
+
 /// `row` labelled as the syntax rung's answer to the request `failed`
 /// could not get from a server: level, source and what the server rung
-/// said, partial with the start failure (and install hint) as its warning,
-/// and the failed row's leads. A stale-snapshot row passes unchanged.
+/// said, partial with the cause-specific `PartialReason` and start failure
+/// (and install hint) as its warning, and the failed row's leads. A
+/// stale-snapshot row passes unchanged.
 fn label(mut row: Value, failed: &Value) -> Value {
     let Some(fields) = row.as_object_mut() else {
         return row;
@@ -311,6 +403,7 @@ fn label(mut row: Value, failed: &Value) -> Value {
     }
     let reason = failed
         .get("error")
+        .or_else(|| failed.get("reason"))
         .and_then(Value::as_str)
         .unwrap_or_default();
     let receipt = failed.pointer("/lsp/receipt");
@@ -327,22 +420,41 @@ fn label(mut row: Value, failed: &Value) -> Value {
     if let Some(path) = failed.get("path") {
         fields.entry("path").or_insert_with(|| path.clone());
     }
-    let mut warnings = vec![format!(
-        "No language server answered ({reason}); these rows are tree-sitter declarations and name matches, unverified."
-    )];
-    warnings.extend(install_hint(receipt, reason));
-    octocode_runtime_base::response::paging::mark_partial(
-        &mut row,
-        octocode_runtime_base::response::paging::PartialReason::ServerUnanswered,
-        &warnings,
-    );
+    let partial_reason = partial_reason_for(failed);
+    // The failure is stated once, at `lsp.fellBackFrom.reason`.
+    let mut warnings = vec![
+        "No language server answered (the failure is at lsp.fellBackFrom.reason); these rows are tree-sitter declarations and name matches, unverified.".to_owned(),
+    ];
+    if let Some(carried) = failed.get("warnings").and_then(Value::as_array) {
+        for warning in carried {
+            if let Some(text) = warning.as_str()
+                && !warnings.iter().any(|existing| existing == text)
+            {
+                warnings.push(text.to_owned());
+            }
+        }
+    }
+    if failed.get("errorCode") == Some(&json!(ErrorCode::ServerUnavailable))
+        && !matches!(
+            partial_reason,
+            octocode_runtime_base::response::paging::PartialReason::LanguageServerIndexing
+        )
+        && let Some(hint) = install_hint(receipt, reason)
+        && !warnings.contains(&hint)
+    {
+        warnings.push(hint);
+    }
+    octocode_runtime_base::response::paging::mark_partial(&mut row, partial_reason, &warnings);
     for lead in failed
         .get("related")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
     {
-        octocode_runtime_base::response::result::attach_related(&mut row, lead.clone());
+        octocode_runtime_base::response::result::attach_related(
+            &mut row,
+            octocode_runtime_base::response::result::required_call(lead.clone()),
+        );
     }
     row
 }

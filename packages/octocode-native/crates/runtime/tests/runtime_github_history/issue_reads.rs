@@ -57,8 +57,8 @@ async fn gh_get_history_item_issue_fetches_via_rest() {
     runtime.close().await;
 }
 
-/// An issue read lists the pull requests that closed it
-/// (merged first) and offers the merged fix as `next.readPullRequest`; without
+/// An issue read states the pull request that closed it, tells the other
+/// linked ones apart, and offers the merged fix as `next.readPullRequest`; without
 /// GraphQL the read falls back to the keyword search hop.
 #[tokio::test]
 async fn issue_read_lists_closing_pull_requests_and_reads_the_merged_fix() {
@@ -89,6 +89,21 @@ async fn issue_read_lists_closing_pull_requests_and_reads_the_merged_fix() {
                 "data": {
                     "repository": {
                         "issue": {
+                            "timelineItems": {
+                                "totalCount": 1,
+                                "nodes": [
+                                    {
+                                        "__typename": "ClosedEvent",
+                                        "createdAt": "2026-09-25T00:29:37Z",
+                                        "closer": {
+                                            "__typename": "PullRequest",
+                                            "number": 13825,
+                                            "state": "MERGED",
+                                            "mergedAt": "2026-09-25T00:29:36Z"
+                                        }
+                                    }
+                                ]
+                            },
                             "closedByPullRequestsReferences": {
                                 "nodes": [
                                     {"number": 13794, "state": "CLOSED", "mergedAt": null},
@@ -127,7 +142,7 @@ async fn issue_read_lists_closing_pull_requests_and_reads_the_merged_fix() {
     let issue = &data["issues"][0];
     assert_eq!(
         issue["closedBy"],
-        // #13794 was closed without merging: it declared a fix, it closed nothing.
+        // #13794 only declared a fix: the close event names another closer.
         json_fixture(
             r#"[
                 {
@@ -191,8 +206,8 @@ async fn issue_read_lists_closing_pull_requests_and_reads_the_merged_fix() {
     runtime.close().await;
 }
 
-/// A bounded closing-reference set is disclosed once, on the first body
-/// window that lists it; later windows list no `closedBy`, so they spend no
+/// A bounded set of linked pull requests is named and disclosed once, on the
+/// first body window; later windows state nothing of what closed it, so they spend no
 /// GraphQL request on it and restate no bound.
 #[tokio::test]
 async fn issue_body_windows_keep_closing_reference_coverage() {
@@ -268,12 +283,11 @@ async fn issue_body_windows_keep_closing_reference_coverage() {
             .iter()
             .any(|output| output.to_string().contains("closingReferenceLimit"))
     );
-    let closed = issues
-        .iter()
-        .flat_map(|issue| issue["closedBy"].as_array().into_iter().flatten())
-        .map(|pr| pr["number"].as_u64().unwrap())
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(closed, (101..126).collect());
+    let said = outputs.iter().map(ToString::to_string).collect::<String>();
+    for number in 101..126 {
+        let named = said.matches(&format!("#{number} (")).count();
+        assert_eq!(named, 1, "#{number}: {said}");
+    }
     let documents = server
         .received_requests()
         .await

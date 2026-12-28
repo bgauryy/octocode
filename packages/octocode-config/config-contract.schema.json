@@ -101,6 +101,15 @@
               "family": {
                 "type": "string",
                 "minLength": 1
+              },
+              "names": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true
               }
             },
             "additionalProperties": false

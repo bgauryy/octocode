@@ -243,3 +243,152 @@ fn bare_calls_reach_other_files_only_through_imports() {
         [to("cats/Now.scala#Now", "import")]
     );
 }
+
+const SCOPE: &str = "core/src/main/scala/cats";
+
+/// The `(target, via, line)` file edges of `file` in a scan of `scope`.
+fn scala_deps(root: &Path, scope: &str, file: &str) -> Vec<(String, String, u64)> {
+    assert_eq!(
+        ingest(root, &root.join(scope)).value.get("error"),
+        None,
+        "ingest {scope}"
+    );
+    super::imports::scoped_file_deps(root, Some(scope), file)
+}
+
+fn dep(target: &str, via: &str, line: u64) -> (String, String, u64) {
+    (target.to_owned(), via.to_owned(), line)
+}
+
+fn cats_tree(use_source: &'static str) -> octocode_runtime_base::test_support::Fixture {
+    fixture(&[
+        (
+            "core/src/main/scala/cats/data/Chain.scala",
+            "package cats\npackage data\nobject Chain { def one(): Int = 1 }\n",
+        ),
+        (
+            "core/src/main/scala/cats/data/Other.scala",
+            "package cats.data\nclass Other\n",
+        ),
+        (
+            "core/src/main/scala/cats/data/Third.scala",
+            "package cats.data\nclass Third\n",
+        ),
+        (
+            "core/src/main/scala/cats/syntax/all.scala",
+            "package cats.syntax\nobject all\n",
+        ),
+        ("core/src/main/scala/cats/Use.scala", use_source),
+    ])
+}
+
+/// A scan rooted at the package directory (`.../scala/cats`) still reads
+/// `cats.data` as the scan's `data` directory: a wildcard import links the
+/// types the file uses, whether the scan starts at the package or above it.
+#[test]
+fn a_scala_wildcard_import_links_when_the_scan_root_is_inside_the_package() {
+    let temp =
+        cats_tree("package cats\nimport cats.data._\nobject Use { def r() = Chain.one() }\n");
+    let root = temp.0.as_path();
+    let chain = "core/src/main/scala/cats/data/Chain.scala";
+    let uses = "core/src/main/scala/cats/Use.scala";
+    for scope in [SCOPE, "core/src/main/scala"] {
+        assert_eq!(
+            scala_deps(root, scope, uses),
+            [dep(chain, "namespace-use", 2)],
+            "{scope}"
+        );
+    }
+}
+
+/// `import a.b.C` and every named selector (`C`, `D => E`, `F as G`) depend on
+/// the file declaring that name, citing the import line; a hidden name and a
+/// name the package lacks add nothing.
+#[test]
+fn scala_explicit_and_selector_imports_depend_on_the_declaring_file() {
+    let temp = cats_tree(
+        "package cats\nimport cats.data.Chain\nimport cats.data.{Other => O, Third as T, Gone}\nobject Use\n",
+    );
+    let root = temp.0.as_path();
+    let data = |name: &str| format!("core/src/main/scala/cats/data/{name}.scala");
+    let want = [
+        dep(&data("Chain"), "scala-import", 2),
+        dep(&data("Other"), "scala-import", 3),
+        dep(&data("Third"), "scala-import", 3),
+    ];
+    for scope in [SCOPE, "core/src/main/scala"] {
+        assert_eq!(
+            scala_deps(root, scope, "core/src/main/scala/cats/Use.scala"),
+            want,
+            "{scope}"
+        );
+    }
+}
+
+/// A wildcard of an object (`import cats.syntax.all._`) depends on the file
+/// declaring that top-level object, not on every file of the package.
+#[test]
+fn a_scala_object_wildcard_depends_on_the_file_declaring_the_object() {
+    let temp = cats_tree("package cats\nimport cats.syntax.all._\nobject Use\n");
+    let root = temp.0.as_path();
+    for scope in [SCOPE, "core/src/main/scala"] {
+        assert_eq!(
+            scala_deps(root, scope, "core/src/main/scala/cats/Use.scala"),
+            [dep(
+                "core/src/main/scala/cats/syntax/all.scala",
+                "scala-import",
+                2
+            )],
+            "{scope}"
+        );
+    }
+}
+
+/// Two files of the package declaring the same name (build variants) make the
+/// import ambiguous: no edge.
+#[test]
+fn an_ambiguous_scala_import_adds_no_edge() {
+    let temp = fixture(&[
+        (
+            "core/src/main/scala/cats/data/Dup.scala",
+            "package cats.data\nclass Dup\n",
+        ),
+        (
+            "core/src/main/scala-2/cats/data/Dup.scala",
+            "package cats.data\nclass Dup\n",
+        ),
+        (
+            "core/src/main/scala/cats/Use.scala",
+            "package cats\nimport cats.data.Dup\nobject Use\n",
+        ),
+    ]);
+    assert_eq!(
+        scala_deps(
+            temp.0.as_path(),
+            "core/src/main",
+            "core/src/main/scala/cats/Use.scala"
+        ),
+        []
+    );
+}
+
+#[test]
+fn scala_cast_receiver_binds_the_inherited_member_despite_a_decoy() {
+    let temp = cats(&[(
+        "cats/Use.scala",
+        r#"package cats
+class Use[F[_], G[_]](implicit original: Monad[F]) {
+  private[this] val instance = original.asInstanceOf[Monad[G]]
+  def tailRecM(a: Int) = instance.tailRecM(a)(f)
+  def shadow(instance: Any) = instance.tailRecM(1)(f)
+}
+object Decoy { def tailRecM(a: Int) = a }
+"#,
+    )]);
+    let root = ingested(&temp);
+    assert_eq!(
+        callees(root, "cats/Use.scala#Use.tailRecM"),
+        [to("cats/FlatMap.scala#FlatMap.tailRecM", "inherited")]
+    );
+    assert_eq!(callees(root, "cats/Use.scala#Use.shadow"), []);
+}

@@ -6,7 +6,7 @@
 //! [`super::hydrate`].
 use super::super::Net;
 use super::{Ask, malformed, post};
-use crate::artifact::{ArtifactError, ArtifactHttpResponse};
+use crate::artifact::{ArtifactError, Shared, SharedBody};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -25,7 +25,7 @@ pub(super) const OSV_QUERYBATCH_MAX_QUERIES: usize = 1000;
 
 /// A record OSV lists for a query: the key of its hydration and of the answer
 /// kept for it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(super) struct Ref {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,23 +69,18 @@ fn target(chunk: &[PageQuery<'_>]) -> String {
 
 async fn request(net: &Net<'_>, chunk: &[PageQuery<'_>]) -> Vec<Result<Page, ArtifactError>> {
     let target = target(chunk);
-    let queries = chunk
-        .iter()
-        .map(|query| query.ask.body(query.token))
-        .collect::<Vec<_>>();
-    let asked = json!({"queries": queries});
+    let mut request = json!({});
+    request["queries"] = Value::Array(
+        chunk
+            .iter()
+            .map(|query| query.ask.body(query.token))
+            .collect(),
+    );
+    let asked = Asked::new(&request);
+    drop(request);
     let failed = |error: ArtifactError| chunk.iter().map(|_| Err(error.clone())).collect();
-    let body = match kept_list(net, &asked) {
-        Some(body) => body,
-        None => match post(net, "querybatch", &asked, &target).await {
-            Ok(response) => {
-                keep_list(net, &asked, &response);
-                response.body
-            }
-            Err(error) => return failed(error),
-        },
-    };
-    match results(&body, chunk.len()) {
+    let kept_at = list_key(net, &asked);
+    let decode = |body: &[u8]| match results(body, chunk.len()) {
         Ok(results) => results
             .into_iter()
             .zip(chunk)
@@ -94,12 +89,48 @@ async fn request(net: &Net<'_>, chunk: &[PageQuery<'_>]) -> Vec<Result<Page, Art
             })
             .collect::<Vec<_>>(),
         Err(reason) => failed(malformed(&reason, &target)),
+    };
+    if let Some((body, observed)) = kept_list(net, kept_at.as_ref()) {
+        let pages = decode(body.as_bytes());
+        if pages.iter().all(Result::is_ok) {
+            super::record_hit(net, observed);
+            return pages;
+        }
+        // Older builds saved unvalidated responses. Re-read a broken one now.
+        if let (Some(store), Some((scope, key))) = (net.answers, &kept_at) {
+            store.forget(scope, key);
+        }
+    }
+    let response = match post(net, "querybatch", asked.text, &asked.digest, &target).await {
+        Ok(response) => response,
+        Err(error) => return failed(error),
+    };
+    let pages = decode(response.body.bytes());
+    // The whole positional batch shares a key. Valid siblings still reach the caller.
+    if pages.iter().all(Result::is_ok) {
+        keep_list(net, kept_at, &response);
+    }
+    pages
+}
+
+/// A list request's body as sent, and its SHA-256: what both the call's
+/// single flight and the kept list are keyed by, serialized and hashed once.
+pub(super) struct Asked {
+    text: String,
+    digest: String,
+}
+
+impl Asked {
+    pub(super) fn new(asked: &Value) -> Self {
+        let text = asked.to_string();
+        let digest = octocode_engine::digest::sha256(text.as_bytes());
+        Self { text, digest }
     }
 }
 
 /// Where a list answer is kept: OSV's origin, no credential (none is sent),
 /// and the exact request body.
-pub(super) fn list_key(net: &Net<'_>, asked: &Value) -> Option<(String, String)> {
+pub(super) fn list_key(net: &Net<'_>, asked: &Asked) -> Option<(String, String)> {
     let origin = url::Url::parse(net.osv_api)
         .ok()?
         .origin()
@@ -107,31 +138,34 @@ pub(super) fn list_key(net: &Net<'_>, asked: &Value) -> Option<(String, String)>
     let scope = octocode_github::Partition::new(origin, None::<&secrecy::SecretString>)
         .identity()
         .to_owned();
-    let digest = octocode_engine::digest::sha256(asked.to_string().as_bytes());
-    Some((scope, format!("OSV querybatch {digest}")))
+    Some((scope, format!("OSV querybatch {}", asked.digest)))
 }
 
-/// The list answer kept for this exact request, within the search window; its
-/// reuse is recorded, so the row discloses when it was observed.
-fn kept_list(net: &Net<'_>, asked: &Value) -> Option<Vec<u8>> {
-    let (scope, identity) = list_key(net, asked)?;
-    let saved = net.answers?.load(&scope, &identity)?;
+/// The list answer kept under `key` ([`list_key`]), within the search
+/// window, with the observation to disclose only after a successful decode.
+fn kept_list(
+    net: &Net<'_>,
+    key: Option<&(String, String)>,
+) -> Option<(octocode_github::AnswerBody, Option<u64>)> {
+    let (scope, identity) = key?;
+    let saved = net.answers?.load(scope, identity)?;
     let reuse = saved.reuse(
         false,
         Some(octocode_github::SEARCH_REUSE_WINDOW),
         now_millis(),
     );
-    match reuse {
-        octocode_github::Reuse::Fresh => {}
-        octocode_github::Reuse::Window => net.reused.record(saved.observed_ms),
+    let observed = match reuse {
+        octocode_github::Reuse::Fresh => None,
+        octocode_github::Reuse::Window => Some(saved.observed_ms),
         _ => return None,
-    }
-    Some(saved.answer.body.as_bytes().to_vec())
+    };
+    Some((saved.answer.body, observed))
 }
 
-/// Keeps a list answer for a repeat of the same request ([`kept_list`]).
-fn keep_list(net: &Net<'_>, asked: &Value, response: &ArtifactHttpResponse) {
-    let (Some(store), Some((scope, identity))) = (net.answers, list_key(net, asked)) else {
+/// Keeps a list answer under `key` for a repeat of the same request
+/// ([`kept_list`]).
+fn keep_list(net: &Net<'_>, key: Option<(String, String)>, response: &Shared) {
+    let (Some(store), Some((scope, identity))) = (net.answers, key) else {
         return;
     };
     if !octocode_github::worth_keeping(
@@ -142,7 +176,7 @@ fn keep_list(net: &Net<'_>, asked: &Value, response: &ArtifactHttpResponse) {
         store.forget(&scope, &identity);
         return;
     }
-    let Ok(text) = std::str::from_utf8(&response.body) else {
+    let SharedBody::Text(text) = &response.body else {
         store.forget(&scope, &identity);
         return;
     };
@@ -154,7 +188,7 @@ fn keep_list(net: &Net<'_>, asked: &Value, response: &ArtifactHttpResponse) {
                 request: identity.clone(),
                 status: response.status,
                 headers: response.headers.clone(),
-                body: text.to_owned().into(),
+                body: text.clone(),
                 next: None,
                 not_found: None,
             },
@@ -172,7 +206,10 @@ fn now_millis() -> u64 {
 fn results(body: &[u8], asked: usize) -> Result<Vec<Value>, String> {
     let value =
         serde_json::from_slice::<Value>(body).map_err(|_| "a body that is not JSON".to_owned())?;
-    let Some(Value::Array(results)) = value.get("results").cloned() else {
+    let Value::Object(mut fields) = value else {
+        return Err("no results list".to_owned());
+    };
+    let Some(Value::Array(results)) = fields.remove("results") else {
         return Err("no results list".to_owned());
     };
     if results.len() != asked {
@@ -189,33 +226,34 @@ fn page(result: Value) -> Result<Page, String> {
     };
     let refs = match result.remove("vulns") {
         None => Vec::new(),
-        Some(Value::Array(listed)) => listed.iter().map(listed_ref).collect::<Result<_, _>>()?,
+        Some(Value::Array(listed)) => listed
+            .into_iter()
+            .map(listed_ref)
+            .collect::<Result<_, _>>()?,
         Some(_) => return Err("vulns that is not a list".to_owned()),
     };
     Ok(Page {
         refs,
-        next: token_of(result.get("next_page_token"))?,
+        next: token_of(result.remove("next_page_token"))?,
     })
 }
 
-fn listed_ref(listed: &Value) -> Result<Ref, String> {
-    let Some(id) = listed.get("id").and_then(Value::as_str) else {
+fn listed_ref(mut listed: Value) -> Result<Ref, String> {
+    let Some(Value::String(id)) = listed.get_mut("id").map(Value::take) else {
         return Err("a listed record with no id".to_owned());
     };
-    Ok(Ref {
-        id: id.to_owned(),
-        modified: listed
-            .get("modified")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-    })
+    let modified = match listed.get_mut("modified").map(Value::take) {
+        Some(Value::String(stamp)) => Some(stamp),
+        _ => None,
+    };
+    Ok(Ref { id, modified })
 }
 
-fn token_of(value: Option<&Value>) -> Result<Option<String>, String> {
+fn token_of(value: Option<Value>) -> Result<Option<String>, String> {
     match value {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(token)) if token.is_empty() => Ok(None),
-        Some(Value::String(token)) => Ok(Some(token.clone())),
+        Some(Value::String(token)) => Ok(Some(token)),
         Some(_) => Err("a next_page_token that is not text".to_owned()),
     }
 }

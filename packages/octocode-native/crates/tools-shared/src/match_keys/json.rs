@@ -67,10 +67,9 @@ pub(super) fn visit_lines(text: &str, lines: &[usize], visitor: &mut dyn super::
                 continue;
             }
             b'/' if bytes.get(at + 1) == Some(&b'*') => {
-                let end = text[at + 2..]
-                    .find("*/")
+                let end = memchr::memmem::find(&bytes[at + 2..], b"*/")
                     .map_or(bytes.len(), |end| at + 2 + end + 2);
-                for _ in text[at..end].matches('\n') {
+                for _ in memchr::memchr_iter(b'\n', &bytes[at..end]) {
                     line += 1;
                     current = begin_line(line, &stack, visitor);
                 }

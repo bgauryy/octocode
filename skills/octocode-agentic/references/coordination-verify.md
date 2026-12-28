@@ -4,7 +4,13 @@ Load when verifying agent-communication binding and delivery after setup, introd
 
 ## Verify binding and delivery
 
-After reload, require an actual session-start binding receipt and successful `agents/list`. A config file alone proves no hook ran. Test a small direct message between two isolated participants or an explicitly intended peer: run a harmless recipient tool, observe one injection and acknowledge its exact message ID. Do not broadcast a setup check.
+After reload, verify a binding from the host and confirm the same ID through MCP `init` or CLI `binding`. Grok returns the binding on its first supported post-tool event. Check `agents/list` or `peers` for duplicate registrations. A config file alone cannot prove activation.
+
+Test a direct request between two isolated participants or explicitly authorized peers. Never broadcast a setup check.
+
+1. Verify a single recipient. Trigger the host’s delivery event twice. Expect the message once, with no replay on the second event.
+2. Read the pending request. Complete it with its message ID, outcome and reply. Verify the sender sees one answer with the original `replyTo`, then acknowledge it silently.
+3. Confirm that neither inbox retains the test messages. Only the lifecycle owner ends the identity. For a real host, verify teardown on its end event or expiry.
 
 ## Introduce and use discovered tools
 

@@ -65,6 +65,7 @@ async fn a_search_partly_withheld_by_saml_names_the_organizations_and_is_not_cac
             .search_issues(
                 &HistoryRequest {
                     query: "repo:o/r".into(),
+                    advanced: false,
                     page: 1,
                     per_page: 10,
                     sort: None,

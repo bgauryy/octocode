@@ -23,11 +23,19 @@ export function schemaList(value: unknown): JsonSchema[] {
 
 export function deref(root: JsonSchema, schema: JsonSchema, seen = new Set<string>()): JsonSchema {
   const ref = schema.$ref;
+  if (ref === '#') return root;
   if (typeof ref !== 'string' || !ref.startsWith('#/') || seen.has(ref)) return schema;
   seen.add(ref);
   let cursor: unknown = root;
-  for (const part of ref.slice(2).split('/').map(decodeURIComponent)) {
-    if (!isIndexable(cursor)) return schema;
+  let pointer: string;
+  try {
+    pointer = decodeURIComponent(ref.slice(2));
+  } catch {
+    return schema;
+  }
+  for (const segment of pointer.split('/')) {
+    const part = segment.replaceAll('~1', '/').replaceAll('~0', '~');
+    if (!isIndexable(cursor) || !Object.hasOwn(cursor, part)) return schema;
     cursor = cursor[part];
   }
   const next = asSchema(cursor);

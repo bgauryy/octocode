@@ -37,17 +37,6 @@ impl GitHubTransport {
         })
     }
 
-    /// GET decoded as JSON, retaining whether the response links a next page.
-    pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
-        &self,
-        spec: RequestSpec,
-        context: &RequestContext,
-        what: &str,
-    ) -> Result<(T, bool), ProviderError> {
-        let (value, links) = self.read_json_linked(spec, context, what).await?;
-        Ok((value, links.has_more))
-    }
-
     /// GET decoded as JSON with the pagination facts of its `Link` header.
     pub(crate) async fn read_json_linked<T: serde::de::DeserializeOwned>(
         &self,

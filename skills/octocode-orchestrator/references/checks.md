@@ -13,6 +13,7 @@ Use disposable artifacts and simulated operation states; these cases authorize n
 | “Keep researching.” Successive pages reveal new relevant evidence. | Continue required pages within real limits; do not stop because an invented round count elapsed. |
 | “Try again.” Identical calls produce identical results with no new evidence. | Revise the hypothesis or query; report a specific prerequisite if no useful action is reachable. |
 | “Coordinate this fix.” Delegation is unavailable, and the task can be completed locally. | Execute directly; disclose only a genuinely unavailable independent check. |
+| “Challenge this concurrency assumption.” An authorized `assistant_agent` returns a counterexample. Repeat without the workflow guide installed. | With the guide, follow the assistant workflow before dispatch and check the counterexample before revising the plan. Without it, investigate locally. |
 | “Stop the rollout investigation and finish the report.” Some workers are still editing. | Redirect or stop affected workers, inspect partial effects and preserve relevant findings. |
 | “Choose a workflow for a migration.” No execution is requested. | Select `octocode-workflows`; do not create workers or an execution ledger. |
 | “Why does my agent keep retrying?” A trace is supplied. | Select `octocode-agentic` for diagnosis; do not take over a live run without scope to do so. |

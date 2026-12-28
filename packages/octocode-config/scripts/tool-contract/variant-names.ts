@@ -28,11 +28,11 @@ const singleValue = (schema: Json | undefined): string | undefined =>
 
 /**
  * typify tags a `oneOf` by a required discriminator whose values are unique;
- * when two branches share a value (astSearch's two `operation: "match"`
+ * when two branches share a value (two `operation: "match"`
  * forms) or the discriminator is optional, it falls back to positional
  * `Variant0…` names. Name those branches from the contract
  * itself instead: `<Owner><Value>`, plus the required field only that branch
- * has when values repeat (`AstSearchQueryMatchPattern` / `…MatchRule`).
+ * has when values repeat (`<Owner>MatchPattern` / `…MatchRule`).
  */
 export function nameVariants(schema: JsonObject, owner: string): JsonObject {
   const key = unionKey(schema);

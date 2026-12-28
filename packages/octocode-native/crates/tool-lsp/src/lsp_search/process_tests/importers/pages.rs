@@ -92,8 +92,10 @@ fn importer_pages_reach_every_reference_exactly_once() {
             "{first}"
         );
 
-        // A new candidate stales the second window's entry and its later
-        // location page alike; the restart has no importer cursor.
+        // A new candidate stales the second window's entry; a later location
+        // page inside window 2 is cut from that window's kept answer, whose
+        // rows did not change, so it goes on. The restart has no importer
+        // cursor.
         let entry = continuations
             .iter()
             .find(|(name, _)| name == "nextImporterWindow")
@@ -106,7 +108,19 @@ fn importer_pages_reach_every_reference_exactly_once() {
             .expect("a later location page of window 2");
         write_importer(&root, "f000a.ts");
         let paths = octocode_runtime_base::test_support::workspace_policy(&root);
-        for stale in [entry, inside] {
+        let current = crate::lsp_search::execute(
+            serde_json::from_value(inside).expect("query"),
+            &octocode_runtime_base::execution::cancel::NeverCancel,
+            &pool,
+            &paths,
+            &execution,
+            None,
+            crate::lsp_search::test_answers(),
+        )
+        .await
+        .expect("inside page");
+        assert!(current.get("errorCode").is_none(), "{current}");
+        for stale in [entry] {
             let query = serde_json::from_value(stale).expect("query");
             let row = crate::lsp_search::execute(
                 query,
@@ -297,4 +311,54 @@ fn every_page_of_a_window_offers_one_lead_to_the_next_window() {
         }
         assert_eq!(entries.len(), 2, "each later window is entered once");
     });
+}
+
+/// A call in the anchor's own file belongs to the first window's answer: a
+/// later window, which leaves that answer out, never reports it as a gap.
+/// One the server left out of every page is still named.
+#[test]
+fn a_later_window_knows_the_calls_an_earlier_page_listed() {
+    if !require_node() {
+        return;
+    }
+    let server = IMPORTER_SERVER.replace(
+        "    case 'callHierarchy/incomingCalls':\n",
+        "    case 'callHierarchy/incomingCalls':\n      return [{ from: { name: 'near', kind: 12, uri: declUri, range: at(1, 0, 60), selectionRange: at(1, 16, 4) }, fromRanges: [at(1, 25, 6)] }];\n",
+    );
+    for (lost, left_out) in [
+        ("", false),
+        ("export function lost() { target(); }\n", true),
+    ] {
+        let (_dir, root, execution) = importer_fixture_serving(&[("f", IMPORTERS)], &server);
+        std::fs::write(
+            root.join("a.ts"),
+            format!(
+                "export function target() {{}}\nexport function near() {{ target(); }}\n{lost}"
+            ),
+        )
+        .expect("anchor");
+        octocode_engine::stamp::settle_written_so_far();
+        tokio::runtime::Runtime::new().expect("rt").block_on(async {
+            let pool = fake_server_pool();
+            let start = serde_json::json!({
+                "operation": "callers", "path": root.join("a.ts").to_string_lossy(),
+                "symbolName": "target", "line": 1, "workspaceRoot": root.to_string_lossy()
+            });
+            let (pages, _) = walk_pages(&pool, &root, &execution, start, None).await;
+            assert!(pages.iter().any(|page| page.importer_page > 1));
+            let said = |place: &str| {
+                pages
+                    .iter()
+                    .filter(|page| page.row["warnings"].to_string().contains(place))
+                    .map(|page| (page.importer_page, page.row["isPartial"] == true))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(said("a.ts:2"), [], "listed on page 1: {lost:?}");
+            let named = said("a.ts:3");
+            assert_eq!(!named.is_empty(), left_out, "{lost:?}: {named:?}");
+            assert!(named.iter().all(|(_, partial)| *partial), "{named:?}");
+            let last = &pages.last().expect("pages").row;
+            assert_eq!(last["isPartial"] == true, left_out, "{last}");
+        });
+    }
 }

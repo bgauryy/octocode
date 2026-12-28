@@ -1,11 +1,14 @@
 // Check graph pages, links, source citations and the freshness of any authored notes.
+import { existsSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
+import { isSensitiveCredentialPath, safeContainedFile } from './contain.ts';
 import { graphCli } from './invocation.ts';
-import { isAbsolute, join, relative, resolve } from 'node:path';
 import {
   ISOLATED,
   RESERVED,
   notesOf,
   pageFile,
+  pathOf,
   readMap,
   readText,
   staleMembers,
@@ -37,27 +40,71 @@ interface LintContext {
   known: ReadonlySet<string>;
 }
 
-// path:line, path:line-line or path:line:column, where path has an extension; URLs (://host:port) are left out.
+// path:line, path:line-line or path:line:column, where path has an extension or `../` traversal; URLs (://host:port) are left out.
 const CITE =
-  /(?<![\w/.:@-])((?:[\w@+.-]+\/)*[\w@+-][\w@+.-]*\.[A-Za-z0-9]+):(\d+)(?:[-–](\d+))?/g;
+  /(?<![\w/.:@-])((?:(?:\.\.\/)+(?:[\w@+.-]+\/)*[\w@+.-]+|(?:[\w@+.-]+\/)*[\w@+-][\w@+.-]*\.[A-Za-z0-9]+)):(\d+)(?:[-–](\d+))?/g;
 const LINK = /\[\[([^\]\n]+)\]\]/g;
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 
 const countLines = (text: string) =>
   text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
 
-// Line count of a root-relative file, or null when it is not a readable file inside the root.
+function containedReadableFile(root: string, candidate: string): string | null {
+  if (!candidate || candidate.includes('\0') || isAbsolute(candidate))
+    return null;
+  try {
+    const { abs, rel } = safeContainedFile(root, candidate, 'citation');
+    if (isSensitiveCredentialPath(rel) || isSensitiveCredentialPath(abs))
+      return null;
+    return existsSync(abs) ? abs : null;
+  } catch {
+    return null;
+  }
+}
+
+// Line count of a root-relative file, or null when it is not a readable contained file inside the root.
 function lineCounter(root: string) {
   const cache = new Map<string, number | null>();
   return (path: string) => {
     if (!cache.has(path)) {
-      const abs = resolve(root, path),
-        rel = relative(root, abs);
-      const text =
-        rel.startsWith('..') || isAbsolute(rel) ? null : readText(abs);
+      const abs = containedReadableFile(root, path);
+      const text = abs ? readText(abs) : null;
       cache.set(path, text === null ? null : countLines(text));
     }
     return cache.get(path) ?? null;
   };
+}
+
+function frontmatterIssues(
+  slug: string,
+  markdown: string,
+  root: string,
+  lines: LintContext['lines']
+): LintIssue[] {
+  const fm = FRONTMATTER.exec(markdown)?.[1];
+  if (!fm) return [];
+  const issues: LintIssue[] = [...citationIssues(slug, fm, lines)];
+  const cited = new Set([...fm.matchAll(CITE)].map(m => m[1]));
+  for (const rawLine of fm.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const itemMatch =
+      /^-\s+["']?([^"'#]+?)["']?$/.exec(trimmed) ??
+      /^(?:file|files|path|paths|source|sources):\s*["']?([^"'[\]#]+?)["']?$/i.exec(
+        trimmed
+      );
+    const candidate = itemMatch?.[1]?.trim();
+    if (!candidate || cited.has(candidate) || /^[a-z]+:\/\//i.test(candidate))
+      continue;
+    if (containedReadableFile(root, candidate) === null) {
+      issues.push({
+        slug,
+        kind: 'citation-file',
+        detail: `${candidate}: ${candidate} is not a file under the root`,
+      });
+    }
+  }
+  return issues;
 }
 
 function citationIssues(
@@ -154,6 +201,7 @@ function pageIssues(
       },
     ];
   const issues = [
+    ...frontmatterIssues(slug, markdown, root, lines),
     ...citationIssues(slug, notesOf(markdown), lines),
     ...linkIssues(slug, markdown, known),
   ];
@@ -163,13 +211,44 @@ function pageIssues(
       kind: 'orphaned',
       detail: `no community matches this page since ${e.orphaned.slice(0, 10)}: move its notes to the pages holding ${e.members.length} former members, then clear them`,
     });
-  const stale = e.notes ? staleMembers(root, e, new Set()) : [];
-  if (stale.length)
-    issues.push({
-      slug,
-      kind: 'stale-notes',
-      detail: `changed since the notes were written: ${stale.join(', ')}`,
-    });
+  if (e.notes) {
+    const safeHashes: Record<string, string | null> = {};
+    for (const [id, hash] of Object.entries(e.notes.hashes ?? {})) {
+      const targetPath = pathOf(e, id);
+      if (
+        !targetPath ||
+        targetPath.includes('\0') ||
+        isAbsolute(targetPath) ||
+        (() => {
+          try {
+            safeContainedFile(root, targetPath, 'member');
+            return false;
+          } catch {
+            return true;
+          }
+        })()
+      ) {
+        issues.push({
+          slug,
+          kind: 'citation-file',
+          detail: `${targetPath}: ${targetPath} is not a file under the root`,
+        });
+      } else {
+        safeHashes[id] = hash;
+      }
+    }
+    const stale = staleMembers(
+      root,
+      { ...e, notes: { ...e.notes, hashes: safeHashes } },
+      new Set()
+    );
+    if (stale.length)
+      issues.push({
+        slug,
+        kind: 'stale-notes',
+        detail: `changed since the notes were written: ${stale.join(', ')}`,
+      });
+  }
   return issues;
 }
 

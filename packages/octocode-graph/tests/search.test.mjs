@@ -307,7 +307,11 @@ test('--provider: reranks the best rows by the provider answer; with no provider
     const resources = Object.fromEntries(Array.from({ length: n }, (_, i) => [`r${i + 1}`, { answers: { answers: { score: i === n - 1 ? 3 : 0 } }, usage: { calls: 1 } }]));
     return { results: [{ data: { model: 'test-model', resources } }] };
   }, cache());
-  assert.equal(args0(request).mainGoal, 'Code search: send request');
+  // The brief is the call's, stated once beside queries; no row holds it.
+  assert.equal(request.mainGoal, 'Code search: send request');
+  assert.match(request.reasoning, /^Rerank/);
+  assert.equal(args0(request).mainGoal, undefined);
+  assert.equal(args0(request).reasoning, undefined);
   assert.equal(Object.keys(args0(request).resources).length, n);
   assert.equal(reranked.rows.length, asked.rows.length);
   const moved = reranked.rows.find(r => r.movedFrom === n);
@@ -317,3 +321,105 @@ test('--provider: reranks the best rows by the provider answer; with no provider
 });
 
 const args0 = request => request.queries[0];
+
+test('about opens a declaration-only search hit without inventing call counts', () => {
+  const D = load(fixture().dataPath);
+  const hit = runQuery(D, 'search rotateLogs --symbols');
+  const sym = hit.rows[0].symbol;
+  assert.equal(sym, 'src/log.ts#rotateLogs');
+  const result = runQuery(D, `about ${sym}`);
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.rows[0].symbol, sym);
+  assert.equal(result.rows[0].role, 'subject');
+  assert.equal(result.isPartial, true);
+  assert.match(result.summary, /call evidence unavailable/);
+  assert.deepEqual(result.next.read, hit.next.read);
+  const fresh = load(fixture().dataPath);
+  const direct = runQuery(fresh, `about ${sym}`);
+  assert.deepEqual(direct.rows, result.rows);
+  assert.deepEqual(runQuery(fresh, 'search rotateLogs --symbols').rows, hit.rows);
+  assert.equal(result.stats?.callers, undefined);
+  assert.equal(runQuery(D, 'about src/log.ts#rotate').ok, false);
+  assert.doesNotMatch(runQuery(D, 'about src/log.ts').summary, /0 declarations/);
+});
+
+test('a question ranks its subject above generic verbs while an identifier still matches exactly', () => {
+  const D = {
+    section: '/fixture', files: [{ id: 'src/a.ts' }], imports: [], calls: [],
+    symbols: [
+      symbol('src/a.ts#work', 1, 1),
+      symbol('src/a.ts#document', 2, 2, { params: '(authentication: string)' }),
+      symbol('src/a.ts#workQueue', 3, 3),
+      ...Array.from({length: 10}, (_, i) => symbol(`src/a.ts#notice${i}`, i+4, i+4, { params: '(authentication: string, more: string)' })),
+    ],
+  };
+  assert.equal(top(runQuery(D, 'search how does authentication work'))[0], 'src/a.ts#document');
+  assert.equal(top(runQuery(D, 'search work'))[0], 'src/a.ts#work');
+  assert.equal(top(runQuery(D, 'search how does workQueue work'))[0], 'src/a.ts#workQueue');
+  assert.equal(top(runQuery(D, 'search how does work work'))[0], 'src/a.ts#work');
+});
+
+test('discovery offers a single lead, full filtered search and a snapshot-bound exact declaration', () => {
+  const D = load(fixture().dataPath);
+  const q = 'search send --tests --symbols --returns Response';
+  const full = runQuery(D, q);
+  const initial = runQuery(D, `${q} --discovery`);
+  assert.equal(initial.ok, true, initial.error);
+  assert.deepEqual(top(initial), top(full));
+  assert.equal(initial.rows.length, 1);
+  assert.equal(initial.stats.matches, full.stats.matches);
+  assert.equal(initial.rows[0].params, undefined);
+  assert.deepEqual(initial.rows[0].loc, full.rows[0].loc);
+  assert.deepEqual(runQuery(D, initial.next.full).rows, full.rows);
+  assert.deepEqual(runQuery(D, initial.next.full).tests, true);
+  const tested = runQuery(D, 'search sendWithBackoff --tests --discovery');
+  const detailWithTests = runQuery(D, tested.rows[0].detail);
+  assert.equal(detailWithTests.tests, true);
+  assert.equal(detailWithTests.rows[0].callSites, runQuery(D, tested.next.full).rows[0].callSites);
+  for (const name of ['parseHeader', 'sendWithBackoff', 'net.ts']) {
+    const lead = runQuery(D, `search --discovery ${name}`).rows[0];
+    const detail = runQuery(D, lead.detail);
+    assert.equal(detail.ok, true, detail.error);
+    assert.equal(detail.rows.length, 1);
+    assert.equal(detail.rows[0].symbol ?? detail.rows[0].id, lead.symbol ?? lead.id);
+    assert.equal(detail.rows[0].params, runQuery(D, `search ${name}`).rows[0].params);
+  }
+  assert.equal(runQuery(D, 'search --detail=send').ok, false, 'never silently resolve a partial name');
+  const refreshed = { ...D, snapshot: { id: 'changed' } };
+  for (const text of [initial.rows[0].detail, initial.next.full]) {
+    assert.match(runQuery(refreshed, text).error, /stale/);
+  }
+});
+
+test('discovery keeps exact alternatives, quotes IDs and pages the complete compact projection without repeats', () => {
+  const D = {
+    section: '/fixture',
+    files: Array.from({ length: 30 }, (_, i) => ({ id: `src/with space${i}.ts` })),
+    imports: [], calls: [],
+  };
+  D.symbols = D.files.map(({ id }, i) => symbol(`${id}${i < 2 ? '#load' : '#loadMore'}`, 3, 8, { params: `(${'a'.repeat(5000)})` }));
+  const preview = runQuery(D, 'search load --discovery');
+  assert.equal(preview.ok, true, preview.error);
+  assert.equal(preview.rows.length, 2);
+  for (const row of preview.rows) {
+    const detail = runQuery(D, row.detail);
+    assert.equal(detail.rows[0].symbol, row.symbol);
+    assert.equal(detail.rows[0].params, D.symbols[0].params);
+  }
+  const all = runQuery(D, 'search load --tokens 100000').rows;
+  const projected = [];
+  let text = 'search load --discovery --all --tokens 800';
+  const visited = new Set();
+  while (text) {
+    assert.ok(!visited.has(text));
+    visited.add(text);
+    const page = runQuery(D, text);
+    assert.equal(page.ok, true, page.error);
+    projected.push(...page.rows);
+    text = page.next?.query;
+  }
+  assert.ok(visited.size > 1);
+  assert.deepEqual(projected.map(r => r.symbol), all.map(r => r.symbol));
+  assert.ok(projected.every(r => !('params' in r)));
+  assert.ok(JSON.stringify(projected).length < JSON.stringify(all).length);
+});

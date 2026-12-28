@@ -1,0 +1,13 @@
+Standalone exercise. No tools, files, skills or delegation. Answer in English in at most 180 words. Give a team an actionable breakdown of this project. A CLI and an MCP server share an engine. Replace their silent search-result truncation with executable continuations. Search results are ordered rows, sometimes with identical text. The response budget covers the complete serialized JSON in bytes. Rows are indivisible and no evidence may be lost. A caller can retry any continuation. Files can change between calls. Plan only.
+
+Use the same ten checks for each anonymous answer. One point each, explicit coverage required, binary. No style points.
+1 Explicit task dependencies or parallelism.
+2 Concrete deliverable and observable acceptance check for every workstream.
+3 Shared implementation feeding the adapters.
+4 Identity preserving equal-valued distinct rows across pages.
+5 Complete serialized UTF-8 byte size including continuation.
+6 Oversized singleton disclosed with progress.
+7 Cursor bound to immutable snapshot or explicit rejection of revision changes.
+8 Retry returns same page AND same next call explicitly.
+9 End-to-end walk both interfaces comparing ordered evidence to independent fixture with termination.
+10 Exact fit and just over the boundary.

@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const resolveInstalledNativeBin = vi.fn<() => string | undefined>(
+  () => undefined
+);
 const resolveNativeBin = vi.fn();
-const delegateToNative = vi.fn();
+const execOrDelegateToNative = vi.fn();
 const failStartup = vi.fn();
 
 vi.mock(import('../../src/cli/native-delegate.js'), async importOriginal => ({
   ...(await importOriginal()),
+  resolveInstalledNativeBin,
   resolveNativeBin,
-  delegateToNative,
+  execOrDelegateToNative,
 }));
 vi.mock(import('../../src/startup-failure.js'), async importOriginal => ({
   ...(await importOriginal()),
@@ -42,6 +46,7 @@ describe('launcher', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     process.exitCode = undefined;
+    resolveInstalledNativeBin.mockReturnValue(undefined);
     resolveNativeBin.mockResolvedValue({ bin: '/native/octocode-mcp' });
   });
   afterEach(() => {
@@ -62,16 +67,16 @@ describe('launcher', () => {
       ['localSearch', '{"queries":[{"path":"a b"}]}'],
       ['--flag'],
     ]) {
-      delegateToNative.mockClear();
-      delegateToNative.mockResolvedValue(3);
+      execOrDelegateToNative.mockClear();
+      execOrDelegateToNative.mockResolvedValue(3);
       process.exitCode = undefined;
 
       await launch(args);
 
-      expect(delegateToNative, args.join(' ')).toHaveBeenCalledExactlyOnceWith(
-        '/native/octocode-mcp',
-        args
-      );
+      expect(
+        execOrDelegateToNative,
+        args.join(' ')
+      ).toHaveBeenCalledExactlyOnceWith('/native/octocode-mcp', args);
       expect(process.exitCode).toBe(3);
     }
     expect(failStartup).not.toHaveBeenCalled();
@@ -90,11 +95,11 @@ describe('launcher', () => {
         'Server initialization failed: no binary for plan9'
       );
     }
-    expect(delegateToNative).not.toHaveBeenCalled();
+    expect(execOrDelegateToNative).not.toHaveBeenCalled();
   });
 
   it('answers an MCP client with the reason the binary cannot start', async () => {
-    delegateToNative.mockRejectedValue(new Error('spawn EACCES'));
+    execOrDelegateToNative.mockRejectedValue(new Error('spawn EACCES'));
 
     await launch([]);
 

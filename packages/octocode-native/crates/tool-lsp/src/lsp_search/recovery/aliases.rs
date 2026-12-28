@@ -10,31 +10,41 @@
 //! - Otherwise the server is asked for references at the binding, and the
 //!   sites beyond the answer are recovered (pyright).
 //! - A server that answers the binding with the imported symbol's own
-//!   references (rust-analyzer) adds nothing; then each occurrence of the
-//!   local name in that file is verified by its definition chain, as
-//!   importer recovery verifies candidates.
+//!   references (rust-analyzer) adds nothing; then each spelling of the
+//!   local name is verified by its definition chain, as importer recovery
+//!   verifies candidates: in that file, and in every file of the scope that
+//!   can name it (a re-export's importers, a renamed one's own renames).
+//!
+//! Checking ends halfway to the call's deadline. An alias not followed to
+//! its end is named, with a text search of its name.
 use super::*;
-use crate::lsp_search::importers::{self, Binding};
-use octocode_engine::lsp::types::{LspExactPosition, LspRange};
-use std::collections::BTreeMap;
+use crate::lsp_search::importers;
+use crate::lsp_search::scope::Scope;
+use octocode_runtime_base::response::paging::PartialReason;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use super::uses::{Checked, Checker, Spellings, lead};
 
 /// The references request [`recover_aliases`] extends: the anchor's
-/// `symbol`, whether declarations count, and the references the server
-/// (`provider`) already reported.
+/// `symbol`, whether declarations count, the references the server
+/// (`provider`) already reported, and the `scope` an alias other files can
+/// reach is looked for in.
 pub(in super::super) struct AliasSearch<'a> {
     pub(in super::super) symbol: Option<&'a str>,
     pub(in super::super) include_declaration: bool,
     pub(in super::super) anchor: Position<'a>,
     pub(in super::super) provider: &'a [LspCodeSnippet],
+    pub(in super::super) scope: &'a Scope,
 }
 
 /// One renaming import the answer reached: its file, the local name, and
 /// the zero-based start of the local binding.
-struct Alias {
-    file: String,
-    local: String,
-    line: u32,
-    character: u32,
+pub(super) struct Alias {
+    pub(super) file: String,
+    pub(super) local: String,
+    pub(super) line: u32,
+    pub(super) character: u32,
 }
 
 /// References through the renaming imports the answer reaches that the
@@ -53,11 +63,14 @@ pub(in super::super) async fn recover_aliases(
         include_declaration,
         anchor,
         provider,
+        scope,
     } = search;
     let Some(symbol) = symbol else {
         return Ok(AliasRecovery::default());
     };
-    let aliases = renaming_imports(sources, cancel, provider, symbol).await?;
+    let until = octocode_runtime_base::execution::cancel::halfway(cancel);
+    let spent = || until.is_some_and(|until| std::time::Instant::now() >= until);
+    let mut pending = VecDeque::from(renaming_imports(sources, cancel, provider, symbol).await?);
     let listed = provider.iter().map(site).collect::<HashSet<_>>();
     let mut seen = provider
         .iter()
@@ -67,8 +80,16 @@ pub(in super::super) async fn recover_aliases(
     // The anchor's declaration, asked once and only when a server leaves an
     // alias's uses out of both answers.
     let mut declaration = None;
-    for alias in aliases {
-        if listed.contains(&(alias.file.clone(), alias.line, alias.character)) {
+    let mut followed = HashSet::new();
+    // The names whose spellings in other files are checked.
+    let mut searched = HashSet::new();
+    while let Some(alias) = pending.pop_front() {
+        let binding = (alias.file.clone(), alias.line, alias.character);
+        if listed.contains(&binding) || !followed.insert(binding) {
+            continue;
+        }
+        if spent() {
+            recovery.unfollowed.insert(alias.local);
             continue;
         }
         let answer = match get_locations(
@@ -120,25 +141,119 @@ pub(in super::super) async fn recover_aliases(
             )))?;
             continue;
         };
-        let uses = verified_uses(client, sources, snippet_policy, cancel, &alias, declared).await?;
-        recovery.snippets.extend(
-            uses.into_iter()
-                .filter(|snippet| seen.insert(snippet_identity(snippet))),
-        );
+        let checker = Checker {
+            client,
+            snippet_policy,
+            cancel,
+            declared,
+            until,
+        };
+        let own = super::super::scope::canonical(&alias.file);
+        // The importing file first, then, once per name, every other file
+        // that spells it.
+        let mut asked = vec![(alias.file.clone(), Spellings::Bound)];
+        if searched.insert(alias.local.clone()) {
+            match scope
+                .files_spelling(&alias.local, sources.policy(), cancel)
+                .await?
+            {
+                Some(spelling) => asked.extend(
+                    spelling
+                        .into_iter()
+                        .filter(|file| *file != own)
+                        .map(|file| (file, Spellings::Reachable)),
+                ),
+                None => {
+                    recovery.unfollowed.insert(alias.local.clone());
+                }
+            }
+        }
+        for (file, spellings) in asked {
+            let Some(Checked {
+                uses,
+                renamed,
+                unplaced,
+            }) = checker
+                .uses(sources, (&file, &alias.local), spellings)
+                .await?
+            else {
+                recovery.unfollowed.insert(alias.local.clone());
+                break;
+            };
+            if unplaced {
+                recovery
+                    .unplaced
+                    .entry(alias.local.clone())
+                    .or_default()
+                    .insert(file);
+            }
+            recovery.snippets.extend(
+                uses.into_iter()
+                    .filter(|snippet| seen.insert(snippet_identity(snippet))),
+            );
+            pending.extend(renamed);
+        }
     }
     Ok(recovery)
 }
 
-/// What alias recovery found, and the server requests that failed (each
-/// one an alias left unchecked).
+/// What alias recovery found, and what it left unchecked.
 #[derive(Debug, Default)]
 pub(in super::super) struct AliasRecovery {
     pub(in super::super) snippets: Vec<LspCodeSnippet>,
-    pub(in super::super) failures: RequestFailures,
+    /// The server requests that failed, each one an alias left unchecked.
+    failures: RequestFailures,
+    /// Aliases not followed to their end: the time ran out, or the text
+    /// scan for their files failed.
+    unfollowed: BTreeSet<String>,
+    /// Files with a spelling of the alias the server could not place.
+    unplaced: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl AliasRecovery {
+    /// Mark `row` partial for what was left unchecked, each alias led to by
+    /// a text search of its own name: the files where the server could not
+    /// place it, or the scope.
+    pub(in super::super) fn disclose(
+        &self,
+        row: &mut Value,
+        query: &crate::lsp_search::LspSearchQuery,
+        scope: &Scope,
+        paths: &octocode_runtime_base::policy::path::PathPolicy,
+    ) {
+        use super::super::failure::{ALIAS_RECOVERY_FAILED, quoted_paths, text_search_lead};
+        self.failures
+            .disclose(row, query, ALIAS_RECOVERY_FAILED, "Alias recovery");
+        for alias in &self.unfollowed {
+            lead(
+                row,
+                ALIAS_RECOVERY_FAILED,
+                format!(
+                    "Uses of this symbol under the imported name `{alias}` were not all checked; the related text search of `{alias}` finds them."
+                ),
+                text_search_lead(alias, &scope.root, &scope.include, None),
+            );
+        }
+        for (alias, files) in &self.unplaced {
+            if self.unfollowed.contains(alias) {
+                continue;
+            }
+            let files = files.iter().cloned().collect::<Vec<_>>();
+            lead(
+                row,
+                PartialReason::ServerUnanswered,
+                format!(
+                    "The server did not say what `{alias}`, an imported name of this symbol, is at each spelling in {}: a use there may be missing. The related text search of `{alias}` reads them.",
+                    quoted_paths(paths, &files).join(", ")
+                ),
+                text_search_lead(alias, &scope.root, &scope.include, Some(&files)),
+            );
+        }
+    }
 }
 
 /// A location's file (as the answer names it) and zero-based start.
-fn site(snippet: &LspCodeSnippet) -> (String, u32, u32) {
+pub(super) fn site(snippet: &LspCodeSnippet) -> (String, u32, u32) {
     (
         uri_to_path(&snippet.uri),
         snippet.range.start.line,
@@ -187,70 +302,6 @@ async fn renaming_imports(
     Ok(aliases)
 }
 
-/// The occurrences of the alias's local name in its file whose definition
-/// chain reaches the anchor's `declaration` ([`importers::binding`]), as
-/// locations reading their own line.
-async fn verified_uses(
-    client: &NativeLspClient,
-    sources: &mut SourceCache<'_>,
-    snippet_policy: &SnippetReadPolicy,
-    cancel: &dyn CancellationCheck,
-    alias: &Alias,
-    declaration: &HashSet<String>,
-) -> Result<Vec<LspCodeSnippet>, LspFailure> {
-    let Some(source) = sources.get(&alias.file).await else {
-        return Ok(Vec::new());
-    };
-    let Ok(uri) = octocode_engine::lsp::uri::path_to_uri(&alias.file) else {
-        return Ok(Vec::new());
-    };
-    let missing = super::super::import_stop::proven_missing(sources.policy());
-    let width = u32::try_from(alias.local.encode_utf16().count()).unwrap_or(u32::MAX);
-    let mut uses = Vec::new();
-    for (line, character, _) in importers::occurrences(&source.content, &alias.local) {
-        let Some(resolved) = importers::identities(
-            client,
-            sources,
-            snippet_policy,
-            cancel,
-            &alias.file,
-            line,
-            character,
-        )
-        .await?
-        else {
-            continue;
-        };
-        if importers::binding(
-            &resolved,
-            &alias.file,
-            declaration,
-            &source.content,
-            &missing,
-        ) != Binding::Anchor
-        {
-            continue;
-        }
-        let at = |character| LspExactPosition { line, character };
-        uses.push(LspCodeSnippet {
-            uri: uri.clone(),
-            range: LspRange {
-                start: at(character),
-                end: at(character.saturating_add(width)),
-            },
-            content: source
-                .content
-                .lines()
-                .nth(line as usize)
-                .unwrap_or_default()
-                .to_owned(),
-            symbol_kind: None,
-            display_range: None,
-        });
-    }
-    Ok(uses)
-}
-
 /// Whether `source` spells a rename of `symbol`: the word followed by `as`
 /// (`import { f as g }`, `use a::f as g`) or by one `:` (`const { f: g }`).
 /// Files without one cannot hold an aliasing import, so they are not parsed.
@@ -259,14 +310,14 @@ pub(in super::super) fn may_rename(source: &str, symbol: &str) -> bool {
         return false;
     }
     let mut from = 0;
-    while let Some(offset) = source[from..].find(symbol) {
+    while let Some(offset) = source.get(from..).and_then(|tail| tail.find(symbol)) {
         let start = from + offset;
         let end = start + symbol.len();
         from = end;
         if !octocode_engine::text::is_whole_word(source.as_bytes(), start, end) {
             continue;
         }
-        let rest = source[end..].trim_start();
+        let rest = source.get(end..).unwrap_or_default().trim_start();
         let renamed = rest
             .strip_prefix("as")
             .is_some_and(|after| after.starts_with(char::is_whitespace))

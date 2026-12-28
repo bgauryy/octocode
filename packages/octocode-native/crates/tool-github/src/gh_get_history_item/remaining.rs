@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 /// The body windows of one page that one shared `offset` continues: the first
 /// cut window is the page's public body entry; with none cut, the first
 /// window a redaction marker moved is, so the flag is never lost.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct BodyWindows {
     first: Option<Value>,
     /// The first body window of the page a redaction marker moved
@@ -45,6 +45,8 @@ pub(super) struct Remainder {
     /// The private `pageSize` that starts the next issue comment page at its
     /// first unshown comment.
     next_page_size: Option<usize>,
+    /// The private `page` and `pageSize` of the page's comment-body hop.
+    comment_hop: Option<(usize, usize)>,
 }
 
 impl Remainder {
@@ -56,5 +58,17 @@ impl Remainder {
 
     pub(super) fn next_page_size(&self) -> Option<usize> {
         self.next_page_size
+    }
+
+    /// The page shows `count` comments from the one after `start`: the hops
+    /// that continue its cut bodies read the same ones, whatever else shares
+    /// their reply. Their `page` is the first comment's number from 1, their
+    /// `pageSize` the count.
+    pub(super) fn pin_comments(&mut self, (start, count): (usize, usize)) {
+        self.comment_hop = Some((start + 1, count));
+    }
+
+    pub(super) fn comment_hop(&self) -> Option<(usize, usize)> {
+        self.comment_hop
     }
 }

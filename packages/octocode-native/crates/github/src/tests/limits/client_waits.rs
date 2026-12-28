@@ -1,7 +1,7 @@
 //! B91: a request discloses the client-side waits it spent before its sends,
 //! summed by kind ([`RequestContext::client_waits`]), and only its own.
 use super::*;
-use octocode_contract_base::ClientWaitKind;
+use crate::ClientWaitKind;
 use octocode_test_support::json_fixture;
 use std::time::Instant;
 
@@ -309,7 +309,7 @@ async fn a_row_reading_the_warm_up_carries_its_admission_waits_once() {
 /// B91 r2: the backoff before retrying a transient GraphQL error (retried
 /// like a 500) is a retry delay the row spent on the client.
 #[tokio::test]
-async fn a_transient_graphql_backoff_is_disclosed_as_retry_after() {
+async fn a_transient_graphql_backoff_is_disclosed_as_a_retry() {
     let server = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .respond_with(Sequence::new(vec![
@@ -341,7 +341,7 @@ async fn a_transient_graphql_backoff_is_disclosed_as_retry_after() {
         .await
         .expect("retried");
     assert!(
-        waited(&context, ClientWaitKind::RetryAfter) > 0,
+        waited(&context, ClientWaitKind::Retry) > 0,
         "{:?}",
         context.client_waits()
     );

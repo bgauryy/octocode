@@ -37,20 +37,38 @@ pub(crate) struct Specifiers {
     prereleases: bool,
 }
 
+/// The clause (or whole text, when it holds none) that is not PEP 440.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SpecifierError {
+    clause: String,
+}
+
+impl std::fmt::Display for SpecifierError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.clause)
+    }
+}
+
+impl std::error::Error for SpecifierError {}
+
 impl Specifiers {
     /// The specifier `text` spells; `Err` names the first clause that is
     /// not PEP 440 (or the whole text when it holds no clause).
-    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+    pub(crate) fn parse(text: &str) -> Result<Self, SpecifierError> {
         let mut clauses = Vec::new();
         let mut prereleases = false;
         for written in text.split(',').map(str::trim).filter(|c| !c.is_empty()) {
             let (clause, names_prerelease) =
-                Clause::parse(written).ok_or_else(|| written.to_owned())?;
+                Clause::parse(written).ok_or_else(|| SpecifierError {
+                    clause: written.to_owned(),
+                })?;
             clauses.push(clause);
             prereleases |= names_prerelease;
         }
         if clauses.is_empty() {
-            return Err(text.trim().to_owned());
+            return Err(SpecifierError {
+                clause: text.trim().to_owned(),
+            });
         }
         Ok(Self {
             clauses,
@@ -95,8 +113,9 @@ impl Clause {
     /// or `~=` with a single release number.
     fn parse(written: &str) -> Option<(Self, bool)> {
         const OPERATORS: [&str; 8] = ["===", "~=", "==", "!=", "<=", ">=", "<", ">"];
-        let operator = *OPERATORS.iter().find(|op| written.starts_with(**op))?;
-        let value = written[operator.len()..].trim();
+        let (operator, value) = OPERATORS
+            .into_iter()
+            .find_map(|op| Some((op, written.strip_prefix(op)?.trim())))?;
         if value.is_empty() || value.contains(char::is_whitespace) {
             return None;
         }

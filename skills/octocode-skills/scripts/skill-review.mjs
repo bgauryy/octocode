@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Structural checks for Agent Skill folders. Trigger quality and prose require human review.
-import { existsSync, realpathSync, statSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, realpathSync, statSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs';
+import { makeScratch } from './lib/report/scratch.mjs';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { frontmatter, jsonDescriptionProblem } from './lib/frontmatter.mjs';
+import { frontmatter, jsonDescriptionProblem, labelProblems } from './lib/frontmatter.mjs';
 
 function filesUnder(root) {
   const files = [];
@@ -77,7 +77,7 @@ function withoutFences(text) {
 }
 
 function supportPaths(text) {
-  return [...text.matchAll(/(?:^|[^A-Za-z0-9./])((?:scripts|references|assets|docs|benchmarks)\/[A-Za-z0-9._/-]+\.(?:mjs|md|tsv|json|html|js|sh|py))/gm)].map((match) => match[1]);
+  return [...text.matchAll(/(?:^|[^A-Za-z0-9./])((?:scripts|references|assets|docs|benchmarks)\/[A-Za-z0-9._/-]+\.(?:mjs|md|tsv|jsonl?|html|c?js|sh|py))(?![A-Za-z0-9._/-])/gm)].map((match) => match[1]);
 }
 
 const MAX_SKILL_LINES = 50;
@@ -97,7 +97,7 @@ function checkFrontmatter({ dir, name, skill, add }) {
   if (!fm) {
     add('ERROR', 'frontmatter-missing', 'SKILL.md needs YAML frontmatter.');
     add('ERROR', 'description-missing', 'Description is required.');
-    return;
+    return null;
   }
   if (fm.name === null || fm.description === null) add('WARN', 'yaml-unchecked', 'Advanced or invalid YAML: validate with a YAML-aware Agent Skills validator.');
   if (fm.name !== null && fm.name !== name) add('ERROR', 'name-mismatch', `Frontmatter name must match folder ${name}.`);
@@ -109,9 +109,14 @@ function checkFrontmatter({ dir, name, skill, add }) {
     const problem = jsonDescriptionProblem(skill);
     if (problem) add('ERROR', 'description-json', problem);
   }
+  if (name.startsWith('octocode-')) {
+    for (const [code, message] of labelProblems(fm)) add('ERROR', code, message);
+  }
   if (fm.description && [...fm.description].length > 1024) add('ERROR', 'description-length', 'Description exceeds the Agent Skills limit of 1024 characters (code points).');
+  if (fm.description && /\bnot\s+for\b/i.test(fm.description)) add('WARN', 'description-negative-clause', 'Description carries a "Not for …" clause; separate neighbors by deliverable and intent, and put handoffs in SKILL.md.');
   const lines = skill.replace(/\n$/, '').split('\n').length;
   if (lines > MAX_SKILL_LINES) add('WARN', 'skill-length', `SKILL.md has ${lines} lines; keep it at ${MAX_SKILL_LINES} or fewer and move branch detail into references.`);
+  return fm;
 }
 
 function checkLayout({ dir, files, texts, skill, add }) {
@@ -147,8 +152,8 @@ function foreignScratch(source, name) {
 }
 
 function checkConventions({ name, files, texts, dir, add }) {
-  if (basename(dirname(realpathSync(dir))) === 'skills-dev') return;
-  for (const path of files.filter((item) => /\.(md|mjs|js|cjs|sh|py)$/.test(item) && !SHARED_TMP_FIXTURES.includes(item))) {
+  const candidates = basename(dirname(realpathSync(dir))) === 'skills-dev' ? [] : files;
+  for (const path of candidates.filter((item) => /\.(md|mjs|js|cjs|sh|py)$/.test(item) && !SHARED_TMP_FIXTURES.includes(item))) {
     const source = texts.get(path) ?? readFileSync(join(dir, path), 'utf8');
     const [folder] = foreignScratch(source, name);
     if (folder !== undefined) add('WARN', 'scratch-outside-skill-folder', `${path} points to <workspace>/.octocode/tmp/${folder ? `${folder}/` : ''}; keep scratch in <workspace>/.octocode/tmp/${name}/ and outputs in <workspace>/.octocode/${name}/.`);
@@ -159,24 +164,31 @@ const templated = (target) => target.includes('<') || target.includes('{') || ta
 
 const insideSkill = (dir, full) => full === dir || full.startsWith(`${dir}/`);
 
-function checkDocLinks({ dir, texts, add }, path, text) {
-  const prose = withoutFences(text);
-  for (const target of localPaths(prose)) {
+function checkDocLinks({ dir, texts, add, anchors }, path, text) {
+  const visible = text.replace(/<!--[^]*?-->/g, block => block.replace(/[^\n]/g, ''));
+  const prose = withoutFences(visible);
+  const links = linkTargets(prose);
+  const local = new Set(links.filter(link => !link.rooted).map(link => link.target));
+  const support = new Set(supportPaths(visible));
+  const targets = new Set();
+  for (const target of local) {
     if (templated(target)) continue;
     const full = resolve(dirname(join(dir, path)), target);
+    targets.add(relative(dir, full));
     if (insideSkill(dir, full) && !existsSync(full)) add('ERROR', 'missing-path', `${path} references missing ${target}.`);
   }
+  for (const target of support) targets.add(target);
   // A link out of the folder resolves in this checkout but not where the skill is installed alone. Repo-only
   // skills (the skills-dev collection) are never installed alone, so their links into the repository stay.
-  if (basename(dirname(realpathSync(dir))) === 'skills-dev') return;
+  if (basename(dirname(realpathSync(dir))) === 'skills-dev') return targets;
   const escaping = new Map();
-  for (const { target, rooted, line } of linkTargets(prose)) {
+  for (const { target, rooted, line } of links) {
     if (templated(target) || (!rooted && insideSkill(dir, resolve(dirname(join(dir, path)), target)))) continue;
     escaping.set(target, [...(escaping.get(target) || []), line]);
   }
   for (const [target, lines] of escaping) add('WARN', 'link-escapes-skill', `${path}:${[...new Set(lines)].join(',')} links to ${target}, outside the skill folder; a standalone install does not ship it. Bundle the file, link a public URL, or name the other skill in plain text.`, { file: path, line: lines[0] });
   const inProse = new Set(supportPaths(prose));
-  for (const target of new Set(supportPaths(text))) {
+  for (const target of support) {
     if (existsSync(join(dir, target))) continue;
     // A path that appears only inside a fenced block may be an example; a real command still deserves a look.
     if (inProse.has(target)) add('ERROR', 'missing-support-file', `${path} references missing ${target}.`);
@@ -185,39 +197,46 @@ function checkDocLinks({ dir, texts, add }, path, text) {
   for (const { target, anchor } of anchorLinks(prose)) {
     const file = target ? relative(dir, resolve(dir, dirname(path), target)) : path;
     if (!texts.has(file) || !anchor) continue;
-    if (!headingAnchors(texts.get(file)).has(decodeURIComponent(anchor))) add('ERROR', 'missing-anchor', `${path} links to #${anchor} in ${file}, which has no such heading.`);
+    if (!anchors.has(file)) anchors.set(file, headingAnchors(texts.get(file)));
+    let fragment = anchor;
+    try { fragment = decodeURIComponent(anchor); } catch { /* check literal percent signs */ }
+    if (!anchors.get(file).has(fragment)) add('ERROR', 'missing-anchor', `${path} links to #${anchor} in ${file}, which has no such heading.`);
   }
+  return targets;
 }
 
-// Follow actual document routes from the lobby; two orphan pages linking each other do not count.
-function checkRouting({ dir, files, texts, add }) {
+// A breadth-first walk records each document once, even with anchors, cycles or
+// multiple parents. A script can be a destination but never an instruction page.
+function checkRouting({ files, texts, add }, edges, mapRoutes) {
+  const known = new Set(files);
   const reachable = new Set(['SKILL.md']);
   const pending = ['SKILL.md'];
-  while (pending.length) {
-    const path = pending.pop();
-    const text = texts.get(path) || '';
-    const targets = [...localPaths(withoutFences(text))].map((target) => relative(dir, resolve(dir, dirname(path), target)));
-    targets.push(...supportPaths(text));
-    for (const target of targets) {
-      if (!files.includes(target) || reachable.has(target)) continue;
+  const routes = mapRoutes ? new Map([['SKILL.md', ['SKILL.md']]]) : null;
+  for (const path of pending) {
+    for (const target of edges.get(path)) {
+      if (!known.has(target) || reachable.has(target)) continue;
       reachable.add(target);
+      if (routes) routes.set(target, [...routes.get(path), target]);
       if (texts.has(target)) pending.push(target);
     }
   }
-  for (const path of files.filter((item) => item.startsWith('references/') && item.endsWith('.md') || /^scripts\/[^/]+\.(mjs|js|sh|py)$/.test(item))) {
-    if (!reachable.has(path)) add('WARN', 'unrouted-resource', `${path} has no route from SKILL.md.`);
+  for (const path of files) {
+    if (!path.startsWith('references/') && !/^scripts\/[^/]+\.(mjs|js|cjs|sh|py)$/.test(path)) continue;
+    if (/\.test\.[a-z]+$/.test(path) || reachable.has(path)) continue;
+    if (routes) routes.set(path, null);
+    add('WARN', 'unrouted-resource', `${path} has no route from SKILL.md.`);
   }
-  return reachable;
+  return { reachable, routes: routes && Object.fromEntries(routes) };
 }
 
 // With --sizes: UTF-8 bytes of what a host reads at each stage: the discovery description, the activated entry,
 // and each document routed from it (scripts are run, not read, so they are not counted).
-function routeSizes({ dir, skill }, reachable) {
+function routeSizes({ texts, skill }, reachable) {
   const bytes = (text) => Buffer.byteLength(text, 'utf8');
   const raw = (skill.match(/^description:[ \t]*(.*)$/m) || [])[1] || '';
   let description = raw.trim();
   try { if (description.startsWith('"')) description = JSON.parse(description); } catch { /* reported by the frontmatter checks */ }
-  const routed = Object.fromEntries([...reachable].filter((path) => path !== 'SKILL.md' && path.endsWith('.md')).toSorted().map((path) => [path, statSync(join(dir, path)).size]));
+  const routed = Object.fromEntries([...reachable].filter((path) => path !== 'SKILL.md' && path.endsWith('.md')).toSorted().map((path) => [path, bytes(texts.get(path))]));
   return { description: bytes(description), entry: bytes(skill), routed, routedTotal: Object.values(routed).reduce((sum, size) => sum + size, 0) };
 }
 
@@ -385,7 +404,7 @@ function checkSkillReferences({ dir, name, texts, known, add }) {
   }
 }
 
-function review(dir, { commands = false, sizes = false, tells = false, known = new Set() } = {}) {
+function review(dir, { commands = false, sizes = false, mapRoutes = false, tells = false, known = new Set() } = {}) {
   const name = basename(dir);
   const findings = [];
   const add = (level, code, message, at = {}) => findings.push({ level, code, message, ...at });
@@ -395,18 +414,21 @@ function review(dir, { commands = false, sizes = false, tells = false, known = n
   }
   const files = filesUnder(dir);
   const texts = new Map(files.filter((path) => path.endsWith('.md')).map((path) => [path, readFileSync(join(dir, path), 'utf8')]));
-  const ctx = { dir, name, files, texts, known, skill: texts.get('SKILL.md') || '', add };
-  checkFrontmatter(ctx);
+  const ctx = { dir, name, files, texts, known, anchors: new Map(), skill: texts.get('SKILL.md') || '', add };
+  const header = checkFrontmatter(ctx);
   checkLayout(ctx);
   checkDocLength(ctx);
   checkConventions(ctx);
-  for (const [path, text] of texts) checkDocLinks(ctx, path, text);
-  const reachable = checkRouting(ctx);
+  const edges = new Map();
+  for (const [path, text] of texts) edges.set(path, checkDocLinks(ctx, path, text));
+  const { reachable, routes } = checkRouting(ctx, edges, mapRoutes);
   checkScripts(ctx);
   checkSkillReferences(ctx);
   if (commands) checkCommandFlags(ctx);
   if (tells) checkTells(ctx);
-  return { skill: name, path: dir, findings, ...(sizes ? { sizes: routeSizes(ctx, reachable) } : {}) };
+  return { skill: name, path: dir, findings,
+    ...(routes ? { description: header?.description, labels: header?.labels ?? [], relatedSkills: header?.relatedSkills ?? [], routes } : {}),
+    ...(sizes ? { sizes: routeSizes(ctx, reachable) } : {}) };
 }
 
 // Self-test, part 1: generic output guides, public descriptions, saved report, missing paths.
@@ -431,6 +453,8 @@ function selfTestBasics(dir, skill) {
     writeFileSync(join(skill, 'SKILL.md'), publicSource.replace('description: "Use when an example needs review."', bad));
     if (review(skill).findings.some((item) => item.code === 'description-json')) throw new Error('a non-public skill was held to the JSON description rule');
   }
+  writeFileSync(join(skill, 'SKILL.md'), publicSource.replace('needs review."', 'needs review. Not for other tasks."'));
+  if (!review(skill).findings.some((item) => item.code === 'description-negative-clause')) throw new Error('a "Not for …" description clause was not flagged');
   writeFileSync(join(skill, 'SKILL.md'), publicSource);
   mkdirSync(join(skill, 'scripts'));
   writeFileSync(join(skill, 'scripts/render-report.mjs'), '// viewer\n');
@@ -631,6 +655,21 @@ function selfTestSkillReferences(dir) {
     writeFileSync(join(collection, name, 'SKILL.md'), `---\nname: ${name}\ndescription: "Use when an example needs review."\n---\n\n# Example\n`);
   }
   const alpha = join(collection, 'octocode-alpha');
+  const original = readFileSync(join(alpha, 'SKILL.md'), 'utf8');
+  const linked = original.replace('\n---\n\n#', '\nmetadata:\n  labels: "example, needs review"\n  excluded-hosts: "other"\n  related-skills: "octocode-beta octocode-optional"\n---\n\n#');
+  writeFileSync(join(alpha, 'SKILL.md'), linked.replaceAll('\n', '\r\n'));
+  const mapped = review(alpha, { mapRoutes: true });
+  if (mapped.labels?.join('|') !== 'example|needs review') throw new Error('trigger labels must preserve phrases');
+  if (mapped.relatedSkills?.join(' ') !== 'octocode-beta octocode-optional' || mapped.findings.length) throw new Error('optional related skills must be listed without requiring installation');
+  writeFileSync(join(alpha, 'SKILL.md'), linked.replace('example, needs review', 'Example, EXAMPLE, , ample, need review'));
+  const invalid = review(alpha).findings.map(item => item.code);
+  if (!invalid.includes('label-empty') || !invalid.includes('label-duplicate') || invalid.filter(code => code === 'label-description').length !== 2) {
+    throw new Error('reject blank, repeated, partial and absent trigger labels');
+  }
+  writeFileSync(join(alpha, 'SKILL.md'), `${original}\nExample only\n  labels: "ignore"\n  related-skills: "ignore-me"\n`);
+  const plain = review(alpha, { mapRoutes: true });
+  if (plain.labels.length || plain.relatedSkills.length) throw new Error('body text was mistaken for skill metadata');
+  writeFileSync(join(alpha, 'SKILL.md'), original);
   writeFileSync(join(alpha, 'SKILL.md'), `${readFileSync(join(alpha, 'SKILL.md'), 'utf8')}\nHand off to \`octocode-beta\`, then \`octocode-gamma\`; on \`octocode-code\` hosts skip it.\nOffload to \`octocode-delta\` when installed. Run \`octocode-alpha --help\`.\n\n\`\`\`text\n\`octocode-epsilon\`\n\`\`\`\n`);
   const line = readFileSync(join(alpha, 'SKILL.md'), 'utf8').split('\n').findIndex((text) => text.startsWith('Hand off')) + 1;
   const unknown = review(alpha).findings.filter((item) => item.code === 'skill-reference-unknown');
@@ -639,7 +678,7 @@ function selfTestSkillReferences(dir) {
 }
 
 function selfTest() {
-  const dir = mkdtempSync(join(tmpdir(), 'skill-review-'));
+  const [dir, cleanup] = makeScratch('skill-review-');
   try {
     mkdirSync(join(dir, 'example-skill'));
     const skill = join(dir, 'example-skill');
@@ -652,14 +691,15 @@ function selfTest() {
     selfTestTells(skill);
     selfTestSkillReferences(dir);
     console.log('PASS skill-review-self-test');
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { cleanup(); }
 }
 
 const args = process.argv.slice(2);
 if (args.includes('--help') || args.includes('-h')) {
-  console.log('Usage: node scripts/skill-review.mjs [skill-dir | collection-dir ...] [--collections] [--commands] [--sizes] [--tells] [--json] [--self-test]');
+  console.log('Usage: node scripts/skill-review.mjs [skill-dir | collection-dir ...] [--collections] [--commands] [--sizes] [--routes] [--tells] [--json] [--self-test]');
   console.log('--collections allows existing empty collection directories; missing roots and incomplete child skills still fail.');
   console.log('--commands also runs each shipped script\'s --help and warns on a documented flag it does not list (command-flag-unknown).');
+  console.log('--routes lists trigger labels, optional related skills and one shortest path per resource. JSON includes description, labels and relatedSkills. A null path means unreachable.');
   console.log('--sizes adds UTF-8 bytes per skill: description, entry (SKILL.md) and each routed document (sizes in --json; a line per skill otherwise).');
   console.log(`--tells also warns on writing tells in each skill's Markdown, outside fenced code: tell-must-never (uppercase MUST or NEVER outside code spans, counted per file with its lines; a slash-joined MUST/NEVER names the words and is not counted) and tell-repeated-sentence (a sentence, list item or table cell of ${MIN_SENTENCE_WORDS} or more words found in two or more files after case and whitespace folding, with every file:line; table headers and items that are only code or links are skipped).`);
   console.log('Every run also warns on link-escapes-skill: a Markdown link outside fenced code that resolves outside the skill folder (a ../ path out of it or a root-absolute /path), which a standalone install does not ship; URLs such as https: are not checked, and repo-only skills in a skills-dev collection are exempt.');
@@ -668,7 +708,7 @@ if (args.includes('--help') || args.includes('-h')) {
   process.exit(0);
 }
 if (args.includes('--self-test')) { selfTest(); process.exit(0); }
-const unknown = args.find((arg) => arg.startsWith('-') && !['--json', '--collections', '--commands', '--sizes', '--tells', '-h'].includes(arg));
+const unknown = args.find((arg) => arg.startsWith('-') && !['--json', '--collections', '--commands', '--sizes', '--routes', '--tells', '-h'].includes(arg));
 if (unknown) { console.error(`Unknown option: ${unknown}`); process.exit(1); }
 const json = args.includes('--json');
 const targets = args.filter((arg) => !arg.startsWith('--')).map((arg) => resolve(arg));
@@ -686,7 +726,7 @@ function skillDirs(target, collection = false) {
 const dirs = [...new Set(targets.flatMap(target => skillDirs(target, args.includes('--collections'))))];
 const known = new Set(dirs.map((dir) => basename(dir)));
 const results = dirs.map((dir) => {
-  try { return review(dir, { commands: args.includes('--commands'), sizes: args.includes('--sizes'), tells: args.includes('--tells'), known }); }
+  try { return review(dir, { commands: args.includes('--commands'), sizes: args.includes('--sizes'), mapRoutes: args.includes('--routes'), tells: args.includes('--tells'), known }); }
   catch (error) { return { skill: basename(dir), path: dir, findings: [{ level: 'ERROR', code: 'read-failed', message: error.message }] }; }
 });
 const errorCount = results.flatMap((item) => item.findings).filter((item) => item.level === 'ERROR').length;
@@ -695,6 +735,11 @@ if (json) console.log(JSON.stringify({ errorCount, warnCount, results }, null, 2
 else {
   for (const item of results) {
     console.log(`${item.skill}: ${item.findings.length ? item.findings.map((f) => `${f.level} ${f.code}: ${f.message}`).join('\n  ') : 'OK'}`);
+    if (item.labels?.length) console.log(`  Labels: ${item.labels.join(', ')}`);
+    if (item.relatedSkills?.length) console.log(`  Related skills: ${item.relatedSkills.join(', ')}`);
+    if (item.routes) for (const [path, route] of Object.entries(item.routes)) {
+      if (path !== 'SKILL.md') console.log(route ? `  ${route.join(' → ')}` : `  unreachable: ${path}`);
+    }
     if (item.sizes) console.log(`  bytes: description ${item.sizes.description}, entry ${item.sizes.entry}, routed ${item.sizes.routedTotal} in ${Object.keys(item.sizes.routed).length} documents`);
   }
   console.log(`${errorCount} errors, ${warnCount} warnings`);

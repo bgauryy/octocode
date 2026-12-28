@@ -266,14 +266,14 @@ impl Linker<'_> {
 /// One imported name: the path before it, the member it names (`_` for a
 /// wildcard) and its local name.
 #[derive(Debug, Eq, PartialEq)]
-pub(super) struct Imported<'a> {
+pub(in crate::ast_graph) struct Imported<'a> {
     pub path: Vec<&'a str>,
     pub name: &'a str,
     pub local: &'a str,
 }
 
 impl Imported<'_> {
-    pub(super) fn wildcard(&self) -> bool {
+    pub(in crate::ast_graph) fn wildcard(&self) -> bool {
         self.name == "_"
     }
 }
@@ -281,7 +281,7 @@ impl Imported<'_> {
 /// The names `specs` import: `a.b.C`, `a.b._`, `a.b.*`, `a.{B, C => D, _}`,
 /// `a.{B as D}` and several comma-separated clauses. A hidden name
 /// (`C => _`) and `given` selectors import nothing by name.
-pub(super) fn imported<'a>(specs: &[&'a str]) -> Vec<Imported<'a>> {
+pub(in crate::ast_graph) fn imported<'a>(specs: &[&'a str]) -> Vec<Imported<'a>> {
     let mut out = Vec::new();
     for spec in specs {
         for clause in top_level_clauses(spec) {
@@ -334,13 +334,17 @@ fn top_level_clauses(spec: &str) -> Vec<&str> {
             '{' => depth += 1,
             '}' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
-                clauses.push(&spec[start..at]);
+                if let Some(clause) = spec.get(start..at) {
+                    clauses.push(clause);
+                }
                 start = at + 1;
             }
             _ => {}
         }
     }
-    clauses.push(&spec[start..]);
+    if let Some(tail) = spec.get(start..) {
+        clauses.push(tail);
+    }
     clauses
 }
 

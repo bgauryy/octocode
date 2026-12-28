@@ -31,7 +31,7 @@ impl Candidates<'_> {
         for id in ids {
             check(cancel)?;
             let node = &self.g.t.nodes[id as usize];
-            if self.kind.is_some_and(|kind| node.kind != kind) {
+            if self.kind.is_some_and(|kind| node.kind != kind) || !self.g.in_scope(id) {
                 continue;
             }
             let admits = match &self.matching {
@@ -168,6 +168,15 @@ impl Graph {
             spellings = spellings.iter().cloned().chain(canonical).collect();
         }
         let mut keys = vec![normalized.to_owned()];
+        // Under a requested sub-scope a relative reference names its own
+        // subtree first (`src/lib.rs` at `crates/security`), before any
+        // spelling from the snapshot root or the workspace.
+        if let Some(prefix) = &self.scope_prefix
+            && !names_nothing(normalized)
+            && !Path::new(normalized).is_absolute()
+        {
+            keys.insert(0, format!("{prefix}/{normalized}"));
+        }
         // A path from the workspace, as answers name files, is the key under
         // the scope it names: lexical, so a continuation reads it the same.
         let shown = self.shown_root();
@@ -236,7 +245,7 @@ impl Graph {
                     && (whole || self.key(*id).starts_with(&prefix))
             })
             .collect::<Vec<_>>();
-        files.sort_by(|a, b| self.key(*a).cmp(self.key(*b)));
+        files.sort_by(|a, b| self.key_order(*a, *b));
         files
     }
 

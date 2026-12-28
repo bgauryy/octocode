@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { PLATFORMS, executableName, getPlatformSuffix } from '../../../packages/octocode-native/bin/platform.cjs';
+import { PLATFORMS, executableName, getPlatformSuffix, platformPackageName } from '../../../packages/octocode-native/bin/platform.cjs';
+import { discoverWorkspaces } from './lib/workspaces.mjs';
 import { DEBUG_BUILD_MARKER } from '../../../packages/octocode-native/scripts/stage-binary.cjs';
 
 const WORKSPACE_HEALTH_LIB = ['lib/workspaces.mjs', 'lib/workspace-checks.mjs', 'lib/workspace-run.mjs'];
@@ -78,7 +79,9 @@ test('check enforces the config/native layering, keeps mcp-to-cli standalone and
     fs.writeFileSync(path.join(root, 'packages', dir, 'package.json'), JSON.stringify({ scripts: scriptSet, ...pkg }));
   };
   write('native', { name: '@octocodeai/octocode-native' });
-  write('config', { name: '@octocodeai/config', private: true });
+  const presentation = { '@octocodeai/mcp-to-cli': 'workspace:*' };
+  const config = { name: '@octocodeai/config', private: true, devDependencies: presentation };
+  write('config', config);
   write('mcp-to-cli', { name: '@octocodeai/mcp-to-cli', private: true });
   write('mcp', {
     name: 'octocode-mcp',
@@ -87,6 +90,13 @@ test('check enforces the config/native layering, keeps mcp-to-cli standalone and
   });
   const check = () => spawnSync(process.execPath, [path.join(scripts, 'workspace-health.mjs'), 'check'], { cwd: root, encoding: 'utf8', timeout: 30_000 });
   assert.equal(check().status, 0, check().stderr);
+
+  for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
+    write('config', { ...config, [field]: presentation });
+    const runtime = check();
+    assert.equal(runtime.status, 1, field);
+    assert.match(runtime.stderr, /@octocodeai\/config must not depend on @octocodeai\/mcp-to-cli/);
+  }
 
   write('config', { name: '@octocodeai/config', private: true, scripts: { ...scriptSet, 'verify:own': undefined } });
   const withoutOwn = check();
@@ -149,7 +159,7 @@ test('check-outputs --all refuses a staged debug build; the host check keeps the
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ workspaces: ['packages/*'] }));
   fs.writeFileSync(path.join(root, 'packages/octocode-native/package.json'), JSON.stringify({ name: '@octocodeai/octocode-native', version, private: true }));
   fs.mkdirSync(path.join(root, 'packages/octocode-config/contract'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'packages/octocode-config/contract/provenance.json'), JSON.stringify({ contractFingerprint: fingerprint }));
+  fs.writeFileSync(path.join(root, 'packages/octocode-config/contract/tool-contract.json'), JSON.stringify({ fingerprint }));
   const stage = (platform, debug) => {
     const file = path.join(root, 'packages/octocode-native/npm', platform, executableName(PLATFORMS[platform].os));
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -171,4 +181,17 @@ test('check-outputs --all refuses a staged debug build; the host check keeps the
   stage(host, false);
   const rebuilt = checkOutputs('--all');
   assert.equal(rebuilt.status, 0, rebuilt.stderr);
+});
+
+test('unpublished native packages resolve in Yarn while the launcher keeps exact npm pins', () => {
+  const workspaces = discoverWorkspaces();
+  const launcher = workspaces.find(w => w.name === '@octocodeai/octocode-mcp').packageJson;
+  const packages = workspaces.filter(w => w.kind === 'native-platform');
+  assert.equal(packages.length, Object.keys(PLATFORMS).length);
+  for (const suffix of Object.keys(PLATFORMS)) {
+    const name = platformPackageName(suffix);
+    const platform = packages.find(w => w.name === name);
+    assert.equal(platform?.packageJson.version, launcher.version, name);
+    assert.equal(launcher.optionalDependencies[name], launcher.version, name);
+  }
 });

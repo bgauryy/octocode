@@ -147,6 +147,10 @@ const CORE_BODY_TEMPLATE = `
     if (el.localName !== 'input') return false;
     return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color', 'hidden'].includes((el.type || 'text').toLowerCase());
   }
+  // Picker inputs take no typed text: fill sets their value as the picker would.
+  function takesPickerValue(el) {
+    return el.localName === 'input' && ['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range'].includes((el.type || '').toLowerCase());
+  }
   function isCheckable(el) {
     return el.type === 'checkbox' || el.type === 'radio' || ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'].includes(el.getAttribute('role'));
   }
@@ -171,9 +175,14 @@ const CORE_BODY_TEMPLATE = `
       globalThis.__octoTrace = { events, stop() { for (const type of types) root.removeEventListener(type, handler, true); delete globalThis.__octoTrace; return events; } };
     }
     if (!globalThis.__octoMut) {
-      globalThis.__octoMut = { n: 0 };
-      new MutationObserver(list => { globalThis.__octoMut.n += list.length; })
-        .observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+      const obs = new MutationObserver(list => { globalThis.__octoMut.n += list.length; });
+      globalThis.__octoMut = { n: 0, roots: new WeakSet(), obs };
+    }
+    for (let r = element.getRootNode(); r; r = r instanceof ShadowRoot ? r.host.getRootNode() : null) {
+      if (!globalThis.__octoMut.roots.has(r)) {
+        globalThis.__octoMut.roots.add(r);
+        globalThis.__octoMut.obs.observe(r, { subtree: true, childList: true, attributes: true, characterData: true });
+      }
     }
     const style = getComputedStyle(element);
     const rectCheck = await stableRect(element, stabilityMs);
@@ -215,6 +224,13 @@ const CORE_BODY_TEMPLATE = `
       }
     }
     else if (!details.canOperate) details.operation = 'blocked-by-actionability';
+    else if (action === 'fill' && takesPickerValue(element)) {
+      element.focus();
+      setNativeValue(element, value);
+      element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      element.dispatchEvent(new Event('change', { bubbles: true }));
+      details.operation = 'filled';
+    }
     else if (editing && !isEditable(element)) details.operation = 'not-fillable';
     else if ((action === 'check' || action === 'uncheck') && !isCheckable(element)) details.operation = 'not-checkable';
     else if (action === 'select') {

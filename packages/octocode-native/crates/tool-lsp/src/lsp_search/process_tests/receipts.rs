@@ -12,6 +12,9 @@ fn a_missing_capability_lists_the_operations_the_server_advertises() {
         return;
     }
     let (_dir, root, script) = fixture();
+    // A callable anchor: a literal constant is answered `notCallable` before
+    // any server is asked.
+    std::fs::write(root.join("a.ts"), "const a = () => 1;\n").expect("source");
     let config = root.join("lsp-servers.json");
     std::fs::write(
         &config,
@@ -45,13 +48,23 @@ fn a_missing_capability_lists_the_operations_the_server_advertises() {
         ))
         .expect("capability row");
     assert_row_contract(ToolId::LspSearch, &row);
-    assert_eq!(row["errorCode"], "capabilityUnavailable", "{row}");
+    // A file with a tree-sitter grammar degrades to the syntax rung on
+    // capabilityUnavailable while preserving the server's advertised operations
+    // in `lsp.receipt`.
+    assert_eq!(row["lsp"]["level"], "syntax", "{row}");
+    assert_eq!(row["isPartial"], true, "{row}");
     assert_eq!(
-        row["lsp"],
-        serde_json::json!({"serverAvailable": true, "level": "server", "receipt": {
+        row["lsp"]["receipt"],
+        serde_json::json!({
             "command": script.to_string_lossy(), "source": "user",
             "operations": ["hover", "diagnostic"]
-        }}),
+        }),
+        "{row}"
+    );
+    assert!(
+        row["lsp"]["fellBackFrom"]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("callHierarchyProvider")),
         "{row}"
     );
     runtime.block_on(pool.clear_all());

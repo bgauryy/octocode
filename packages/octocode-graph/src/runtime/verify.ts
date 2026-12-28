@@ -1,7 +1,8 @@
 // Every graph node checked against its file on disk: the file exists, every declaration and edge line falls
 // inside it, and it has not changed since its chunk's snapshot (graphQuery `stale`). Results stream in batches.
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute } from 'node:path';
+import { safeContainedFile } from './contain.ts';
 import { readGraphs } from './graph-pages.ts';
 import type { GraphAnswer, GraphRun } from './graph-pages.ts';
 import { errorMessage, isInteger, nativeWorkspaceRoot, pool } from './lib.ts';
@@ -48,13 +49,20 @@ const BATCH = 100;
 // to that snapshot's directory even when the original graph input was a single file.
 export async function chunkFreshness(
   chunks: readonly Pick<Chunk, 'id' | 'path'>[],
-  datas: ReadonlyMap<string, SectionData>,
+  datas: ReadonlyMap<string, Pick<SectionData, 'snapshot' | 'frozen'>>,
   {
     jobs,
     graphBatch,
     run,
-  }: { jobs: number; graphBatch: number; run?: GraphRun }
+    signal,
+  }: {
+    jobs: number;
+    graphBatch: number;
+    run?: GraphRun;
+    signal?: AbortSignal;
+  }
 ) {
+  signal?.throwIfAborted();
   const results = new Map<string, Freshness>();
   const active: Pick<Chunk, 'id' | 'path'>[] = [];
   for (const c of chunks) {
@@ -84,6 +92,7 @@ export async function chunkFreshness(
       // Answers are re-rooted from the engine's workspace root, never from this process's directory.
       const answers = (await readGraphs(queries, {
         run,
+        signal,
         snapshotRoot: snapshots.map(s => s.queryRoot),
         workspaceRoot: await nativeWorkspaceRoot(),
       })) as GraphAnswer<StaleRow>[];
@@ -100,12 +109,15 @@ export async function chunkFreshness(
             : [];
         });
         const reason =
-          answers[i].freshness?.analysisCurrent === false
+          answers[i].analysisCurrent === false
             ? 'the graph analysis changed since the snapshot'
-            : '';
+            : !files.length && answers[i].fresh === false
+              ? 'the native snapshot is stale without a list of changed files'
+              : '';
         results.set(c.id, { files, reason });
       });
     } catch (error) {
+      if (signal?.aborted) throw error;
       // A malformed page invalidates this batch. Isolate each snapshot so the others remain verifiable.
       if (batch.length > 1) {
         for (const c of batch) await check([c]);
@@ -116,7 +128,7 @@ export async function chunkFreshness(
         });
     }
   }
-  await pool(batches, jobs, check);
+  await pool(batches, jobs, check, signal);
   return results;
 }
 
@@ -159,7 +171,10 @@ async function checkFile(
     };
   let text;
   try {
-    text = await readFile(join(root, path), 'utf8');
+    if (path.includes('\0') || isAbsolute(path))
+      throw new Error('path must be relative to the repository root');
+    const { abs } = safeContainedFile(root, path, 'graph file');
+    text = await readFile(abs, 'utf8');
   } catch (error) {
     const code =
       error instanceof Error &&
@@ -210,15 +225,21 @@ export interface VerifyOptions {
   chunks: readonly Pick<Chunk, 'id' | 'path'>[];
   datas: ReadonlyMap<string, SectionData>;
   emit: Emit;
+  signal?: AbortSignal;
   jobs?: number;
   graphBatch?: number;
 }
 
 export async function verifyPhase(
   D: GraphData,
-  { root, chunks, datas, emit, jobs = 8, graphBatch = 1 }: VerifyOptions
+  { root, chunks, datas, emit, signal, jobs = 8, graphBatch = 1 }: VerifyOptions
 ) {
-  const freshness = await chunkFreshness(chunks, datas, { jobs, graphBatch });
+  signal?.throwIfAborted();
+  const freshness = await chunkFreshness(chunks, datas, {
+    jobs,
+    graphBatch,
+    signal,
+  });
   const stale = new Map(
     [...freshness.values()].flatMap(r =>
       r.files.map((f): [string, string] => [f.file, f.status])
@@ -243,7 +264,8 @@ export async function verifyPhase(
   for (let i = 0; i < files.length; i += BATCH)
     batches.push(files.slice(i, i + BATCH));
   for (const batch of batches) {
-    const rows = await pool(batch, jobs, f => checkFile(f, ctx));
+    signal?.throwIfAborted();
+    const rows = await pool(batch, jobs, f => checkFile(f, ctx), signal);
     for (const r of rows) {
       summary.checked++;
       summary[r.status]++;

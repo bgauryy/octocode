@@ -450,3 +450,138 @@ fn a_parent_glob_binds_the_modules_the_parent_uses() {
         "{dependents}"
     );
 }
+
+#[test]
+fn grammar_recovery_rust_option_collection_receivers_follow_typed_fields() {
+    let temp = fixture(&[(
+        "lib.rs",
+        r#"
+struct Entry;
+impl Entry { fn wake(&self) {} }
+struct Other;
+impl Other { fn wake(&self) {} }
+struct State { waiting: LinkedList<Entry> }
+struct Scheduler { state: Mutex<State> }
+impl Scheduler {
+    fn tick(&self, guard: MutexGuard<'_, State>) {
+        let mut lock = Some(guard);
+        let mut state = lock.take().unwrap_or_else(|| self.state.lock());
+        match state.waiting.last() {
+            Some(entry) => entry.wake(),
+            None => {}
+        }
+    }
+}
+fn head(values: &Vec<Other>) {
+    if let Some(v) = values.first() { v.wake(); }
+}
+fn shadow(values: &Vec<Other>) {
+    if let Some(v) = values.first() { let v = unknown(); v.wake(); }
+}
+fn ambiguous(values: &Foreign<Entry>) {
+    match values.last() { Some(v) => v.wake(), None => {} }
+}
+"#,
+    )]);
+    let root = ingested(&temp);
+    let targets = |s| {
+        callees(root, s)
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| id.ends_with(".wake"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(targets("lib.rs#Scheduler.tick"), ["lib.rs#Entry.wake"]);
+    assert_eq!(targets("lib.rs#head"), ["lib.rs#Other.wake"]);
+    assert!(targets("lib.rs#shadow").is_empty());
+    assert!(targets("lib.rs#ambiguous").is_empty());
+}
+
+/// `mod x;` (no body) is a `contains` edge (module structure, never an
+/// `imports` dependency) to `x.rs` or `x/mod.rs` beside the declaring file;
+/// `#[path]` names the file; a `mod x { .. }` with a body declares no file.
+#[test]
+fn rust_bodyless_mod_declarations_edge_to_their_files() {
+    let temp = fixture(&[
+        CARGO_APP,
+        (
+            "src/lib.rs",
+            "mod flat;\nmod nested;\n#[path = \"other/named.rs\"]\nmod renamed;\nmod inline { pub fn f() {} }\nmod missing;\n",
+        ),
+        ("src/flat.rs", "pub fn f() {}\n"),
+        ("src/nested/mod.rs", "mod leaf;\n"),
+        ("src/nested/leaf.rs", "pub fn f() {}\n"),
+        ("src/other/named.rs", "pub fn f() {}\n"),
+    ]);
+    let root = ingested(&temp);
+    let modules = |file: &str| {
+        let deps = ask_with(root, "deps", Some(file), |o| {
+            o.edges = vec!["contains".into()];
+        });
+        files(&deps)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        modules("src/lib.rs"),
+        ["src/flat.rs", "src/nested/mod.rs", "src/other/named.rs"]
+    );
+    assert_eq!(modules("src/nested/mod.rs"), ["src/nested/leaf.rs"]);
+}
+
+/// Implicitly public `pub enum` variants and `pub trait` items keep their own
+/// exported flag without polluting module `exports` or shadowing `pub use`
+/// re-exports of the same name.
+#[test]
+fn rust_pub_enum_variants_and_pub_trait_items_do_not_shadow_pub_use() {
+    let temp = fixture(&[
+        CARGO_APP,
+        (
+            "src/lib.rs",
+            "pub mod other;\npub mod m;\npub mod caller;\n",
+        ),
+        ("src/other.rs", "pub fn Foo() {}\npub fn bar() {}\n"),
+        (
+            "src/m.rs",
+            "pub enum Kind {\n    Foo,\n}\npub trait Runner {\n    fn bar(&self);\n}\npub use crate::other::{Foo, bar};\n",
+        ),
+        (
+            "src/caller.rs",
+            "use crate::m::{Foo, bar};\npub fn run() {\n    Foo();\n    bar();\n}\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    assert_eq!(
+        call_edges(root, "src/caller.rs#run"),
+        [
+            edge("src/other.rs#Foo", "import", "high"),
+            edge("src/other.rs#bar", "import", "high"),
+        ]
+    );
+}
+
+/// `mod a;` declares the module file; it names no item. A symbol `a` inside
+/// `a.rs` is used by `use a::a;`, never by the declaration.
+#[test]
+fn a_module_declaration_does_not_use_the_item_named_like_the_module() {
+    let uses_a = |lib: &str| {
+        let temp = fixture(&[
+            ("lib.rs", lib),
+            ("a.rs", "use super::LIMIT;\npub fn a() -> u8 { LIMIT }\n"),
+        ]);
+        let root = ingested(&temp);
+        let out = ask_with(root, "deps", Some("lib.rs"), |o| {
+            o.edges = vec!["uses".into(), "imports".into()];
+        });
+        result_ids(&out).contains(&"a.rs#a")
+    };
+    assert!(
+        !uses_a("mod a;\npub const LIMIT: u8 = 1;\n"),
+        "`mod a;` is not a use of `a.rs#a`"
+    );
+    assert!(
+        uses_a("mod a;\nuse a::a;\npub const LIMIT: u8 = 1;\n"),
+        "`use a::a;` uses `a.rs#a`"
+    );
+}

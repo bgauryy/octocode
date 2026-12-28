@@ -12,15 +12,14 @@ pub(super) fn parse_content_payload(
     body: &[u8],
     path: &str,
 ) -> Result<ContentPayload, ProviderError> {
-    let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| {
-        ProviderError::new(ProviderErrorKind::Decode, "invalid GitHub content response")
-    })?;
-    if value.is_array() {
+    let invalid =
+        || ProviderError::new(ProviderErrorKind::Decode, "invalid GitHub content response");
+    // A directory listing is a JSON array: validate it without building a tree.
+    if body.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'[') {
+        serde_json::from_slice::<serde::de::IgnoredAny>(body).map_err(|_| invalid())?;
         return Err(is_a_directory(path));
     }
-    let payload: ContentPayload = serde_json::from_value(value).map_err(|_| {
-        ProviderError::new(ProviderErrorKind::Decode, "invalid GitHub content response")
-    })?;
+    let payload: ContentPayload = serde_json::from_slice(body).map_err(|_| invalid())?;
     if payload.is_submodule() {
         return Err(not_a_file(match payload.submodule_git_url.as_deref() {
             Some(url) => format!(
@@ -93,7 +92,7 @@ pub(super) fn resolve_link_target(link: &str, target: &str) -> Option<String> {
 /// A directory read, typed so ghGetFileContent's failure row keys its
 /// tree-listing recovery on the reason ([`crate::ProviderErrorReason::PathIsDirectory`])
 /// rather than the message.
-fn is_a_directory(path: &str) -> ProviderError {
+pub(super) fn is_a_directory(path: &str) -> ProviderError {
     not_a_file(format!("Path \"{path}\" is a directory, not a file"))
         .with_reason(crate::ProviderErrorReason::PathIsDirectory)
 }
@@ -139,11 +138,13 @@ pub fn decode_content(
         ProviderError::new(ProviderErrorKind::Decode, "GitHub file content is missing")
     })?;
     let bytes = match encoding {
-        Some("base64") => STANDARD
-            .decode(content.replace(['\r', '\n'], ""))
-            .map_err(|_| {
+        Some("base64") => {
+            let mut encoded = content.into_bytes();
+            encoded.retain(|b| !matches!(*b, b'\r' | b'\n'));
+            STANDARD.decode(encoded).map_err(|_| {
                 ProviderError::new(ProviderErrorKind::Decode, "invalid base64 file content")
-            })?,
+            })?
+        }
         Some("utf-8") => content.into_bytes(),
         _ => {
             return Err(ProviderError::new(

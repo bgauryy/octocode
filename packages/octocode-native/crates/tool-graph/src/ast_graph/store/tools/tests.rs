@@ -209,19 +209,30 @@ fn missing_snapshots_offer_build_recovery_for_the_requested_scope() {
 
 /// A query that named neither `graph` nor `path` is told what selects a
 /// snapshot, not only to build one; the build lead stays.
+/// With no snapshot to read, the reply names what selects one and the build
+/// that makes it. The input contract fills an unsent `path` with `.`, so a
+/// query that sent `.` reads the same sentence: it says nothing of what was
+/// sent.
 #[test]
-fn a_query_without_graph_or_path_says_what_selects_a_snapshot() {
+fn a_query_with_no_snapshot_says_what_selects_one_not_what_was_sent() {
     let dir = Fixture::new();
     dir.write("a.ts", "export const a = 1;\n");
-    let row = json!({"operation": "dependents", "target": "a.ts"});
-    let output = call(&dir.0, ToolId::GraphQuery, row);
-    assert_eq!(output["errorCode"], "notFound", "{output}");
-    let hint = output["hints"][0].as_str().expect("hint");
-    assert!(
-        hint.contains("`graph`") && hint.contains("`path`"),
-        "{output}"
-    );
-    assert_eq!(output["related"][0]["tool"], "graphBuild", "{output}");
+    for row in [
+        json!({"operation": "dependents", "target": "a.ts"}),
+        json!({"operation": "dependents", "path": ".", "target": "a.ts"}),
+    ] {
+        let output = call(&dir.0, ToolId::GraphQuery, row);
+        assert_eq!(output["errorCode"], "notFound", "{output}");
+        let hint = output["hints"][0].as_str().expect("hint");
+        assert!(
+            hint.contains("`graph`") && hint.contains("`path`"),
+            "{output}"
+        );
+        for text in [hint, output["error"].as_str().expect("error")] {
+            assert!(!text.contains("sent"), "{text}");
+        }
+        assert_eq!(output["related"][0]["tool"], "graphBuild", "{output}");
+    }
 }
 
 #[test]
@@ -341,6 +352,8 @@ mod paging;
 mod projection;
 
 mod drift;
+
+mod reply_shape;
 
 /// The stats lead of a build names the scope as the caller wrote it; the
 /// workspace's absolute location never appears in the output.

@@ -128,7 +128,7 @@ async fn pages_at(server: &MockServer, reference: &str) {
 
 #[tokio::test]
 async fn saved_github_pages_check_current_home_credentials_before_any_provider_read() {
-    use octocode_runtime_base::providers::github::{CredentialStore, StoredCredentials};
+    use octocode_providers::github::{CredentialStore, StoredCredentials};
     for tool in ["ghGetFileContent", "clasify"] {
         // A continuation answers from the evidence its cursor owns.
         let server = github_file_server(1).await;

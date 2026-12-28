@@ -34,6 +34,7 @@ pub const CALL_ENV: &[&str] = &[
     // selection, including rustup proxies (`lsp::config`, `lsp::client`).
     "RUSTUP_HOME",
     "CARGO_HOME",
+    "CARGO_NET_OFFLINE",
     "RUSTUP_TOOLCHAIN",
     "PATH",
     // What a spawned language server is given (`lsp::client`).
@@ -55,6 +56,7 @@ pub const CALL_ENV: &[&str] = &[
     "CONDA_PREFIX",
     "PYTHONPATH",
     "GOPATH",
+    "GOCACHE",
     "GOMODCACHE",
     "GOFLAGS",
     "GOWORK",

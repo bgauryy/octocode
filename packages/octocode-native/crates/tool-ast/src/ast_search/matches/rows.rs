@@ -1,19 +1,24 @@
 //! Match rows and the diagnostics a scan reports.
 use super::query::{MatchQuery, Move};
-use octocode_engine::structural::{StructuralDetailedMatch, StructuralDiagnostic};
+use octocode_engine::num::saturating_u32;
 use octocode_engine::text::analysis::{ObservedSpan, OriginProjection, SourceDescriptors};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::response::result::Continuation;
 use octocode_runtime_base::response::result::ToolError;
 use octocode_runtime_base::response::source_evidence::{self, ProjectionBudget, ProjectionLimits};
+use octocode_syntax::structural::{StructuralDetailedMatch, StructuralDiagnostic};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 /// One match row, an object: `line`, `column` (1-based), `endLine` for a
-/// multi-line match, and `value` (source text or a structural header). With
-/// `includeCaptures` the row also carries `endColumn` (exclusive), and each capture once in `metavarRanges` (1-based position, plus
-/// `text` only when `value` does not hold it; the engine `metavars` map is a fallback for a capture
-/// without a range).
+/// multi-line match, and `value` (source text or a structural header). A
+/// row cut to its head ([`WINDOWED`]) also carries `endColumn` (exclusive);
+/// with `includeCaptures` every row does, and each
+/// capture once in `metavarRanges`: its `text` and `line` (the engine
+/// `metavars` map is a fallback for a capture without a range). A capture's
+/// `column` places it and is dropped after
+/// ([`super::super::placed_rows::drop_placing_positions`]): a reader reads
+/// the text, never slices `value` by it.
 pub(super) struct MatchRow {
     pub(super) value: Value,
     pub(super) source_descriptors: Option<Arc<SourceDescriptors>>,
@@ -40,18 +45,84 @@ impl MatchedNode {
     }
 }
 
-/// Whether the `inner` span (`(line, column)` start and end) lies inside
-/// `outer`; positions order by line, then column.
-fn within(outer: ((u32, u32), (u32, u32)), inner: ((u32, u32), (u32, u32))) -> bool {
-    outer.0 <= inner.0 && inner.1 <= outer.1
+/// The private mark of a row that shows only the head of its node
+/// ([`head_of_long`]), holding the last line (inclusive) of the text it
+/// clips: the page leads to the read of its lines, `line` to that one
+/// (`next.readWindow`), and the mark is dropped before the row is served
+/// ([`super::super::placed_rows::drop_placing_positions`]) or priced.
+pub(in crate::ast_search) const WINDOWED: &str = "windowed";
+
+/// The head a row shows of `text` (a node's text, or its header) when it
+/// holds a line too long for a row: one a read pages in bytes
+/// ([`MIN_BYTE_PAGE`](octocode_tools_shared::source_view::pagination::MIN_BYTE_PAGE)),
+/// which localSearch shows as a window around its hit. The head is the
+/// node's own text from its start, its first line up to
+/// [`MATCH_MARGIN`](octocode_tools_shared::source_view::extraction::MATCH_MARGIN)
+/// bytes, the margin a localSearch window shows past a hit. `None` when
+/// every line fits a row.
+fn head_of_long(text: &str) -> Option<&str> {
+    use octocode_tools_shared::source_view::extraction::MATCH_MARGIN;
+    if !holds_long_line(text) {
+        return None;
+    }
+    let first = text.split('\n').next().unwrap_or_default();
+    let first = first.strip_suffix('\r').unwrap_or(first);
+    first.get(..first.floor_char_boundary(MATCH_MARGIN))
 }
 
-fn display_value(m: &StructuralDetailedMatch, capture_text: bool) -> MatchRow {
-    let header = m.header.as_deref().filter(|_| !capture_text);
-    let text = match header {
-        Some(header) => format!("{header} …"),
-        None => m.text.clone(),
+/// Where a match's text ends: its last line and its exclusive 0-based end
+/// column there (UTF-16 units). A node whose exclusive end is the start of a
+/// later line (a `#define`, which takes its newline) ends on the line
+/// before, past that line's text.
+fn text_end(m: &StructuralDetailedMatch) -> (u32, u32) {
+    if m.end_col > 0 || m.end_line == m.start_line {
+        return (m.end_line, m.end_col);
+    }
+    let text = m.text.strip_suffix('\n').unwrap_or(&m.text);
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    let (before, last) = match text.rsplit_once('\n') {
+        Some((_, last)) => (0, last),
+        None => (m.start_col, text),
     };
+    let width = saturating_u32(last.encode_utf16().count());
+    (m.end_line - 1, before.saturating_add(width))
+}
+
+/// Whether `row` states only what tells it apart: no whole range, as a row
+/// with its captures does. A lean row cut to its head states its end column
+/// too, beside its private clip mark.
+pub(in crate::ast_search) fn is_lean(row: &serde_json::Map<String, Value>) -> bool {
+    row.contains_key("clipped") || !row.contains_key("endColumn")
+}
+
+/// Whether `text` holds a line too long for a row ([`head_of_long`]).
+fn holds_long_line(text: &str) -> bool {
+    use octocode_tools_shared::source_view::pagination::MIN_BYTE_PAGE;
+    text.split('\n').any(|line| line.len() > MIN_BYTE_PAGE)
+}
+
+/// A match's row. A row whose shown text (a lean row's header, else its
+/// node's text) holds a line too long for a row, when `windows` (its file
+/// can be read again), shows its head ([`head_of_long`]), clipped and
+/// marked [`WINDOWED`] with the last line that text holds, and states the
+/// column its node ends at, which the head does not show; a capture that
+/// holds such a line states its span, which the same read delivers.
+fn display_value(m: &StructuralDetailedMatch, capture_text: bool, windows: bool) -> MatchRow {
+    let header = m.header.as_deref().filter(|_| !capture_text);
+    let windowed = windows
+        .then(|| head_of_long(header.unwrap_or(&m.text)))
+        .flatten();
+    let text = match (windowed, header) {
+        (Some(head), _) | (None, Some(head)) => format!("{head} …"),
+        (None, None) => m.text.clone(),
+    };
+    let (last, end_col) = text_end(m);
+    // The read of a windowed row ends where its clipped text does: a
+    // header's last line, else the node's.
+    let shown_last = header.map_or(last, |header| {
+        let breaks = u32::try_from(header.matches('\n').count()).unwrap_or(u32::MAX);
+        m.start_line.saturating_add(breaks).min(last)
+    });
     if !capture_text {
         // A row is an object named like the inputs that take it; a
         // multi-line match states its last line.
@@ -59,12 +130,16 @@ fn display_value(m: &StructuralDetailedMatch, capture_text: bool) -> MatchRow {
             "line": m.start_line,
             "column": octocode_runtime_base::num::one_based_column(m.start_col),
         });
-        if m.end_line != m.start_line {
-            value["endLine"] = json!(m.end_line);
+        if last != m.start_line {
+            value["endLine"] = json!(last);
         }
         value["value"] = json!(text);
-        if header.is_some() {
+        if header.is_some() || windowed.is_some() {
             value["clipped"] = json!(true);
+        }
+        if windowed.is_some() {
+            value["endColumn"] = json!(octocode_runtime_base::num::one_based_column(end_col));
+            value[WINDOWED] = json!(shown_last);
         }
         return MatchRow {
             source_descriptors: None,
@@ -81,33 +156,28 @@ fn display_value(m: &StructuralDetailedMatch, capture_text: bool) -> MatchRow {
         value["endLine"] = json!(m.end_line);
     }
     value["endColumn"] = json!(one_based_column(m.end_col));
+    if windowed.is_some() {
+        value[WINDOWED] = json!(shown_last);
+    }
     let mut ranges = serde_json::Map::new();
     for (name, values) in &m.metavar_ranges {
         let rows = values
             .iter()
             .map(|range| {
-                let mut row = json!({
+                if windowed.is_some() && holds_long_line(&range.text) {
+                    // The row's read delivers the text: its span says where.
+                    return json!({
+                        "line":range.line,
+                        "column":one_based_column(range.column),
+                        "endLine":range.end_line,
+                        "endColumn":one_based_column(range.end_column),
+                    });
+                }
+                json!({
+                    "text":range.text,
                     "line":range.line,
                     "column":one_based_column(range.column),
-                    "endColumn":one_based_column(range.end_column)
-                });
-                // `value` is the match's verbatim source here (a header or
-                // clipped value is a lean row, which has no ranges): a range
-                // inside the span states the text, so only a capture outside
-                // it keeps `text`.
-                if !within(
-                    ((m.start_line, m.start_col), (m.end_line, m.end_col)),
-                    (
-                        (range.line, range.column),
-                        (range.end_line, range.end_column),
-                    ),
-                ) {
-                    row["text"] = json!(range.text);
-                }
-                if range.end_line != range.line {
-                    row["endLine"] = json!(range.end_line);
-                }
-                row
+                })
             })
             .collect::<Vec<_>>();
         if !rows.is_empty() {
@@ -137,22 +207,23 @@ fn display_value(m: &StructuralDetailedMatch, capture_text: bool) -> MatchRow {
 }
 
 /// One match's row; byte ranges, origins and digests only on request
-/// (`includeProvenance`).
+/// (`includeProvenance`). A row of a file (`windows`; inline source has no
+/// file to read again) may show only its node's head ([`display_value`]).
 pub(super) fn match_value(
     matched: &StructuralDetailedMatch,
     capture_text: bool,
-    provenance: bool,
+    (provenance, windows): (bool, bool),
     cancel: &dyn CancellationCheck,
 ) -> Result<MatchRow, ToolError> {
     if !provenance {
-        return Ok(display_value(matched, capture_text));
+        return Ok(display_value(matched, capture_text, windows));
     }
     let descriptors = matched
         .source_descriptors
         .as_ref()
         .ok_or_else(missing_origin)?;
     let mut budget = ProjectionBudget::new(ProjectionLimits::default());
-    let mut row = display_value(matched, capture_text);
+    let mut row = display_value(matched, capture_text, windows);
     put_span(
         &mut row.value,
         matched.source_span,

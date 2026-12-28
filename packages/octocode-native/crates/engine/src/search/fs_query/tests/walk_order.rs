@@ -288,10 +288,31 @@ fn read_ahead_holds_no_more_listings_than_its_bound() {
             read_ahead::Taken::NotQueued => {
                 assert!(read_ahead::read_listing(dir).entries.is_ok());
             }
-            read_ahead::Taken::Late => panic!("no deadline"),
+            read_ahead::Taken::Late | read_ahead::Taken::Stopped => panic!("no deadline or stop"),
         }
     }
     assert!(read > 0, "the walk found listings read ahead");
     let (peak, limit) = ahead.held_peak_and_limit();
     assert!(peak <= limit, "{peak} listings held ahead, bound {limit}");
+}
+
+#[test]
+fn read_ahead_take_stoppable_returns_stopped_immediately_when_halted() {
+    let root = TmpDir::new();
+    let dir = root.join("sub");
+    fs::create_dir_all(&dir).expect("dir");
+    File::create(dir.join("a.rs")).expect("file");
+    let ahead =
+        ReadAhead::start(crate::cpu::host().share(), read_ahead::Detail::Stamped).expect("workers");
+    ahead.queue([read_ahead::Key::from(dir.clone())].into_iter());
+    // When the caller is already stopped, take_stoppable must not block and
+    // must return either Taken::Stopped or an already-completed Taken::Read.
+    let taken = ahead.take_stoppable(&dir, None, &|| true);
+    assert!(
+        matches!(
+            taken,
+            read_ahead::Taken::Stopped | read_ahead::Taken::Read(_)
+        ),
+        "unexpected take_stoppable outcome"
+    );
 }

@@ -1,10 +1,8 @@
 /** Explicitly launched, isolated vendor workers using the bound communication tools: launch, supervision and the shared loop. */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { Socket } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import * as catalog from './catalog.js';
 import { callerIdentity } from './caller.js';
 import { databasePath } from './config.js';
@@ -19,6 +17,7 @@ import { truncateCodePoints } from './text.js';
 import { deadlineAfter, monotonic, now, running, type Stop } from './timing.js';
 import type { UsageCounter } from './transport.js';
 import { isObject, objectOrEmpty, type JsonObject } from './validation.js';
+import { createWorkerDirectory } from './worker-directory.js';
 import { WORKERS, type LoopWorker, type ProxyArgs, type ProxyRuntime } from './vendor-workers.js';
 import { TERMINATE_GRACE_MS, Wire, refusal } from './wire.js';
 
@@ -61,7 +60,7 @@ async function worker(args: ProxyArgs, store: DeliveryStore, identity: string, v
   const Handler = WORKERS[vendor];
   if (!Handler) throw new ValidationError(`Unknown worker vendor: ${vendor}`);
   const lock = await claimDeliveryOwner(store.database, identity);
-  const directory = mkdtempSync(join(tmpdir(), 'octocode-worker-'));
+  const directory = createWorkerDirectory();
   const stop = stopEvent();
   try {
     store.attach(identity, { transport: 'raw' });
@@ -248,7 +247,15 @@ function usageSource(vendor: string, event: JsonObject, message: JsonObject, par
 }
 
 function usageKey(vendorSession: string, usage: JsonObject, scope: RecordUsageInput['scope'], event: JsonObject, message: JsonObject): string {
-  const keydata = scope === 'cumulative' ? [vendorSession, usage] : (event.uuid ?? null) !== null || (message.timestamp ?? null) !== null ? [vendorSession, event.uuid ?? null, message.timestamp ?? null] : [vendorSession, randomUUID()];
+  const eventId = event.uuid ?? message.id ?? null;
+  const timestamp = message.timestamp ?? null;
+  const keydata = scope === 'cumulative'
+    ? [vendorSession, usage]
+    : eventId !== null
+      ? [vendorSession, eventId, timestamp]
+      : timestamp !== null
+        ? [vendorSession, timestamp, usage]
+        : [vendorSession, randomUUID()];
   return createHash('sha256').update(encode(keydata)).digest('hex');
 }
 
@@ -266,7 +273,11 @@ export function persistUsage(store: Pick<DeliveryStore, 'recordUsage'>, identity
   const value = objectOrEmpty(objectOrEmpty(params.tokenUsage).last).inputTokens;
   if (counted(value)) record.contextTokens = value;
   if (vendor === 'pi' && PI_CONTEXT_FIELDS.every(key => counted(source[key]))) record.contextTokens = PI_CONTEXT_FIELDS.reduce((sum, key) => sum + (source[key] as number), 0);
-  store.recordUsage(identity, record);
+  try {
+    store.recordUsage(identity, record);
+  } catch (error) {
+    process.stderr.write(`Communication worker usage: ${(error as Error).message}\n`);
+  }
 }
 
 function rpcToolRecords(event: JsonObject): JsonObject[] {

@@ -435,3 +435,67 @@ fn repository_symlinks_are_checked_out_as_plain_files() {
         );
     }
 }
+
+/// A repository REST reported private answers git's anonymous first request
+/// 401, so a git that can (`http.proactiveAuth`, [`PROACTIVE_AUTH_FLOOR`])
+/// sends the credential with that request: only on the steps that reach the
+/// remote, only with a credential to send, and never for a public one.
+#[test]
+fn only_a_private_repositorys_network_steps_send_the_credential_first() {
+    let fixture = Fixture::shared();
+    let token = credential("fixture-token");
+    for (private, with_credential, first) in [
+        (true, true, true),
+        (false, true, false),
+        (true, false, false),
+    ] {
+        let (root, home) = home_root();
+        let policy = test_support::workspace_policy(&root.0);
+        let endpoint = api_github_endpoint();
+        let runner = fixture_runner(&fixture);
+        let config = GitConfig::persistent(&home);
+        let mut context = setup(
+            &runner,
+            &config,
+            &endpoint,
+            &policy,
+            &NeverCancel,
+            with_credential.then_some(&token),
+        );
+        context.proactive_auth = private;
+        clone_pinned(
+            &fixture,
+            &GhCloneRepoQuery {
+                paths: one("README.md"),
+                ..query()
+            },
+            &context,
+        )
+        .expect("sparse clone");
+        let steps = runner
+            .steps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let network = [
+            "fetch requested commit",
+            "set sparse commit paths",
+            "check out requested commit",
+        ];
+        assert!(
+            steps
+                .iter()
+                .any(|(label, ..)| network.contains(&label.as_str())),
+            "{steps:?}"
+        );
+        for (label, _, args) in steps.iter() {
+            let sent_first = args
+                .iter()
+                .any(|argument| argument == "http.proactiveAuth=basic");
+            assert_eq!(
+                sent_first,
+                first && network.contains(&label.as_str()),
+                "private {private}, credential {with_credential}: {label} {args:?}"
+            );
+        }
+    }
+}

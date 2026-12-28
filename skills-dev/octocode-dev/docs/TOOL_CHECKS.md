@@ -1,27 +1,23 @@
-Load when writing or reviewing the tests of one named tool, or its minification and window cases.
-
 # Per-tool checks
 
-What each tool's tests cover, beyond the [acceptance rules](TOOL_QUALITY.md#acceptance) every tool meets.
+Beyond [acceptance](TOOL_QUALITY.md#acceptance). E2E: [`scripts/e2e/`](../scripts/e2e/) (`dev e2e`).
 
 ## Per tool
-
-| Tool | Check |
+|Tool|Check|
 |---|---|
-| `localSearch` | Text and regex queries independently; match continuations, exclusions, zero-result diagnostics. |
-| `localFetch` | Path-only, full, range, match and each view; matched anchors, transformed windows, fallback mode, redaction, source lines. |
-| `clasify` | Noul, Choice, Score over values and unread resources; body-free answers, coverage, focus scopes, provider failures, cache reuse on exact reads. |
-| `structureSearch` | `view:"paths"` and `"details"` with name and metadata filters; listing and tree pagination, snapshots, depth bounds, exclusions. |
-| `astSearch` | `match`, `syntaxTree`, `symbols`; structural `rule` composition, parser selection, captures, nodes, parser and scan limits. |
-| `lspSearch` | Document, workspace, anchored, hierarchy operations; no server vs unsupported capability vs failed anchor vs valid empty; provenance; snapshots. |
-| `graphBuild` | Scope, `refresh`, storage, graph CLI availability and absence from MCP even with beta enabled, one query per batch; freshness, durable extraction resume, source invalidation, bounded spill, failed-build preservation, corrupt checkpoint rejection. |
-| `graphQuery` | Every operation, selector, witness and resolution option; pinned continuation union per collection; integrity errors, stale snapshots, grammar coverage, unresolved sites. |
-| `ghSearchRepo`, `ghSearchCode`, `ghStructure` | Code search uses the default-branch index, and an explicit `ref` requires `repo` and re-reads its hits; immutable tree identity, metadata pages, indexing uncertainty, provider-limit diagnostics. |
-| `ghGetFileContent` | `content`, `compact`, `symbols`, full and windowed; local/remote parity, pinned refs, repeated-outline prevention, redaction, directory-input rejection. |
-| `ghSearchHistory` | PR, issue, commit discovery with operation scope; pages, filters, field selection, provider-incomplete results. |
-| `ghGetHistoryItem` | PR/issue, commit, compare; files, comments, reviews, commits, bodies and patches each traversed alone; omitted vs empty patch; immutable refs. |
-| `ghCloneRepo` | Default ref, full SHA, sparse paths, full history, availability gates; ref resolved to a commit every call, a clean checkout reused without a fetch, local edits refused and preserved, concurrent mutation, rollback, crash recovery. |
-| `artifactSearch` | Exact, scoped, keyword (mixed or empty selectors rejected); keyword continuations, repo subdirectory, registry failures, authenticated registries. |
-| `securityCheck` | Every `operation`; `url` forms (purl, registry page, repository, commit, advisory); `release` on distributions only. The verdict equals OSV's answer; repository facts and advisories equal GitHub's REST record; cvss `vector` never a number, `score` only as GitHub publishes it; a refused GitHub read is disclosed (`sourceFailed`), never clean. |
+|`localSearch`|Text/regex; continuations, exclusions, 0-result diag.|
+|`localFetch`|Path/full/range/match/views; anchors, windows, fallback, redaction, lines.|
+|`clasify`|Noul/Choice/Score (values/unread); body-free, coverage, focus, errors, exact-read cache.|
+|`structureSearch`|`tree`/`files`: `view:"paths"`/`"details"`, filters, paging, snapshots, depth, exclusions. `match`/`syntaxTree`/`symbols`: `rule`, parser, captures, nodes, limits; refuse cross-form.|
+|`lspSearch`|Doc/ws/anchored/hierarchy; no server/unsupported/bad anchor/empty; provenance; snapshots.|
+|`graphBuild`|Scope, `refresh`, storage, CLI-only (no MCP w/ beta), batch=1; freshness, resume, invalidation, spill, keep failed, reject corrupt checkpoint.|
+|`graphQuery`|Ops, selectors, witness, resolution; pinned continuation union; integrity/stale errors, grammars, unresolved sites.|
+|`ghSearchRepo`,`ghSearchCode`,`ghStructure`|Code search=default-branch index; `ref` needs `repo`+re-reads; immutable tree id, meta pages, index uncertainty, limits.|
+|`ghGetFileContent`|`content`/`compact`/`auto`/`symbols`, full/windowed; local/remote parity, pinned refs, no repeat outline, redaction, reject dirs.|
+|`ghSearchHistory`|PR/issue/commit; pages, filters, fields, incomplete. Runs: GH filters, window. Alerts: cursor pages, 403/404 names scope (!=empty). Diff: ==`git log -S` at commit, resuming pages, `searched.commits`=full walk, withheld unfetched.|
+|`ghGetHistoryItem`|PR/issue/commit/compare; files/comments/reviews/commits/bodies/patches alone; omitted vs empty patch; immutable refs. Runs: jobs/steps, failed log tail-first via `next.log` (rebuilt once, redacted pre-window).|
+|`ghCloneRepo`|Default ref, SHA, sparse, full history, gates; resolve ref/call, reuse clean checkout sans fetch, refuse+keep local edits, concurrency, rollback, crash recovery.|
+|`artifactSearch`|Exact/scoped/keyword (reject mixed/empty); keyword continuations, subdir, errors, auth.|
+|`securityCheck`|Ops; `url` (purl/registry/repo/commit/advisory); `release` distros only. Verdict==OSV; repo/advisories==GH REST; cvss `vector` str, `score` published; refused GH->`sourceFailed` (!=clean). `scorecard`==deps.dev (score/day/commit/version/checks), public GH only, none->`noneKnown`, failed->`sourceFailed`.|
 
-Minification and windows: file fetch (local and GitHub) tests `content`, `compact`, `symbols`, selectors and line or byte windows against exact source, outline, fallback metadata and the continuation union. GitHub code and history search take `fields` only, no `minify`. PR, issue, commit and compare detail stay GitHub's verbatim text; commit and compare also test `sections:["patches"]`, `include` path selection and absent vs omitted vs empty patches. Build the native minification matrix from runtime configuration, filename overrides included ([supported languages](../../../packages/octocode-native/docs/engine/SUPPORTED_LANGUAGES_AND_FEATURES.md)); fixtures cover delimiter comments, comment-like strings, TS types and imports, JSX/TSX, data, markup, indentation-sensitive, empty, malformed and near-limit files, checked for validity and preservation, not byte counts.
+Minification: local/GH fetch tests `content`/`compact`/`auto`/`symbols`, selectors, line/byte windows vs source, outline, fallback, continuation union. For auto, check tiny selections, grammar and byte thresholds, comment-only windows, unchanged matches and a fixed applied view across pages. GitHub code and history use `fields` or `sections` as supported. They do not take source compaction options. PR/issue/commit/compare verbatim; commit/compare test `sections:["patches"]`, `include`, absent/omitted/empty patches. Native matrix: runtime config+filename overrides ([supported languages](../../../packages/octocode-native/docs/engine/SUPPORTED_LANGUAGES_AND_FEATURES.md)); fixtures: delimiter comments, comment-like strings, TS types/imports, JSX/TSX, data, markup, indent-sensitive, empty, malformed, near-limit (validity+preservation, not bytes).

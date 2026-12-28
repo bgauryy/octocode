@@ -90,6 +90,40 @@ fn later_ranges_and_inclusive_ends_follow_osvs_event_rules() {
     );
 }
 
+/// A package with no fixed release has a range no event closes. The record then
+/// says how far it is known to reach, and a version past that is not affected;
+/// a bound that is not read clears nothing, and an event's own end stands.
+#[test]
+fn a_range_no_event_closes_ends_at_the_last_known_affected_version() {
+    let records = |known: Option<&str>, events: &str| {
+        let mut entry = ranged(json_fixture(events));
+        if let Some(known) = known {
+            entry["database_specific"] = json!({"last_known_affected_version_range": known});
+        }
+        vec![record("A", entry)]
+    };
+    let unclosed = r#"[{"introduced": "2.26.11"}]"#;
+    for (known, tag, hit) in [
+        (Some("< 3.0.0"), "2.28.0", true),
+        (Some("< 3.0.0"), "v2.26.11", true),
+        (Some("< 3.0.0"), "2.26.10", false),
+        (Some("< 3.0.0"), "3.0.0", false),
+        (Some("< 3.0.0"), "v4.1.0", false),
+        (Some("<= 3.0.0"), "3.0.0", true),
+        (Some("< nightly"), "4.1.0", true),
+        (None, "4.1.0", true),
+    ] {
+        let narrowed = at(tag, records(known, unclosed));
+        assert_eq!(!narrowed.kept.is_empty(), hit, "{known:?} at {tag}");
+        assert!(narrowed.unmatched.is_empty(), "{known:?} at {tag}");
+    }
+    let closed = r#"[{"introduced": "0"}, {"fixed": "2.296.2"}]"#;
+    assert_eq!(
+        ids(&at("2.296.1", records(Some("< 2.296.1"), closed))),
+        ["A"]
+    );
+}
+
 #[test]
 fn a_record_listing_versions_matches_exactly_those() {
     let listed = || {

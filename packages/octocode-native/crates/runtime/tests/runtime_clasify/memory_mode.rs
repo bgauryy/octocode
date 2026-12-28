@@ -28,7 +28,7 @@ async fn an_ordinary_paged_read_in_memory_mode_still_refuses() {
         .execute(
             admission,
             "localSearch".into(),
-            json!({"queries":[{"path":file,"matchString":["needle"]}],"responseChars":2000}),
+            json!({"queries":[{"rgCommand": format!("rg -i needle '{}'", file.display())}],"responseChars":2000}),
             Channel::Cli,
         )
         .await;

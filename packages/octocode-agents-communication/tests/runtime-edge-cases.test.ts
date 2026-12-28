@@ -11,8 +11,9 @@ import type { JsonRecord } from './json-record.ts';
 import { binary, isChildFailure, only, tempWorkspace, withReasoning } from './helpers.ts';
 import { fixture as storeFixture, runtime } from './store-support.ts';
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, git = false) {
   const workspace = tempWorkspace(t, 'communication-edge-', { real: true });
+  if (git) execFileSync('git', ['init', '--quiet', workspace], { stdio: 'pipe' });
   const database = join(workspace, 'audit.sqlite');
   const flags = ['--workspace', workspace, '--database', database];
   const args = (command: string, session?: string) => [command, '-', ...flags, ...(session ? ['--session', session] : [])];
@@ -87,7 +88,7 @@ test('a host post-tool hook whose stdout reader closed early records the offer u
 // --- Byte order marks ----------------------------------------------------------------------------------------------
 
 test('sharing a document that begins with a byte order mark is idempotent', t => {
-  const f = fixture(t), author = f.join('author');
+  const f = fixture(t, true), author = f.join('author');
   const input = { name: 'bom.md', content: '\uFEFFhello world' };
   const first = f.call('share_document', input, author);
   assert.equal(first.document.bytes, 14);
@@ -95,7 +96,7 @@ test('sharing a document that begins with a byte order mark is idempotent', t =>
 });
 
 test('paged reads of a document with byte order marks reassemble it byte for byte', t => {
-  const f = fixture(t), author = f.join('author'), reader = f.join('reader');
+  const f = fixture(t, true), author = f.join('author'), reader = f.join('reader');
   const content = '\uFEFFab\uFEFFcdefghij\uFEFF\uFEFFklm';
   f.call('share_document', { name: 'marks.md', content }, author);
   let input = { name: 'marks.md', limit: 4 }, output = '';

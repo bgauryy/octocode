@@ -126,7 +126,7 @@ fn a_field_at_another_value_stays_as_sent_and_names_the_saved_value() {
 /// validation refuses.
 #[test]
 fn a_private_field_beside_a_cursor_is_never_compared() {
-    for (tool, private) in [("ghSearchRepo", "page"), ("localSearch", "snapshot")] {
+    for (tool, private) in [("ghSearchRepo", "rowOffset"), ("localSearch", "snapshot")] {
         let id = ToolId::from_name(tool).expect("a tool");
         assert!(
             crate::contracts::state_fields(id).contains(private),
@@ -187,11 +187,6 @@ fn a_page_size_keeps_its_note_and_other_request_fields_stay() {
             .any(|note| note.contains("page size it was issued with")),
         "{notes:?}"
     );
-    let sent = json!({"cursor": "issued", "queries": [{"operation": "search"}]});
-    assert_eq!(
-        against("ghSearchRepo", &sent, &saved),
-        (sent, BesideCursor::AsSent)
-    );
     let sent = json!({"cursor": "issued", "operation": "search", "unknownField": 1});
     let (input, read) = against("ghSearchRepo", &sent, &saved);
     assert_eq!(input, json!({"cursor": "issued", "unknownField": 1}));
@@ -199,5 +194,124 @@ fn a_page_size_keeps_its_note_and_other_request_fields_stay() {
     assert!(
         matches!(&read, BesideCursor::Holds(holds) if holds.contains("`operation`")),
         "{read:?}"
+    );
+}
+
+/// A cursor sent with the `queries` it continues reads its page: rows that
+/// ask for what the saved query reads, or part of it, have one reading, its
+/// next page, and the note says they were not applied. Replays two calls
+/// agents made (the same row again, and the row with fewer sections).
+#[test]
+fn queries_the_saved_query_already_reads_beside_a_cursor_read_its_page() {
+    let row = json!({"operation": "pullRequest", "owner": "a", "repo": "b", "number": 7, "sections": ["files", "reviewComments"]});
+    let mut fewer = row.clone();
+    fewer["sections"] = json!(["reviewComments"]);
+    let saved = json!({"queries": [row]});
+    for queries in [
+        json!([row]),
+        json!([fewer]),
+        row.clone(),
+        json!([{"number": 7}]),
+        json!([]),
+    ] {
+        for size in [None, Some(900)] {
+            let mut sent = json!({"cursor": "issued", "queries": queries, "mainGoal": "g"});
+            if let Some(size) = size {
+                sent["responseChars"] = json!(size);
+            }
+            let (input, read) = against("ghGetHistoryItem", &sent, &saved);
+            assert_eq!(
+                input,
+                json!({"cursor": "issued", "mainGoal": "g"}),
+                "{sent}"
+            );
+            let notes = held_notes(read);
+            assert!(
+                notes
+                    .iter()
+                    .any(|note| note.contains("`queries` beside `cursor`")
+                        && note.contains(r#"{"cursor":"…"} alone"#)),
+                "{sent}: {notes:?}"
+            );
+            crate::contracts::validate("ghGetHistoryItem", input).expect("the cursor alone");
+        }
+    }
+}
+
+/// Rows that ask for another item, a section or a filter the saved query
+/// does not hold ask for another answer: the call is refused as sent, so no
+/// page of one pull request answers a question about another.
+#[test]
+fn queries_for_another_answer_beside_a_cursor_stay_refused() {
+    let row = json!({"operation": "pullRequest", "owner": "a", "repo": "b", "number": 7, "sections": ["files"], "include": ["a/*", "b/*"]});
+    let saved = json!({"queries": [row]});
+    for (field, value) in [
+        ("number", json!(8)),
+        ("repo", json!("c")),
+        ("operation", json!("issue")),
+        ("sections", json!(["files", "reviews"])),
+        ("include", json!(["a/*"])),
+        ("matchString", json!(["x"])),
+        ("unknownField", json!(1)),
+    ] {
+        let mut other = row.clone();
+        other[field] = value;
+        for queries in [json!([other]), json!([row, other]), json!(["text"])] {
+            let sent = json!({"cursor": "issued", "queries": queries});
+            let (input, read) = against("ghGetHistoryItem", &sent, &saved);
+            assert_eq!(input, sent, "left as sent");
+            assert!(!matches!(read, BesideCursor::Held(_)), "{sent}: {read:?}");
+            crate::contracts::validate("ghGetHistoryItem", sent).expect_err("refused");
+        }
+    }
+}
+
+/// A compare walk is pinned to the commits its tags named, so the first
+/// call's own query beside its cursor differs there: the refusal names those
+/// fields and what the cursor holds, and nothing that agrees.
+#[test]
+fn the_first_calls_query_beside_a_pinned_cursor_is_told_the_pins() {
+    let first = json!({"operation": "compare", "owner": "a", "repo": "b", "baseRef": "v1", "headRef": "v2"});
+    let mut pinned = first.clone();
+    pinned["baseRef"] = json!("aaaa1111");
+    pinned["headRef"] = json!("bbbb2222");
+    let saved = json!({"queries": [pinned]});
+    let sent = json!({"cursor": "issued", "queries": [first]});
+    let (input, read) = against("ghGetHistoryItem", &sent, &saved);
+    assert_eq!(input, sent, "left as sent");
+    let BesideCursor::Holds(holds) = read else {
+        panic!("the pins are named: {read:?}");
+    };
+    for told in [
+        r#"`queries[0].baseRef: "aaaa1111"`"#,
+        r#"`queries[0].headRef: "bbbb2222"`"#,
+    ] {
+        assert!(holds.contains(told), "{told}: {holds}");
+    }
+    assert!(
+        !holds.contains("owner") && !holds.contains("operation"),
+        "{holds}"
+    );
+}
+
+/// The brief beside a cursor is the continuing call's own: it passes as
+/// sent, compared with nothing, and the call validates.
+#[test]
+fn a_brief_beside_a_cursor_passes_as_sent() {
+    let saved = json!({"queries": [{"path": ".", "matchString": ["x"]}]});
+    let sent = json!({"cursor": "issued", "mainGoal": "g", "reasoning": "r"});
+    let (input, read) = against("localSearch", &sent, &saved);
+    assert_eq!(read, BesideCursor::AsSent);
+    assert_eq!(input, sent);
+    crate::contracts::validate("localSearch", input).expect("a cursor with a brief is valid");
+    let sent = json!({"cursor": "issued", "mainGoal": "g", "path": "."});
+    let (input, read) = against("localSearch", &sent, &saved);
+    assert_eq!(input["mainGoal"], "g", "{input}");
+    let BesideCursor::Held(notes) = read else {
+        panic!("a query field at its saved value is held: {read:?}");
+    };
+    assert!(
+        notes.iter().all(|note| !note.contains("mainGoal")),
+        "{notes:?}"
     );
 }

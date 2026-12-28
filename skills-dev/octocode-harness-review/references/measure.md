@@ -6,7 +6,7 @@ Take every number before the change and again after it, on the same tasks and a 
 
 ## Pin the binary
 
-`$DEV pin` prints the frozen copy's `path` and `sha256`, or answers `noBinary` when nothing is built: run `$DEV build:dev` first. Every measured call carries the environment in SKILL.md step 1; the launcher reports an ignored override only on stderr.
+`dev pin` prints the frozen copy's `path` and `sha256`, or answers `noBinary` when nothing is built: run `dev build:dev` first. Every measured call carries the environment in SKILL.md step 1; the launcher reports an ignored override only on stderr.
 
 ## Fixed cost per session
 
@@ -22,7 +22,7 @@ node skills/octocode-agentic/scripts/mcp-surface.mjs size .octocode/octocode-har
 
 ## Fresh agents for the numbers
 
-Use agents with no project instructions, skills or memory. Cover search → fetch, symbol trace, GitHub search → read, history, package lookup, large file, many hits and a paginated walk. Reuse the `packages/octocode-benchmark` tasks: workflow chains in `CHECKS.md`, and questions W1–W10 (`questions/workflows/`) with stored numbers.
+Use agents with no project instructions, skills or memory. Cover search → fetch, symbol trace, GitHub search → read, history, package lookup, large file, many hits and a paginated walk. Use the [GitHub research questions](../../../packages/octocode-benchmark/README.md#questions) for paired GitHub evaluations.
 
 ```bash
 node skills-dev/octocode-harness-review/scripts/harness-tally.mjs <transcript.jsonl>... [--before <tally.json>]
@@ -36,4 +36,4 @@ Research this repo only through local Octocode MCP/CLI and graph; log each waste
 
 ## Engine time
 
-`$DEV profile <tool> '<query json>'` (`--help` lists phases and options).
+`dev profile <tool> '<query json>'` (`--help` lists phases and options).

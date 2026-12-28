@@ -32,8 +32,14 @@ async fn bulk_queries_preserve_indexes_and_isolate_domain_failures() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["index"], 0);
     assert_eq!(rows[1]["index"], 1);
-    assert_eq!(rows[0]["data"]["content"], "1\tfirst\n");
-    assert_eq!(rows[1]["data"]["content"], "1\tsecond\n");
+    assert_eq!(
+        rows[0]["data"]["content"],
+        octocode_runtime_base::response::numbered::fixture_rows("1\tfirst\n")
+    );
+    assert_eq!(
+        rows[1]["data"]["content"],
+        octocode_runtime_base::response::numbered::fixture_rows("1\tsecond\n")
+    );
     assert!(!successful.all_failed);
 
     let mixed = runtime
@@ -114,8 +120,8 @@ async fn host_options_environment_controls_embedded_tool_availability() {
         ..HostOptions::default()
     })
     .expect("embedded runtime with explicit environment");
-    assert!(runtime.is_available("astSearch"));
-    let catalog = runtime.catalog();
+    assert!(runtime.is_available("structureSearch"));
+    let catalog = runtime.catalog().expect("machine catalog");
     {
         let name = "ghCloneRepo";
         assert!(!runtime.is_available(name), "{name}");
@@ -157,7 +163,7 @@ async fn runtime_catalog_lists_available_tools() {
             .all(|tool| tool["outputSchema"].is_object()),
         "internal output schemas must remain available for runtime validation"
     );
-    let catalog = runtime.catalog();
+    let catalog = runtime.catalog().expect("machine catalog");
     assert_eq!(catalog["fingerprint"], internal["fingerprint"]);
     support::checks::assert_absent(&catalog, "outputSchema");
     assert!(

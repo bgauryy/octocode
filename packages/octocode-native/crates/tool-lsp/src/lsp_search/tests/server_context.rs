@@ -8,7 +8,7 @@ use octocode_test_support::json_fixture;
 /// `options` merged over them, as a user's server configuration sets them.
 pub(super) fn rust_server_config(
     options: serde_json::Value,
-) -> octocode_engine::lsp::types::LspLanguageServerConfig {
+) -> octocode_lsp::types::LspLanguageServerConfig {
     fn merge(into: &mut serde_json::Value, from: serde_json::Value) {
         match (into, from) {
             (serde_json::Value::Object(into), serde_json::Value::Object(from)) => {
@@ -19,9 +19,9 @@ pub(super) fn rust_server_config(
             (into, from) => *into = from,
         }
     }
-    let mut initialization = octocode_engine::lsp::config::rust_analyzer_headless_options();
+    let mut initialization = octocode_lsp::config::rust_analyzer_headless_options();
     merge(&mut initialization, options);
-    octocode_engine::lsp::types::LspLanguageServerConfig {
+    octocode_lsp::types::LspLanguageServerConfig {
         command: "rust-analyzer".into(),
         args: None,
         workspace_root: "/repo".into(),

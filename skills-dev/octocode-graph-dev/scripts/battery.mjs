@@ -350,7 +350,7 @@ export async function collectQuery(input, run, options = {}) {
 async function pagedQuery(ctx, tag, input) {
   // Fragment collection uses the schema of the same frozen executable as the measured calls.
   if (!ctx.collections) {
-    const schema = spawnSync(process.execPath, [GRAPH_CLI, 'schema', 'graphQuery', '--view', 'output'], {
+    const schema = spawnSync(process.execPath, [GRAPH_CLI, 'schema', 'graphQuery', '--view', 'output', '--json'], {
       cwd: ctx.cwd, env: { ...process.env, NODE_ENV: 'development', OCTOCODE_NATIVE_BIN: ctx.bin }, encoding: 'utf8', maxBuffer: 1 << 26,
     });
     if (schema.status !== 0) throw new Error(`graphQuery output schema failed: ${schema.stderr}`);

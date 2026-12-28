@@ -195,7 +195,7 @@ test('the service-worker-state flow enables once after all replay subscriptions 
     );
   }));
 
-test('a unique worker URL is selectable and cross-type ambiguity is refused', async () => {
+test('a URL picks a page over a worker; a worker is chosen by URL when no page matches; same-type ambiguity is refused', async () => {
   const worker = {
     id: 'worker',
     type: 'service_worker',
@@ -214,21 +214,41 @@ test('a unique worker URL is selectable and cross-type ambiguity is refused', as
     activate: async () => {},
   });
   const options = { targetUrl: 'worker.js', strict: true };
-  const selected = await selectTarget(endpoint([worker]), options, () => {});
-  assert.equal(selected.targetInfo?.id, worker.id);
+  const select = (targets, extra = {}) =>
+    selectTarget(endpoint(targets), { ...options, ...extra }, () => {});
+  // No page matches the URL: the URL alone reaches the worker.
+  assert.equal((await select([worker])).targetInfo?.id, worker.id);
+  // A page and a worker share the URL: the page wins, in either order.
+  for (const targets of [
+    [worker, page],
+    [page, worker],
+  ])
+    assert.equal((await select(targets)).targetInfo.id, page.id);
+  // --target-type names the worker.
+  assert.equal(
+    (await select([worker, page], { targetType: 'service_worker' })).targetInfo
+      .id,
+    worker.id
+  );
+  // Two targets of the chosen type still match: the selection refuses.
+  const twin = (base, id) => ({
+    ...base,
+    id,
+    webSocketDebuggerUrl: `ws://${id}`,
+  });
   await assert.rejects(
-    selectTarget(endpoint([worker, page]), options, () => {}),
+    select([worker, page, twin(page, 'page-2')]),
     /Ambiguous target/
   );
-  assert.equal(
-    (
-      await selectTarget(
-        endpoint([worker, page]),
-        { ...options, targetType: 'page' },
-        () => {}
-      )
-    ).targetInfo.id,
-    page.id
+  await assert.rejects(
+    select([worker, twin(worker, 'worker-2'), page], {
+      targetType: 'service_worker',
+    }),
+    /Ambiguous target/
+  );
+  await assert.rejects(
+    select([worker, twin(worker, 'worker-2')]),
+    /Ambiguous target/
   );
   assert.equal(
     (await selectTarget(endpoint([worker, page]), { strict: true }, () => {}))

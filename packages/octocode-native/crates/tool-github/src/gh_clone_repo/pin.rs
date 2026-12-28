@@ -14,6 +14,9 @@ pub(super) struct Pin {
     pub(super) label: String,
     /// `owner`/`repo` is the canonical name of a renamed repository.
     pub(super) renamed: bool,
+    /// REST stated the repository private: its metadata read, or a page of
+    /// it this credential already holds. Nothing more is asked to know it.
+    pub(super) private: bool,
 }
 
 /// Resolve and authorize the clone's commit with the caller's credential on
@@ -29,10 +32,13 @@ pub(super) async fn pin(
     let transport = &provider.transport;
     // Without a ref, the default branch's name and its head commit load
     // together: `HEAD` is that branch's head, so both answers name one commit.
-    let (label, commit) = match query.ref_.as_deref() {
+    let (label, commit, private) = match query.ref_.as_deref() {
         Some(reference) => (
             reference.to_owned(),
             transport.commit_sha(owner, repo, reference, request).await,
+            transport
+                .holds_private_repository(owner, repo, request)
+                .await,
         ),
         None => {
             let (metadata, head) = tokio::join!(
@@ -40,7 +46,7 @@ pub(super) async fn pin(
                 transport.commit_sha(owner, repo, "HEAD", request),
             );
             match metadata {
-                Ok(metadata) => (metadata.default_branch, head),
+                Ok(metadata) => (metadata.default_branch, head, metadata.private),
                 Err(api) => return Err(refused(provider, query, "HEAD", api, request).await),
             }
         }
@@ -49,12 +55,12 @@ pub(super) async fn pin(
         Ok(commit) => commit,
         Err(api) => return Err(refused(provider, query, &label, api, request).await),
     };
-    let canonical = octocode_tools_shared::gh_shared::canonical_repo(
+    let canonical = crate::gh_shared::canonical_repo(
         provider,
         owner,
         repo,
         request,
-        octocode_tools_shared::gh_shared::RenameCheck::Redirected,
+        crate::gh_shared::RenameCheck::Redirected,
     )
     .await
     .map_err(CloneFailure::Provider)?;
@@ -66,6 +72,7 @@ pub(super) async fn pin(
         commit,
         label,
         renamed,
+        private,
     })
 }
 
@@ -86,14 +93,9 @@ async fn refused(
     // exists, as every read does.
     if missing_repository
         && let CloneFailure::Clone(error) = &mut failure
-        && octocode_tools_shared::gh_shared::failed_read::owner_missing(
-            provider,
-            &query.owner,
-            request,
-        )
-        .await
+        && crate::gh_shared::failed_read::owner_missing(provider, &query.owner, request).await
     {
-        octocode_tools_shared::gh_shared::failed_read::state_missing_owner(
+        crate::gh_shared::failed_read::state_missing_owner(
             &mut error.message,
             &mut error.hints,
             &mut error.calls,
@@ -102,7 +104,7 @@ async fn refused(
     }
     if missing_ref
         && let CloneFailure::Clone(error) = &mut failure
-        && let Some(retry) = octocode_tools_shared::gh_shared::default_branch_retry(
+        && let Some(retry) = crate::gh_shared::default_branch_retry(
             provider,
             octocode_runtime_base::id::ToolId::GhCloneRepo,
             octocode_runtime_base::response::result::query_row(query, &[]),
@@ -133,10 +135,10 @@ pub(super) fn api_refusal(
     match (api.kind, api.reason) {
         // The message names the ref and `viewRefs` lists the refs it could
         // name: no hint restates them.
-        (_, Some(ProviderErrorReason::RefNotFound)) => {
-            Ok(CloneFailure::Clone(GitError {
+        (_, Some(ProviderErrorReason::RefNotFound)) => Ok(CloneFailure::Clone(
+            GitError {
                 calls: Some(Box::new(serde_json::json!({
-                    "viewRefs": octocode_tools_shared::gh_shared::ref_recovery(&query.owner, &query.repo)
+                    "viewRefs": crate::gh_shared::ref_recovery(&query.owner, &query.repo)
                 }))),
                 ..GitError::new(
                     ErrorCode::NotFound,
@@ -146,8 +148,8 @@ pub(super) fn api_refusal(
                     ),
                 )
             }
-            .answered(status)))
-        }
+            .answered(status),
+        )),
         (ProviderErrorKind::NotFound, _) => Ok(CloneFailure::Clone(
             repository_not_found(query).answered(status),
         )),

@@ -89,6 +89,23 @@ pub(super) fn attach_page(
         &mut budget,
         cancel,
     )?;
-    row["sourceEvidence"] = serde_json::to_value(projected).map_err(encoding_error)?;
+    let mut evidence = serde_json::to_value(projected).map_err(encoding_error)?;
+    whole_byte_counts(&mut evidence);
+    row["sourceEvidence"] = evidence;
     Ok(())
+}
+
+/// Each snapshot's `bomBytes` as the integer it is: the wire type reads the
+/// contract's closed set of byte counts as floats (`0.0`).
+fn whole_byte_counts(evidence: &mut Value) {
+    for snapshot in evidence["snapshots"].as_array_mut().into_iter().flatten() {
+        // A whole float prints without a fraction (`0`), which reads back
+        // as the integer.
+        if let Some(count) = snapshot["bomBytes"]
+            .as_f64()
+            .and_then(|count| count.to_string().parse::<u64>().ok())
+        {
+            snapshot["bomBytes"] = Value::from(count);
+        }
+    }
 }

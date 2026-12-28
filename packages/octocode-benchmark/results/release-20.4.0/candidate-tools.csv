@@ -1,0 +1,17 @@
+build,tool,interface,rating,calls,checkGroup,checksPassed,checksTotal,rejectedInvalid,invalidTotal,listingBytes,nativeSha256
+20.4.0+9bcd0599,localSearch,mcp,Pass,56,localSearch,41,41,3,3,1375,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b
+20.4.0+9bcd0599,localFetch,mcp,Pass,124,localFetch,172,172,3,3,1961,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b
+20.4.0+9bcd0599,structureSearch,mcp,Pass,110,structureSearch,74,74,3,3,4493,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b
+20.4.0+9bcd0599,lspSearch,mcp,Pass,72,lspSearch,97,97,3,3,2670,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b
+20.4.0+9bcd0599,clasify,mcp,Pass,30,clasify,31,31,3,3,4075,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b
+20.4.0+9bcd0599,graphBuild,graph-cli,Pass,8,graph,85,85,3,3,,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b
+20.4.0+9bcd0599,graphQuery,graph-cli,Pass,38,graph,85,85,3,3,,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b
+20.4.0+9bcd0599,ghSearchRepo,mcp,Pass,12,ghSearchRepo,33,33,3,3,2443,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b
+20.4.0+9bcd0599,artifactSearch,mcp,Pass,26,artifactSearch,40,40,3,3,1866,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b
+20.4.0+9bcd0599,ghSearchCode,mcp,Pass,19,ghSearchCode,36,36,3,3,1893,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b
+20.4.0+9bcd0599,ghStructure,mcp,Pass,15,ghStructure,21,21,3,3,1787,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b
+20.4.0+9bcd0599,ghGetHistoryItem,mcp,Pass,39,ghGetHistoryItem,70,70,3,3,2470,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b
+20.4.0+9bcd0599,ghGetFileContent,mcp,Pass,55,ghGetFileContent,88,88,3,3,2446,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b
+20.4.0+9bcd0599,ghSearchHistory,mcp,Pass,31,ghSearchHistory,58,58,3,3,3724,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b
+20.4.0+9bcd0599,securityCheck,mcp,Pass,49,securityCheck,84,84,3,3,2481,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b
+20.4.0+9bcd0599,ghCloneRepo,mcp,Pass,4,ghCloneRepo,15,15,3,3,1047,a88ec80346e0f1ec42a497d285da00c49394ec00931c65c186cf07701a0d809b

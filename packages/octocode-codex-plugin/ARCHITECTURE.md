@@ -8,7 +8,7 @@ This package owns distribution metadata and assembly of public skills, including
 - Root `skills/octocode-get-started/` owns public onboarding for CLI and both plugins. It is staged unchanged with the other public skills.
 - `scripts/build.ts` runs `buildPlugin` from `packages/octocode-mcp/scripts/build-plugin.mjs`, the build both host plugins share (skills, onboarding, license); this package adds only the Codex manifest, `mcp.json` and the logo.
 - Root `skills/` owns all public workflows. `buildPlugin` stages them with `packages/octocode-mcp/scripts/stage-skills.mjs`, including per-skill file lists. Beta and repository development skills are outside this source collection.
-- The MCP package's version becomes an exact `npx -y octocode-mcp@VERSION` pin in generated `mcp.json`. No token variables or fixed working directory are embedded.
+- The MCP package's version becomes an exact `npx -y @octocodeai/octocode-mcp@VERSION` pin in generated `mcp.json`. No token variables or fixed working directory are embedded.
 - Root `assets/icon.png` (the logo cropped square, for the composer icon and the plugin list) and `LICENSE` supply branding and licensing.
 
 Build prerequisites are the normal config and CLI builds. The workspace task runner orders this package after `octocode-mcp`. Generated plugin files, copied skills, and assets stay ignored; the npm archive contains their built contents at its root. Codex does not run npm lifecycle scripts when downloading a plugin.

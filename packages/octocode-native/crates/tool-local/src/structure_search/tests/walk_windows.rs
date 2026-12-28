@@ -161,7 +161,7 @@ fn files_past_the_scan_window_continue_to_every_entry() {
             let query = &lead["input"]["queries"][0];
             query
                 .get("scanOffset")
-                .filter(|_| query.get("page").is_none())
+                .filter(|_| query.get("rowOffset").is_none())
                 .cloned()
         })
         .collect::<Vec<_>>();
@@ -259,10 +259,10 @@ fn a_window_offers_at_most_one_walk_continuation() {
                 TimeWindow::Paused,
             ] {
                 for requested in [10, maximum] {
-                    for total_pages in [1, 2] {
+                    for end in [requested, requested / 2] {
                         let cut = Cut {
-                            page: 1,
-                            total_pages,
+                            offset: 0,
+                            end,
                             total: requested,
                             requested,
                             available: requested + usize::from(limit_cut),
@@ -291,15 +291,15 @@ fn a_window_offers_at_most_one_walk_continuation() {
                         let lead = out["next"]
                             .get("nextPage")
                             .map(|lead| &lead["input"]["queries"][0])
-                            .filter(|query| query.get("page").is_none())
+                            .filter(|query| query.get("rowOffset").is_none())
                             .map(kind);
                         let expected = cut.walk_lead().map(|lead| match lead {
                             Move::Resume { .. } => "resume",
                             Move::Window { .. } => "window",
-                            Move::Page { .. } => unreachable!("a walk lead never pages"),
+                            Move::Page { .. } => panic!("a walk lead never pages"),
                         });
                         assert_eq!(lead, expected, "{out}");
-                        if total_pages > 1 {
+                        if end < requested {
                             assert!(lead.is_none(), "the window's own pages first: {out}");
                         } else if limit_cut && time_cut.is_none() {
                             assert_eq!(lead, Some("window"), "{out}");
@@ -312,4 +312,35 @@ fn a_window_offers_at_most_one_walk_continuation() {
         }
     }
     assert_eq!(seen.len(), 2, "both continuations are reached: {seen:?}");
+}
+
+/// A walk its window clipped knows only a floor of the listing: no page of
+/// that window states an exact `pagination.total` (the window's own rows),
+/// its first pages included; `atLeast` states the floor (audit A4: a files
+/// listing of 37,106 entries stated `total: 10000` on page 1).
+#[test]
+fn no_page_of_a_clipped_window_states_its_rows_as_the_total() {
+    let root = Fixture::new();
+    for at in 0..12 {
+        root.write(&format!("f{at:02}.rs"), "pub fn item() {}\n");
+    }
+    let query = json!({"operation": "files", "path": root.0});
+    let pages = with_window(8, || walk_pages_budget(&root.0, query, Some(120)));
+    let clipped = pages
+        .iter()
+        .filter(|page| page.get("clipped").is_some())
+        .collect::<Vec<_>>();
+    assert!(clipped.len() > 1, "the window spans pages: {pages:?}");
+    for page in clipped {
+        let published = octocode_runtime_base::test_support::published(
+            octocode_runtime_base::id::ToolId::StructureSearch,
+            page,
+        );
+        let data = &published["results"][0]["data"];
+        assert!(
+            data["pagination"].get("total").is_none(),
+            "a clipped window states no exact total: {data}"
+        );
+        assert!(data["atLeast"].as_u64().is_some(), "{data}");
+    }
 }

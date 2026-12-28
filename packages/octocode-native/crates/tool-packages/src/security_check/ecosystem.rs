@@ -6,7 +6,7 @@
 //! ecosystems are distributions and which have a registry reader comes from
 //! the contract's `security` block; the registry provider each reader maps to
 //! is the only fact native adds.
-use crate::artifact::ArtifactError;
+use crate::artifact::{ArtifactError, VersionSpec, bare, is_branch, read_as, spec_of, unpinned};
 use octocode_contract_types::{ArtifactType, ErrorCode, SecurityCheckQueryPackageEcosystem};
 use octocode_runtime_base::contracts::security::security_contract;
 
@@ -72,6 +72,103 @@ pub(super) fn registry(ecosystem: Ecosystem) -> Result<Option<ArtifactType>, Art
         .has_registry_reader(&ecosystem.to_string())
         .then(|| provider(ecosystem))
         .flatten())
+}
+
+/// The one version `requested` names in `ecosystem`, as the ecosystem spells
+/// it and OSV is asked about it. `None` for a range, a wildcard, a tag or a
+/// branch: OSV answers such a text as it would a version, and that answer is
+/// about no release. A registry's
+/// ecosystem is read as its lookup reads it ([`spec_of`]). Where no registry
+/// is read nothing resolves them, and only the form the ecosystem writes one
+/// version in is one.
+pub(super) fn one_version(ecosystem: Ecosystem, requested: &str) -> Option<String> {
+    let version = bare(requested);
+    match ecosystem {
+        Ecosystem::Npm
+        | Ecosystem::Pypi
+        | Ecosystem::Crates
+        | Ecosystem::Maven
+        | Ecosystem::Nuget
+        | Ecosystem::Go
+        | Ecosystem::Packagist
+        | Ecosystem::Rubygems => {
+            return match spec_of(provider(ecosystem)?, requested) {
+                VersionSpec::Exact(version) => {
+                    (!names_branch(ecosystem, &version)).then_some(version)
+                }
+                VersionSpec::Tag(_) | VersionSpec::Range(_) => None,
+            };
+        }
+        // All three numbers, which these registries require: `1.7` is a
+        // requirement.
+        Ecosystem::Pub | Ecosystem::Hex | Ecosystem::SwiftUrl => {
+            matches!(VersionSpec::parse(version), VersionSpec::Exact(_)).then_some(version)
+        }
+        // A tag as the action's repository spells it; `v4` is one that moves.
+        Ecosystem::GitHubActions => {
+            let tag = unpinned(requested);
+            super::osv::is_whole_tag(tag).then_some(tag)
+        }
+        Ecosystem::Cran | Ecosystem::Bioconductor => is_r_version(version).then_some(version),
+        Ecosystem::Debian
+        | Ecosystem::Ubuntu
+        | Ecosystem::Alpine
+        | Ecosystem::RockyLinux
+        | Ecosystem::AlmaLinux
+        | Ecosystem::RedHat
+        | Ecosystem::Suse
+        | Ecosystem::OpenSuse
+        | Ecosystem::Wolfi
+        | Ecosystem::Chainguard
+        | Ecosystem::Alpaquita
+        | Ecosystem::Mageia
+        | Ecosystem::OpenEuler
+        | Ecosystem::AzureLinux => is_distro_version(version).then_some(version),
+    }
+    .map(str::to_owned)
+}
+
+/// Whether `version` names a branch `ecosystem` lists among its versions. OSV
+/// orders `7.1.x-dev` before 7.1.0, so it reports what the branch has fixed
+/// and clears what it has not.
+pub(super) fn names_branch(ecosystem: Ecosystem, version: &str) -> bool {
+    ecosystem == Ecosystem::Packagist && is_branch(version.trim())
+}
+
+/// The warning for a `requested` version checked as `read`, when `ecosystem`
+/// does not write it so.
+pub(super) fn reading_of(ecosystem: Ecosystem, requested: &str, read: &str) -> Option<String> {
+    match provider(ecosystem) {
+        Some(kind) => crate::artifact::reading_of(kind, requested, read),
+        None if ecosystem == Ecosystem::GitHubActions => read_as(requested, read, &["", "v"]),
+        None => read_as(requested, read, &[""]),
+    }
+}
+
+/// R's `package_version`: two or more numbers, `.` or `-` between them.
+fn is_r_version(version: &str) -> bool {
+    version.contains(['.', '-'])
+        && version
+            .split(['.', '-'])
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A dpkg, apk or rpm version, `[epoch:]version[-revision]`: it starts with a
+/// digit and holds `~` and `^` only inside, where they order it
+/// (`3.0.11-1~deb12u2`); before the number, they are operators. A part `x` is
+/// a wildcard and `..` a range.
+fn is_distro_version(version: &str) -> bool {
+    let number = version.split_once(':').map_or(version, |(_, rest)| rest);
+    [version, number]
+        .iter()
+        .all(|text| text.starts_with(|c: char| c.is_ascii_digit()))
+        && version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".+~^_:-".contains(c))
+        && !version.contains("..")
+        && !version
+            .split(['.', '-'])
+            .any(|part| matches!(part, "x" | "X"))
 }
 
 /// Whether `ecosystem` matches versions per release: a Linux distribution that
@@ -253,4 +350,4 @@ pub(super) fn check_release(
 
 #[cfg(test)]
 #[path = "ecosystem_tests.rs"]
-mod tests;
+pub(super) mod tests;

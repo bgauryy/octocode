@@ -29,7 +29,9 @@ test('accepted HTML renders the saved audit without collecting again or changing
   assert.deepEqual(JSON.parse(result.stdout), { output: join(dir, 'context-audit.html'), render: 'unverified' });
   assert.equal(readFileSync(source, 'utf8'), original);
   assert.equal(existsSync(marker), false);
-  assert.match(readFileSync(join(dir, 'context-audit.html'), 'utf8'), /Context audit/);
+  const html = readFileSync(join(dir, 'context-audit.html'), 'utf8');
+  assert.match(html, /Context audit/);
+  assert.match(html, /overflow-wrap:\s*anywhere/);
 });
 
 test('invalid saved evidence does not replace a previous HTML report', t => {

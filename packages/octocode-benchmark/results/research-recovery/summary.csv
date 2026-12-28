@@ -1,0 +1,5 @@
+model,arm,answers,quality,depth,supported,split,startupMs,sessionMs,medianSeconds,p95Seconds,input,cached,uncached,output,firstFresh,laterFresh,requests,actions,failedActions,errors,notFound,warnings,empty,partial,missedMatches,retry,duplicate,cliErrorText,compactions,firstInput,firstCached
+Astra,gh,30,9.3833,3.8667,7,8,519,798926,24.99,52.98,3905602,3828887,76715,27025,28311,48404,100,80,2,2,3,0,0,0,0,0,0,3,0,7702,0
+Astra,MCP,30,9.5,3.8833,6,11,2749,783002,23.04,51.69,5055995,4968401,87594,27364,23478,64116,108,73,1,1,1,18,5,1,54,0,0,0,0,6693,5120
+Sol,gh,30,9.55,3.8333,6,8,544,852218,27.44,45.04,7295846,7146513,149333,26150,25578,123755,102,83,7,7,1,0,0,0,0,0,0,4,0,7692,0
+Sol,MCP,30,9.5167,3.8167,5,9,2870,760640,23.31,46.95,7209047,7067610,141437,25132,19884,121553,104,77,4,5,5,36,8,0,35,0,0,0,0,6693,4864

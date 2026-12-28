@@ -42,6 +42,34 @@ impl RowOrigin {
     }
 }
 
+/// The saved request `input` as its rows answer it: each of its queries at
+/// the index the row it runs is published under (`origin`), so a surface
+/// reads a continued row's own query at that row's `index`, as it reads a
+/// fresh one. A saved request of several rows holds only the rows that read
+/// on; an index none of them answers holds null.
+pub(crate) fn as_published(input: &Value, origin: &RowOrigin) -> Value {
+    let Some(queries) = input.get("queries").and_then(Value::as_array) else {
+        return input.clone();
+    };
+    if *origin == RowOrigin::Request {
+        return input.clone();
+    }
+    let mut placed: Vec<Value> = Vec::new();
+    for (position, query) in queries.iter().enumerate() {
+        let index = origin.of(position);
+        if placed.len() <= index {
+            placed.resize(index + 1, Value::Null);
+        }
+        // Fan-out rows of one query share its index: the query is the same.
+        if placed[index].is_null() {
+            placed[index] = query.clone();
+        }
+    }
+    let mut input = input.clone();
+    input["queries"] = Value::Array(placed);
+    input
+}
+
 /// Publish each row of an envelope under the query it answers.
 pub(crate) fn inherit(structured: &mut Value, origin: &RowOrigin) {
     if *origin == RowOrigin::Request {

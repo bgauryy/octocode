@@ -84,6 +84,19 @@ pub(super) async fn scan_text(
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     let scanned = blocking_cancellable(cancel, move |stopped| {
+        let mut options = options;
+        if Path::new(&base).is_dir()
+            && let Ok(obtained) = octocode_tools_shared::workspace_walk::obtain_snapshot(
+                Path::new(&base),
+                &walk_policy,
+                options.ignore,
+                true,
+                &walk_include,
+                stopped,
+            )
+        {
+            options.walk_snapshot = Some(obtained.into_arc());
+        }
         let recorder = Arc::new(listing::Recorder::new(
             &walk_policy,
             &base,

@@ -81,7 +81,7 @@ fn validate_tool_query(
     ) else {
         return Ok(());
     };
-    let Err(error) = super::super::validate_query(tool, query.clone()) else {
+    let Err(error) = super::super::validate_written_query(tool, query.clone()) else {
         return Ok(());
     };
     if error.is_contract_error() {
@@ -144,54 +144,6 @@ fn nearest_known_field(inner: &ValidationIssue) -> Option<String> {
     } else {
         format!("Unknown field: {field}; use {rest} or '{last}'")
     })
-}
-
-/// The `(tool, query)` field names of the embedded contract's `x-toolQuery`
-/// rule.
-fn tool_query_rule() -> Option<(&'static str, &'static str)> {
-    static RULES: std::sync::OnceLock<Vec<(&'static str, &'static str, &'static str)>> =
-        std::sync::OnceLock::new();
-    fn collect(value: &'static Value, rules: &mut Vec<(&'static str, &'static str, &'static str)>) {
-        match value {
-            Value::Object(fields) => {
-                if let Some(rule) = fields.get("x-toolQuery")
-                    && let (Some(id), Some(tool), Some(query)) = (
-                        rule["id"].as_str(),
-                        rule["tool"].as_str(),
-                        rule["query"].as_str(),
-                    )
-                    && !rules.iter().any(|(known, ..)| *known == id)
-                {
-                    rules.push((id, tool, query));
-                }
-                for value in fields.values() {
-                    collect(value, rules);
-                }
-            }
-            Value::Array(items) => {
-                for value in items {
-                    collect(value, rules);
-                }
-            }
-            _ => {}
-        }
-    }
-    RULES
-        .get_or_init(|| {
-            let mut rules = Vec::new();
-            if let Ok(contract) = crate::contracts::parsed_contract() {
-                collect(contract, &mut rules);
-            }
-            rules
-        })
-        .first()
-        .map(|(_, tool, query)| (*tool, *query))
-}
-
-/// The `(tool, query)` field names of the `x-toolQuery` rule an object
-/// declaring the fields `known` follows: both are among them.
-pub(crate) fn tool_query_pair(known: &[&str]) -> Option<(&'static str, &'static str)> {
-    tool_query_rule().filter(|(tool, query)| known.contains(tool) && known.contains(query))
 }
 
 fn validate_order(
@@ -326,10 +278,14 @@ fn validate_tokens(
     let mut compact = String::new();
     let mut end = 0;
     for matched in ignore.find_iter(text) {
-        compact.push_str(&text[end..matched.start()]);
+        if let Some(piece) = text.get(end..matched.start()) {
+            compact.push_str(piece);
+        }
         end = matched.end();
     }
-    compact.push_str(&text[end..]);
+    if let Some(tail) = text.get(end..) {
+        compact.push_str(tail);
+    }
     let minimum = tokens["minimum"]
         .as_f64()
         .ok_or_else(|| internal("x-numericTokens requires minimum".into()))?;
@@ -337,9 +293,11 @@ fn validate_tokens(
         .as_f64()
         .ok_or_else(|| internal("x-numericTokens requires maximum".into()))?;
     for matched in pattern.find_iter(&compact) {
-        let valid = compact[matched.range]
-            .parse::<f64>()
-            .is_ok_and(|number| number.is_finite() && number >= minimum && number <= maximum);
+        let valid = compact.get(matched.range()).is_some_and(|token| {
+            token
+                .parse::<f64>()
+                .is_ok_and(|number| number.is_finite() && number >= minimum && number <= maximum)
+        });
         if !valid {
             return Err(diagnostic(tokens, path, &[])?);
         }

@@ -3,17 +3,12 @@ use octocode_runtime_base::test_support::{Fixture, simple_policy};
 use serde_json::Value;
 use serde_json::json;
 
-fn run_row(
-    row: &Value,
-    paths: &PathPolicy,
-    security: &octocode_runtime_base::security::ContentSecurity,
-) -> Value {
+fn run_row(row: &Value, paths: &PathPolicy) -> Value {
     let query = serde_json::from_value(row.clone()).expect("canonical match");
     super::super::execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         paths,
-        security,
         &octocode_runtime_base::execution::cancel::NeverCancel,
         Some(1),
     )
@@ -38,12 +33,11 @@ fn continuation_pages_reuse_the_settled_scan_with_identical_output() {
         .collect::<String>();
     std::fs::write(root.0.join("a.ts"), body).expect("file");
     std::fs::write(root.0.join("d.ts"), "other();\n").expect("prefilter skip");
-    let (paths, security) = simple_policy(&root.0);
+    let (paths, _) = simple_policy(&root.0);
     octocode_engine::stamp::settle_written_so_far();
     let first = run_row(
         &json!({"operation":"match","path":root.0,"rule":{"pattern":"console.log($A)"},"parser":"typescript"}),
         &paths,
-        &security,
     );
     let snapshot = octocode_runtime_base::test_support::pinned_snapshot(&first)
         .as_str()
@@ -59,9 +53,9 @@ fn continuation_pages_reuse_the_settled_scan_with_identical_output() {
         let query = next_query(&offering, "nextPage");
         assert!(query.is_object(), "{name}: {offering}");
         last_query = query.clone();
-        let stored = run_row(&query, &paths, &security);
+        let stored = run_row(&query, &paths);
         SCANS.evict(&snapshot);
-        let fresh = run_row(&query, &paths, &security);
+        let fresh = run_row(&query, &paths);
         assert_eq!(
             serde_json::to_string(&stored).expect("json"),
             serde_json::to_string(&fresh).expect("json"),
@@ -73,7 +67,7 @@ fn continuation_pages_reuse_the_settled_scan_with_identical_output() {
     }
     // An edit drops the stored scan: the page restarts from page 1.
     std::fs::write(root.0.join("a.ts"), "console.log(9);\n").expect("edit");
-    let page = run_row(&last_query, &paths, &security);
+    let page = run_row(&last_query, &paths);
     assert_eq!(page["errorCode"], "staleSnapshot", "{page}");
     assert!(!SCANS.holds(&snapshot));
 }

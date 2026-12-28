@@ -71,14 +71,6 @@ export type CdpExceptionDetails = {
   [key: string]: unknown;
 };
 
-export type CdpEvalResult<
-  V = Record<string, unknown> & string & number & boolean,
-> = {
-  result?: CdpRemoteObject<V>;
-  exceptionDetails?: CdpExceptionDetails;
-  [key: string]: unknown;
-};
-
 // Note: `V = unknown` for untyped evaluation; callers reading structured fields narrow or pass `<V>`.
 export type CdpEvaluateResult<V = unknown> = {
   result?: CdpRemoteObject<V>;

@@ -25,3 +25,27 @@ fn a_failed_row_fails_the_batch() {
         );
     }
 }
+
+#[test]
+fn fast_batch_workers_release_computing_share_before_straggler_finishes() {
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let fast_done = AtomicBool::new(false);
+    let barrier = Barrier::new(2);
+    let rows = run_batch(2, &[0usize, 1usize], |&query| {
+        if query == 0 {
+            barrier.wait();
+            fast_done.store(true, Ordering::SeqCst);
+            Ok(0)
+        } else {
+            barrier.wait();
+            while !fast_done.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            Ok(1)
+        }
+    })
+    .expect("batch");
+    assert_eq!(rows, [0, 1]);
+}

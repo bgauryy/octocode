@@ -184,13 +184,20 @@ test('stop drains in-flight setup and late children without enabling or strandin
   );
   barrier.resolve({});
   await stopped;
+  // The worker's setup went out ahead of its resume; cleanup turns its recursion off again.
+  const onWorker = cdp.sent
+    .filter(call => call.sessionId === 'worker')
+    .map(call =>
+      call.method === 'Target.setAutoAttach'
+        ? `${call.method}:${call.params.autoAttach}`
+        : call.method
+    );
+  const resumeAt = onWorker.indexOf('Runtime.runIfWaitingForDebugger');
+  const recursion = onWorker.indexOf('Target.setAutoAttach:true');
+  assert.ok(recursion !== -1 && recursion < resumeAt, String(onWorker));
   assert.ok(
-    !cdp.sent.some(
-      call =>
-        call.method === 'Target.setAutoAttach' &&
-        call.params.autoAttach &&
-        call.sessionId === 'worker'
-    )
+    onWorker.indexOf('Target.setAutoAttach:false') > resumeAt,
+    String(onWorker)
   );
   assert.ok(
     !cdp.sent.some(
@@ -204,7 +211,7 @@ test('stop drains in-flight setup and late children without enabling or strandin
   assert.equal(cdp.eventNames().length, 0);
 });
 
-test('stealth preparation and capture domains finish before their single owner resumes a new worker', async () => {
+test('stealth preparation and capture domains go out before their single owner resumes a new worker', async () => {
   const override = Promise.withResolvers();
   const overrideStarted = Promise.withResolvers();
   const network = Promise.withResolvers();
@@ -244,13 +251,24 @@ test('stealth preparation and capture domains finish before their single owner r
   await applyStealthPatches(cdp);
   const observation = await observeTargetEvents(cdp, ['Network']);
   attach(cdp, 'worker');
-  await overrideStarted.promise;
-  assert.equal(resumed(cdp).length, 0);
-  override.resolve({});
-  await networkStarted.promise;
-  assert.equal(resumed(cdp).length, 0);
-  network.resolve({});
+  await Promise.all([overrideStarted.promise, networkStarted.promise]);
+  // The override and Network.enable go out before the resume on the worker's own session, so
+  // Chrome applies them before it runs; their answers are awaited after the release.
   await running.promise;
+  const onWorker = cdp.sent
+    .filter(call => call.sessionId === 'worker')
+    .map(call => call.method);
+  const resumeAt = onWorker.indexOf('Runtime.runIfWaitingForDebugger');
+  for (const method of ['Network.setUserAgentOverride', 'Network.enable']) {
+    const at = onWorker.indexOf(method);
+    assert.ok(at !== -1 && at < resumeAt, String(onWorker));
+  }
+  override.resolve({});
+  network.resolve({});
+  await new Promise(setImmediate);
+  assert.deepEqual(observation.coverage().targets[0].enabledDomains, [
+    'Network',
+  ]);
   await observation.stop();
   assert.equal(resumed(cdp).length, 1);
   assert.ok(

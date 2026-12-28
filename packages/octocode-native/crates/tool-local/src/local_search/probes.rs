@@ -64,7 +64,7 @@ pub(super) fn skipped_recovery(
     if causes.is_empty() || walk.counts().is_empty() {
         return None;
     }
-    let disclosure = unsearched(causes)?;
+    let disclosure = unsearched(ToolId::LocalSearch, causes)?;
     Some((
         disclosure.text,
         ("includeSkipped", lead(ToolId::LocalSearch, query, causes)),

@@ -1,12 +1,12 @@
 use super::names::{NameEntry, NameFilter, row_names};
-use octocode_contract_types::AstSearchQuerySymbols;
+use octocode_contract_types::StructureSearchQuerySymbols;
 use octocode_runtime_base::id::ToolId;
 use serde_json::{Value, json};
 
 /// The declarations an exact `symbolFilter.terms` entry left out because they only
 /// contain it (`prune` equals `Prune`, so `prunes` is not listed): their
 /// count and distinct names, so a prefix or substring search is not
-/// answered by the one exact name alone. The notice names every one; the
+/// answered by the one exact name alone. The notice lists names when shorter than the call. The
 /// `broadenSearch` lead runs them.
 #[derive(Clone, serde::Serialize)]
 pub(super) struct Suppressed {
@@ -40,11 +40,31 @@ impl Suppressed {
         })
     }
 
+    /// Long lists are more useful as an executable search with locations.
+    pub(super) fn disclosure(&self, q: &StructureSearchQuerySymbols) -> (String, Value) {
+        let lead = Self::lead(q);
+        let size = octocode_engine::json_size::bytes_or(&lead, usize::MAX);
+        if self.names.iter().map(String::len).sum::<usize>() <= size {
+            let notice = self.notice();
+            if notice.len() <= size {
+                return (notice, lead);
+            }
+        }
+        let summary = format!(
+            "Exact terms hid {}. See related[] for substring matches.",
+            octocode_engine::text::counted(self.count as u64, "declaration", "declarations")
+        );
+        (
+            summary,
+            octocode_runtime_base::response::result::required_call(lead),
+        )
+    }
+
     /// Every suppressed name, so none is lost: passing them lists them.
     pub(super) fn notice(&self) -> String {
         let one = self.count == 1;
         format!(
-            "symbolName {} equals a declaration, so {} declaration{} that only contain{} it {} not listed: {}. Pass {} to list {}.",
+            "symbolFilter.terms {} equals a declaration, so {} declaration{} that only contain{} it {} not listed: {}. Pass {} to list {}.",
             self.exact.join(", "),
             self.count,
             if one { "" } else { "s" },
@@ -61,10 +81,10 @@ impl Suppressed {
     }
 
     /// Broaden the exact name filter to include its substring family.
-    pub(super) fn lead(q: &AstSearchQuerySymbols) -> Value {
+    pub(super) fn lead(q: &StructureSearchQuerySymbols) -> Value {
         let mut row = octocode_runtime_base::response::result::query_row(q, &[]);
         row["symbolFilter"]["mode"] = json!("substring");
-        octocode_runtime_base::response::result::restart_query(ToolId::AstSearch, &row)
+        octocode_runtime_base::response::result::restart_query(ToolId::StructureSearch, &row)
     }
 }
 
@@ -115,11 +135,11 @@ impl KindsLeftOut {
         })
     }
 
-    pub(super) fn notice(&self, q: &AstSearchQuerySymbols) -> String {
+    pub(super) fn notice(&self, q: &StructureSearchQuerySymbols) -> String {
         let one = self.count == 1;
         let kinds = self.kinds.join(", ");
         format!(
-            "kinds {} leaves out every declaration named {}: {} of kind{} {kinds}. Add {kinds} to kinds to list {}.",
+            "symbolKinds {} leaves out every declaration named {}: {} of kind{} {kinds}. Add {kinds} to symbolKinds to list {}.",
             q.symbol_kinds
                 .iter()
                 .map(ToString::to_string)
@@ -133,7 +153,7 @@ impl KindsLeftOut {
     }
 
     /// The same query with the left-out kinds added.
-    pub(super) fn lead(&self, q: &AstSearchQuerySymbols) -> Value {
+    pub(super) fn lead(&self, q: &StructureSearchQuerySymbols) -> Value {
         let mut nq = octocode_runtime_base::response::result::query_row(q, &[]);
         let mut kinds = q
             .symbol_kinds
@@ -151,7 +171,7 @@ impl KindsLeftOut {
                 .cloned(),
         );
         nq["symbolKinds"] = json!(kinds);
-        octocode_runtime_base::response::result::restart_query(ToolId::AstSearch, &nq)
+        octocode_runtime_base::response::result::restart_query(ToolId::StructureSearch, &nq)
     }
 }
 

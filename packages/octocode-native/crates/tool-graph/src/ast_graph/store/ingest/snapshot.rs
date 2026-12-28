@@ -18,6 +18,7 @@ pub(super) struct Publish<'a> {
     /// What changed after the build read it, if anything did.
     pub changed: Option<Changed>,
     pub scope_proof: Option<&'a Value>,
+    pub skipped_disclosure: Option<&'a Value>,
     pub build_ms: u64,
     pub registry: RegistryView<'a>,
     pub registry_identity: &'a str,
@@ -81,11 +82,12 @@ pub(super) fn publish_snapshot(
         }
     };
     progress::emit(|| "encoding snapshot".to_owned());
-    let (bytes, digest) = match format::write_for_publish(
+    let (bytes, digest, mut seeded_topology) = match format::write_for_publish(
         &job.projection.tables,
         &staged.graph(),
         job.limits,
         cancel,
+        job.options.snapshots.is_some(),
     ) {
         Ok(encoded) => encoded,
         Err(error) => {
@@ -124,6 +126,7 @@ pub(super) fn publish_snapshot(
         inputs: job.inputs,
         input_proof: job.input_proof,
         scope_proof: job.scope_proof,
+        skipped_disclosure: job.skipped_disclosure,
         build_ms: job.build_ms,
         registry: job.registry,
         registry_identity: job.registry_identity,
@@ -135,6 +138,17 @@ pub(super) fn publish_snapshot(
         // The persisted identity must also be exact for readers predating file scopes.
         manifest["root"] = json!(file);
         manifest["singleFile"] = json!(true);
+    }
+    if let Err(error) = cancel.check() {
+        return GraphOutput::error(ErrorCode::Cancelled, error);
+    }
+    if !job.options.refresh
+        && !octocode_io::memo::is_cache_bypassed()
+        && job.changed.is_none()
+        && staged.share_payload(job.home, &mut manifest, job.limits.snapshot_bytes, cancel)
+    {
+        // A retained payload has its own verified FSTM section.
+        seeded_topology = None;
     }
     if let Err(error) = cancel.check() {
         return GraphOutput::error(ErrorCode::Cancelled, error);
@@ -155,6 +169,9 @@ pub(super) fn publish_snapshot(
             ));
         }
     };
+    if let (Some(reads), Some(topology)) = (job.options.snapshots.as_deref(), seeded_topology) {
+        reads.seed_topology(&dir, &manifest, topology);
+    }
     if let Err(error) = finish_checkpoint(
         job.options,
         job.home,
@@ -177,7 +194,7 @@ pub(super) fn publish_snapshot(
         },
         Some(scope),
     );
-    progress::emit(|| format!("published {id} ({bytes} bytes)"));
+    progress::emit(|| format!("published {id} ({} bytes)", manifest["graph"]["bytes"]));
     let mut receipt = receipt(&id, &dir, &manifest, started);
     if let Some(previous) = baseline.filter(|previous| !pruned.iter().any(|p| p.id == *previous)) {
         let query = json!({"operation": "drift", "graph": id, "baseline": previous});

@@ -168,15 +168,16 @@ async function rerank(r: QueryResult, call: Call): Promise<QueryResult> {
     .slice(1)
     .filter(w => !w.startsWith('--'))
     .join(' ');
+  // The brief is the call's, stated once beside queries: the judge reads the goal.
   const request = {
+    mainGoal: `Code search: ${text}`.slice(0, 500),
+    reasoning:
+      'Rerank the best rows of a code search by how directly each is what it asks for.',
     queries: [
       {
         operation: 'evaluate',
         // details: the answer names the model that judged.
         view: 'details',
-        mainGoal: `Code search: ${text}`.slice(0, 500),
-        reasoning:
-          'Rerank the best rows of a code search by how directly each is what it asks for.',
         resources: Object.fromEntries(
           top.map((row, i) => [keys[i], sourceOf(root, row)])
         ),

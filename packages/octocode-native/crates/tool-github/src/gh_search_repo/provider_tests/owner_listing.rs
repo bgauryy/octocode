@@ -23,7 +23,7 @@ async fn owner_listing_counts_skipped_archived_repositories() {
         json_fixture(r#"{"owner": "o", "operation": "list"}"#),
     )
     .await;
-    assert_eq!(out.data["repositories"].as_array().map(Vec::len), Some(1));
+    assert_eq!(listed(&out.data).as_array().map(Vec::len), Some(1));
     let warnings = out.data["warnings"].to_string();
     assert!(
         warnings.contains(
@@ -86,7 +86,8 @@ async fn owner_listing_counts_skipped_archived_repositories() {
     )["input"]["queries"][0]
         .clone();
     let all = run(&with_fork, lead).await;
-    let repos = all.data["repositories"]
+    let repos_listed = listed(&all.data);
+    let repos = repos_listed
         .as_array()
         .expect("rows")
         .iter()
@@ -98,7 +99,7 @@ async fn owner_listing_counts_skipped_archived_repositories() {
         "{}",
         all.data
     );
-    assert_eq!(all.data["repositories"][2]["fork"], true, "{}", all.data);
+    assert_eq!(listed(&all.data)[2]["fork"], true, "{}", all.data);
     assert!(all.data.get("warnings").is_none(), "{}", all.data);
 
     let clean = MockServer::builder().start().await;
@@ -149,77 +150,105 @@ async fn an_owner_listing_page_never_exceeds_its_page_size() {
             .await;
     }
     let mut row = json_fixture(r#"{"owner": "o", "operation": "list"}"#);
-    let mut listed = Vec::new();
+    let mut names = Vec::new();
     for _ in 0..3 {
         let out = run(&server, row.clone()).await;
-        let rows = out.data["repositories"].as_array().expect("rows");
+        let rows_listed = listed(&out.data);
+        let rows = rows_listed.as_array().expect("rows");
         assert!(rows.len() <= 50, "{}", out.data);
-        listed.extend(rows.iter().map(|row| row["repo"].clone()));
+        names.extend(rows.iter().map(|row| row["repo"].clone()));
         match out.data.pointer("/next/nextPage/input/queries/0") {
             Some(next) => row = next.clone(),
             None => break,
         }
     }
-    assert_eq!(json!(listed), json_fixture(r#"["a", "b", "c", "d"]"#));
+    assert_eq!(json!(names), json_fixture(r#"["a", "b", "c", "d"]"#));
 }
 
-/// `archive: "only"` reads provider pages inside one call until it has
-/// `limit` archived rows or the listing ends: many non-archived pages before
-/// the first archived one never end a call with no rows.
-#[tokio::test]
-async fn an_archive_only_listing_reads_on_until_it_has_rows() {
-    const LIVE_PAGES: usize = 12;
-    let server = MockServer::builder().start().await;
-    let link = |page: usize| {
-        format!(
-            "<{}/api/v3/orgs/o/repos?page={page}&per_page=2>; rel=\"next\"",
-            server.uri()
-        )
-    };
-    for page in 1..=LIVE_PAGES + 1 {
-        let rows = if page <= LIVE_PAGES {
-            json!([
-                repo_item(&format!("a{page}"), false),
-                repo_item(&format!("b{page}"), false)
-            ])
-        } else {
-            json!([repo_item("old", true), repo_item("older", true)])
+/// An organization's repositories as GitHub lists them: the page asked for,
+/// and a `next` link while more follow.
+struct OrgRepos(Vec<Value>);
+
+impl wiremock::Respond for OrgRepos {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        let number = |name: &str| {
+            request
+                .url
+                .query_pairs()
+                .find(|(key, _)| key == name)
+                .and_then(|(_, value)| value.parse::<usize>().ok())
+                .expect("a paged request")
         };
-        let mut response = ResponseTemplate::new(200).set_body_json(rows);
-        if page <= LIVE_PAGES {
-            response = response.insert_header("link", link(page + 1).as_str());
+        let (at, per) = (number("page"), number("per_page"));
+        assert!(per <= octocode_github::MAX_PER_PAGE, "{per} rows a page");
+        let rows = self.0.iter().skip((at - 1) * per).take(per);
+        let response = ResponseTemplate::new(200).set_body_json(rows.collect::<Vec<_>>());
+        if at * per < self.0.len() {
+            let next = format!("<{}&page={}>; rel=\"next\"", request.url, at + 1);
+            response.insert_header("link", next.as_str())
+        } else {
+            response
         }
+    }
+}
+
+/// A listing reads provider pages inside one call until it has `limit` rows
+/// its archive filter keeps or the listing ends: many pages of filtered rows
+/// never end a call with none, and cost few requests however small `limit`
+/// is. Every row it keeps comes once, in GitHub's order.
+#[tokio::test]
+async fn a_filtered_listing_reads_on_in_few_requests_until_it_has_rows() {
+    const FILTERED: usize = 330;
+    const KEPT: usize = 7;
+    // The fewest requests that list them all, and the doublings before.
+    let pages = (FILTERED + KEPT).div_ceil(octocode_github::MAX_PER_PAGE);
+    let doublings = octocode_github::MAX_PER_PAGE.ilog2() as usize;
+    for (archive, limit) in [
+        ("only", Some(2)),
+        ("only", None),
+        ("exclude", Some(2)),
+        ("exclude", Some(3)),
+        ("exclude", None),
+    ] {
+        let rows = (0..FILTERED + KEPT)
+            .map(|n| repo_item(&format!("r{n}"), (n >= FILTERED) == (archive == "only")))
+            .collect();
+        let server = MockServer::builder().start().await;
         Mock::given(method("GET"))
             .and(path("/api/v3/orgs/o/repos"))
-            .and(query_param("page", page.to_string()))
-            .respond_with(response)
+            .respond_with(OrgRepos(rows))
             .mount(&server)
             .await;
+        let mut query = json!({
+            "owner": "o", "operation": "list", "filters": {"archive": archive}
+        });
+        if let Some(limit) = limit {
+            query["limit"] = json!(limit);
+        }
+        let out = run(&server, query.clone()).await;
+        let names = listed(&out.data)
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["repo"].as_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>();
+        let kept = (FILTERED..FILTERED + limit.unwrap_or(KEPT))
+            .map(|n| format!("r{n}"))
+            .collect::<Vec<_>>();
+        assert_eq!(names, kept, "{query}: {}", out.data);
+        let requests = asked(&server)
+            .await
+            .iter()
+            .filter(|path| path.ends_with("/orgs/o/repos"))
+            .count();
+        assert!(
+            requests <= pages + 2 * doublings,
+            "{query}: {requests} requests"
+        );
+        if limit.is_none() {
+            assert_eq!(requests, pages, "{query}");
+        }
     }
-    let out = run(
-        &server,
-        json_fixture(
-            r#"{
-                "owner": "o",
-                "operation": "list",
-                "limit": 2,
-                "filters": {"archive": "only"}
-            }"#,
-        ),
-    )
-    .await;
-    let repos = out.data["repositories"]
-        .as_array()
-        .expect("rows")
-        .iter()
-        .map(|row| row["repo"].clone())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        json!(repos),
-        json_fixture(r#"["old", "older"]"#),
-        "{}",
-        out.data
-    );
 }
 
 /// The token's own login lists every repository it owns, private ones
@@ -280,30 +309,18 @@ async fn an_owner_listing_of_the_token_user_includes_private_repositories() {
         serde_json::from_value::<GhSearchRepoQuery>(json!({"operation":"list","owner": owner}))
             .expect("query")
     };
-    let mine = execute(&provider, &listing("me"), &default_context())
+    let mine = execute(&provider, &listing("me"), &default_context(), None)
         .await
         .expect("own");
-    assert_eq!(
-        mine.data["repositories"][0]["repo"], "secret",
-        "{}",
-        mine.data
-    );
-    let again = execute(&provider, &listing("me"), &default_context())
+    assert_eq!(listed(&mine.data)[0]["repo"], "secret", "{}", mine.data);
+    let again = execute(&provider, &listing("me"), &default_context(), None)
         .await
         .expect("own again");
-    assert_eq!(
-        again.data["repositories"][0]["repo"], "secret",
-        "{}",
-        again.data
-    );
-    let theirs = execute(&provider, &listing("other"), &default_context())
+    assert_eq!(listed(&again.data)[0]["repo"], "secret", "{}", again.data);
+    let theirs = execute(&provider, &listing("other"), &default_context(), None)
         .await
         .expect("other");
-    assert_eq!(
-        theirs.data["repositories"][0]["repo"], "public",
-        "{}",
-        theirs.data
-    );
+    assert_eq!(listed(&theirs.data)[0]["repo"], "public", "{}", theirs.data);
 }
 
 /// A `/user` read that fails transiently is not remembered: the next
@@ -344,22 +361,14 @@ async fn a_failed_viewer_lookup_is_not_remembered() {
     let query: GhSearchRepoQuery =
         serde_json::from_value(json_fixture(r#"{"owner": "me", "operation": "list"}"#))
             .expect("query");
-    let first = execute(&provider, &query, &default_context())
+    let first = execute(&provider, &query, &default_context(), None)
         .await
         .expect("first");
-    assert_eq!(
-        first.data["repositories"][0]["repo"], "public",
-        "{}",
-        first.data
-    );
-    let second = execute(&provider, &query, &default_context())
+    assert_eq!(listed(&first.data)[0]["repo"], "public", "{}", first.data);
+    let second = execute(&provider, &query, &default_context(), None)
         .await
         .expect("second");
-    assert_eq!(
-        second.data["repositories"][0]["repo"], "secret",
-        "{}",
-        second.data
-    );
+    assert_eq!(listed(&second.data)[0]["repo"], "secret", "{}", second.data);
 }
 
 /// An owner listing marks forks (`fork:true`) so they do not read as the
@@ -381,7 +390,8 @@ async fn owner_listing_marks_forks_only() {
         json_fixture(r#"{"owner": "o", "operation": "list"}"#),
     )
     .await;
-    let rows = out.data["repositories"].as_array().expect("rows");
+    let rows_listed = listed(&out.data);
+    let rows = rows_listed.as_array().expect("rows");
     assert_eq!(rows.len(), 2, "{}", out.data);
     assert!(rows[0].get("fork").is_none(), "{}", out.data);
     assert_eq!(rows[1]["fork"], true, "{}", out.data);
@@ -412,7 +422,7 @@ async fn archive_only_listing_names_the_non_archived_rows_it_filtered() {
         ),
     )
     .await;
-    assert_eq!(out.data["repositories"].as_array().map(Vec::len), Some(2));
+    assert_eq!(listed(&out.data).as_array().map(Vec::len), Some(2));
     let warnings = out.data["warnings"].to_string();
     assert!(
         warnings.contains(
@@ -462,20 +472,12 @@ async fn a_remembered_owner_route_that_stops_answering_is_probed_again() {
     let query: GhSearchRepoQuery =
         serde_json::from_value(json_fixture(r#"{"owner": "o", "operation": "list"}"#))
             .expect("query");
-    let first = execute(&provider, &query, &default_context())
+    let first = execute(&provider, &query, &default_context(), None)
         .await
         .expect("first");
-    assert_eq!(
-        first.data["repositories"][0]["repo"], "org",
-        "{}",
-        first.data
-    );
-    let second = execute(&provider, &query, &default_context())
+    assert_eq!(listed(&first.data)[0]["repo"], "org", "{}", first.data);
+    let second = execute(&provider, &query, &default_context(), None)
         .await
         .expect("second");
-    assert_eq!(
-        second.data["repositories"][0]["repo"], "user",
-        "{}",
-        second.data
-    );
+    assert_eq!(listed(&second.data)[0]["repo"], "user", "{}", second.data);
 }

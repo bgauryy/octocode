@@ -144,7 +144,7 @@ impl GraphFactArgumentSite {
         }))
     }
 
-    pub(crate) fn set_unit(&mut self, unit: crate::text::analysis::UnitHandle) {
+    pub fn set_unit(&mut self, unit: crate::text::analysis::UnitHandle) {
         self.source_range.unit = unit;
         for group in &mut self.groups {
             group.source_range.unit = unit;
@@ -166,12 +166,7 @@ impl GraphFactArgumentSite {
 
 /// An occurrence identifies the exact decoded input and derivation, not a
 /// canonical binding. Roles distinguish equal spans serving different purposes.
-pub(crate) fn argument_occurrence_id(
-    file: &str,
-    digest: &str,
-    range: &ByteRange,
-    role: &str,
-) -> String {
+pub fn argument_occurrence_id(file: &str, digest: &str, range: &ByteRange, role: &str) -> String {
     format!(
         "{ARGUMENT_DERIVATION}:{file}@{digest}:{}:{}:{role}",
         range.start_byte, range.end_byte

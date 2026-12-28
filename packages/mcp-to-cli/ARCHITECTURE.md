@@ -1,11 +1,13 @@
 # @octocodeai/mcp-to-cli architecture
 
-`@octocodeai/mcp-to-cli` is a private workspace library. It builds a CLI from a connected MCP `Client`: `initialize` instructions, `tools/list`, and `tools/call`. The library does not import `octocode-mcp`. Octocode's own CLI is `octocode-mcp <command>`, a separate program: `npx -y octocode-mcp <tool> '<json>'`.
+`@octocodeai/mcp-to-cli` is a private workspace library. It builds a CLI from a connected MCP `Client`: `initialize` instructions, `tools/list`, and `tools/call`. The library does not import `octocode-mcp`. Its dependency-free `/presentation` entry supplies descriptions and field summaries to the native contract generator. Rust embeds those strings and owns command parsing and execution.
 
 ## Ownership
 
 - `CliSpec` is the only model shared by help, the runner, and both MCP directions (`cliFromMcp` in, `registerOn` out).
-- Zod commands validate with Zod. MCP commands keep the original JSON Schema and validate with Ajv.
+- `runtime-spec.ts` owns command assembly, defaults, flag derivation and parsing. `spec.ts` supplies Zod and Ajv validation. Imported MCP tools retain their original JSON Schema.
+- `defineLocalCommand` requires an existing synchronous validator for a local object tool. Help and execution call that validator. This separation lets a bundler omit both schema compilers for a local-only CLI.
+- An authored Zod output schema parses the returned value once. Its output JSON Schema drives result documentation and MCP registration. Object results with declared schemas also become structured MCP content.
 - Help reads the normalized flag list and the JSON Schema behind each partial flag. Zod commands and MCP tools share that screen. The example value includes the required fields.
 - Server instructions map to MCP `initialize` instructions. They are not copied onto each command.
 - The help contract is in [README.md](README.md).

@@ -2,14 +2,7 @@
 
 /** Names broader than the exact set below that still carry credentials (api keys, tokens, secrets). */
 export const CREDENTIAL_NAME =
-  /cookie|authorization|proxy-authorization|x-api-key|token|secret/i;
-
-const SENSITIVE = new Set([
-  'authorization',
-  'cookie',
-  'set-cookie',
-  'proxy-authorization',
-]);
+  /cookie|authorization|proxy-authorization|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token|token|secret/i;
 
 /** Headers with every credential value replaced by `[redacted N chars]`; other values are kept. */
 export function redactHeaders(
@@ -18,7 +11,7 @@ export function redactHeaders(
   const out: Record<string, string> = {};
   for (const [name, raw] of Object.entries(headers ?? {})) {
     const value = String(raw);
-    out[name] = SENSITIVE.has(name.toLowerCase())
+    out[name] = CREDENTIAL_NAME.test(name)
       ? `[redacted ${value.length} chars]`
       : value;
   }

@@ -105,13 +105,13 @@ function cpuProfile(dir) {
   return { nodes, startTime, endTime, samples, timeDeltas };
 }
 
-async function enrich(dir, D, providers) {
+async function enrich(dir, D, providers, extra={}) {
   const base = JSON.stringify(D);
   writeFileSync(join(dir, 'data.json'), base);
   const entries = providers.map(([format, name, value]) => {
     const text = JSON.stringify(value);
     writeFileSync(join(dir, name), text);
-    return { format, file: name, sha256: sha(text), revision: 'r1' };
+    return { format, file: name, sha256: sha(text), revision: 'r1',...extra };
   });
   writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ revision: 'r1', baseSha256: sha(base), providers: entries }));
   const out = join(dir, `enriched-${providers.map(p => p[1]).join('-')}.json`);
@@ -185,6 +185,7 @@ test('hot --from: only the runtime reach of a file; the mapped cost outside it i
   assert.equal(r.ok, true, r.error);
   assert.deepEqual(r.rows.map(x => x.symbol ?? x.key), ['src/lib.js#checksum', 'src/lib.js#other', 'src/lib.js:(module)']);
   assert.equal(r.stats.outsideReach, 35);
+  assert.match(r.summary, /modeled reach/);
   assert.equal(r.stats.reach.query, 'reach src/lib.js --runtime');
   const top1 = runQuery(E, 'hot functions 1');
   assert.equal(top1.rows.length, 1);
@@ -216,6 +217,12 @@ test('heapprofile: sampled bytes per file and function from the allocation tree'
     ['heapprofile', 'mem.heapprofile', heap],
     ['cpuprofile', 'cpu.cpuprofile', cpuProfile(dir)],
   ]);
+  const evidence = runQuery(E, 'evidence src/lib.js');
+  assert.equal(evidence.ok, true, evidence.error);
+  assert.deepEqual(evidence.rows.map(row => [row.artifact, row.unit, row.self]), [
+    ['mem.heapprofile', 'bytes', 4096], ['cpu.cpuprofile', 'us', 352],
+  ]);
+  for (const row of evidence.rows) assert.equal(runQuery(E, row.query).rows[0].unit, row.unit);
   const r = runQuery(E, 'hot functions --heap');
   assert.equal(r.ok, true, r.error);
   assert.deepEqual(r.rows.map(x => [x.symbol, x.self, x.total, x.unit]), [
@@ -226,4 +233,96 @@ test('heapprofile: sampled bytes per file and function from the allocation tree'
   // Without --heap, the CPU profile answers.
   assert.equal(runQuery(E, 'hot functions').rows[0].unit, 'us');
   assert.match(runQuery(D, 'hot').error, /no profile evidence.*cpuprofile/);
+});
+
+test('sampled paths preserve recursion, unknown boundaries and all exclusive intervals',async()=>{
+  const {dir,D}=project(), profile=cpuProfile(dir);
+  const E=await enrich(dir,D,[['cpuprofile','cpu.json',profile]],{stacks:true,workload:'fixture',comparisonKey:'suite-v1'});
+  const r=runQuery(E,'hot paths all --cpu --workload fixture --tokens 50000');
+  assert.equal(r.ok,true,r.error);
+  assert.equal(r.stats.sampled,1070);
+  assert.equal(r.rows.reduce((s,x)=>s+x.self,0),1070);
+  assert.equal(r.rows.reduce((s,x)=>s+x.samples,0),16);
+  const chain=n=>r.rows.find(x=>x.self===n).frames.map(f=>f.name);
+  assert.deepEqual(chain(25),['(root)','run','checksum','checksum']);
+  assert.deepEqual(chain(200),['(root)','run','checksum']);
+  assert.equal(r.rows.find(x=>x.self===30).frames.at(-1).reason,'node_modules');
+  assert.match(formatResult(r),/run → checksum/);
+  const A=structuredClone(E); delete A.enrichment.providers[0].stacks;
+  assert.match(runQuery(A,'hot paths').error,/--stacks/);
+  assert.equal(runQuery(E,'hot paths --from src/lib.js').ok,false);
+});
+
+test('profile comparison requires matched workload, key and timing and never substitutes absent samples',async()=>{
+  const {dir,D}=project(), profile=cpuProfile(dir);
+  const E=await enrich(dir,D,[['cpuprofile','cpu.json',profile]],{stacks:true,workload:'fixture',comparisonKey:'suite-v1'});
+  profile.timeDeltas[1]+=50;profile.endTime+=50;
+  const F=await enrich(dir,D,[['cpuprofile','other.json',profile]],{stacks:true,workload:'fixture',comparisonKey:'suite-v1'});
+  const {compareProfiles}=await import('../src/runtime/profile-paths.ts');
+  const compare=()=>compareProfiles(E,F,'cpu','fixture');
+  const d=compare();
+  assert.equal(d.comparable,true);
+  assert.equal(d.paths.find(x=>x.before?.self.median===200).delta,50);
+  assert.ok(d.paths.some(x=>x.before&&!x.after&&x.delta===undefined));
+  const p=F.enrichment.providers[0];
+  for(const [k,v] of [['comparisonKey',undefined],['unit','bytes'],['timing','hitCount'],['workload','other']]){
+    const saved=p[k];p[k]=v;
+    assert.equal(compare().comparable,false,k);
+    assert.ok(compare().paths.every(x=>x.delta===undefined));
+    p[k]=saved;
+  }
+});
+
+test('shared leaf under two parents, repeated-run medians, estimates and mapping guards',async()=>{
+ const {dir,D}=project();
+ const opts={stacks:true,workload:'fixture',comparisonKey:'v1'};
+ const raw=cpuProfile(dir);
+ raw.nodes.find(n=>n.id===12).children.push(18);
+ raw.nodes.push({id:18,callFrame:raw.nodes[2].callFrame,children:[]});
+ raw.samples[3]=18;
+ const other=structuredClone(raw);other.timeDeltas[1]+=100;other.endTime+=100;
+ const E=await enrich(dir,D,[['cpuprofile','one.json',raw],['cpuprofile','two.json',other]],opts);
+ const F=await enrich(dir,D,[['cpuprofile','three.json',other]],opts);
+ const {compareProfiles}=await import('../src/runtime/profile-paths.ts');
+ const report=()=>compareProfiles(E,F,'cpu','fixture');
+ const row=report().paths.find(x=>x.before?.self.median===250);
+ assert.deepEqual(row.before.self,{min:200,median:250,max:300});
+ assert.equal(row.delta,50);
+ assert.equal(row.percent,20);
+ assert.ok(report().paths.some(x=>x.before?.frames.map(f=>f.name).join(' ')==='(root) run other checksum'));
+ F.enrichment.providers[0].sourceMaps[0].sha256='different';
+ assert.equal(report().comparable,false);
+ const counts=cpuProfile(dir);
+ delete counts.samples; delete counts.timeDeltas;
+ counts.nodes[2].hitCount=3;
+ const H=await enrich(dir,D,[['cpuprofile','hits.json',counts]],opts);
+ const hot=runQuery(H,'hot paths');
+ assert.equal(hot.stats.samples,3);
+ assert.equal(hot.stats.estimated,true);
+ const table=H.enrichment.providers[0].stacks;
+ table[0].parent=0;
+ assert.match(runQuery(H,'hot paths').error,/stack table/);
+});
+
+test('V8 heap samples outside the retained tree stay explicit without inflating allocation costs', async () => {
+  const {dir,D} = project();
+  const heap = {
+    head: { id:1, callFrame:frame('(root)'), selfSize:0, children:[
+      {id:2, callFrame:frame('checksum',pathToFileURL(join(dir,'src/lib.js')).href,0,24), selfSize:1024, children:[]},
+    ]},
+    samples:[{size:1024,nodeId:2,ordinal:1},{size:540464,nodeId:36,ordinal:2}],
+  };
+  const E = await enrich(dir,D,[['heapprofile','detached.heapprofile',heap]],{stacks:true,workload:'sample'});
+  assert.equal(E.enrichment.providers[0].unmatchedSamples,1);
+  for(const query of ['hot files --heap','hot paths all --heap']) {
+    const answer=runQuery(E,query);
+    assert.equal(answer.stats.sampled,1024);
+    assert.equal(answer.stats.unmatchedSamples,1);
+    assert.equal(answer.rows[0].self,1024);
+    assert.match(answer.summary,/outside the allocation tree/);
+    if(query.includes('paths')) {
+      assert.equal(answer.stats.samples,2);
+      assert.equal(answer.rows[0].samples,1);
+    }
+  }
 });

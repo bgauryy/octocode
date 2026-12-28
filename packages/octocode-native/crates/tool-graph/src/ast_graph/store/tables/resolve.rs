@@ -7,6 +7,7 @@ mod c_family;
 mod choice;
 mod classes;
 mod constructors;
+mod enclosing;
 mod es_declared;
 mod es_members;
 mod exports;
@@ -17,7 +18,7 @@ mod linker;
 mod rust;
 mod rust_members;
 mod rust_returns;
-mod scala;
+pub(in crate::ast_graph) mod scala;
 mod scip;
 mod scope;
 pub(super) use es_declared::DeclaredTypes;
@@ -51,7 +52,7 @@ pub(super) fn member_index<'a>(
     global_names: &HashMap<&'a str, Vec<u32>>,
     container_names: &HashMap<u32, &'a str>,
 ) -> MemberIndex<'a> {
-    let mut members = MemberIndex::new();
+    let mut members = MemberIndex::default();
     for (name, ids) in global_names {
         for id in ids {
             if let Some(container) = container_names.get(id) {
@@ -74,8 +75,8 @@ pub(super) fn link_scope<'a>(
     go_packages: Vec<&'a str>,
     workspace: &Workspace,
 ) -> LinkScope<'a> {
-    let mut modules = HashMap::<&str, Vec<&str>>::new();
-    let mut rust_files = HashSet::new();
+    let mut modules = HashMap::<&str, Vec<&str>>::default();
+    let mut rust_files = HashSet::default();
     for path in file_paths.iter().filter(|path| !path.is_empty()) {
         let Some(stem) = path.strip_suffix(".rs") else {
             continue;
@@ -190,6 +191,7 @@ pub(super) fn link_calls(
         let resolved = resolved.and_then(|(mut targets, resolution, confidence)| {
             if call.binding == GraphCallBinding::SyntaxLookup
                 && let Some(arguments) = call.argument_count
+                && !targets.is_empty()
             {
                 targets.retain(|id| {
                     linker
@@ -197,12 +199,13 @@ pub(super) fn link_calls(
                         .get(id)
                         .is_none_or(|arity| arity.accepts(arguments))
                 });
+                // Every candidate's parameter list refuses this argument
+                // count: the name is declared here, but no declaration fits.
+                if targets.is_empty() {
+                    return Err("arity-mismatch");
+                }
             }
-            if targets.is_empty() {
-                Err("other")
-            } else {
-                Ok((targets, resolution, confidence))
-            }
+            Ok((targets, resolution, confidence))
         });
         let precise = linker.scip_target(unit, call, callable, method);
         let (resolved, constructs) = match precise {
@@ -394,6 +397,10 @@ fn resolve_call(
             self_template: call.self_template.as_deref(),
             value_qualifier: matches!(unit.language, "rust" | "c" | "cpp" | "cuda")
                 && call.callee.as_bytes().get(qualifier.len()) == Some(&b'.'),
+            arguments: call
+                .argument_count
+                .filter(|_| call.binding == GraphCallBinding::SyntaxLookup),
+            scoped: true,
         };
         let recovered = matches!(
             call.parse_assessment,
@@ -437,7 +444,7 @@ fn resolve_call(
                     constructors::local(&site).or_else(|| linker.link(&site))
                 } else if let Some(declared) = call
                     .receiver_declared
-                    .as_ref()
+                    .as_deref()
                     .filter(|_| receiver_type.is_none() && ecosystem(unit.language) == "npm")
                 {
                     linker
@@ -519,23 +526,28 @@ pub(super) fn link_heritage(
     out: &mut Vec<PendingEdge>,
     scala: &mut HashMap<u32, Vec<ScalaBase>>,
 ) -> HashSet<u32> {
-    let mut unresolved = HashSet::new();
+    let mut unresolved = HashSet::default();
     for heritage in &facts.heritage {
         let Some(&src) = unit.index.decl_nodes.get(heritage.decl_id.as_str()) else {
             continue;
         };
         let (qualifier, name) = split_callee(&heritage.target);
+        // A type never extends itself: a base of its own name is the one an
+        // outer scope or an import binds.
+        let accept = |id| id != src && is_type(id);
         let site = Site {
             bindings: &unit.bindings,
             index: unit.index,
             caller: src,
             qualifier,
             name,
-            accept: is_type,
+            accept: &accept,
             receiver_type: None,
             term_binding: false,
             self_template: None,
             value_qualifier: false,
+            arguments: None,
+            scoped: true,
         };
         let linked = if unit.language == "scala" {
             let linked = linker.scala_base(&site, &heritage.target);

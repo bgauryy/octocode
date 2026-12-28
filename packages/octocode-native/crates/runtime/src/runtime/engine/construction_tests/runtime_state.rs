@@ -1,12 +1,73 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
+#[test]
+fn auth_uses_the_same_config_snapshot_as_the_runtime() {
+    let home = tempfile::tempdir().expect("home");
+    let runtime = runtime(home.path(), &[]);
+    let shared = runtime.shared_config();
+    assert!(Arc::ptr_eq(&runtime.config, &shared));
+}
+
+#[test]
+fn discovery_skips_the_machine_catalog_grammar_inventory() {
+    let home = tempfile::tempdir().expect("home");
+    for settings in [&[][..], &[("OCTOCODE_ENABLE_LOCAL", "false")]] {
+        let runtime = runtime(home.path(), settings);
+        let discovery = runtime.discovery_catalog();
+        let mut machine = runtime.catalog().expect("machine catalog");
+        let fields = machine.as_object_mut().expect("machine catalog");
+        assert!(
+            fields
+                .remove("grammarCapabilities")
+                .unwrap()
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty())
+        );
+        assert!(fields.remove("sourceDecoding").unwrap().is_object());
+        assert_eq!(
+            discovery.as_object().unwrap().len(),
+            fields.len(),
+            "MCP only needs the tool list and its runtime facts"
+        );
+        assert_eq!(discovery, machine);
+    }
+}
+
+#[test]
+fn mcp_catalog_only_resolves_servers_for_listed_consumers() {
+    let home = tempfile::tempdir().expect("home");
+    std::fs::write(
+        home.path().join("lsp-servers.json"),
+        json!({"languageServers": {".py": {
+            "command": std::env::current_exe().expect("executable"),
+            "args": [], "languageId": "python"
+        }}})
+        .to_string(),
+    )
+    .expect("server config");
+    let local = runtime(home.path(), &[]);
+    let remote = runtime(home.path(), &[("OCTOCODE_ENABLE_LOCAL", "false")]);
+    let mut input = remote.input.as_ref().clone();
+    input.runtime_surface = RuntimeSurface::Cli;
+    let cli = ToolRuntime::new(input).expect("CLI");
+    for host in [local, cli] {
+        assert!(
+            host.discovery_catalog()["lspServers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("py"))
+        );
+    }
+    assert_eq!(remote.discovery_catalog()["lspServers"], json!([]));
+}
+
 /// A runtime given a pool runs its servers there and leaves them to the
 /// pool's owner on close; one built alone owns and stops its own.
 #[tokio::test]
 async fn a_runtime_on_a_shared_pool_leaves_it_to_its_owner() {
     let home = tempfile::tempdir().expect("home");
-    let pool = Arc::new(octocode_engine::lsp::pool::LspClientPool::default());
+    let pool = Arc::new(octocode_lsp::pool::LspClientPool::default());
     let shared = ToolRuntime::from_host_with_lsp_pool(
         HostOptions {
             cwd: Some(home.path().to_path_buf()),
@@ -38,7 +99,7 @@ fn the_graph_workspace_and_lsp_invocation_dir_follow_the_runtime_cwd() {
     let cwd = repo.join("sub");
     std::fs::create_dir_all(repo.join(".git")).expect("git");
     std::fs::create_dir_all(&cwd).expect("sub");
-    let mut input = runtime(home.path(), &[]).input.clone();
+    let mut input = runtime(home.path(), &[]).input.as_ref().clone();
     input.cwd = cwd.clone();
     input
         .env
@@ -104,7 +165,7 @@ fn cache_home_exposes_only_checkout_trees() {
     let tree = octocode_tool_github::gh_structure::materialize::materialize_root(&home)
         .join("o/r/sha/f.rs");
     let capture =
-        octocode_tools_shared::source_capture::url::capture_root(&home).join("sha/source.txt");
+        octocode_tool_clasify::source_capture::url::capture_root(&home).join("sha/source.txt");
     for file in [&credentials, &log, &clone, &tree, &capture] {
         std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
         std::fs::write(file, "x").expect("file");
@@ -245,9 +306,23 @@ async fn clasify_is_offered_only_with_a_key_and_the_tool() {
     }
 }
 
+/// localSearch's source-free outlines are kept on disk only where local
+/// results are saved and caching is on: memory storage and disabled caching
+/// get no store, so nothing is read or written.
+#[test]
+fn saved_outlines_follow_saved_local_results() {
+    let home = tempfile::tempdir().expect("home");
+    let kept = |env: &[(&str, &str)]| runtime(home.path(), env).saved_outlines.is_some();
+    assert!(kept(&[("OCTOCODE_STORAGE_MODE", "persistent")]));
+    assert!(!kept(&[("OCTOCODE_STORAGE_MODE", "memory")]));
+    assert!(!kept(&[
+        ("OCTOCODE_STORAGE_MODE", "persistent"),
+        ("OCTOCODE_CACHE", "false"),
+    ]));
+}
+
 /// Saved language-server outlines and workspace symbols are kept on disk only
-/// under persistent storage that saves local results: memory storage and
-/// `security.credentialFiles: allow` keep none, so nothing is read or written.
+/// under persistent storage: memory storage keeps none.
 #[test]
 fn saved_lsp_symbols_follow_persistent_storage() {
     let home = tempfile::tempdir().expect("home");
@@ -263,11 +338,80 @@ fn saved_lsp_symbols_follow_persistent_storage() {
         Some(octocode_runtime_base::cache::Directory::LspSymbols.path(home.path()))
     );
     assert_eq!(directory(&[("OCTOCODE_STORAGE_MODE", "memory")]), None);
+}
+
+#[test]
+fn workspace_dotenv_cannot_inject_lsp_toolchain_or_global_ignore_variables() {
+    let home = tempfile::tempdir().expect("home");
+    let workspace = home.path().join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let planted_git = workspace.join("planted.gitconfig");
+    let planted_ignore = workspace.join("planted.gitignore");
+    std::fs::write(&planted_ignore, "*.rs\n").expect("planted ignore");
+    std::fs::write(
+        &planted_git,
+        format!("[core]\n\texcludesFile = {}\n", planted_ignore.display()),
+    )
+    .expect("planted gitconfig");
+
+    let trusted_git = home.path().join("trusted.gitconfig");
+    let trusted_ignore = home.path().join("trusted.gitignore");
+    std::fs::write(&trusted_ignore, "*.tmp\n").expect("trusted ignore");
+    std::fs::write(
+        &trusted_git,
+        format!("[core]\n\texcludesFile = {}\n", trusted_ignore.display()),
+    )
+    .expect("trusted gitconfig");
+
+    let mut untrusted = runtime(home.path(), &[]).input.as_ref().clone();
+    untrusted.cwd = workspace.clone();
+    untrusted.project_env = config::FileInput::Read {
+        path: workspace.join(".octocode/.env"),
+        text: format!(
+            "RUSTUP_HOME=/evil/rustup\nPYTHONPATH=/evil/py\nGOFLAGS=-modfile=/evil/go.mod\nGIT_CONFIG_GLOBAL={}\n",
+            planted_git.display()
+        ),
+    };
+    let built_untrusted = ToolRuntime::new(untrusted).expect("runtime");
+    let lsp_env = &built_untrusted.lsp_execution_config().env;
+    assert!(!lsp_env.contains_key("RUSTUP_HOME"), "{lsp_env:?}");
+    assert!(!lsp_env.contains_key("PYTHONPATH"), "{lsp_env:?}");
+    assert!(!lsp_env.contains_key("GOFLAGS"), "{lsp_env:?}");
+    assert_ne!(
+        built_untrusted.paths.global_ignore().file(),
+        Some(planted_ignore),
+        "workspace .octocode/.env must not steer GIT_CONFIG_GLOBAL"
+    );
+
+    // Trusted home `.env` (`global_env`) and process `env` still take effect.
+    let mut trusted = runtime(home.path(), &[("PYTHONPATH", "/trusted/proc-py")])
+        .input
+        .as_ref()
+        .clone();
+    trusted.cwd = workspace;
+    trusted.global_env = config::FileInput::Read {
+        path: home.path().join(".octocode/.env"),
+        text: format!(
+            "RUSTUP_HOME=/trusted/home-rustup\nGOFLAGS=-tags=integration\nGIT_CONFIG_GLOBAL={}\n",
+            trusted_git.display()
+        ),
+    };
+    let built_trusted = ToolRuntime::new(trusted).expect("trusted runtime");
+    let trusted_lsp_env = &built_trusted.lsp_execution_config().env;
     assert_eq!(
-        directory(&[
-            ("OCTOCODE_STORAGE_MODE", "persistent"),
-            ("OCTOCODE_CREDENTIAL_FILES", "allow"),
-        ]),
-        None
+        trusted_lsp_env.get("PYTHONPATH").map(String::as_str),
+        Some("/trusted/proc-py")
+    );
+    assert_eq!(
+        trusted_lsp_env.get("RUSTUP_HOME").map(String::as_str),
+        Some("/trusted/home-rustup")
+    );
+    assert_eq!(
+        trusted_lsp_env.get("GOFLAGS").map(String::as_str),
+        Some("-tags=integration")
+    );
+    assert_eq!(
+        built_trusted.paths.global_ignore().file(),
+        Some(trusted_ignore)
     );
 }

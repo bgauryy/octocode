@@ -60,3 +60,16 @@ pub const PROVIDER_LIMITS: RuntimeLimits = RuntimeLimits {
     classification_timeout: RuntimeLimits::DEFAULT.classification_timeout,
     ..FIXTURE_LIMITS
 };
+
+/// Whether a GitHub list request is (`true`) or is not (`false`) the size
+/// read sent beside the list's first page (one row per page): mocks tell
+/// the page from its size read with it, as a first page that is the whole
+/// list may leave the size read unsent.
+pub fn list_size_read(is: bool) -> impl wiremock::Match + 'static {
+    move |request: &wiremock::Request| {
+        request
+            .url
+            .query_pairs()
+            .any(|(key, value)| key == "per_page" && (value == "1") == is)
+    }
+}

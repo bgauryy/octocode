@@ -96,11 +96,12 @@ fn spread_keywords_anchor_on_the_declaration_window() {
         panic!("hit");
     };
     assert_eq!(best, 831);
-    let numbers: Vec<&str> = lines
+    let numbers: Vec<u64> = lines
         .iter()
-        .filter_map(|line| line.split('\t').next())
+        .filter_map(|line| octocode_runtime_base::response::numbered::numbered_row(line))
+        .map(|row| row.line)
         .collect();
-    for number in ["129", "641", "831", "845"] {
+    for number in [129, 641, 831, 845] {
         assert!(numbers.contains(&number), "{lines:?}");
     }
     // Keywords never within the window size keep the best single hit.

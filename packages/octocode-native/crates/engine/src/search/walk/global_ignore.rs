@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use ignore::Match;
-use ignore::gitignore::{Gitignore, GitignoreBuilder, Glob};
+use ignore::gitignore::{Gitignore, Glob};
+
+use super::rule_files::{RuleFile, rule_file};
 
 pub use crate::process_env::GlobalIgnore;
 
@@ -21,7 +23,7 @@ pub struct PerRepository {
     /// The rules for the entries of a directory, by directory: those of the
     /// repository it is in, `None` outside one. A directory found shares its
     /// repository's rules with every directory below it.
-    dirs: RwLock<HashMap<PathBuf, Option<Arc<Gitignore>>>>,
+    dirs: RwLock<HashMap<PathBuf, Option<Arc<Gitignore>>, foldhash::fast::FixedState>>,
 }
 
 impl PerRepository {
@@ -51,6 +53,16 @@ impl PerRepository {
     /// it is in, `None` outside one or with no rule to apply. Found once per
     /// directory, so a walk that keeps them for a directory asks once.
     pub(crate) fn for_entries_of(&self, dir: &Path) -> Option<Arc<Gitignore>> {
+        self.for_entries_of_known(dir, None)
+    }
+
+    /// [`Self::for_entries_of`] when the caller already knows whether `dir` is
+    /// a repository root (`known_root`), avoiding redundant `.git`/`.jj` stats.
+    pub(crate) fn for_entries_of_known(
+        &self,
+        dir: &Path,
+        known_root: Option<bool>,
+    ) -> Option<Arc<Gitignore>> {
         let file = self.file.as_ref()?;
         if let Some(known) = self
             .dirs
@@ -60,12 +72,12 @@ impl PerRepository {
         {
             return known.clone();
         }
-        let rules = if crate::search::repository::is_root(dir) {
-            let mut builder = GitignoreBuilder::new(dir);
-            let _ = builder.add(file);
-            Some(Arc::new(
-                builder.build().unwrap_or_else(|_| Gitignore::empty()),
-            ))
+        let is_root = known_root.unwrap_or_else(|| crate::search::repository::is_root(dir));
+        let rules = if is_root {
+            Some(match rule_file(dir, file) {
+                RuleFile::Read(rules) | RuleFile::Unreadable(rules, _) => rules,
+                RuleFile::Absent => super::rule_files::empty(),
+            })
         } else {
             dir.parent().and_then(|parent| self.for_entries_of(parent))
         };
@@ -80,14 +92,12 @@ impl PerRepository {
 /// Whether the ignore file `file` exists and holds a rule: a file of blank
 /// lines and comments decides nothing, so no entry needs to ask it.
 fn holds_rules(file: &Path) -> bool {
-    if !file.is_file() {
-        return false;
+    match rule_file(file.parent().unwrap_or(file), file) {
+        RuleFile::Read(rules) | RuleFile::Unreadable(rules, _) => {
+            rules.num_ignores() + rules.num_whitelists() > 0
+        }
+        RuleFile::Absent => false,
     }
-    let mut builder = GitignoreBuilder::new(file.parent().unwrap_or(file));
-    let _ = builder.add(file);
-    builder
-        .build()
-        .is_ok_and(|rules| rules.num_ignores() + rules.num_whitelists() > 0)
 }
 
 #[cfg(test)]

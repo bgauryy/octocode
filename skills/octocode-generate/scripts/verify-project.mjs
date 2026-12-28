@@ -12,8 +12,8 @@ const HELP = `Usage: node <skill-folder>/scripts/verify-project.mjs <project-dir
 
 Finds each stack in the project folder and its gates: format, lint, typecheck, test, build.
   javascript  package.json scripts with the detected package manager: format:check (or fmt:check,
-              check:format), lint, typecheck (or type-check), test, build; a "check" script stands
-              in for missing format, lint and typecheck gates
+              check:format), lint, typecheck (or type-check), test, build. A generic "check" script
+              has unknown coverage; map inspected commands explicitly with scripts or --gate
   deno        deno fmt --check, deno lint, deno check, deno test -A, deno task build
   rust        cargo fmt, clippy -D warnings, nextest (or cargo test), cargo build
   python      uv run ruff format --check, ruff check, mypy/pyright/ty, pytest; uv build
@@ -26,10 +26,11 @@ Finds each stack in the project folder and its gates: format, lint, typecheck, t
   php         Pint or PHP-CS-Fixer, PHPStan or Psalm, artisan test, Pest or PHPUnit
   elixir      mix format --check-formatted, mix credo, dialyzer, mix test, mix compile --warnings-as-errors
 Combined rows ("format+lint") are one command that covers both gates. A gate the project lacks is
-"missing" with a hint: add it rather than skipping it. A gate whose tool is not on PATH is "not-installed".
+"missing" with a hint: add required gates; use --only for the applicable set recorded in the plan.
+A gate whose tool is not on PATH is "not-installed".
 
 Options:
-  --list                  Print the gates and commands; run nothing
+  --list                  Print gates without running them; detection may probe installed tool versions
   --only <gates>          Comma-separated gate names to run (e.g. lint,test)
   --gate <gate>=<command> Run <command> through the shell for <gate>, replacing the derived rows of
                           that gate (an Xcode scheme, a monorepo task); repeatable
@@ -37,12 +38,13 @@ Options:
   --help                  Show this help
 
 Output: one JSON object on stdout.
-  ok      true when every gate passed or is not-applicable
+  ok      true when every selected gate passed, is not-applicable, or is listed (--list does not run it)
   dir, packageManager, stacks
   gates   [{stack, gate, command, status, exitCode, durationMs, tail, hint}]: status pass, fail, missing,
           not-installed, not-applicable, timeout or listed; tail is the last 40 output lines of a failed
           gate; hint says how to add a missing gate
-Effects: runs the project's own commands (third-party code) with CI=1 in <project-dir>; --list runs nothing.
+Effects: runs the project's commands (third-party code) with CI=1 in <project-dir>.
+With --list, gate commands do not run; stack detection may run tool-version probes.
 Exit codes: 0 ok; 1 a gate failed, timed out, is missing or not installed; 2 invalid input,
   as {"ok":false,"error":{code,message}}.`;
 
@@ -63,15 +65,14 @@ function nodeGates(dir, pm, override) {
   const hasTs = existsSync(join(dir, 'tsconfig.json'));
   const hints = { format: 'add a format:check script (apply-template.mjs lint lane)', lint: 'add a lint script (apply-template.mjs lint lane)',
     typecheck: 'add "typecheck": "tsc -b --noEmit" (Next.js: "next typegen && tsc --noEmit")', test: 'add a test script and the first test', build: 'add a build script' };
-  const gates = GATES.map(gate => {
+  return GATES.map(gate => {
     const script = SCRIPT_NAMES[gate].find(name => scripts[name] && !(gate === 'test' && PLACEHOLDER_TEST.test(scripts[name])));
     if (script) return cmd(gate, pm, 'run', script);
     if (gate === 'typecheck' && !hasTs) return notApplicable(gate);
-    return missing(gate, hints[gate]);
+    const composite = scripts.check && ['format', 'lint', 'typecheck'].includes(gate)
+      ? `; a generic check script has unknown coverage: inspect it, then add an explicit script or --gate ${gate}=<command>` : '';
+    return missing(gate, hints[gate] + composite);
   });
-  const covered = scripts.check ? gates.filter(gate => gate.status === 'missing' && ['format', 'lint', 'typecheck'].includes(gate.gate)) : [];
-  if (!covered.length) return gates;
-  return [cmd(covered.map(gate => gate.gate).join('+'), pm, 'run', 'check'), ...gates.filter(gate => !covered.includes(gate))];
 }
 
 function denoGates(dir) {

@@ -11,14 +11,15 @@
 
 use super::js_paths::{BUILD_DIRS, is_declaration, probe_js, source_equivalent};
 use super::paths::{
-    climb, dirname, dirs_above_within_repository, join, join_within_root, normalize,
+    below_root, climb, dirname, dirs_above_within_repository, join, join_within_root, normalize,
+    root_names,
 };
 use octocode_engine::text::lexical;
 use octocode_runtime_base::{policy::path::PathPolicy, security::ContentSecurity};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -35,9 +36,7 @@ use python::PythonModules;
 
 /// Largest project manifest or config the graph reads.
 const MAX_CONFIG_BYTES: usize = 1_000_000;
-const MAX_EXTENDS_DEPTH: usize = 8;
 const MAX_CONDITION_DEPTH: usize = 8;
-const MAX_OUTER_CONFIG_LEVELS: usize = 6;
 const MAX_COMPILE_COMMANDS_BYTES: usize = 32 * 1024 * 1024;
 
 /// Export/import conditions in preference order: source-first so a workspace
@@ -137,7 +136,9 @@ impl TsPaths {
         if !best.wildcard {
             return best.targets.clone();
         }
-        let matched = &spec[best.prefix.len()..spec.len() - best.suffix.len()];
+        let matched = spec
+            .get(best.prefix.len()..spec.len() - best.suffix.len())
+            .unwrap_or("");
         best.targets
             .iter()
             .filter_map(|target| join_within_root(".", &target.replacen('*', matched, 1)))
@@ -266,7 +267,16 @@ impl ResolveContext {
             .filter(|path| path.as_str() == spec || path.ends_with(&suffix))
             .collect::<Vec<_>>();
         match candidates.as_slice() {
-            [] => None,
+            // A scan root inside the include root (`cute/config.hpp` under a
+            // scan of `.../cute`): the path below the root's own name.
+            [] => {
+                let inner = below_root(&self.root_names, spec).filter(|inner| !inner.is_empty())?;
+                self.headers_by_name
+                    .get(name)?
+                    .iter()
+                    .find(|path| **path == inner)
+                    .cloned()
+            }
             [only] => Some((*only).clone()),
             many => {
                 let shared = |path: &str| {

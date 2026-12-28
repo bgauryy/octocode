@@ -144,7 +144,88 @@ async fn a_depth_bounded_materialize_names_its_unwritten_folders() {
         out.data
     );
     assert!(out.data["next"]["expandDepth"].is_object(), "{}", out.data);
+    // The row says it once: no warning repeats the skipped folders.
     assert!(out.data.get("warnings").is_none(), "{}", out.data);
+}
+
+/// Mounts a commit whose tree holds `ok.md`/`src/lib.rs` shallow and, below
+/// the listing's depth, `.github/security.md` and `src/deep/more.rs`.
+async fn depth_bounded_markdown_tree(server: &MockServer, sha: &str) {
+    mount_json(
+        server,
+        format!("/api/v3/repos/a/b/commits/{sha}"),
+        200,
+        json!({"sha":sha}),
+    )
+    .await;
+    mount_json(
+        server,
+        "/api/v3/repos/a/b/contents/ok.md",
+        200,
+        json!({"type":"file","encoding":"base64","content":STANDARD.encode("# ok")}),
+    )
+    .await;
+    for below in [".github/security.md", "src/deep/more.rs"] {
+        octocode_test_support::mock_http::list_in_trees(server, "a", "b", below).await;
+    }
+}
+
+/// An `include` that drops folders still leaves the folders it can reach
+/// unwritten below `maxDepth`: the checkout is partial, not complete.
+#[tokio::test]
+async fn an_include_filtered_materialize_still_names_reachable_unwritten_folders() {
+    let server = MockServer::builder().start().await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    depth_bounded_markdown_tree(&server, sha).await;
+    let home = octocode_runtime_base::test_support::Fixture::new();
+    let out = run_at(
+        &server,
+        json!({"operation":"tree","owner":"a","repo":"b","ref":sha,
+               "materialize":true,"maxDepth":1,"include":["**/*.md"]}),
+        &home.0,
+    )
+    .await
+    .expect("include-filtered materialize");
+    let skipped = out.data["location"]["skipped"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(skipped.contains(&json!(".github/")), "{}", out.data);
+    assert!(out.data["next"]["expandDepth"].is_object(), "{}", out.data);
+    assert!(
+        out.data["partialReasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.contains(&json!("materializeDepth"))),
+        "{}",
+        out.data
+    );
+    assert_ne!(
+        out.data["location"]["coverage"]["state"],
+        json!("complete"),
+        "{}",
+        out.data
+    );
+}
+
+/// An `include` that cannot reach below a folder leaves it out of the
+/// unwritten folders.
+#[tokio::test]
+async fn an_include_that_cannot_reach_a_folder_does_not_mark_it_unwritten() {
+    let server = MockServer::builder().start().await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    depth_bounded_markdown_tree(&server, sha).await;
+    let home = octocode_runtime_base::test_support::Fixture::new();
+    let out = run_at(
+        &server,
+        json!({"operation":"tree","owner":"a","repo":"b","ref":sha,
+               "materialize":true,"maxDepth":1,"include":["src/**"]}),
+        &home.0,
+    )
+    .await
+    .expect("src-only materialize");
+    // `src/` is reachable and unwritten; `.github/` is out of the globs' reach.
+    assert!(out.data["next"]["expandDepth"].is_object(), "{}", out.data);
+    assert!(!out.data.to_string().contains(".github"), "{}", out.data);
 }
 
 /// One call writes the whole selection: every level, every listing page, past
@@ -196,7 +277,7 @@ async fn one_materialize_writes_the_whole_selection_and_reports_complete() {
         assert!(local.join(format!("deep/er/f{n}.rs")).exists(), "f{n}");
     }
     let next = &out.data["next"]["nextPage"]["input"]["queries"][0];
-    assert_eq!(next["page"], 2, "{}", out.data);
+    assert_eq!(next["rowOffset"], 10, "{}", out.data);
     assert!(next.get("materialize").is_none(), "{next}");
 }
 
@@ -259,7 +340,7 @@ async fn a_materialize_out_of_time_resumes_without_gaps_or_a_second_tree() {
     const READ: std::time::Duration = std::time::Duration::from_millis(1_200);
     const CALL: std::time::Duration = std::time::Duration::from_secs(4);
     let server = MockServer::builder().start().await;
-    let provider = octocode_tools_shared::gh_shared::test_support::one_shot_provider(&server);
+    let provider = crate::gh_shared::test_support::one_shot_provider(&server);
     let files = 3 * provider.transport.read_concurrency();
     let entries = (0..files)
         .map(|n| TreeEntry {
@@ -356,7 +437,7 @@ async fn a_first_read_past_the_stop_is_written_so_the_walk_progresses() {
         .mount(&server)
         .await;
     }
-    let provider = octocode_tools_shared::gh_shared::test_support::one_shot_provider(&server);
+    let provider = crate::gh_shared::test_support::one_shot_provider(&server);
     let home = octocode_runtime_base::test_support::Fixture::new();
     let snapshot = Snapshot {
         owner: "a",
@@ -398,7 +479,18 @@ async fn a_listing_exposes_the_identity_for_an_explicit_outline_read() {
     )
     .await
     .expect("listing");
-    assert_eq!(out.data["files"][0]["dir"], "pkg", "{}", out.data);
+    // The listed folder's entries are its one group, keyed by its
+    // repository path (the response states `{"pkg/": [names]}`).
+    assert_eq!(out.data["path"], "pkg", "{}", out.data);
+    assert!(
+        out.data["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .all(|group| group["dir"] == "pkg"),
+        "{}",
+        out.data
+    );
     assert!(out.data["files"].to_string().contains("__init__.py (4)"));
     assert_eq!(out.data["commitSha"], SHA);
     assert!(out.data.get("related").is_none(), "{}", out.data);
@@ -484,9 +576,10 @@ async fn materialize_reports_files_it_did_not_write() {
         )
         .await
         .expect("materialize");
+    // Named from the listed path, as the entries are.
     assert_eq!(
         out.data["location"]["skipped"],
-        json_fixture(r#"["src/lib.rs"]"#),
+        json_fixture(r#"["lib.rs"]"#),
         "{}",
         out.data
     );

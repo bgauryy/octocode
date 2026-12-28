@@ -87,7 +87,12 @@ async fn image_mutation_changes_the_snapshot_and_old_evidence_survives() {
     std::fs::write(&path, png()).unwrap();
     let runtime = runtime(&workspace, &server, &[]);
     let first = clasify(&runtime, vec![row("one.png")]).await;
-    let repeated = clasify(&runtime, vec![row("one.png")]).await;
+    // Its own wording: an identical evaluation is reused, never sent, and
+    // this repeat must reach the provider.
+    let mut again = row("one.png");
+    again["questions"]["visible"]["instructions"] =
+        json!("Does image_a contain visible content, however small?");
+    let repeated = clasify(&runtime, vec![again]).await;
     assert!(repeated["results"][0]["data"].get("replayed").is_none());
     let old = &first["results"][0]["data"]["assets"]["image_a"];
     let mut changed = png();
@@ -374,6 +379,65 @@ async fn a_binary_source_that_is_no_image_keeps_its_readers_refusal() {
         "{out}"
     );
     assert!(requests(&server).await.is_empty(), "{out}");
+    runtime.close().await;
+}
+
+/// Preview refuses an asset no question or known state names, as the live
+/// row does, and accepts one named by written content or a local file's text.
+#[tokio::test]
+async fn preview_refuses_an_uncited_asset_as_the_live_row_does() {
+    let server = provider().await;
+    let workspace = Workspace::new();
+    std::fs::write(workspace.workspace.join("a.png"), png()).unwrap();
+    std::fs::write(workspace.workspace.join("names.txt"), "See image_a here.").unwrap();
+    std::fs::write(workspace.workspace.join("plain.txt"), "A screen.").unwrap();
+    let runtime = runtime(&workspace, &server, &[]);
+    let with = |state: Value| {
+        let mut row = row("a.png");
+        let questions = json!({"visible":{"type":"noul","instructions":"Is there text?"}});
+        row["questions"] = questions;
+        row.as_object_mut().unwrap().remove("content");
+        row.as_object_mut()
+            .unwrap()
+            .extend(state.as_object().unwrap().clone());
+        row["preview"] = json!(true);
+        row
+    };
+    let local = |path: &str| json!({"source":{"tool":"localFetch","query":{"path":path}}});
+    let rows = vec![
+        with(json!({"content":"A screen."})),
+        with(local("plain.txt")),
+        with(json!({"content":"A screen in image_a."})),
+        with(local("names.txt")),
+    ];
+    let previews = clasify(&runtime, rows.clone()).await;
+    let live = clasify(
+        &runtime,
+        rows.into_iter()
+            .take(2)
+            .map(|mut row| {
+                row.as_object_mut().unwrap().remove("preview");
+                row
+            })
+            .collect(),
+    )
+    .await;
+    let data = |out: &Value, index: usize| out["results"][index]["data"].clone();
+    for index in 0..2 {
+        let (preview, live) = (data(&previews, index), data(&live, index));
+        assert_eq!(
+            preview["errorCode"], "invalidClassificationContext",
+            "{previews}"
+        );
+        assert_eq!(preview["error"], live["error"], "{previews} {live}");
+        assert_eq!(preview["hints"], live["hints"], "{previews} {live}");
+    }
+    for index in 2..4 {
+        let preview = data(&previews, index);
+        assert!(preview.get("errorCode").is_none(), "{previews}");
+        assert!(preview["preview"].is_object(), "{previews}");
+    }
+    assert!(requests(&server).await.is_empty());
     runtime.close().await;
 }
 

@@ -1,0 +1,80 @@
+name: Communication quality
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/communication.yml'
+      - 'packages/octocode-agents-communication/**'
+      - 'packages/octocode-config/**'
+      - 'packages/mcp-to-cli/**'
+      - 'skills/octocode-agentic/**'
+      - 'test-utils/agent-coordination/**'
+      - 'scripts/test-tmp.mjs'
+      - 'skills-dev/octocode-dev/scripts/dev-setup.mjs'
+      - 'skills-dev/octocode-dev/scripts/dev-resolution-contract.mjs'
+      - 'packages/octocode-native/bin/platform.cjs'
+      - '.yarnrc.yml'
+      - '.yarn/releases/**'
+      - 'tsconfig.base.json'
+      - 'package.json'
+      - 'yarn.lock'
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  communication:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      OCTOCODE_LANE: communication-ci
+      YARN_ENABLE_SCRIPTS: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Use the published core in this disposable checkout
+        run: node skills-dev/octocode-dev/scripts/dev-setup.mjs --reset
+      - run: node .yarn/releases/yarn-4.9.1.cjs workspaces focus @octocodeai/octocode-agents-communication
+      - run: node build.mjs
+        working-directory: packages/octocode-config
+      - run: node build.mjs
+        working-directory: packages/mcp-to-cli
+        if: runner.os == 'Linux'
+      - run: node src/build.ts
+        working-directory: packages/octocode-agents-communication
+      - name: Verify delivery, hooks and MCP round trips
+        working-directory: packages/octocode-agents-communication
+        run: node ../../scripts/test-tmp.mjs node --test --test-concurrency=1 tests/communication-flows.test.ts tests/communication-load.test.ts tests/hook-installation.test.ts tests/mcp-workflow.test.ts tests/opencode-transport.test.ts
+      - name: Run the full Linux communication suite
+        if: runner.os == 'Linux'
+        working-directory: packages/octocode-agents-communication
+        run: node ../../scripts/test-tmp.mjs node --test --test-concurrency=4 tests/*.test.ts
+      - name: Exercise every documented flow with concurrent teams
+        working-directory: packages/octocode-agents-communication
+        env:
+          ROUNDS: ${{ github.event_name == 'pull_request' && '2' || '32' }}
+        shell: bash
+        run: node ../../scripts/test-tmp.mjs node tests/quality/flows.ts --teams 4 --rounds "$ROUNDS" --report ../../.octocode/tmp/communication-flows.json
+      - name: Measure concurrent handoffs
+        if: github.event_name != 'pull_request'
+        working-directory: packages/octocode-agents-communication
+        run: node ../../scripts/test-tmp.mjs node tests/quality/stress.ts --pairs 8 --rounds 125 --report ../../.octocode/tmp/communication-load.json
+      - name: Keep the timing reports for comparison
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: communication-${{ matrix.os }}
+          path: .octocode/tmp/communication-*.json
+          include-hidden-files: true
+          if-no-files-found: error

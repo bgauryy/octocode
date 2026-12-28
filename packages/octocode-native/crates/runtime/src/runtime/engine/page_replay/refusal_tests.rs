@@ -112,7 +112,23 @@ async fn an_unknown_cursor_names_expiry_and_the_actual_storage_mode() {
             "{message}"
         );
         assert!(!message.contains("memory"), "{message}");
+        // A local tool's saved work is bound, on purpose, to the directory
+        // its call ran in: the refusal says so and how to resume.
+        assert!(
+            message.contains("directory") && message.contains("run the cursor from"),
+            "{message}"
+        );
     }
+    // A GitHub tool's cursor resumes from any directory: no such binding.
+    let github = refusal(
+        &persistent,
+        "ghSearchCode",
+        &unknown,
+        Channel::Cli,
+        ErrorCode::ResponseSnapshotExpired,
+    )
+    .await;
+    assert!(!github.contains("run the cursor from"), "{github}");
     persistent.close().await;
     let home = tempfile::tempdir().unwrap();
     let memory = super::super::construction_tests::runtime(

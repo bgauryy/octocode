@@ -4,14 +4,17 @@
 //! server ([`super::identity::process_identity`]).
 
 /// This process's confinement as the OS reports it.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Sandbox {
-    /// One line per confinement detected; equal text is an equal confinement
-    /// as far as the OS tells.
+    /// One line per identifiable confinement detected; equal text means equal
+    /// confinement when [`Sandbox::identifiable`] holds, and empty when an
+    /// unidentifiable sandbox forces in-process execution.
     pub(super) key: String,
     /// Whether equal [`Sandbox::key`]s mean equal file access. A profile the
-    /// OS cannot identify makes two different sandboxes look alike, so such
-    /// a process must not share a server.
+    /// OS cannot inspect (macOS Seatbelt, Linux `NoNewPrivs` / Landlock /
+    /// bubblewrap) makes two distinct sandboxes look alike, so `client.rs`
+    /// bypasses warm-server routing (`!sandbox::identifiable()`) and runs the
+    /// call in process under the caller's own sandbox.
     pub(super) identifiable: bool,
 }
 
@@ -36,13 +39,15 @@ pub(super) fn identifiable() -> bool {
 }
 
 /// macOS: whether a Seatbelt profile (`sandbox-exec`, the App Sandbox)
-/// confines this process. The profile itself cannot be read, so a sandboxed
-/// process is not [`identifiable`].
+/// confines this process. Seatbelt profiles cannot be read back from the
+/// kernel, so two sandboxed processes could hold different path rules; any
+/// sandboxed process (`sandboxed != 0`) is marked unidentifiable with an empty
+/// key and bypasses warm-server routing in `client.rs` to run in process.
 #[cfg(target_os = "macos")]
 fn detect() -> Sandbox {
     unsafe extern "C" {
         // libsystem_sandbox, part of libSystem: 1 when `pid` runs under a
-        // sandbox profile, else 0.
+        // sandbox profile, 0 when unsandboxed, -1 on error.
         fn sandbox_check(
             pid: libc::pid_t,
             operation: *const libc::c_char,
@@ -53,8 +58,21 @@ fn detect() -> Sandbox {
     // SAFETY: a null operation with the no-filter type (0) asks only whether
     // the process is sandboxed and reads no further argument.
     let sandboxed = unsafe { sandbox_check(libc::getpid(), std::ptr::null(), 0) };
+    from_seatbelt(sandboxed)
+}
+
+/// Pure Seatbelt classification from `sandbox_check`'s return code: only an
+/// explicitly unsandboxed process (`0`) is identifiable (`"seatbelt=0"`);
+/// sandboxed (`1`) or indeterminate (`< 0`) processes emit no server key
+/// because `client.rs` runs them in process (`!sandbox::identifiable()`).
+#[cfg(any(test, target_os = "macos"))]
+pub(super) fn from_seatbelt(sandboxed: libc::c_int) -> Sandbox {
     Sandbox {
-        key: format!("seatbelt={sandboxed}"),
+        key: if sandboxed == 0 {
+            "seatbelt=0".to_string()
+        } else {
+            String::new()
+        },
         identifiable: sandboxed == 0,
     }
 }

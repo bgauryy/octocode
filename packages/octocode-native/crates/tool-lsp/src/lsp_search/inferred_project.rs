@@ -18,7 +18,7 @@ use super::paths::anchor_dir;
 use super::scope::Scope;
 use crate::lsp_search::lsp_search_query;
 use octocode_contract_types::LspSearchQuery;
-use octocode_engine::lsp::workspace::typescript_project_dir;
+use octocode_lsp::workspace::typescript_project_dir;
 use serde_json::Value;
 use std::path::Path;
 
@@ -45,7 +45,7 @@ pub(super) fn annotate(
     anchor_path: &str,
     scope: &Scope,
 ) {
-    use octocode_engine::lsp::family::{is_c_family, is_typescript_family};
+    use octocode_lsp::family::{is_c_family, is_typescript_family};
     let typescript = is_typescript_family(language_id);
     if !(typescript || is_c_family(language_id))
         || !is_incoming(lsp_search_query::operation(query))

@@ -76,12 +76,16 @@ fn pull_request() -> Value {
 /// A pull request whose comments split across parts: its required free
 /// text (`title`, `author`, `createdAt`) arrives on the first part and as
 /// `""` on every later one; its `state` (an enum, no empty form) repeats
-/// whole and agrees; every comment arrives once.
+/// whole and agrees where the contract makes it required page context, and
+/// otherwise (a fact a batch states once) arrives on the first part only;
+/// every comment arrives once.
 #[test]
 fn a_split_row_delivers_its_required_free_text_once() {
     let tool = ToolId::GhGetHistoryItem;
     let data = pull_request();
     assert_row_contract(tool, &data);
+    let state_repeats = crate::contracts::output_fields::page_context_fields(tool)
+        .requires("/data/pullRequests/0/state");
     let mut strings = Vec::new();
     leaves(&data, "", &mut strings);
     let mut split = false;
@@ -98,10 +102,17 @@ fn a_split_row_delivers_its_required_free_text_once() {
             );
             let pr = &part["data"]["pullRequests"][0];
             assert_eq!(pr["number"], 42, "budget {budget}: part {at} names the row");
-            assert_eq!(
-                pr["state"], "open",
-                "budget {budget}: part {at} repeats the enum"
-            );
+            if at == 0 || state_repeats {
+                assert_eq!(
+                    pr["state"], "open",
+                    "budget {budget}: part {at} states the enum"
+                );
+            } else {
+                assert!(
+                    pr.get("state").is_none(),
+                    "budget {budget}: part {at} restates the enum: {pr}"
+                );
+            }
             if at > 0 {
                 for field in ["title", "author", "createdAt"] {
                     assert_eq!(pr[field], "", "budget {budget}: part {at} {field}");
@@ -110,7 +121,7 @@ fn a_split_row_delivers_its_required_free_text_once() {
         }
         assert_joins_to(&joined, &data, &format!("budget {budget}"));
         for (pointer, value) in &strings {
-            if pointer.ends_with("/state") || !value.is_string() {
+            if (state_repeats && pointer.ends_with("/state")) || !value.is_string() {
                 continue;
             }
             let carried = parts
@@ -155,4 +166,83 @@ fn a_continued_call_row_keeps_its_name() {
         assert_joins_to(&joined, &data, &format!("budget {budget}"));
     }
     assert!(continued, "some budget continues the call row's sites");
+}
+
+/// The rows whose elements split: a pull request with its head commit, a
+/// repository by its topics, a checkout by what it skipped.
+fn named_rows() -> Vec<(ToolId, Value)> {
+    let mut pull_request = pull_request();
+    pull_request["pullRequests"][0]["headCommitSha"] = json!("a".repeat(40));
+    let listed = |stem: &str| {
+        (0..40)
+            .map(|n| json!(format!("{stem}-{n}-of-a-long-list")))
+            .collect::<Vec<_>>()
+    };
+    vec![
+        (ToolId::GhGetHistoryItem, pull_request),
+        (
+            ToolId::GhSearchRepo,
+            json!({"repositories": [{"owner": "octo", "repo": "demo", "topics": listed("topic")}]}),
+        ),
+        (
+            ToolId::GhCloneRepo,
+            json!({"owner": "octo", "repo": "demo", "path": "/clones/octo/demo", "bytes": 9,
+                "commitSha": "b".repeat(40), "symlinks": listed("link")}),
+        ),
+        (
+            ToolId::GhStructure,
+            json!({"owner": "octo", "repo": "demo", "commitSha": "c".repeat(40),
+                "location": {"path": "/clones/octo/tree", "skipped": listed("binary")}}),
+        ),
+    ]
+}
+
+/// Every string a later part states empty is one its schema needs there: a
+/// pull request part that holds `headCommitSha` validates without `title`,
+/// so it carries none rather than an empty one, which would read as the
+/// pull request's. What names the row or element stays whole.
+#[test]
+fn a_later_part_names_its_element_and_blanks_only_what_its_schema_needs() {
+    for (tool, data) in named_rows() {
+        assert_row_contract(tool, &data);
+        let mut names = Vec::new();
+        leaves(&data, "", &mut names);
+        names.retain(|(pointer, _)| {
+            ["/number", "/repo", "/owner", "/path"]
+                .iter()
+                .any(|name| pointer.ends_with(name))
+        });
+        let mut split = false;
+        for budget in (400..=1_600).step_by(100) {
+            let (parts, joined) = walk_and_join(tool, &data, budget);
+            assert_joins_to(&joined, &data, &format!("{tool:?} budget {budget}"));
+            for part in parts.iter().skip(1) {
+                split = true;
+                for (pointer, value) in &names {
+                    assert_eq!(
+                        part["data"].pointer(pointer),
+                        Some(value),
+                        "{tool:?} budget {budget}: a later part names {pointer}: {part}"
+                    );
+                }
+                let mut stated = Vec::new();
+                leaves(&part["data"], "", &mut stated);
+                for (pointer, _) in stated.iter().filter(|(_, value)| *value == "") {
+                    let (holder, name) = pointer.rsplit_once('/').expect("a member");
+                    let mut without = part["data"].clone();
+                    without
+                        .pointer_mut(holder)
+                        .and_then(Value::as_object_mut)
+                        .expect("its holder")
+                        .shift_remove(name);
+                    let published = crate::test_support::published(tool, &without);
+                    assert!(
+                        crate::contracts::validate_output(tool.as_str(), &published).is_err(),
+                        "{tool:?} budget {budget}: a later part blanks {pointer}, which it validates without: {part}"
+                    );
+                }
+            }
+        }
+        assert!(split, "{tool:?}: some budget splits the row");
+    }
 }

@@ -1,13 +1,14 @@
 //! Provider-backed ghStructure tests against a mock GitHub server.
 use super::*;
+use crate::gh_shared::test_support::{default_context, mock_provider};
 use octocode_github::RetryPolicy;
 use octocode_test_support::json_fixture;
 use octocode_test_support::mock_http::{mount_folder_tree, mount_json};
-use octocode_tools_shared::gh_shared::test_support::{default_context, mock_provider};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+mod filters;
 mod limit;
 mod listing;
 mod missing_path;
@@ -31,7 +32,14 @@ async fn server() -> MockServer {
         json_fixture(r#"{"default_branch": "main", "full_name": "a/b"}"#),
     )
     .await;
-    mount_json(&server, "/api/v3/repos/a/b/branches", 200, json!([])).await;
+    // No branch: a refs listing reads the whole branch list.
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b/git/matching-refs/heads",
+        200,
+        json!([]),
+    )
+    .await;
     server
 }
 

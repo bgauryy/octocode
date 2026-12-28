@@ -1,0 +1,20 @@
+model,arm,question,step,ms,hasData,queries,cursor,errors,notFound,empty,outOfRange,warnings,partial,continuation,oversized,exitCode,cliErrorText,missedMatches,followUps,codes,tool,bytes,retry,duplicate,reviewPath,botsFalse,groupedRanges,customBudget,patches
+Astra,earlier MCP,G01,1,752,True,1,0,0,0,0,0,0,0,0,0,,0,0,0,,artifactSearch,300,0,0,0,0,0,0,0
+Astra,earlier MCP,G01,2,306,True,1,0,0,0,0,0,0,0,1,0,,0,0,0,,ghSearchHistory,536,0,0,0,0,0,0,0
+Astra,earlier MCP,G01,3,321,True,2,0,0,0,0,0,0,0,0,0,,0,1,0,,ghGetFileContent,5769,0,0,0,0,0,0,0
+Astra,earlier MCP,G10,1,286,True,1,0,0,0,0,0,0,0,0,0,,0,0,0,,artifactSearch,1296,0,0,0,0,0,0,0
+Astra,earlier MCP,G10,2,316,True,1,0,0,0,0,0,0,0,0,0,,0,0,0,,ghStructure,494,0,0,0,0,0,0,0
+Astra,earlier MCP,G10,3,351,True,1,0,0,0,0,0,0,0,0,0,,0,0,0,,ghGetFileContent,1204,0,0,0,0,0,0,0
+Astra,earlier MCP,G10,4,388,True,1,0,0,0,0,0,0,0,0,0,,0,0,0,,ghGetFileContent,100,0,0,0,0,0,0,0
+Astra,earlier MCP,G16,1,324,True,1,0,0,0,0,0,0,0,0,0,,0,0,0,,artifactSearch,1247,0,0,0,0,0,0,0
+Astra,earlier MCP,G16,2,470,True,2,0,0,0,0,0,0,0,0,0,,0,0,0,,ghGetFileContent,4483,0,0,0,0,0,0,0
+Sol,earlier MCP,G01,1,1002,True,1,0,0,0,0,0,0,0,0,0,,0,0,0,,artifactSearch,583,0,0,0,0,0,0,0
+Sol,earlier MCP,G01,2,362,True,1,0,0,0,0,0,0,0,0,0,,0,0,0,,ghGetFileContent,4692,0,0,0,0,0,0,0
+Sol,earlier MCP,G01,3,735,True,3,0,0,0,0,0,0,0,1,0,,0,0,0,,ghSearchHistory,1074,0,0,0,0,0,0,0
+Sol,earlier MCP,G01,4,593,True,3,0,0,0,0,0,2,0,0,0,,0,0,0,,ghGetHistoryItem,10952,0,0,0,0,0,0,2
+Sol,earlier MCP,G10,1,314,True,1,0,0,0,0,0,0,0,0,0,,0,0,0,,artifactSearch,1296,0,0,0,0,0,0,0
+Sol,earlier MCP,G10,2,608,True,2,0,1,1,0,0,0,0,0,0,,0,0,0,notFound,ghStructure,697,0,0,0,0,0,0,0
+Sol,earlier MCP,G10,3,1436,True,4,0,2,2,0,0,0,0,0,0,,0,0,0,notFound,ghGetFileContent,4687,0,0,0,0,0,0,0
+Sol,earlier MCP,G10,4,522,True,3,0,0,0,0,0,0,0,0,0,,0,0,0,,ghGetFileContent,669,0,0,0,0,0,0,0
+Sol,earlier MCP,G16,1,275,True,1,0,0,0,0,0,0,0,0,0,,0,0,0,,artifactSearch,1247,0,0,0,0,0,0,0
+Sol,earlier MCP,G16,2,448,True,3,0,0,0,0,0,0,0,0,0,,0,0,0,,ghGetFileContent,5156,0,0,0,0,0,0,0

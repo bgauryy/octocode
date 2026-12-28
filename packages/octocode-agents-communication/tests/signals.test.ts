@@ -126,7 +126,7 @@ for (const [signal, code] of interruptions) {
   test(`${signal} interrupts "dispatch" with a delivery in flight: it stops, reports the interruption and exits 1`, { skip: !posix }, async t => {
     const f = fixture(t);
     const vendorSession = randomUUID();
-    const endpoint = join(f.workspace, 'leader.sock');
+    const endpoint = join(tempWorkspace(t, 'ipc-'), 'leader.sock');
     const frame = (value: JsonRecord) => { const body = Buffer.from(JSON.stringify(value)), size = Buffer.alloc(4); size.writeUInt32BE(body.length); return Buffer.concat([size, body]); };
     let prompted = false;
     const sockets = new Set<Socket>();

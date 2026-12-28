@@ -1,5 +1,6 @@
 // Built-in flows: one data file each; flow-core validates every one against the real plan validator.
 import type { FlowDefinition } from './flow-types.mjs';
+import { appFlows } from './app-flows.mjs';
 import { dataFlows } from './data-flows.mjs';
 import { emulationFlows } from './emulation-flows.mjs';
 import { inspectionFlows } from './inspection-flows.mjs';
@@ -24,4 +25,5 @@ export const builtinFlows: FlowDefinition[] = [
   ...inputFlows,
   ...dataFlows,
   ...windowFlows,
+  ...appFlows,
 ];

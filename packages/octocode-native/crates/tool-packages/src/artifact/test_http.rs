@@ -46,6 +46,9 @@ struct Route {
     body: Vec<u8>,
 }
 
+/// A POST's JSON answer, read from its JSON body.
+type PostAnswer = Box<dyn Fn(&serde_json::Value) -> serde_json::Value + Send + Sync>;
+
 /// Answers by route: a request whose `path?query`, else whose path, names a
 /// route gets that route's status (200 unless it names one) and body (a later
 /// route for the same target overrides an earlier one); any other request
@@ -57,11 +60,15 @@ pub struct RouteHttp {
     seen: Mutex<Vec<Seen>>,
     /// The n-th POST's status and body; the last answers every POST after it.
     posts: Vec<(u16, Vec<u8>)>,
+    /// Answers every POST by what it asks, before `posts`.
+    post_answer: Option<PostAnswer>,
     /// From this POST on, the transport fails with this code.
     post_failure: Option<(usize, ErrorCode)>,
     post_bodies: Mutex<Vec<serde_json::Value>>,
     /// GETs of these targets fail in the transport with this code.
     get_failures: Vec<(String, ErrorCode)>,
+    /// Response headers answered with each target's route.
+    headers: Vec<(String, (String, String))>,
 }
 
 impl RouteHttp {
@@ -119,6 +126,13 @@ impl RouteHttp {
         self
     }
 
+    /// Answers `target` with the response header `name: value` besides.
+    pub fn header(mut self, target: &str, name: &str, value: &str) -> Self {
+        self.headers
+            .push((target.to_owned(), (name.to_owned(), value.to_owned())));
+        self
+    }
+
     /// Fails every GET of `target` in the transport with `code`.
     pub fn fails(mut self, target: &str, code: ErrorCode) -> Self {
         self.get_failures.push((target.to_owned(), code));
@@ -137,6 +151,15 @@ impl RouteHttp {
             .into_iter()
             .map(|(status, body)| (status, serde_json::to_vec(&body).expect("test body")))
             .collect();
+        self
+    }
+
+    /// Answers every POST with what `answer` says of its JSON body.
+    pub(crate) fn post_answers(
+        mut self,
+        answer: impl Fn(&serde_json::Value) -> serde_json::Value + Send + Sync + 'static,
+    ) -> Self {
+        self.post_answer = Some(Box::new(answer));
         self
     }
 
@@ -207,6 +230,12 @@ impl ArtifactHttp for RouteHttp {
             .iter()
             .find(|(wanted, _)| *wanted == target || *wanted == path)
             .map(|(_, code)| *code);
+        let headers = self
+            .headers
+            .iter()
+            .filter(|(wanted, _)| *wanted == target || *wanted == path)
+            .map(|(_, header)| header.clone())
+            .collect::<Vec<_>>();
         Box::pin(async move {
             if let Some(code) = failure {
                 return Err(super::ArtifactError::new(
@@ -218,7 +247,7 @@ impl ArtifactHttp for RouteHttp {
                 Some((status, body)) => ArtifactHttpResponse {
                     status,
                     body,
-                    headers: Vec::new(),
+                    headers,
                 },
                 None => ArtifactHttpResponse {
                     status: 404,
@@ -243,23 +272,25 @@ impl ArtifactHttp for RouteHttp {
                 authorized: req.authorization.is_some(),
                 url: req.url,
             });
+        let asked = serde_json::from_slice(&body).expect("a JSON POST body");
+        let by_body = self.post_answer.as_ref().map(|answer| {
+            let body = serde_json::to_vec(&answer(&asked)).expect("test body");
+            (200, body)
+        });
         let number = {
             let mut bodies = self
                 .post_bodies
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            bodies.push(serde_json::from_slice(&body).expect("a JSON POST body"));
+            bodies.push(asked);
             bodies.len() - 1
         };
         let failure = self
             .post_failure
             .filter(|(from, _)| number >= *from)
             .map(|(_, code)| code);
-        let answer = self
-            .posts
-            .get(number)
-            .or_else(|| self.posts.last())
-            .cloned()
+        let answer = by_body
+            .or_else(|| self.posts.get(number).or(self.posts.last()).cloned())
             .unwrap_or((404, b"{}".to_vec()));
         Box::pin(async move {
             if let Some(code) = failure {
@@ -393,7 +424,7 @@ pub async fn execute(
     tags: Option<&KnownTags>,
 ) -> Result<super::ArtifactProviderPage, super::ArtifactError> {
     let budget = test_budget();
-    let reused = octocode_runtime_base::providers::saved_answers::ReusedSince::default();
+    let reused = octocode_providers::saved_answers::ReusedSince::default();
     let context = super::ArtifactProviderContext {
         http,
         budget: &budget,

@@ -33,14 +33,14 @@ impl Identity {
         let file = nearest(anchor, name)?;
         let identity = match extension {
             "go" => {
-                let text = octocode_engine::lsp::config_file::read_utf8(&file).ok()?;
+                let text = octocode_lsp::config_file::read_utf8(&file).ok()?;
                 text.lines()
                     .find_map(|line| line.trim().strip_prefix("module "))
                     .map(|path| Self::Go(path.trim().trim_matches('"').to_owned()))?
             }
             "rs" => {
                 let package = file.parent()?;
-                let table = octocode_engine::lsp::workspace::cargo_manifest(package)?;
+                let table = octocode_lsp::workspace::cargo_manifest(package)?;
                 let name = table.get("package")?.get("name")?.as_str()?;
                 Self::Cargo {
                     name: name.to_owned(),
@@ -48,7 +48,7 @@ impl Identity {
                 }
             }
             _ => {
-                let pom = octocode_engine::lsp::config_file::read_utf8(&file).ok()?;
+                let pom = octocode_lsp::config_file::read_utf8(&file).ok()?;
                 let (own, parent) = project_tags(&pom);
                 Self::Maven {
                     group: tag(&own, "groupId").or_else(|| tag(&parent, "groupId"))?,
@@ -75,12 +75,12 @@ impl Identity {
 /// a file this does not read counts.
 pub(super) fn depends_on(path: &Path, identity: &Identity) -> bool {
     match identity {
-        Identity::Go(module) => octocode_engine::lsp::config_file::read_utf8(path)
+        Identity::Go(module) => octocode_lsp::config_file::read_utf8(path)
             .map_or(true, |text| go_requires(&text, module)),
         // The one Cargo dependency rule of reach: by local path only to the
         // anchor's package, directly or through local packages.
         Identity::Cargo { name, package } => path.parent().is_none_or(|dir| {
-            octocode_engine::lsp::workspace::cargo_manifest(dir).is_none()
+            octocode_lsp::workspace::cargo_manifest(dir).is_none()
                 || super::super::reach::depends_on(dir, name, package)
         }),
         Identity::Maven {
@@ -91,7 +91,7 @@ pub(super) fn depends_on(path: &Path, identity: &Identity) -> bool {
             if path.file_name().is_some_and(|name| name != "pom.xml") {
                 return true;
             }
-            octocode_engine::lsp::config_file::read_utf8(path).map_or(true, |pom| {
+            octocode_lsp::config_file::read_utf8(path).map_or(true, |pom| {
                 maven_requires(&pom, group, artifact, version.as_deref())
             })
         }

@@ -1,6 +1,6 @@
 //! The files a walk passes over because no grammar parses their names, and
 //! the notice that names them: one record and one sentence for every tool
-//! that reads source through grammars (astSearch's scan, graphBuild's
+//! that reads source through grammars (structureSearch's scan, graphBuild's
 //! build), each saying in its own [`Reader`] what an unparsed file costs.
 //! Every file the sentence counts is a `skippedPaths` entry
 //! ([`Unparsed::skipped`]), so paging reaches them all; the sentence names
@@ -116,7 +116,7 @@ fn warns(known: Option<&str>, read: Option<&SourceTypes>) -> bool {
 
 impl SourceTypes {
     /// The types of the names `selector`'s grammars parse
-    /// ([`octocode_engine::signatures::languages::family_extensions`]); of
+    /// ([`octocode_syntax::signatures::languages::family_extensions`]); of
     /// every grammar's names without one.
     pub fn read_by(selector: Option<&str>) -> Self {
         Self(std::sync::OnceLock::new(), selector.map(str::to_owned))
@@ -125,7 +125,7 @@ impl SourceTypes {
     /// The types themselves, worked out on first use: a page that passed no
     /// file over never asks, so it never builds the file-type table.
     fn types(&self) -> &std::collections::BTreeSet<&'static str> {
-        use octocode_engine::signatures::languages;
+        use octocode_syntax::signatures::languages;
         self.0.get_or_init(|| {
             #[cfg(any(test, feature = "test-support"))]
             TABLE_BUILDS.with(|builds| builds.set(builds.get() + 1));
@@ -142,7 +142,9 @@ impl SourceTypes {
                 });
             extensions
                 .iter()
-                .filter_map(|extension| known_type(Path::new(&format!("source.{extension}"))))
+                .filter_map(|extension| {
+                    known_type(Path::new(&format!("source.{extension}")), Vec::new)
+                })
                 .collect()
         })
     }
@@ -169,9 +171,23 @@ impl Passed {
         Some(Self {
             path: path.to_string_lossy().into_owned(),
             shown,
-            known: known_type(path),
+            known: known_type(path, || head_of(path)),
         })
     }
+}
+
+/// The leading bytes of the regular file at `path`
+/// ([`octocode_engine::text::SNIFF_BYTES`]); none
+/// when it cannot be read.
+fn head_of(path: &Path) -> Vec<u8> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    if let Ok((file, _)) = octocode_engine::text::open_regular(path) {
+        let _ = file
+            .take(octocode_engine::text::SNIFF_BYTES as u64)
+            .read_to_end(&mut head);
+    }
+    head
 }
 
 /// Whether the leading bytes of the regular file at `path` are binary.
@@ -218,7 +234,7 @@ impl Unparsed {
     /// file of no known type, or of a type those grammars' names are of, may
     /// hold their source, so it warns; a file of another known type holds
     /// none, so it is a quiet count per type, returned added to
-    /// `skipped_grammars` (the caller's counts so far, if any). astSearch
+    /// `skipped_grammars` (the caller's counts so far, if any). structureSearch
     /// publishes those counts as `skippedFormats`, apart from its
     /// `skippedGrammars` (source files of a grammar the query does not
     /// compile in); graphBuild states them in a hint of its own.
@@ -307,6 +323,21 @@ pub(crate) fn unparsed_notice(reader: &Reader, files: &NamedFiles, named: bool) 
         grammar,
         unread: [one, several],
     } = reader;
+    if files.count > 0
+        && let Some(hint) = crate::empty_registry_hint(
+            octocode_syntax::signatures::languages::RegistryView::installed(),
+        )
+    {
+        let (unit, effect) = if files.count == 1 {
+            ("file", one)
+        } else {
+            ("files", several)
+        };
+        return Some(format!(
+            "{} {unit} skipped{names}, so {effect}. {hint}",
+            files.count
+        ));
+    }
     match files.count {
         0 => None,
         1 => Some(format!(
@@ -362,21 +393,34 @@ pub fn file_types_of(file_name: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Selects `name` from ripgrep's default type table as a walk does: the
-/// table's own refusal when it names no type.
-pub fn select_file_type(name: &str) -> Result<(), String> {
-    let mut table = ignore::types::TypesBuilder::new();
-    table.add_defaults();
-    table.select(name);
-    table.build().map(drop).map_err(|error| error.to_string())
-}
-
 /// The type `path`'s name is of in [`type_table`], if any; of several
 /// (`CMakeLists.txt` is `cmake` and `txt`), the first by name, so the count
-/// is the same in every process.
-fn known_type(path: &Path) -> Option<&'static str> {
+/// is the same in every process. Two names the table lists under several
+/// languages are settled by language: `.rb` is Ruby, not Puppet; `.m` is
+/// Objective-C when `head` (read only for such a name) has its directives,
+/// else MATLAB.
+fn known_type(path: &Path, head: impl FnOnce() -> Vec<u8>) -> Option<&'static str> {
     let name = path.file_name()?.to_string_lossy();
-    file_types_of(&name).into_iter().next()
+    let types = file_types_of(&name);
+    let prefer = |wanted: &str| types.iter().copied().find(|known| *known == wanted);
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+    let settled = match extension {
+        Some("rb") => prefer("ruby"),
+        Some("m") if has_objective_c_directive(&head()) => prefer("objc"),
+        Some("m") => prefer("matlab"),
+        _ => None,
+    };
+    settled.or_else(|| types.into_iter().next())
+}
+
+/// Whether `head` holds a line opening with an Objective-C directive.
+fn has_objective_c_directive(head: &[u8]) -> bool {
+    String::from_utf8_lossy(head).lines().any(|line| {
+        let line = line.trim_start();
+        ["#import", "@interface", "@implementation"]
+            .iter()
+            .any(|directive| line.starts_with(directive))
+    })
 }
 
 #[cfg(test)]

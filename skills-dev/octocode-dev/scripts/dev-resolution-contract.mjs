@@ -18,3 +18,13 @@ export function isLocalResolution(spec) {
     typeof spec === 'string' && /^(?:workspace:|file:|link:|portal:)/.test(spec)
   );
 }
+
+export const CORE = '@octocodeai/octocode-core';
+
+/** `resolutions` with the core resolved to `spec`, or no longer linked when `spec` is null; the rest as written. */
+export function withCore(resolutions, spec) {
+  const next = { ...resolutions };
+  if (spec) next[CORE] = spec;
+  else if (isLocalResolution(next[CORE])) delete next[CORE];
+  return next;
+}

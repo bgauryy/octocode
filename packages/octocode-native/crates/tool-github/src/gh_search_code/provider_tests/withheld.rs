@@ -6,13 +6,13 @@ use octocode_test_support::json_fixture;
 
 const VALUE: &str = "CowSaysMoo";
 
-async fn mount(server: &MockServer) {
+async fn mount(server: &MockServer, indexed_ref: &str) {
     Mock::given(method("GET"))
         .and(path("/api/v3/search/code"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "total_count":1,"incomplete_results":false,"items":[
                 {"name":".env","path":".env","sha":"blob1",
-                 "html_url":format!("https://github.com/a/b/blob/{SHA}/.env"),
+                 "html_url":format!("https://github.com/a/b/blob/{indexed_ref}/.env"),
                  "repository":{"full_name":"a/b","html_url":"https://x","url":"https://x"},
                  "text_matches":[{"fragment":format!("DB_PASS={VALUE}"),
                      "matches":[{"text":"DB_PASS","indices":[0,7]}]}]}
@@ -64,7 +64,7 @@ async fn reads(server: &MockServer) -> usize {
 #[tokio::test]
 async fn a_plain_search_lists_a_withheld_file_by_path_only_and_reads_nothing() {
     let server = MockServer::builder().start().await;
-    mount(&server).await;
+    mount(&server, SHA).await;
     let out = search(
         &server,
         &octocode_runtime_base::policy::discovery::is_sensitive_repository_file,
@@ -84,7 +84,7 @@ async fn a_plain_search_lists_a_withheld_file_by_path_only_and_reads_nothing() {
 #[tokio::test]
 async fn a_policy_that_opens_the_file_reads_its_lines() {
     let server = MockServer::builder().start().await;
-    mount(&server).await;
+    mount(&server, SHA).await;
     let out = search(&server, &|_: &str| false).await;
     assert!(reads(&server).await > 0, "{out}");
     assert!(out.contains("\"matches\""), "{out}");
@@ -92,4 +92,23 @@ async fn a_policy_that_opens_the_file_reads_its_lines() {
         !out.contains("withheld by the security path policy"),
         "{out}"
     );
+}
+
+#[tokio::test]
+async fn a_withheld_row_without_an_index_pin_does_not_resolve_head() {
+    let server = MockServer::builder().start().await;
+    mount(&server, "main").await;
+    let out = search(
+        &server,
+        &octocode_runtime_base::policy::discovery::is_sensitive_repository_file,
+    )
+    .await;
+    assert!(!out.contains(VALUE));
+    assert!(
+        out.contains("withheld by the security path policy"),
+        "{out}"
+    );
+    let requests = server.received_requests().await.expect("requests");
+    assert_eq!(requests.len(), 1, "search only: {requests:?}");
+    assert_eq!(requests[0].url.path(), "/api/v3/search/code");
 }

@@ -1,7 +1,7 @@
 import { posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Relation } from './relations.ts';
-import { list, record, string } from './json-fields.ts';
+import type { Observation } from './relations.ts';
+import { graphFileIds, list, record, string } from './json-fields.ts';
 import {
   BUNDLE_KINDS,
   readEsbuildMetafile,
@@ -11,14 +11,13 @@ import {
 } from './runtime/bundle-ingest.ts';
 import { readCpuProfile, readHeapProfile } from './runtime/profile-ingest.ts';
 
-export interface Observation extends Relation {
-  artifact: string;
-  details?: unknown;
-}
+export type { Observation } from './relations.ts';
 export interface ProviderOptions {
   artifact: string;
   sourceRoot: string;
   workload?: string;
+  stacks?: boolean;
+  comparisonKey?: string;
   testId?: string;
   moduleSha256?: string;
   /** Bundles: the directory the bundler resolved relative paths from, on the machine that ran it (default sourceRoot). */
@@ -168,6 +167,43 @@ function coverage(data: Record<string, unknown>, opts: ProviderOptions) {
         });
     }
   return edges;
+}
+
+// Node's V8 export records UTF-16 offsets. A positive range establishes a file
+// observation, not line coverage of every nested block or a source-mapped file.
+function v8Coverage(
+  data: Record<string, unknown>,
+  opts: ProviderOptions
+): Parsed {
+  const source = `workload:${string(opts.workload, 'workload')}`;
+  const files = graphFileIds(opts.graph ?? {});
+  const matched = new Set<string>();
+  let unmappedScripts = 0;
+  for (const entry of list(data.result, 'V8 result')) {
+    const script = record(entry);
+    if (typeof script.url !== 'string' || !script.url.startsWith('file:'))
+      continue;
+    let ran = false;
+    for (const fn of list(script.functions, 'V8 functions'))
+      for (const range of list(record(fn).ranges, 'V8 ranges'))
+        if (natural(record(range).count, 'execution count') > 0) ran = true;
+    if (!ran) continue;
+    const path = sourcePath(fileURLToPath(script.url), opts.sourceRoot);
+    if (files.has(path)) matched.add(path);
+    else unmappedScripts++;
+  }
+  return {
+    relations: [...matched].map(path => ({
+      relation: 'COVERS',
+      source,
+      target: path,
+      path,
+      lines: [],
+      artifact: opts.artifact,
+      details: { level: 'file' },
+    })),
+    record: { unmappedScripts },
+  };
 }
 
 function nanoseconds(value: unknown) {
@@ -621,6 +657,10 @@ export const adapters: Record<string, Adapter> = {
       'TYPE_DEFINITION',
       'DEFINITION',
     ],
+  },
+  'v8-coverage': {
+    read: (data, opts) => v8Coverage(record(data), opts),
+    kinds: ['COVERS'],
   },
   'llvm-cov': {
     read: (data, opts) => coverage(record(data), opts),

@@ -103,7 +103,7 @@ impl Server {
 
 pub(super) fn local_search(path: &str) -> Value {
     json!({"name": "localSearch", "arguments": {"queries": [{
-        "matchString": ["needle"], "path": path
+        "rgCommand": format!("rg -i needle '{path}'")
     }]}})
 }
 
@@ -116,7 +116,7 @@ pub(super) fn tool_names(list: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// MCP's one text block is exactly the compact JSON CLI `--json` prints.
+/// MCP's one text block is exactly the compact JSON CLI `--lean` prints.
 pub(super) fn assert_cli_json_parity(
     workspace: &Workspace,
     server: &mut Server,
@@ -132,9 +132,9 @@ pub(super) fn assert_cli_json_parity(
     let text = content[0]["text"].as_str().expect("JSON text");
     let cli = workspace
         .cli()
-        .args([tool, &input.to_string(), "--json"])
+        .args([tool, &input.to_string(), "--lean"])
         .output()
-        .expect("CLI --json");
+        .expect("CLI --lean");
     let stdout = String::from_utf8(cli.stdout).expect("UTF-8 CLI stdout");
     assert_eq!(
         text.as_bytes(),

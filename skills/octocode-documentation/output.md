@@ -33,4 +33,4 @@ The findings table:
 
 Severity: `Critical`, `High`, `Medium`, `Low`; `Verified`: `Yes` or `No`.
 
-After delivery, follow the [HTML offer](references/presentation.md#html-delivery). Use [report commands](references/report-output.md#render-and-retrieve) for accepted rendering and `--manifest` discovery.
+[Validate the final report](references/report-output.md#render-and-retrieve). Use [HTML](references/presentation.md#html-delivery) on request or acceptance.

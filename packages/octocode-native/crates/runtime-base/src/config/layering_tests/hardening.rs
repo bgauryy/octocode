@@ -213,7 +213,7 @@ fn unknown_tool_names_warn_with_the_nearest_valid_name() {
 
 /// A v19 tool name stays unknown (no alias: ignored and never listed), but its
 /// warning names the v20 tools that took its work instead of the nearest
-/// spelling (`ghSearch` and `npmSearch` used to get `astSearch`), in either
+/// spelling (`ghSearch` and `npmSearch` used to get `structureSearch`), in either
 /// tool list.
 #[test]
 fn a_v19_tool_name_warns_with_its_v20_successors() {

@@ -2,9 +2,9 @@
 //! request in this process, and the first one in the next process on the
 //! same rate-limit state directory, list without the organization probe.
 use super::*;
+use crate::gh_shared::test_support::mock_endpoint;
 use octocode_github::{GitHubBudget, GitHubEndpoint, GitHubProvider, GitHubTransport, RetryPolicy};
 use octocode_test_support::json_fixture;
-use octocode_tools_shared::gh_shared::test_support::mock_endpoint;
 use std::path::Path;
 
 /// `me` is a user, the token's own login: `/orgs/me/repos` is 404 and the
@@ -51,10 +51,10 @@ async fn list_mine(provider: &GitHubProvider) {
     let query: GhSearchRepoQuery =
         serde_json::from_value(json_fixture(r#"{"owner": "me", "operation": "list"}"#))
             .expect("query");
-    let out = execute(provider, &query, &default_context())
+    let out = execute(provider, &query, &default_context(), None)
         .await
         .expect("listing");
-    assert_eq!(out.data["repositories"][0]["repo"], "mine", "{}", out.data);
+    assert_eq!(listed(&out.data)[0]["repo"], "mine", "{}", out.data);
 }
 
 async fn requests_to(server: &MockServer, route: &str) -> usize {

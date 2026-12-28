@@ -1,0 +1,24 @@
+{
+  "native": "43a275a0a8c0c28884f663684cd6cda0c814b328a944eb169c85a171eada7065",
+  "sha256": {
+    "performance.csv": "07acaf807fc915f208c48883b0677eed0d79c309de113834dafb90b075205dd7",
+    "performance.json": "333644e72cd9d02e2a249d3421b2fb01b65919e05bb1aae6d56c83f75e2765bc",
+    "tools.csv": "d0390e5ad5181e918d461af5b4e64c0475540ce85523305b1faee9967bace188",
+    "reads.json": "51c5c9e6f3a3a77c36f51cd18a7aba27e26c16d9f1c1657b3ac08c46bda0dad1",
+    "plan-reads.mjs": "2365322153c4545a196e36d58d59757da790a03f6f3a2e85aa88ac91473d72b5",
+    "performance.py": "bb423635ca404edfc09caf28b29470c2069b978f48d23eb31420c32096377bba",
+    "read-benchmark.mjs": "5ec2fd14fa3863301646f37706d72fec79fa365dae98a2098c3d9d9004ee1f1a",
+    "tool-ratings.mjs": "20add772a5c4cb71b5811ccc0a9034427db14f3dd1b232e21906b71cea26e17b"
+  },
+  "recorded": 373,
+  "full": {
+    "cases": 61,
+    "checks": 1375,
+    "calls": 652
+  },
+  "live": {
+    "cases": 32,
+    "checks": 434,
+    "calls": 207
+  }
+}

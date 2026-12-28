@@ -20,8 +20,9 @@ async fn admit_code_search(
 }
 
 /// A corrupt file, start stamps older than the quota window, and stamps from a
-/// clock far ahead hold nothing back: the admission goes ahead at once and the
-/// file is valid again.
+/// clock far ahead hold nothing back: the admission starts now and the file is
+/// valid again. A start the future stamp held back would be an hour away, past
+/// the deadline, so refused.
 #[tokio::test]
 async fn a_corrupt_stale_or_future_stamped_file_is_recovered() {
     let key = LimiterKey::new("h", Some("tok"));
@@ -41,14 +42,17 @@ async fn a_corrupt_stale_or_future_stamped_file_is_recovered() {
         std::fs::write(dir.path().join(key.file_name()), &bytes).expect("seed");
         let budget = GitHubBudget::with_config(ExecutorConfig::octokit());
         let state = budget.key_state(&key, Some(dir.path()));
-        let started = Instant::now();
+        let before = now_ms();
         let admission = admit_code_search(&state, &budget).await;
         assert!(admission.is_ok(), "{:?}", admission.err());
-        assert!(started.elapsed() < Duration::from_millis(500));
         let disk: KeyFacts =
             serde_json::from_slice(&std::fs::read(dir.path().join(key.file_name())).expect("file"))
                 .expect("the file is valid json again");
-        assert!(disk.last_start_ms.contains_key("code_search"), "{disk:?}");
+        let start = disk.last_start_ms.get("code_search").copied();
+        assert!(
+            start.is_some_and(|start| (before..=now_ms()).contains(&start)),
+            "{disk:?}"
+        );
     }
 }
 

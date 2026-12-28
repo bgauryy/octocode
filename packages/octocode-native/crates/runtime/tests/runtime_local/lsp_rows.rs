@@ -6,7 +6,8 @@ use serde_json::json;
 
 /// A fake language server: `references` lists `SITES` (file under `ROOT`,
 /// zero-based line and character, each six characters long), and
-/// `definition` places every spelling on `DECL`.
+/// `definition` places every spelling on `DECL`; `workspace/symbol` finds
+/// nothing.
 const SERVER: &str = r#"
 /*CONFIG*/
 let buffer = Buffer.alloc(0);
@@ -16,11 +17,12 @@ function send(id, result) {
 }
 const site = (s) => ({uri: 'file://' + ROOT + '/' + s[0], range: {start: {line: s[1], character: s[2]}, end: {line: s[1], character: s[2] + 1}}});
 function handle(msg) {
-  if (msg.method === 'initialize') return send(msg.id, {capabilities:{definitionProvider:true,referencesProvider:true,textDocumentSync:1}});
+  if (msg.method === 'initialize') return send(msg.id, {capabilities:{definitionProvider:true,referencesProvider:true,workspaceSymbolProvider:true,textDocumentSync:1}});
   if (msg.method === 'exit') return process.exit(0);
   if (msg.id === undefined || !msg.method) return;
   if (msg.method === 'textDocument/references') return send(msg.id, SITES.map(site));
   if (msg.method === 'textDocument/definition') return send(msg.id, [site(DECL)]);
+  if (msg.method === 'workspace/symbol') return send(msg.id, []);
   send(msg.id, null);
 }
 process.stdin.on('data', chunk => {
@@ -37,7 +39,7 @@ process.stdin.on('data', chunk => {
 });
 "#;
 
-fn node_available() -> bool {
+pub(super) fn node_available() -> bool {
     std::process::Command::new("node")
         .arg("--version")
         .output()
@@ -46,7 +48,7 @@ fn node_available() -> bool {
 
 /// Serve `extension` files under `root` with the fake server listing `sites`
 /// and placing every definition at `declaration`.
-fn fake_server(
+pub(super) fn fake_server(
     home: &Workspace,
     root: &std::path::Path,
     (extension, language): (&str, &str),

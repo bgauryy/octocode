@@ -68,7 +68,8 @@ An attachment binds a session to one explicit delivery mechanism, with one deliv
 | Codex app-server | Owning server, loaded idle/active thread | Passive `function_call_output` via `thread/inject_items`; action `turn/start.toolOutput` | Action joins an active turn or starts one at idle | Validated RPC |
 | Claude inbox | Reachable session socket, native session ID | Native peer frame (`from`, `priority:next`), consumed between tools | Passive waits in DB; action permits native policy | Socket write plus a predicted `inbound` outcome, not policy acceptance |
 | Grok leader | Same-user Unix socket, IPC/ACP v1, resident session | `session/prompt` with new context | Passive held until action | ACP request completion |
-| OpenCode server | Idle session in this workspace, literal-loopback HTTP | `/message` with `noReply:true` | Action uses `/prompt_async` | Passive: message/session IDs; action: HTTP 204 |
+| OpenCode 2 | Idle session in this workspace, literal-loopback HTTP | `/api/session/:id/prompt` with `resume:false` | Same route with `resume:true` | Queued user message ID, session ID and exact text |
+| OpenCode original API | Idle session in this workspace, literal-loopback HTTP | `/message` with `noReply:true` | Action uses `/prompt_async` | Passive: message/session IDs; action: HTTP 204 |
 | Pi extension | Loaded `pi-inbox.js`, active Pi session | `pi.sendMessage` with the canonical context | New action batch at idle; passive never wakes | Matching durable session-file receipt |
 | Raw host hook | Context event that consumes stdout | Host event injects text/JSON | Host schedules | Offered stdout or confirmed queue |
 | Manual CLI/SQL | Agent can run local tools | Agent reads hook/inbox | Agent already running | Explicit DB acknowledgement |
@@ -130,7 +131,7 @@ Topics are exact strings with replaceable subscriptions. Topic sends and `send_m
 
 `listen` reads `PRAGMA data_version` every tick (250 ms; 1 s after 10 s idle) and queries candidates only after another connection commits, after a submission, or every 5 s for time-based eligibility. Presence renews on a wall-clock schedule; an identity that expired during suspend resumes. Vendor failures before staging (connect, preflight, non-200) or after an offer (already `uncertain`) go to stderr and retry with backoff from 250 ms to 30 s; busy recipients back off to 5 s. DB, identity and database-replacement errors stop the listener. Codex and Grok reconnect per batch so unread recipient events never accumulate.
 
-Delivered context is one rule line plus a JSON array of unified records (`id,path,from,to,type,timestamp,branch?,data`). `from` is the exact DB agent ID. Message `data` includes `messageId`, `parts`, `wake` and `replyRequired`; absent optional fields may be omitted, but explicit generic JSON nulls and required envelope fields remain intact. `hook '{"format":"json"}'` adds `action:true` when any item requests handling.
+Delivered context is one rule line plus a JSON array of unified records (`recordId,path,from,to,type,timestamp,branch?,data`). `from` is the exact DB agent ID. Message `data` includes `messageId`, `parts`, `wake` and `replyRequired`; absent optional fields may be omitted, but explicit generic JSON nulls and required envelope fields remain intact. `hook '{"format":"json"}'` adds `action:true` when any item requests handling.
 
 ## Leases and cooperative handoff
 

@@ -157,7 +157,7 @@ pub(super) fn ranked(
     let mut found = Vec::new();
     for id in g.t.node_ids() {
         check(cancel)?;
-        if kind.is_some_and(|kind| g.t.nodes[id as usize].kind != kind) {
+        if kind.is_some_and(|kind| g.t.nodes[id as usize].kind != kind) || !g.in_scope(id) {
             continue;
         }
         let name = g.t.str(g.t.nodes[id as usize].name).to_lowercase();
@@ -257,7 +257,7 @@ pub(super) fn ranked(
             .then(b.strength.cmp(&a.strength))
             .then(a.unmatched.cmp(&b.unmatched))
             .then(b.centrality.total_cmp(&a.centrality))
-            .then_with(|| g.key(a.id).cmp(g.key(b.id)))
+            .then_with(|| g.key_order(a.id, b.id))
     });
     Ok(hits)
 }
@@ -387,7 +387,8 @@ pub(super) fn find(
     range: std::ops::Range<usize>,
     cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
 ) -> Result<Page, GraphOutput> {
-    let mut window = Window::budgeted(range, g.row_budget());
+    // A find page states once what its rows share ([`super::shape`]).
+    let mut window = Window::budgeted(range, g.row_budget().map(super::budget::RowBudget::sharing));
     for hit in ranked(g, text, kind, cancel)? {
         window.try_push(|| {
             let mut row = g.node_json(hit.id, cancel)?;

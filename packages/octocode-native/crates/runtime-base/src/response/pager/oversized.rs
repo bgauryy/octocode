@@ -9,7 +9,9 @@
 //! row part repeats) states nothing: `responseChars` is a target, and the
 //! docs name those fixed parts once (`docs/TOOL_DATA_CONTRACT.md`, Paging).
 
-use crate::contracts::output_fields::{executable_call, free_text_at, page_context_fields};
+use crate::contracts::output_fields::{
+    executable_call, free_text_at, opaque_json_at, page_context_fields,
+};
 use crate::id::ToolId;
 use serde_json::{Map, Value, json};
 
@@ -75,6 +77,16 @@ fn value_over(value: &Value, tool: ToolId, budget: usize, at: &str, paging: bool
                     || !free_text_at(tool, at)
                     || page_context_fields(tool).repeats_whole(at))
         }
+        // A fitting subtree cannot contain a wider indivisible value.
+        // Avoid schema lookups for its descendants, including arbitrary
+        // JSON where a long list of small leaves must be weighed together.
+        Value::Object(_) | Value::Array(_)
+            if octocode_engine::json_size::utf16_units(value)
+                .is_some_and(|chars| chars <= budget) =>
+        {
+            false
+        }
+        Value::Object(_) | Value::Array(_) if opaque_json_at(tool, at) => true,
         Value::Object(map) if executable_call(map) => {
             octocode_engine::json_size::utf16_units(value).is_some_and(|chars| chars > budget)
         }

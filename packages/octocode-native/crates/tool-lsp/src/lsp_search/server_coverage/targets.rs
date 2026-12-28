@@ -528,7 +528,7 @@ fn declaration_gates(parent: &str, file: &Path) -> Option<Vec<Predicate>> {
 fn read(path: &Path) -> Option<String> {
     let bytes = octocode_tools_shared::source::read_bounded(
         path,
-        octocode_engine::num::saturating_usize(MAX_FILE_BYTES),
+        octocode_engine::num::saturating_usize(octocode_lsp::MAX_LSP_SOURCE_BYTES),
     )
     .ok()?;
     super::super::source::admitted_text(&bytes)
@@ -578,7 +578,7 @@ fn inactive_gates(
         return Vec::new();
     };
     let path = file.to_string_lossy();
-    let Some(uses) = octocode_engine::lsp::resolver::code_occurrence_lines(&path, &text, name)
+    let Some(uses) = octocode_lsp::resolver::code_occurrence_lines(&path, &text, name)
         .filter(|uses| !uses.is_empty())
     else {
         return Vec::new();

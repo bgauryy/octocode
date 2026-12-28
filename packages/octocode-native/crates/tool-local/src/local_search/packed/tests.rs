@@ -14,7 +14,6 @@ fn hit(line: u32, value: &str) -> TextSearchMatch {
         match_len: line * 2 + 1,
         value: value.to_owned(),
         value_digest: TextSearchMatch::digest_of(value),
-        count: line.is_multiple_of(2).then_some(line),
         rank: Some(line % 4),
         // Windows of long lines among whole-line rows, one starting at byte 0.
         window_start: line.is_multiple_of(7).then(|| line.saturating_sub(7)),
@@ -40,8 +39,6 @@ fn assert_same(left: &TextSearchResult, right: &TextSearchResult) {
                     x.match_len,
                     &x.value,
                     x.value_digest,
-                    x.count,
-                    x.rank,
                     x.window_start,
                 ),
                 (
@@ -53,8 +50,6 @@ fn assert_same(left: &TextSearchResult, right: &TextSearchResult) {
                     y.match_len,
                     &y.value,
                     y.value_digest,
-                    y.count,
-                    y.rank,
                     y.window_start,
                 )
             );
@@ -62,6 +57,54 @@ fn assert_same(left: &TextSearchResult, right: &TextSearchResult) {
     }
     assert_eq!(left.stats.match_count, right.stats.match_count);
     assert_eq!(left.stats.cap_reasons, right.stats.cap_reasons);
+}
+
+/// `rank` is not packed: decoded rows carry `None`, and a scan whose rows
+/// differ only by rank packs to identical bytes, one raw byte per row less
+/// than when each row stored its rank (a one-byte LEB128 optional).
+#[test]
+fn rank_is_not_stored_in_a_packed_scan() {
+    let scan = |rank: fn(u32) -> Option<u32>| TextSearchResult {
+        files: vec![TextSearchFile {
+            sort_time: None,
+            term_counts: vec![],
+            path: "/repo/a.rs".into(),
+            match_count: 1000,
+            counted: Default::default(),
+            matches: (1..=1000u32)
+                .map(|n| {
+                    let mut row = hit(n, &format!("needle {n}"));
+                    row.rank = rank(n);
+                    row
+                })
+                .collect(),
+            source: None,
+        }],
+        stats: TextSearchStats::default(),
+    };
+    let ranked = scan(|n| Some(n % 4));
+    let unranked = scan(|_| None);
+    let packed = Packed::pack(&ranked, usize::MAX, usize::MAX).expect("packed");
+    let bare = Packed::pack(&unranked, usize::MAX, usize::MAX).expect("packed");
+    assert_eq!(packed.raw_len, bare.raw_len);
+    let decoded = packed.unpack().expect("unpacked");
+    assert!(
+        decoded.files[0]
+            .matches
+            .iter()
+            .all(|row| row.rank.is_none())
+    );
+    assert_same(&decoded, &ranked);
+    // Each row stored its rank as one optional byte before this format.
+    let rows = ranked.files[0].matches.len();
+    assert_eq!(rows, 1000);
+    let mut stored = Writer::new(Vec::new(), usize::MAX);
+    for row in &ranked.files[0].matches {
+        stored
+            .number(row.rank.map_or(0, |n| u64::from(n) + 1))
+            .expect("rank");
+    }
+    assert_eq!(stored.written(), rows);
 }
 
 /// Every field of every file comes back exactly, multibyte text,
@@ -227,8 +270,7 @@ fn small_entries_share_deflate_streams() {
             .expect("entry");
     }
     let index = PageIndex {
-        pages: (0..rows).map(|page| page..page + 1).collect(),
-        starts: (0..rows).collect(),
+        starts: (0..rows).collect::<Vec<_>>().into_boxed_slice(),
         total_files: 1,
         total_rows: rows,
     };

@@ -13,6 +13,7 @@ import type { JsonRecord } from './json-record.ts';
 
 async function fixture(t:TestContext){
  const workspace=tempWorkspace(t,'communication-view-',{real:true}),database=join(workspace,'state.sqlite');
+ execFileSync('git',['init','--quiet',workspace],{stdio:'pipe'});
  const call=jsonCall(binary,workspace,database,{stdio:['pipe','pipe','pipe']});
  const a=call('join',{name:'Writer',vendor:'codex'}).id,b=call('join',{name:'Reviewer',vendor:'claude'}).id;
  const foreign=join(workspace,'foreign');mkdirSync(foreign);

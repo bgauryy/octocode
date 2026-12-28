@@ -4,7 +4,7 @@ mod diagnostics;
 mod evidence;
 mod model;
 mod test_identity;
-pub(crate) use arguments::argument_occurrence_id;
+pub use arguments::argument_occurrence_id;
 pub use arguments::{
     ARGUMENT_DERIVATION, GraphArgumentBinding, GraphArgumentForm, GraphArgumentGroup,
     GraphArgumentGroupObservation, GraphArgumentObservation, GraphArgumentSlot,
@@ -26,8 +26,8 @@ pub use model::{
     GraphFactCall, GraphFactCommonJs, GraphFactCommonJsBinding, GraphFactDeclaration,
     GraphFactDeclaredType, GraphFactEdge, GraphFactExport, GraphFactImport, GraphFactPath,
     GraphFactRustModule, GraphFactTypeName, GraphFactsDocument, GraphFactsTypedEntry,
-    GraphPosition, GraphRange, GraphReceiverCall, GraphReferenceCount, GraphTypeMember,
-    GraphTypeStep, UNKNOWN_LOAD,
+    GraphModifier, GraphPosition, GraphRange, GraphReceiverCall, GraphReferenceCount,
+    GraphTypeMember, GraphTypeStep, UNKNOWN_LOAD,
 };
 
 pub use crate::text::analysis::{ByteRange, ObservedSpan};

@@ -9,9 +9,9 @@ mod plan;
 mod shares;
 mod skeleton;
 mod slicer;
-use arena::{Fragment, FragmentArena, Planned, mark_continuations};
+use arena::{Fragment, FragmentArena, Planned};
 use collections::{
-    collection_pointer, delivered_collections, drop_delivered_elsewhere,
+    TrailingSplit, collection_pointer, delivered_collections, drop_delivered_elsewhere,
     drop_empty_declared_siblings, drop_filled_elsewhere, empty_declared_siblings,
     filled_collections, lean_declared_skeleton, restore_declared, trailing_siblings_split,
 };

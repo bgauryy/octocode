@@ -104,7 +104,8 @@ async fn gh_search_history_issues_list_via_issue_search() {
     );
     let data = row_data(&outcome);
     assert_eq!(
-        data["issues"][0]["title"], "Memory leak in parser",
+        octocode_tool_github::test_support::history_rows(data, "issues")[0]["title"],
+        "Memory leak in parser",
         "{data}"
     );
     let requests = server.received_requests().await.expect("recorded");

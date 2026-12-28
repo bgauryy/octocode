@@ -1,44 +1,45 @@
 ---
 name: octocode-engineer
-description: "Load this skill first when choosing how to implement or restructure code: APIs, data structures, storage, concurrency or a refactor. Weigh options against workload and failure paths."
+description: "Implement changes in an existing codebase, refactor or remove duplication. Advise on API design, architecture and trade-offs."
+metadata:
+  labels: "existing codebase, refactor, remove duplication, API design, architecture"
+  related-skills: "octocode-debugging octocode-test-plan octocode-pr-review octocode-generate"
 ---
 
-# Octocode Engineer
+# Octocode engineer
 
-Name the decision first, then start from the simplest viable design; read only the topic it needs.
+For advice on unnamed code, use the description alone. Give the smallest viable change and a behavior check. Stop before editing.
 
-## Procedure
+For implementation inspect the affected contract and callers. Preserve defaults and errors unless the requested change requires otherwise. Reproduce the gap, change the owner, then check the new behavior and an unaffected case. For cleanup or restructuring use [change discipline](references/change-discipline.md).
 
-1. Name the workload, invariant, success check, scope, contract owner and baseline. Mark size, skew, concurrency, latency and durability measured or assumed, with the check that settles each assumption; ask only if the choice turns on one.
-2. Compare viable options, including the current design. Trace consumers, failure paths (crash, replay, overload, isolation) and downstream effects; challenge the costliest assumption.
-3. Test consequential findings against their strongest rival; an unresolved one stays a candidate with its missing check. Stop testing when the decision and its flip condition are evidenced.
-4. Implement only a requested change (else return the decision) at the proven boundary, in reversible slices. Preserve invariants and other sessions' work; regenerate derived files at their owner.
-5. Verify the real affected path under comparable conditions with proof that fits the claim ([limits](references/evidence.md)). Report in the result form; omit lines that do not apply.
+When many callers remain, [scout with `clasify`](references/scout.md) for paths that change state. Verify the actual effect and preserve the caller inventory.
+
+## Flows
+
+| Request | Action sequence | Open 1-hop guide |
+|---|---|---|
+| **Design / choose** | Frame workload and invariants → compare failure paths and costs → verify deciding assumptions. | Matching [domain guide](#domain-guides), [evidence](references/evidence.md) |
+| **Restructure / split** | Map ranks (`to_rank <= from_rank`) and pure-core/effect-shell boundaries → migrate in reversible slices; regenerate at the owner. | [Packages & surfaces](references/workspace-and-surfaces.md), [hierarchy](references/repository-layouts.md), [boundaries](references/concepts-boundaries.md) |
+| **Review / audit** | Trace contracts and flows; use [hotspot analysis](scripts/hotspots.mjs) when useful → test rival explanations; mark unproven items `candidate`. | [Coupling & smells](references/concepts-coupling.md), [analysis & checks](references/analysis-and-checks.md), [architecture](references/architecture-and-governance.md) |
+| **Clean up / debt** | Find candidates ([scan signals](scripts/scan-signals.mjs)) → verify callers and public entry points → remove proven dead code in small batches, replay checks and escalate masked errors. | [Cleanup & debt](references/cleanup-and-debt.md) |
+
+## Domain guides
+
+| Decision area | Open 1-hop guide |
+|---|---|
+| Lookups, indexes, joins, sorting, top-K, maps | [Data structures](references/data-structures.md) |
+| Caches, B-tree/LSM, sketches, partitioning, outbox/idempotency | [Storage & caching](references/storage-and-caching.md) |
+| Sync/async, threads, locks, atomics, streaming, throttling | [Concurrency & I/O](references/concurrency-and-io.md) |
+| Ownership, allocators, locality, retention, sanitizers/profilers | [Memory & resources](references/memory-and-resources.md) |
+| HTTP, SSE/WebSockets, APIs, TLS/DNS/SSRF, pools, cookies/CORS/CSP | [Network & API](references/network-and-api.md) |
+| Timeouts/jittered retries, rate limits, Little/USL capacity, STRIDE/authz/crypto, SLOs | [Reliability & security](references/reliability-and-security.md) |
 
 ## Result
 
-```text
-Decision: <option> because <deciding trade-off>
-Evidence: <path:line or measurement>, marked measured or assumed
-Alternatives: <strongest rival>; <what would flip the choice>
-Findings: <location> · <trigger → consequence> · <repair> · confirmed or candidate
-Checks: <command or measurement → result>; gaps: <unrun check, assumption or unread scope, and why>
-```
+Preserve concurrent work. Ask only about blockers. For durable output see [saved report](output.md); for HTML use [render-report.mjs](scripts/render-report.mjs). If installed, use `octocode-debugging` for runtime failures or `octocode-rfc-generator` for a formal proposal.
 
-## References
+Report the change or decision, trade-off, evidence, checks and gaps. For findings give location, trigger, impact, confidence and repair. Justify removals with verified callers and entry points.
 
-- Lookups, indexes, sorting or joins: [Data structures](references/data-structures.md)
-- Caches, storage, approximation, replication or lifecycle: [Data systems](references/data-systems.md)
-- Threads, async, locks or atomics: [Concurrency](references/concurrency.md)
-- Blocking I/O, streaming, durability or throttling: [I/O and async](references/io-throttling-async.md)
-- HTTP, browser security, transport or connection pools: [Network](references/network.md)
-- Ownership, allocation, locality or lifetime: [Memory and performance](references/memory-and-performance.md)
-- Overload, capacity, API evolution, security or delivery: [Systems and delivery](references/systems-and-delivery.md); `capacity.mjs` fits load tests
-- Quality attributes, tenancy, governance or metrics: [Architecture](references/architecture.md); `hotspots.mjs` ranks hotspots
-- Ambiguous style, pattern, role or transport: [Concepts](references/concepts.md#contents)
-- Folder layout: [Repository layouts](references/repository-layouts.md)
-- Review, wiring, coverage or proof limits: [Analysis](references/analysis.md), [checks](references/checks.md), [evidence](references/evidence.md); `callers-union.mjs` counts callers
-- Refactor, removal or unification: [Change discipline](references/change-discipline.md)
-- Decision record or saved report: [Output](output.md); [renderer](scripts/render-report.mjs) for accepted HTML
-
-Use `octocode-debugging` for a running process, `octocode-clean-agentic-code` for proven removals, `octocode-agentic` for agent contracts, `octocode-brainstorming` for web-researched options and `octocode-rfc-generator` for a proposal.
+- Review — [style](references/writing-tells.md), [scan](scripts/residue-scan.mjs).
+- Delivery — [handoffs](references/protocol-catalog.md), [format](references/presentation.md), [sections](references/report-output.md), [rendering](references/report-render.md).
+- Visuals — [Mermaid](references/report-mermaid.md), [charts](references/report-widgets.md).

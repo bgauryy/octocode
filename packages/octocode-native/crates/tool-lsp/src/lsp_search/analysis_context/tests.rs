@@ -2,15 +2,17 @@ use super::*;
 use octocode_test_support::json_fixture;
 
 fn query() -> LspSearchQuery {
-    serde_json::from_value(json_fixture(
-        r#"{
-            "operation": "definition",
-            "path": "/repo/src/main.rs",
-            "symbolName": "work",
-            "line": 20,
-            "workspaceRoot": "/repo"
-        }"#,
-    ))
+    asking("definition")
+}
+
+fn asking(operation: &str) -> LspSearchQuery {
+    serde_json::from_value(json!({
+        "operation": operation,
+        "path": "/repo/src/main.rs",
+        "symbolName": "work",
+        "line": 20,
+        "workspaceRoot": "/repo"
+    }))
     .expect("query")
 }
 
@@ -32,7 +34,6 @@ fn document_errors_are_not_limited_to_the_anchor_and_keep_context() {
         json_fixture(
             r#"{
                 "diagnostics": "errors",
-                "diagnosticsComplete": true,
                 "errorCount": 1,
                 "anchorErrorCount": 0
             }"#
@@ -60,6 +61,31 @@ fn document_errors_are_not_limited_to_the_anchor_and_keep_context() {
         .expect("valid follow-up");
 }
 
+/// A lookup that resolved is whole, whatever else the document reports: its
+/// errors are counted, and the row is not partial. One that found nothing,
+/// and a list of uses, may lack what an error hides.
+#[test]
+fn errors_elsewhere_in_the_document_leave_a_resolved_lookup_whole() {
+    let items = json_fixture(r#"[{"severity": "error", "message": "no such module", "line": 3}]"#);
+    let judged = |operation: &str, mut row: Value| {
+        annotate_diagnostics(&mut row, &asking(operation), Some(&items), 20);
+        assert_eq!(row["lsp"]["analysisContext"]["errorCount"], 1, "{row}");
+        (row["isPartial"] == true, row.get("related").is_some())
+    };
+    let found = || json!({"matches": [{"path": "/repo/target.rs", "line": 4}]});
+    for operation in ["definition", "typeDefinition", "hover"] {
+        assert_eq!(judged(operation, found()), (false, false), "{operation}");
+        assert_eq!(
+            judged(operation, json!({"status": "empty"})),
+            (true, true),
+            "{operation}"
+        );
+    }
+    for operation in ["references", "callers", "implementation", "subtypes"] {
+        assert_eq!(judged(operation, found()), (true, true), "{operation}");
+    }
+}
+
 #[test]
 fn unavailable_and_complete_clean_diagnostics_stay_distinct() {
     let q = query();
@@ -78,7 +104,6 @@ fn unavailable_and_complete_clean_diagnostics_stay_distinct() {
         clean["lsp"]["analysisContext"]["diagnostics"],
         "noErrorsReported"
     );
-    assert_eq!(clean["lsp"]["analysisContext"]["diagnosticsComplete"], true);
     assert!(clean.get("isPartial").is_none());
 }
 
@@ -86,13 +111,13 @@ fn unavailable_and_complete_clean_diagnostics_stay_distinct() {
 fn successful_answers_retain_their_evidence_when_diagnostics_degrade_coverage() {
     let mut row = json_fixture(
         r#"{
-            "operation": "definition",
+            "operation": "references",
             "matches": [{"path": "/repo/target.rs", "line": 4}]
         }"#,
     );
     let expected = row["matches"].clone();
     let items = json_fixture(r#"[{"severity": "error", "message": "bad configuration"}]"#);
-    annotate_diagnostics(&mut row, &query(), Some(&items), 20);
+    annotate_diagnostics(&mut row, &asking("references"), Some(&items), 20);
     assert_eq!(row["matches"], expected);
     assert_eq!(
         row["partialReasons"],
@@ -105,35 +130,88 @@ fn successful_answers_retain_their_evidence_when_diagnostics_degrade_coverage() 
     assert_eq!(error, before);
 }
 
-/// Final round, item 4: a diagnostic's message and source are the server's
-/// text, quoted in the anchor-line warning as judged: a credential the
-/// server quotes from the source shows as the placeholder a read shows, and
-/// the server's words stay.
+/// A warning that quotes a language server's error is judged by the output
+/// gate, as the source line it quotes is: neither shows the value, and a
+/// message without a secret passes unchanged.
 #[test]
-fn an_anchor_errors_message_is_quoted_as_judged() {
+fn a_quoted_anchor_error_and_its_source_line_are_redacted() {
+    use octocode_runtime_base::{id::ToolId, response::rows as reply_rows, security};
     let token = format!("ghp_{}", "a1B2".repeat(9));
-    let warning = |message: String| {
-        let mut row = json_fixture(r#"{"status": "empty", "path": "/repo/src/main.rs"}"#);
+    let line = format!("GITHUB_TOKEN = \"{token}\"");
+    // A reply of two rows of one file: the warned row, and one hit on the
+    // line its error quotes.
+    let reply = |message: &str| {
+        let mut warned = json_fixture(r#"{"status": "empty", "path": "/repo/src/main.rs"}"#);
         let items =
             json!([{"severity":"error", "message": message, "line": 20, "source": "rustc"}]);
-        annotate_diagnostics(&mut row, &query(), Some(&items), 20);
-        row["warnings"]
+        annotate_diagnostics(&mut warned, &query(), Some(&items), 20);
+        let hit = json!({"path": "/repo/src/main.rs", "matches": [{"line": 20, "value": line}]});
+        let mut rows = Vec::new();
+        for (index, row) in [warned, hit].into_iter().enumerate() {
+            rows.push(reply_rows::result_row(index, row, None));
+        }
+        reply_rows::seal(
+            ToolId::LspSearch,
+            rows,
+            &security::JudgedLeaves::default(),
+            &security::Admitted::default(),
+            &security::ContentSecurity::new(),
+            security::Pii::default(),
+            || Ok::<_, std::convert::Infallible>(()),
+        )
+        .unwrap()
+    };
+    let warning = |reply: &Value| {
+        reply["results"][0]["data"]["warnings"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
             .find(|warning| warning.contains("reports an error on line"))
             .map(str::to_owned)
-            .unwrap_or_else(|| panic!("no anchor warning: {row}"))
+            .unwrap_or_else(|| panic!("no anchor warning: {reply}"))
     };
-    let quoted = warning(format!("expected `;`, found `GITHUB_TOKEN = \"{token}\"`"));
+    let source = |reply: &Value| reply["results"][1]["data"]["matches"][0]["value"].clone();
+    let quoted = format!("expected `;`, found `{line}`");
+
+    let served = reply(&quoted);
+    assert!(warning(&served).contains("[REDACTED-"), "{served}");
+    let line = source(&served);
     assert!(
-        !quoted.contains(&token) && quoted.contains("[REDACTED-"),
-        "{quoted}"
+        line.as_str()
+            .is_some_and(|text| text.contains("[REDACTED-")),
+        "{line}"
     );
-    let plain = warning("mismatched types".into());
+    assert!(!served.to_string().contains(&token), "{served}");
+
+    // A message without a secret passes unchanged.
+    let plain = warning(&reply("mismatched types"));
     assert!(
         plain.contains("line 20: mismatched types (rustc)."),
         "{plain}"
+    );
+}
+
+#[test]
+fn an_empty_answer_quotes_only_the_first_anchor_error_and_counts_all_errors() {
+    let mut row = json!({"status": "empty"});
+    let items = json!([
+        {"severity":"error","line":2,"message":"unrelated"},
+        {"severity":"warning","line":20,"message":"warning"},
+        {"severity":"error","line":20,"message":"first anchor"},
+        {"severity":"error","line":20,"message":"second anchor"}
+    ]);
+    annotate_diagnostics(&mut row, &query(), Some(&items), 20);
+    let context = &row["lsp"]["analysisContext"];
+    assert_eq!(context["errorCount"], 3);
+    assert_eq!(context["anchorErrorCount"], 2);
+    let warning = row["warnings"][0].as_str().expect("anchor warning");
+    assert!(
+        warning.contains("first anchor") && warning.contains("1 more error"),
+        "{warning}"
+    );
+    assert!(
+        !warning.contains("unrelated") && !warning.contains("second anchor"),
+        "{warning}"
     );
 }

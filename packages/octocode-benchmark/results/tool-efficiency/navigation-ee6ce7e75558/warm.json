@@ -1,0 +1,139 @@
+{
+  "hash": "ee6ce7e7555886bce5d185615b9ff7f2e19820a0b27a9cfbba6f1c032e2c5a45",
+  "short": {
+    "cli": {
+      "costs": {
+        "searchOnly": {
+          "direct": 417,
+          "simulated": 481
+        },
+        "one": {
+          "direct": 601,
+          "simulated": 678,
+          "pathOnly": 562
+        },
+        "two": {
+          "separate": 784,
+          "grouped": 806,
+          "pathOnly": 728,
+          "simulated": 826
+        }
+      },
+      "first": {
+        "calls": 6,
+        "requestBytes": 394,
+        "replyBytes": 1235,
+        "replyChars": 1235,
+        "elapsedMs": 3153.5797079999998
+      },
+      "warm": {
+        "calls": 6,
+        "requestBytes": 394,
+        "replyBytes": 1235,
+        "replyChars": 1235,
+        "elapsedMs": 102.81045799999947
+      }
+    },
+    "mcp": {
+      "costs": {
+        "searchOnly": {
+          "direct": 417,
+          "simulated": 481
+        },
+        "one": {
+          "direct": 601,
+          "simulated": 678,
+          "pathOnly": 562
+        },
+        "two": {
+          "separate": 784,
+          "grouped": 806,
+          "pathOnly": 728,
+          "simulated": 826
+        }
+      },
+      "first": {
+        "calls": 6,
+        "requestBytes": 394,
+        "replyBytes": 1235,
+        "replyChars": 1235,
+        "elapsedMs": 63.73308300000099
+      },
+      "warm": {
+        "calls": 6,
+        "requestBytes": 394,
+        "replyBytes": 1235,
+        "replyChars": 1235,
+        "elapsedMs": 11.83208299999933
+      }
+    }
+  },
+  "deep": {
+    "cli": {
+      "costs": {
+        "searchOnly": {
+          "direct": 534,
+          "simulated": 598
+        },
+        "one": {
+          "direct": 757,
+          "simulated": 795,
+          "pathOnly": 718
+        },
+        "two": {
+          "separate": 979,
+          "grouped": 1001,
+          "pathOnly": 923,
+          "simulated": 943
+        }
+      },
+      "first": {
+        "calls": 6,
+        "requestBytes": 667,
+        "replyBytes": 1352,
+        "replyChars": 1352,
+        "elapsedMs": 3282.6100829999996
+      },
+      "warm": {
+        "calls": 6,
+        "requestBytes": 667,
+        "replyBytes": 1352,
+        "replyChars": 1352,
+        "elapsedMs": 95.13937599999917
+      }
+    },
+    "mcp": {
+      "costs": {
+        "searchOnly": {
+          "direct": 534,
+          "simulated": 598
+        },
+        "one": {
+          "direct": 757,
+          "simulated": 795,
+          "pathOnly": 718
+        },
+        "two": {
+          "separate": 979,
+          "grouped": 1001,
+          "pathOnly": 923,
+          "simulated": 943
+        }
+      },
+      "first": {
+        "calls": 6,
+        "requestBytes": 667,
+        "replyBytes": 1352,
+        "replyChars": 1352,
+        "elapsedMs": 64.24983399999837
+      },
+      "warm": {
+        "calls": 6,
+        "requestBytes": 667,
+        "replyBytes": 1352,
+        "replyChars": 1352,
+        "elapsedMs": 12.945001000000047
+      }
+    }
+  }
+}

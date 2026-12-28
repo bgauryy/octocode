@@ -330,6 +330,7 @@ const dropFile = inputFlow(
   [
     COORDINATES,
     'Chrome dispatches dragEnter, dragOver and drop with one file and copy semantics. The page must accept the drop; verify its uploaded-file or completion state.',
+    'A drop the page does not handle makes Chrome open the file in a tab: run tabs afterwards and select the intended tab with connection.target',
   ]
 );
 

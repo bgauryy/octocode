@@ -19,7 +19,7 @@ fn every_view_delivers_each_matching_file_or_line_once_at_multiple_budgets() {
         "countMatches",
         "matchOnly",
     ] {
-        for budget in [2500, 9000] {
+        for budget in [1500, 4500] {
             let term = if view == "filesWithout" {
                 "missing"
             } else {
@@ -69,7 +69,7 @@ fn a_traversal_list_page_fills_its_budget_as_a_sorted_one_does() {
         fs::write(scope.join(format!("f{file:03}.txt")), "needle\n").expect("file");
     }
     for view in ["files", "countLines", "countMatches"] {
-        for budget in [2_500, 9_000] {
+        for budget in [1_500, 4_500] {
             let first_page = |sort: &str| {
                 let (_, pages) = walk_search(
                     root.path(),
@@ -97,7 +97,7 @@ fn a_traversal_list_page_fills_its_budget_as_a_sorted_one_does() {
 #[test]
 fn a_match_only_walk_reaches_every_span_of_a_file_across_its_pages() {
     let root = tempfile::tempdir().expect("fixture");
-    let spans = 2_000;
+    let spans = 5_000;
     fs::write(root.path().join("many.txt"), "n\n".repeat(spans)).expect("file");
     let (walk, pages) = walk_search(
         root.path(),
@@ -152,7 +152,7 @@ fn a_scan_past_its_held_bound_is_refused_with_leads_that_answer() {
         let counted = ls_query(count["input"]["queries"][0].clone(), None);
         let counted = search_in(&counted, &policy, &security, None).expect("a count fits");
         assert_eq!(counted.stats.total_occurrences, Some(2_000), "{view}");
-        let listing: octocode_contract_types::StructureSearchQuery =
+        let listing: octocode_tools_shared::structure_rows::ListingRow =
             serde_json::from_value(calls["listScope"]["input"]["queries"][0].clone())
                 .expect("a structureSearch row");
         let listed = crate::structure_search::execute_structure(
@@ -175,7 +175,7 @@ fn a_scan_past_its_held_bound_is_refused_with_leads_that_answer() {
 /// not grow with the line or the scan. Every span is delivered once.
 #[test]
 fn a_walk_of_spans_on_one_line_judges_the_line_once() {
-    for spans in [3_000usize, 12_000] {
+    for spans in [6_000usize, 24_000] {
         let root = tempfile::tempdir().expect("fixture");
         fs::write(
             root.path().join("one.txt"),
@@ -273,11 +273,11 @@ fn a_walk_of_many_hits_judges_each_file_once() {
 }
 
 /// A continuation of a stored scan prices about the rows it shows, not
-/// every row of the scan: its cut is the one the scan's first page made.
-/// The bound holds alike for a small and a four times larger scan.
+/// every row of the scan: it cuts its own page from its row offset. The
+/// bound holds alike for a small and a four times larger scan.
 #[test]
 fn a_continuation_prices_its_page_not_the_scan() {
-    for spans in [3_000usize, 12_000] {
+    for spans in [12_000usize, 48_000] {
         let root = tempfile::tempdir().expect("fixture");
         fs::write(
             root.path().join("one.txt"),
@@ -291,14 +291,17 @@ fn a_continuation_prices_its_page_not_the_scan() {
             None,
         );
         let first = search_in(&q, &policy, &security, None).expect("page 1");
-        let snapshot = first.source_snapshot.expect("snapshot");
+        let mut next = crate::test_support::next_page(&first);
         for page in 2..=4u32 {
-            let next = ls_query(
-                serde_json::json!({"snapshot":snapshot,"page":page}),
-                Some(&q),
-            );
             let before = crate::local_search::layout::priced_on_this_thread();
-            let shown = search_in(&next, &policy, &security, None).expect("page");
+            let shown = search_in(
+                next.as_ref().expect("a next page"),
+                &policy,
+                &security,
+                None,
+            )
+            .expect("page");
+            next = crate::test_support::next_page(&shown);
             let priced = crate::local_search::layout::priced_on_this_thread() - before;
             let shown = serde_json::to_value(&shown).expect("page");
             let rows = shown["files"]
@@ -308,8 +311,14 @@ fn a_continuation_prices_its_page_not_the_scan() {
                 .map(|file| file["matches"].as_array().map_or(0, Vec::len))
                 .sum::<usize>();
             assert!(rows > 0, "{spans}: page {page} empty");
+            // The rows it reads to see its page is full, the cut's pass
+            // over them, and the file's rows its pagination looks ahead to:
+            // each the page's own, the one past it, and those whose room
+            // the file's `pagination` takes.
+            let displaced = crate::local_search::layout::pagination_chars_of(spans)
+                .div_ceil("\"1: (col 1)\",".len());
             assert!(
-                priced <= 2 * rows + 1,
+                priced <= 3 * (rows + 1 + displaced),
                 "{spans}: page {page} priced {priced} for {rows} rows"
             );
         }
@@ -415,10 +424,10 @@ fn a_file_rewritten_between_pages_reuses_no_earlier_judgment() {
         serde_json::json!({"path":root.path(),"matchString":["a"],"view":"matchOnly"}),
         None,
     );
-    let first = search_in(&q, &policy, &security, None).expect("page 1");
-    let snapshot = first.source_snapshot.expect("snapshot");
-    let page = |n: u32| ls_query(serde_json::json!({"snapshot":snapshot,"page":n}), Some(&q));
-    search_in(&page(2), &policy, &security, None).expect("page 2");
+    let first = search_in(&q, &policy, &security, Some(6_000)).expect("page 1");
+    let second = crate::test_support::next_page(&first).expect("page 2");
+    let second = search_in(&second, &policy, &security, Some(6_000)).expect("page 2");
+    let third = crate::test_support::next_page(&second).expect("page 3");
     let token = " ghp_00ABCDEFGHIJKLMNOPQRSTUVWXYZ01234567 ";
     let rewritten = format!(
         "{}{token}{}\n",
@@ -426,7 +435,7 @@ fn a_file_rewritten_between_pages_reuses_no_earlier_judgment() {
         &line[1_000 + token.len()..]
     );
     rewrite_keeping_stamp(&path, &rewritten);
-    let error = search_in(&page(3), &policy, &security, None).expect_err("changed bytes");
+    let error = search_in(&third, &policy, &security, Some(6_000)).expect_err("changed bytes");
     assert_eq!(
         error.code,
         octocode_contract_types::ErrorCode::StaleSnapshot,
@@ -461,7 +470,7 @@ fn a_one_file_scan_past_its_held_bound_leads_to_a_read_of_that_file() {
             error
                 .hints
                 .iter()
-                .any(|hint| hint.contains("related[] localFetch call")),
+                .any(|hint| hint.contains("read the file in pages")),
             "{view}: {:?}",
             error.hints
         );
@@ -635,9 +644,17 @@ fn overlapping_context_windows_reconstruct_every_requested_source_line_once() {
             for file in page["files"].as_array().expect("files") {
                 for row in file["matches"].as_array().expect("matches") {
                     for line in row["value"].as_str().expect("value").lines() {
-                        let (number, text) = line.split_once('\t').expect("source coordinate");
-                        let number = number.parse::<usize>().expect("line number");
+                        let row = octocode_runtime_base::response::numbered::numbered_row(line)
+                            .expect("source coordinate");
+                        let (number, text) =
+                            (usize::try_from(row.line).expect("line number"), row.text);
                         assert_eq!(text, source[number - 1]);
+                        // A hit line is a selected row, its context a context row.
+                        assert_eq!(
+                            row.mark == octocode_runtime_base::response::numbered::Mark::Selected,
+                            text.contains("needle"),
+                            "line {number}"
+                        );
                         assert!(
                             seen.insert(number, text.to_owned()).is_none(),
                             "line {number} duplicated"
@@ -837,46 +854,6 @@ fn match_only_rows_name_no_enclosing_declaration() {
     assert!(hit.get("enclosing").is_none(), "{hit}");
 }
 
-#[test]
-fn match_only_uniqueness_counts_complete_values_per_file() {
-    let files = [
-        ("a.txt", "alpha alpha\nbeta\nalpha\n"),
-        ("b.txt", "alpha\n"),
-    ];
-    let result = search_fixture(
-        &files,
-        ls_query(
-            json_fixture(
-                r#"{
-                    "matchString": ["alpha", "beta"],
-                    "view": "matchOnly",
-                    "unique": "count"
-                }"#,
-            ),
-            None,
-        ),
-    );
-    let first = result["files"]
-        .as_array()
-        .expect("files")
-        .iter()
-        .find(|file| file["path"] == "a.txt")
-        .expect("a");
-    let rows = first["matches"].as_array().expect("rows");
-    assert_eq!(rows.len(), 2, "{result}");
-    let counts: std::collections::BTreeMap<_, _> = rows
-        .iter()
-        .map(|row| {
-            (
-                row["value"].as_str().expect("value"),
-                row["count"].as_u64().unwrap_or(1),
-            )
-        })
-        .collect();
-    assert_eq!(counts["alpha"], 3);
-    assert_eq!(counts["beta"], 1);
-}
-
 mod large_scan;
 
 /// A multiline search walked one row a page: every hit is reached exactly
@@ -899,9 +876,10 @@ fn a_multiline_walk_reaches_every_hit_and_match_extent_once() {
             let (_, pages) = walk_search(
                 root.path(),
                 serde_json::json!({"path":root.path(),"matchString":[pattern],
-                    "regexEngine":"rust","multiline":"on","limit":1,
+                    "regexEngine":"rust","multiline":"on",
                     "contextLines":{"before":before,"after":0}}),
-                None,
+                // The smallest window: one row a page.
+                Some(1),
             );
             let (mut seen, mut spans) = (Vec::new(), Vec::new());
             for page in &pages {
@@ -925,5 +903,50 @@ fn a_multiline_walk_reaches_every_hit_and_match_extent_once() {
             assert_eq!(spans, extents, "{pattern} before {before}: {pages:?}");
             assert!(pages.len() > 1, "the walk must cross pages");
         }
+    }
+}
+
+/// A page the window cuts names the page after it: wherever the cut falls
+/// (inside a file, between files), the hits a page leaves out are reached
+/// through its `next.nextPage`, never only through the response pager, so a
+/// reader of the row (a clasify source) walks every hit once.
+#[test]
+fn a_page_cut_by_its_window_names_its_next_page() {
+    let root = tempfile::tempdir().expect("fixture");
+    let pad = "x".repeat(700);
+    let body: String = (1..=6)
+        .map(|line| format!("needle entry {line} {pad}\n"))
+        .collect();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        fs::write(root.path().join(name), &body).expect("file");
+    }
+    let total = 18;
+    for window in [3_000, 8_000, 12_000] {
+        let (policy, security) = policy_for(root.path());
+        let mut request = ls_query(
+            serde_json::json!({"path": root.path().to_string_lossy().into_owned(),
+                "matchString": ["needle"]}),
+            None,
+        );
+        let mut seen = 0;
+        let mut pages = 0;
+        loop {
+            let result = search_in(&request, &policy, &security, Some(window)).expect("search");
+            let row = result.to_row().expect("row");
+            let shown: usize = row["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|file| file["matches"].as_array().map_or(0, Vec::len))
+                .sum();
+            seen += shown;
+            pages += 1;
+            assert!(shown > 0 && pages <= total, "window {window}: {row}");
+            match crate::test_support::next_page(&result) {
+                Some(next) => request = next,
+                None => break,
+            }
+        }
+        assert_eq!(seen, total, "window {window}: {pages} page(s)");
     }
 }

@@ -22,7 +22,7 @@ fn acquisition_reads_workspace_file_from_cwd_dot_octocode() {
     fs::create_dir_all(cwd.join(".octocode")).expect("workspace");
     fs::write(
         os_home.join(".octocode/.octocoderc"),
-        r#"{"tools":{"enabled":["localSearch"],"disabled":["astSearch"]}}"#,
+        r#"{"tools":{"enabled":["localSearch"],"disabled":["structureSearch"]}}"#,
     )
     .expect("global rc");
     fs::write(
@@ -42,7 +42,7 @@ fn acquisition_reads_workspace_file_from_cwd_dot_octocode() {
     );
     assert_eq!(
         out.resolved.tools.disabled,
-        Some(vec!["astSearch".to_owned()])
+        Some(vec!["structureSearch".to_owned()])
     );
 }
 

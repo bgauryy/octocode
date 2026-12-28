@@ -34,16 +34,10 @@ pub(super) fn sealed(tag: &[u8; 4]) -> bool {
     matches!(tag, b"STRE" | b"SRCO" | b"WITN" | b"UNRS")
 }
 
-/// The stored form of one raw body of `tag`: a block's, or a whole
-/// unblocked section's.
-pub(super) fn seal(tag: &[u8; 4], raw: &[u8], limit: u64) -> Result<Vec<u8>, ToolError> {
-    use std::io::Write;
-    if !sealed(tag) {
-        return Ok(raw.to_vec());
-    }
-    // Compression must not admit a body that `open` cannot inflate. The
-    // writer's limit can be lower than the process limit in focused tests.
-    if u64::try_from(raw.len())
+/// Checks that an uncompressed block or section body fits within `limit`
+/// before any compression runs, so compression never admits an un-inflatable body.
+pub(super) fn check_raw_limit(raw_len: usize, limit: u64) -> Result<(), ToolError> {
+    if u64::try_from(raw_len)
         .ok()
         .is_none_or(|length| length > limit)
     {
@@ -54,6 +48,19 @@ pub(super) fn seal(tag: &[u8; 4], raw: &[u8], limit: u64) -> Result<Vec<u8>, Too
             ),
         ));
     }
+    Ok(())
+}
+
+/// The stored form of one raw body of `tag`: a block's, or a whole
+/// unblocked section's.
+pub(super) fn seal(tag: &[u8; 4], raw: &[u8], limit: u64) -> Result<Vec<u8>, ToolError> {
+    use std::io::Write;
+    if !sealed(tag) {
+        return Ok(raw.to_vec());
+    }
+    // Compression must not admit a body that `open` cannot inflate. The
+    // writer's limit can be lower than the process limit in focused tests.
+    check_raw_limit(raw.len(), limit)?;
     let mut stored = Vec::with_capacity(raw.len() / 4 + 16);
     writer::put(&mut stored, raw.len() as u64);
     let mut deflate = flate2::write::DeflateEncoder::new(stored, flate2::Compression::fast());
@@ -61,6 +68,112 @@ pub(super) fn seal(tag: &[u8; 4], raw: &[u8], limit: u64) -> Result<Vec<u8>, Too
         .write_all(raw)
         .and_then(|()| deflate.finish())
         .map_err(|error| corrupt(&format!("cannot deflate a graph block: {error}")))
+}
+
+pub(super) struct PendingBlock {
+    pub first: u32,
+    pub last: u32,
+    pub count: u32,
+    pub raw: Vec<u8>,
+}
+
+pub(super) struct SealedBlock {
+    pub first: u32,
+    pub last: u32,
+    pub count: u32,
+    pub bytes: Vec<u8>,
+    pub digest: [u8; 32],
+}
+
+/// Directory entry bytes for a block whose compressed `digest` was already
+/// computed alongside parallel DEFLATE sealing.
+pub(super) fn directory_entry_prehashed(
+    directory: &mut Vec<u8>,
+    (first, last, count): (u32, u32, u32),
+    offset: u64,
+    len: u64,
+    digest: &[u8; 32],
+) {
+    directory.extend(first.to_le_bytes());
+    directory.extend(last.to_le_bytes());
+    directory.extend(offset.to_le_bytes());
+    directory.extend(len.to_le_bytes());
+    directory.extend(count.to_le_bytes());
+    directory.extend(digest);
+}
+
+/// Seals `pending` 256-row blocks of `tag` independently in parallel across
+/// [`octocode_engine::cpu::run_parallel`] when `sealed(tag)` and `pending.len() >= 2`,
+/// reassembling compressed blocks and SHA-256 digests in exact `0..pending.len()`
+/// order so the resulting section bytes are bit-for-bit identical to sequential sealing.
+pub(super) fn seal_blocks(
+    tag: &[u8; 4],
+    pending: Vec<PendingBlock>,
+    limit: u64,
+    cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
+) -> Result<Vec<SealedBlock>, ToolError> {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    if pending.is_empty() {
+        return Ok(Vec::new());
+    }
+    let seal_one = |block: &PendingBlock| -> Result<SealedBlock, ToolError> {
+        cancel.check().map_err(ToolError::cancelled)?;
+        let bytes = seal(tag, &block.raw, limit)?;
+        let digest = octocode_engine::digest::sha256_digest(&bytes);
+        Ok(SealedBlock {
+            first: block.first,
+            last: block.last,
+            count: block.count,
+            bytes,
+            digest,
+        })
+    };
+    let workers = if sealed(tag) {
+        octocode_engine::cpu::host().share().min(pending.len())
+    } else {
+        1
+    };
+    if workers <= 1 {
+        return pending.iter().map(seal_one).collect();
+    }
+
+    let slots: Vec<OnceLock<Result<SealedBlock, ToolError>>> =
+        (0..pending.len()).map(|_| OnceLock::new()).collect();
+    let next = AtomicUsize::new(0);
+    let first_err = AtomicUsize::new(usize::MAX);
+    if let Err(panic) = octocode_engine::cpu::run_parallel(workers, |_| {
+        loop {
+            let idx = next.fetch_add(1, Ordering::Relaxed);
+            let Some(block) = pending.get(idx) else {
+                break;
+            };
+            if idx > first_err.load(Ordering::Relaxed) {
+                continue;
+            }
+            let outcome = seal_one(block);
+            if outcome.is_err() {
+                first_err.fetch_min(idx, Ordering::Relaxed);
+            }
+            let _ = slots[idx].set(outcome);
+        }
+    }) {
+        panic.resume_unwind();
+    }
+
+    let mut reassembled = Vec::with_capacity(pending.len());
+    for slot in slots {
+        match slot.into_inner() {
+            Some(Ok(sealed_block)) => reassembled.push(sealed_block),
+            Some(Err(err)) => return Err(err),
+            None => {}
+        }
+    }
+    if reassembled.len() != pending.len() {
+        return Err(corrupt("graph block worker left a block unsealed"));
+    }
+    Ok(reassembled)
 }
 
 /// The raw body of one authenticated stored body of a [`sealed`] section.

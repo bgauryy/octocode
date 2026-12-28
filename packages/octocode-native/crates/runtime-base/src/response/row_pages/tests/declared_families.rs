@@ -42,12 +42,12 @@ fn named(prefix: &str, value: &str) -> Vec<Value> {
 #[test]
 fn clone_symlinks_are_each_paged_once() {
     let symlinks = names("link");
-    let data = json!({"bytes":123,"location":{"path":"/workspace",
-        "commitSha":"fixed","ref":"main","symlinks":symlinks}});
+    let data = json!({"bytes":123,"path":"/workspace",
+        "commitSha":"fixed","ref":"main","symlinks":symlinks});
     let mut seen = Vec::new();
     for row in pages(ToolId::GhCloneRepo, data) {
         seen.extend(
-            row["location"]["symlinks"]
+            row["symlinks"]
                 .as_array()
                 .expect("symlinks")
                 .iter()
@@ -333,7 +333,7 @@ fn shared_skipped_entries_page_once_with_required_coverage_context() {
         .collect::<Vec<_>>();
     for tool in [
         ToolId::StructureSearch,
-        ToolId::AstSearch,
+        ToolId::StructureSearch,
         ToolId::LocalSearch,
     ] {
         let mut seen = Vec::new();
@@ -374,7 +374,7 @@ fn unparsed_entries_page_once_on_every_tool_that_lists_them() {
         .collect::<Vec<_>>();
     for (tool, data) in [
         (
-            ToolId::AstSearch,
+            ToolId::StructureSearch,
             json!({"files":[],"skippedPaths":{"entries":entries,"sampled":true}}),
         ),
         (
@@ -417,7 +417,7 @@ fn file_pages_carry_skipped_entries_only_where_they_are_delivered() {
     let entries = json_fixture(r#"[{"path": "ignored", "cause": "ignored"}]"#);
     for tool in [
         ToolId::StructureSearch,
-        ToolId::AstSearch,
+        ToolId::StructureSearch,
         ToolId::LocalSearch,
     ] {
         let (mut seen_files, mut seen_entries) = (Vec::new(), Vec::new());
@@ -443,14 +443,18 @@ fn early_and_lean_parts_drop_the_skipped_shell_losslessly() {
     let entries = (0..80)
         .map(|index| json!({"path":format!("skipped-{index}-{}", "directory".repeat(8)),"cause":"ignored"}))
         .collect::<Vec<_>>();
-    let data = json!({"files":[{"dir":"src","files":names}],
+    // The listing as the response stage publishes it: one folder group.
+    let data = json!({"files":[{"src/":names}],
         "skippedPaths":{"entries":entries,"sampled":true}});
     let rows = pages(ToolId::StructureSearch, data);
     let (mut seen_names, mut seen_entries) = (Vec::new(), Vec::new());
     for row in &rows {
         for group in row["files"].as_array().expect("anchor files") {
-            assert_eq!(group["dir"], "src");
-            seen_names.extend(group["files"].as_array().expect("names").iter().cloned());
+            // A part whose names ride the next one shows the group emptied.
+            for (folder, entries) in group.as_object().expect("a folder group") {
+                assert_eq!(folder, "src/");
+                seen_names.extend(entries.as_array().expect("names").iter().cloned());
+            }
         }
         seen_entries.extend(skipped_entries(row));
     }

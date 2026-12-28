@@ -26,7 +26,7 @@ use super::format::{
 };
 use super::tables::{MODULE_DETAIL, REEXPORTED_NAME};
 use crate::ast_graph::algorithms::{CycleLoad, Cycles};
-use crate::ast_graph::edges::{Load, RUST_MODULE, load};
+use crate::ast_graph::edges::{Load, load};
 use crate::ast_graph::graph::rust_module_child_dir;
 use crate::ast_graph::paths::dirname;
 use crate::ast_graph::types::DiagnosticCode;
@@ -54,8 +54,8 @@ use deps::*;
 use hubs::*;
 use mention_tokens::*;
 use mentions::*;
-pub(super) use primitives::tarjan;
 use primitives::*;
+pub(super) use primitives::{tarjan, witness_cycle};
 use reach::*;
 use view::*;
 
@@ -192,7 +192,7 @@ fn stable_id(detector: &str, parts: &[&str]) -> String {
         hasher.update([0]);
         hasher.update(part.as_bytes());
     }
-    hex::encode(hasher.finalize())[..12].to_owned()
+    hex::encode(hasher.finalize()).chars().take(12).collect()
 }
 
 /// Maps magnitude (members, dependents, count) into a `[0.6, 1.0]` factor.
@@ -214,24 +214,25 @@ pub(crate) fn kept_run(
     only: &[String],
     root: Option<&std::path::Path>,
     entries: Option<&[String]>,
-    global: octocode_engine::search::walk::GlobalIgnore,
+    paths: &octocode_runtime_base::policy::path::PathPolicy,
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> Result<std::sync::Arc<Report>, String> {
     static REPORTS: octocode_tools_shared::page_memo::PageMemo<
         octocode_tools_shared::page_memo::Proven<Report>,
-    > = octocode_tools_shared::page_memo::PageMemo::new();
+    > = octocode_tools_shared::page_memo::PageMemo::reusable();
     let key = octocode_runtime_base::digest::json_sha256(&json!([
         id,
         root.map(std::path::Path::to_string_lossy),
         only,
         entries,
-        // The call's own global ignore file shapes the mention scan.
-        format!("{:?}", global.file()),
+        // The call's own policy and global ignore file shape the mention scan.
+        paths.identity(),
+        format!("{:?}", paths.global_ignore().file()),
     ]));
     if let Some(kept) = REPORTS.current(&key, "") {
         return Ok(kept);
     }
-    let report = std::sync::Arc::new(run(t, only, root, entries, global, stopped)?);
+    let report = std::sync::Arc::new(run(t, only, root, entries, paths, stopped)?);
     if !stopped()
         && let Some(proof) = &report.proof
     {
@@ -254,7 +255,7 @@ pub(crate) fn run(
     only: &[String],
     root: Option<&std::path::Path>,
     entries: Option<&[String]>,
-    global: octocode_engine::search::walk::GlobalIgnore,
+    paths: &octocode_runtime_base::policy::path::PathPolicy,
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> Result<Report, String> {
     for name in only {
@@ -273,7 +274,7 @@ pub(crate) fn run(
         only.iter().any(|o| o == name) || (only.is_empty() && !INFORMATIONAL.contains(&name))
     };
     let mut c = Ctx {
-        v: View::new(t, entries),
+        v: View::new(t, entries, stopped),
         findings: Vec::new(),
         notes: Vec::new(),
         file_level: Vec::new(),
@@ -291,7 +292,7 @@ pub(crate) fn run(
         .retain(|f| wants(f.detector) || (spread && f.detector == "unreachable-file"));
     let mut proof = Some(octocode_engine::stamp::Proof::default());
     if let Some(root) = root {
-        proof = tier_dead_code(&c.v, &mut c.findings, &mut c.notes, root, global, stopped);
+        proof = tier_dead_code(&c.v, &mut c.findings, &mut c.notes, root, paths, stopped);
         spread_mentioned_liveness(&c.v, &mut c.findings);
         c.findings.retain(|f| wants(f.detector));
     } else if c.findings.iter().any(|f| {

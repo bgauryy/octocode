@@ -18,17 +18,11 @@ use octocode_github::{Partition, ProviderAnswer, Reuse, SavedAnswer};
 use secrecy::SecretString;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use url::Url;
 
-/// A record's identity: its id and the `modified` stamp it was listed with.
-pub(super) type Key = (String, Option<String>);
-
-/// Records read in this call, so none is read twice.
-pub(super) type Hydrated = BTreeMap<Key, Value>;
-
-pub(super) fn key(listed: &Ref) -> Key {
-    (listed.id.clone(), listed.modified.clone())
-}
+/// One decoded record per (id, modified), shared by all walks in this call.
+pub(super) type Hydrated = BTreeMap<Ref, Arc<Value>>;
 
 /// Reads every distinct record of `refs` not in `known` into it, and returns
 /// each record that could not be read with why. One failed record never drops
@@ -37,16 +31,15 @@ pub(super) async fn fetch(
     net: &Net<'_>,
     refs: Vec<&Ref>,
     known: &mut Hydrated,
-) -> BTreeMap<Key, ArtifactError> {
+) -> BTreeMap<Ref, ArtifactError> {
     let wanted = refs
         .into_iter()
-        .map(key)
-        .filter(|key| !known.contains_key(key))
+        .filter(|listed| !known.contains_key(*listed))
         .collect::<BTreeSet<_>>();
     let read = stream::iter(wanted)
         .map(|key| async move {
-            let record = record(net, &key).await;
-            (key, record)
+            let record = record(net, key).await;
+            (key.clone(), record)
         })
         .buffer_unordered(CONCURRENT_READS)
         .collect::<Vec<_>>()
@@ -55,7 +48,7 @@ pub(super) async fn fetch(
     for (key, record) in read {
         match record {
             Ok(record) => {
-                known.insert(key, record);
+                known.insert(key, Arc::new(record));
             }
             Err(error) => {
                 failed.insert(key, error);
@@ -65,7 +58,7 @@ pub(super) async fn fetch(
     failed
 }
 
-async fn record(net: &Net<'_>, (id, modified): &Key) -> Result<Value, ArtifactError> {
+async fn record(net: &Net<'_>, Ref { id, modified }: &Ref) -> Result<Value, ArtifactError> {
     if let Some(kept) = kept(net, id, modified.as_deref()) {
         return Ok(kept);
     }
@@ -120,8 +113,13 @@ fn kept(net: &Net<'_>, id: &str, modified: Option<&str>) -> Option<Value> {
         return None;
     }
     let record = serde_json::from_slice::<Value>(saved.answer.body.as_bytes()).ok()?;
-    (record.get("id")?.as_str()? == id && same_stamp(modified?, record.get("modified")?.as_str()?))
-        .then_some(record)
+    if record.get("id")?.as_str()? != id
+        || !same_stamp(modified?, record.get("modified")?.as_str()?)
+    {
+        return None;
+    }
+    super::record_hit(net, None);
+    Some(record)
 }
 
 /// Keeps a record that states its own id and stamp: under the stamp it was
@@ -154,7 +152,7 @@ fn keep(net: &Net<'_>, fetched: &FetchedRecord, listed: Option<&str>) {
                 request: identity.clone(),
                 status: fetched.status,
                 headers: fetched.headers.clone(),
-                body: record.to_string().into(),
+                body: fetched.text.clone(),
                 next: None,
                 not_found: None,
             },
@@ -187,9 +185,7 @@ pub(super) fn by_id_kept(net: &Net<'_>, id: &str) -> Option<Value> {
     if record.get("id")?.as_str()? != id {
         return None;
     }
-    if let Some(observed) = reused {
-        net.reused.record(observed);
-    }
+    super::record_hit(net, reused);
     Some(record)
 }
 
@@ -217,7 +213,7 @@ pub(super) fn keep_by_id(net: &Net<'_>, id: &str, fetched: &FetchedRecord) {
                 request: identity.clone(),
                 status: fetched.status,
                 headers: fetched.headers.clone(),
-                body: fetched.record.to_string().into(),
+                body: fetched.text.clone(),
                 next: None,
                 not_found: None,
             },

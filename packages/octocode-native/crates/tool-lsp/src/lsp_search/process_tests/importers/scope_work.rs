@@ -1,7 +1,8 @@
 //! A request walks its scope for what it needs, once: a fresh answer that
 //! issues no continuation and watches no files walks it for the text scan
-//! alone; a page that does issue one, or re-proves one, fingerprints it
-//! once; and the text scan resolves its root once, not each matched file.
+//! alone; a references page that issues one pins the rows it leaves, not
+//! the scope, so neither it nor its continuation fingerprints the scope;
+//! and the text scan resolves its root once, not each matched file.
 
 use super::*;
 use crate::lsp_search::scope::probe::{Work, measure};
@@ -62,10 +63,11 @@ fn a_one_page_fresh_answer_walks_no_fingerprint() {
     });
 }
 
-/// The page that issues a continuation fingerprints the scope once, and the
-/// continuation page, which re-proves it, once.
+/// A references page that issues a continuation pins the rows it leaves
+/// (`locations::snapshots`), not the scope: neither it nor the continuation
+/// page fingerprints the scope.
 #[test]
-fn each_page_that_needs_the_fingerprint_walks_once() {
+fn a_references_walk_fingerprints_no_scope() {
     if !require_node() {
         return;
     }
@@ -73,24 +75,21 @@ fn each_page_that_needs_the_fingerprint_walks_once() {
     tokio::runtime::Runtime::new().expect("rt").block_on(async {
         let pool = fake_server_pool();
         let (first, work) = counted(&pool, &root, &execution, references(&root), Some(2000)).await;
-        assert_eq!(Work::get(&work.walks), 1, "the issuing page");
+        assert_eq!(Work::get(&work.walks), 0, "the issuing page");
         assert_eq!(Work::get(&work.canonicalized), 1, "the scan's root alone");
-        assert!(Work::get(&work.stamped) > IMPORTERS);
         let next = next_row(&first, "nextImporterWindow")
             .or_else(|| next_row(&first, "nextPage"))
             .expect("a continuation");
         let (_, work) = counted(&pool, &root, &execution, next, Some(2000)).await;
-        assert_eq!(Work::get(&work.walks), 1, "the re-proving page");
+        assert_eq!(Work::get(&work.walks), 0, "the continuation page");
     });
 }
 
-/// A scope file written while page 1 runs may be read by it before the
-/// write: the sealed revision cannot prove page 1's rows describe the
-/// source it pins, so the next page refuses with `staleSnapshot` (the typed
-/// refusal of a changed scope, with its restart lead) instead of
-/// continuing over inconsistent evidence.
+/// A scope file written while page 1 runs, in a way that leaves the rows
+/// page 1 did not serve as they were, keeps the walk: the next page serves
+/// those rows (a restart would list them alike) instead of refusing.
 #[test]
-fn a_file_written_while_page_one_runs_stales_its_continuation() {
+fn a_file_written_while_page_one_runs_keeps_its_unchanged_rows() {
     if !require_node() {
         return;
     }
@@ -119,16 +118,17 @@ fn a_file_written_while_page_one_runs_stales_its_continuation() {
         )
         .await
         .expect("page");
-        assert_eq!(page["errorCode"], "staleSnapshot", "{page}");
-        let restart =
-            &octocode_runtime_base::test_support::checks::related_call(&page, "lspSearch", |_| {
-                true
-            })["input"]["queries"][0];
-        for cursor in octocode_runtime_base::contracts::state_fields(
-            octocode_runtime_base::id::ToolId::LspSearch,
-        ) {
-            assert!(restart.get(cursor).is_none(), "{cursor}: {restart}");
-        }
+        assert!(page.get("errorCode").is_none(), "{page}");
+        let served = |row: &serde_json::Value| {
+            octocode_runtime_base::test_support::checks::location_rows(row)
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect::<std::collections::HashSet<_>>()
+        };
+        assert!(
+            served(&first).is_disjoint(&served(&page)),
+            "no row twice: {first} / {page}"
+        );
     });
 }
 

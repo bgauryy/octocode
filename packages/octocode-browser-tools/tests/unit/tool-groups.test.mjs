@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import * as runtime from '../../dist/runtime.js';
 import { chromeCommands } from '../../dist/engine/chrome-contract.mjs';
+import { connectStdio } from '../fixtures/mcp-client.mjs';
 
 const bin = resolve(
   import.meta.dirname,
@@ -33,7 +34,7 @@ test('--preset and --tools flags fail fast with unified MCP usage', () => {
 });
 
 test('MCP tools/list and schema.command.enum match the unified spec 1:1', async () => {
-  const client = await runtime.connectStdio({
+  const client = await connectStdio({
     command: process.execPath,
     args: [bin, '--mcp'],
   });

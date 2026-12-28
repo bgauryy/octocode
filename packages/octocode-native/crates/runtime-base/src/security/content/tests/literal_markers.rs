@@ -73,7 +73,7 @@ fn the_symbols_outline_view_of_a_pem_literal_file_keeps_later_hashes() {
     );
     let policy = ContentSecurity::new();
     assert_eq!(policy.sanitize_leaf(&outline), None);
-    let (hidden, _) = split_private_key_hidden(&outline, None).unzip();
+    let (hidden, _) = split_private_key_hidden(&outline).unzip();
     assert_eq!(hidden, None);
 }
 

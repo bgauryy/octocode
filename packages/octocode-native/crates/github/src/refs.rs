@@ -318,10 +318,10 @@ impl GitHubTransport {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let mut peeled = self.peel_tags(owner, repo, &annotated, context).await?;
+        let peeled = self.peel_tags(owner, repo, &annotated, context).await?;
         let unlisted = futures_util::future::join_all(tags.iter().map(|tag| async {
             match tag.object {
-                None => self.tag_commit(owner, repo, &tag.name, context).await,
+                None => self.tag_commit(owner, repo, &tag.name, None, context).await,
                 Some(_) => Ok(None),
             }
         }))
@@ -331,7 +331,7 @@ impl GitHubTransport {
             .map(|(tag, unlisted)| {
                 Ok(match &tag.object {
                     Some(TagObject::Tagged(object)) => Some(object.clone()),
-                    Some(TagObject::Annotated(object)) => peeled.remove(object),
+                    Some(TagObject::Annotated(object)) => peeled.get(object).cloned(),
                     None => unlisted?,
                 })
             })
@@ -351,33 +351,51 @@ impl GitHubTransport {
         context: &RequestContext,
     ) -> Result<std::collections::HashMap<String, String>, ProviderError> {
         let mut peeled = std::collections::HashMap::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut known: std::collections::HashMap<String, Option<TagTarget>> =
+            std::collections::HashMap::new();
+        let mut listed = std::collections::HashSet::new();
         // In the listing's order, each object once: the read names the same
         // objects in the same order every time, so its kept answer serves a
         // repeated listing (a set's order would change the request).
         let mut pending = objects
             .iter()
-            .filter(|object| seen.insert((*object).clone()))
-            .map(|object| (object.clone(), object.clone()))
+            .filter(|object| listed.insert((*object).clone()))
+            .map(|object| {
+                let visited = std::collections::HashSet::from([(*object).clone()]);
+                (object.clone(), object.clone(), visited)
+            })
             .collect::<Vec<_>>();
         while !pending.is_empty() {
+            let mut step_seen = std::collections::HashSet::new();
             let current = pending
                 .iter()
-                .map(|(_, current)| current.clone())
+                .map(|(_, current, _)| current)
+                .filter(|current| step_seen.insert((*current).clone()))
+                .cloned()
                 .collect::<Vec<_>>();
-            let targets = self.tag_targets(owner, repo, &current, context).await?;
+            let mut targets = self.tag_targets(owner, repo, &current, context).await?;
+            for object in current {
+                known.insert(object.clone(), targets.remove(&object));
+            }
             let mut next = Vec::new();
-            for (object, current) in pending {
-                match targets.get(&current) {
-                    Some(TagTarget::Tagged(tagged)) => {
-                        peeled.insert(object, tagged.clone());
+            for (object, mut current, mut visited) in pending {
+                loop {
+                    match known.get(&current) {
+                        Some(Some(TagTarget::Tagged(tagged))) => {
+                            peeled.insert(object, tagged.clone());
+                            break;
+                        }
+                        // A chain names a tag object it already followed only
+                        // in an answer no git history can hold: none is taken.
+                        Some(Some(TagTarget::Tag(inner))) if visited.insert(inner.clone()) => {
+                            current = inner.clone();
+                        }
+                        Some(Some(TagTarget::Tag(_)) | None) => break,
+                        None => {
+                            next.push((object, current, visited));
+                            break;
+                        }
                     }
-                    // A tag object names a tag object already followed only
-                    // in an answer no git history can hold: none is taken.
-                    Some(TagTarget::Tag(inner)) if seen.insert(inner.clone()) => {
-                        next.push((object, inner.clone()));
-                    }
-                    Some(TagTarget::Tag(_)) | None => {}
                 }
             }
             pending = next;
@@ -387,7 +405,8 @@ impl GitHubTransport {
 
     /// What each tag object in `objects` targets: one GraphQL request per
     /// [`crate::MAX_PER_PAGE`] objects (a refs page at most) when the
-    /// request carries a credential and GraphQL admits it, else, and for any
+    /// request carries a credential and GraphQL admits the unpinned batches
+    /// (pinned batches read unasked regardless of quota), else, and for any
     /// object that read left unanswered, the object's REST read.
     async fn tag_targets(
         &self,
@@ -397,11 +416,34 @@ impl GitHubTransport {
         context: &RequestContext,
     ) -> Result<std::collections::HashMap<String, TagTarget>, ProviderError> {
         let mut targets = std::collections::HashMap::new();
-        if context.resolved_credential().is_some() && self.graphql_available(context) {
-            for batch in objects.chunks(crate::MAX_PER_PAGE) {
-                let mut variables = serde_json::json!({ "owner": owner, "repo": repo });
-                for (at, object) in batch.iter().enumerate() {
-                    variables[format!("t{at}")] = serde_json::json!(object);
+        if !objects.is_empty() && context.resolved_credential().is_some() {
+            let graphql_url = self.endpoint().graphql();
+            let batches = objects
+                .chunks(crate::MAX_PER_PAGE)
+                .map(|batch| {
+                    let document = tag_targets_document(batch.len());
+                    let mut variables = serde_json::json!({ "owner": owner, "repo": repo });
+                    for (at, object) in batch.iter().enumerate() {
+                        variables[format!("t{at}")] = serde_json::json!(object);
+                    }
+                    let spec = RequestSpec::graphql(
+                        graphql_url.clone(),
+                        serde_json::json!({ "query": &document, "variables": &variables }),
+                    )
+                    .reading_objects();
+                    let pinned = self.answers_unasked(&spec, context);
+                    (batch, document, variables, pinned)
+                })
+                .collect::<Vec<_>>();
+            let mut remaining_live = batches.iter().filter(|(_, _, _, pinned)| !*pinned).count();
+            let mut live_allowed = true;
+            for (batch, document, variables, pinned) in batches {
+                if !pinned {
+                    if !live_allowed || !self.graphql_covers(context, remaining_live) {
+                        live_allowed = false;
+                        continue;
+                    }
+                    remaining_live -= 1;
                 }
                 // A failed read leaves its objects to REST, which answers the
                 // same. Tag objects cannot change: an answer naming each is
@@ -414,16 +456,18 @@ impl GitHubTransport {
                             .is_some_and(serde_json::Value::is_object)
                     })
                 };
-                let Ok(page) = self
-                    .execute_object_graphql(
-                        &tag_targets_document(batch.len()),
-                        variables,
-                        context,
-                        named_each,
-                    )
+                let page = match self
+                    .execute_object_graphql(&document, variables, context, named_each)
                     .await
-                else {
-                    continue;
+                {
+                    Ok(page) => page,
+                    Err(error)
+                        if error.is_cancelled_or_timed_out()
+                            || error.kind == ProviderErrorKind::RateLimited =>
+                    {
+                        return Err(error);
+                    }
+                    Err(_) => continue,
                 };
                 let repository = page.data.as_ref().and_then(|data| data.get("repository"));
                 for (at, object) in batch.iter().enumerate() {
@@ -444,14 +488,19 @@ impl GitHubTransport {
             return Ok(targets);
         }
         context.check()?;
-        let answers = futures_util::future::join_all(
-            unanswered
-                .iter()
-                .map(|object| self.rest_tag_target(owner, repo, object, context)),
-        )
-        .await;
-        for (object, answer) in unanswered.into_iter().zip(answers) {
-            if let Some(target) = answer? {
+        use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
+        let answers: Vec<(&String, Option<TagTarget>)> = stream::iter(unanswered)
+            .map(|object| async move {
+                Ok::<_, ProviderError>((
+                    object,
+                    self.rest_tag_target(owner, repo, object, context).await?,
+                ))
+            })
+            .buffer_unordered(self.read_concurrency())
+            .try_collect()
+            .await?;
+        for (object, target) in answers {
+            if let Some(target) = target {
                 targets.insert(object.clone(), target);
             }
         }
@@ -538,10 +587,10 @@ impl GitHubTransport {
         context: &RequestContext,
     ) -> Result<RefMatch, ProviderError> {
         let (branch, tag) = tokio::try_join!(
-            self.named_ref_sha(owner, repo, "heads", reference, context),
-            self.named_ref_sha(owner, repo, "tags", reference, context),
+            self.named_ref_object(owner, repo, "heads", reference, None, context),
+            self.named_ref_object(owner, repo, "tags", reference, None, context),
         )?;
-        Ok(match (branch, tag) {
+        Ok(match (branch.map(|(sha, _)| sha), tag) {
             (Some(sha), Some(_)) if sha != commit => RefMatch::Tag,
             (Some(_), _) => RefMatch::Branch,
             (None, Some(_)) => RefMatch::Tag,
@@ -550,16 +599,20 @@ impl GitHubTransport {
     }
 
     /// Whether `tag` names a tag of `owner/repo`: its tag ref exists (a
-    /// branch of the same name does not count).
+    /// branch of the same name does not count). `keep_absent`: how long a
+    /// caller whose own answer stands that long (the registry answer that
+    /// named the release) keeps the tag missing once GitHub said so
+    /// ([`GitHubTransport::keep_absent`]); `None` asks every time.
     pub async fn tag_commit(
         &self,
         owner: &str,
         repo: &str,
         tag: &str,
+        keep_absent: Option<std::time::Duration>,
         context: &RequestContext,
     ) -> Result<Option<String>, ProviderError> {
         let Some((object, kind)) = self
-            .named_ref_object(owner, repo, "tags", tag, context)
+            .named_ref_object(owner, repo, "tags", tag, keep_absent, context)
             .await?
         else {
             return Ok(None);
@@ -574,51 +627,45 @@ impl GitHubTransport {
             .remove(&object))
     }
 
-    /// The object SHA of `refs/{namespace}/{name}`; `None` when it does not
-    /// exist (a ref name keeps its `/`, one path segment each).
-    async fn named_ref_sha(
-        &self,
-        owner: &str,
-        repo: &str,
-        namespace: &str,
-        name: &str,
-        context: &RequestContext,
-    ) -> Result<Option<String>, ProviderError> {
-        Ok(self
-            .named_ref_object(owner, repo, namespace, name, context)
-            .await?
-            .map(|(sha, _)| sha))
-    }
-
     /// The object `refs/{namespace}/{name}` points at, as its SHA and type;
     /// `None` when it does not exist (a ref name keeps its `/`, one path
-    /// segment each).
+    /// segment each). GitHub's not-found is kept for `keep_absent`, when
+    /// given, unless a kept one answered it.
     async fn named_ref_object(
         &self,
         owner: &str,
         repo: &str,
         namespace: &str,
         name: &str,
+        keep_absent: Option<std::time::Duration>,
         context: &RequestContext,
     ) -> Result<Option<(String, String)>, ProviderError> {
         let mut segments = vec!["repos", owner, repo, "git", "ref", namespace];
         segments.extend(name.split('/'));
-        let url = self.endpoint().rest(&segments)?;
-        match self.execute(RequestSpec::get(url), context).await {
+        let spec = RequestSpec::get(self.endpoint().rest(&segments)?);
+        let remember = keep_absent
+            .filter(|_| !self.answers_unasked(&spec, context))
+            .map(|lifetime| (spec.clone(), lifetime));
+        match self.execute(spec, context).await {
             Ok(response) => {
                 let value: serde_json::Value =
                     serde_json::from_slice(&response.body).map_err(|_| {
                         ProviderError::new(ProviderErrorKind::Decode, "invalid GitHub ref response")
                     })?;
-                let field = |name: &str| {
-                    value
-                        .pointer(&format!("/object/{name}"))
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
-                };
-                Ok(field("sha").map(|sha| (sha, field("type").unwrap_or_default())))
+                let object = &value["object"];
+                Ok(object["sha"].as_str().map(|sha| {
+                    (
+                        sha.to_owned(),
+                        object["type"].as_str().unwrap_or_default().to_owned(),
+                    )
+                }))
             }
-            Err(error) if error.status == Some(404) => Ok(None),
+            Err(error) if error.status == Some(404) => {
+                if let Some((spec, lifetime)) = remember {
+                    self.keep_absent(&spec, &error, lifetime, context);
+                }
+                Ok(None)
+            }
             Err(error) => Err(error),
         }
     }

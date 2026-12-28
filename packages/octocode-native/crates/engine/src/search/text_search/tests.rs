@@ -5,13 +5,13 @@ use super::state::*;
 use super::*;
 use crate::error::Result;
 use crate::search::text_parser::FileEntry;
-use crate::test_support::TmpDir;
 use crate::text::open_regular;
 use crate::types::{
-    CapReason, CaseRule, PatternSyntax, SearchOutput, SearchSort, SourceValues, SpanValues,
-    TextSearchFile, TextSearchOptions, TextSearchResult, TextSearchStats,
+    CapReason, CaseRule, PatternSyntax, SearchOutput, SearchSort, SourceValues, TextSearchOptions,
+    TextSearchResult, TextSearchStats,
 };
 use ignore::types::TypesBuilder;
+use octocode_test_support::TmpDir;
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
@@ -26,7 +26,6 @@ mod declaration_rank;
 mod digests;
 mod judge_gate;
 mod limits;
-mod line_scope;
 mod listed;
 mod matching;
 mod multiline;

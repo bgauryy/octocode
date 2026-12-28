@@ -1,9 +1,8 @@
 use super::*;
 use crate::policy::path::PathPolicyConfig;
 
-fn policy(allow: bool) -> PathPolicy {
+fn policy() -> PathPolicy {
     PathPolicy::new(PathPolicyConfig {
-        allow_credential_files: allow,
         ..PathPolicyConfig::default()
     })
     .expect("policy")
@@ -24,7 +23,7 @@ fn any_name_of_a_file_withholds_its_text() {
     ];
     for &(path, previous, target, withheld) in table {
         assert_eq!(
-            policy(false).withheld_text(path, previous, target),
+            policy().withheld_text(path, previous, target),
             withheld,
             "{path} {previous:?} {target:?}"
         );
@@ -36,13 +35,65 @@ fn any_name_of_a_file_withholds_its_text() {
     }
 }
 
-/// The user's opt-in lifts credential file names, never a sensitive
-/// directory, for any of the names; the default stays withheld.
+/// Direct paths, rename sources and link targets use the same denylist.
 #[test]
-fn the_opt_in_lifts_names_but_not_directories() {
-    let allowing = policy(true);
-    assert!(!allowing.withheld_text(".env", None, None));
-    assert!(!allowing.withheld_text("env", None, Some(".env")));
-    assert!(allowing.withheld_text("env", None, Some(".ssh/id_rsa")));
-    assert!(withheld_text_by_default(".env", None, None));
+fn credential_names_never_open() {
+    let policy = policy();
+    for path in [
+        ".env",
+        ".env.example",
+        "credentials.json",
+        "id_rsa",
+        ".ssh/config",
+    ] {
+        assert!(policy.withheld_text(path, None, None));
+        assert!(policy.withheld_text("ordinary.txt", Some(path), None));
+        assert!(policy.withheld_text("ordinary.txt", None, Some(path)));
+    }
+}
+
+#[test]
+fn repository_paths_are_rooted_before_normalizing_parent_components() {
+    use crate::policy::discovery::repository_path;
+    for spelling in ["../../.env", "a/../../../.env", "..\\..\\.env"] {
+        assert_eq!(repository_path(spelling), Path::new("/.env"));
+        assert!(policy().withholds_repository_file(spelling));
+    }
+}
+
+#[test]
+fn every_literal_file_rule_agrees_for_reads_walks_and_repository_paths() {
+    use crate::policy::discovery::{CREDENTIAL_FILE_EXTENSIONS, CREDENTIAL_FILE_NAMES};
+    let root = tempfile::tempdir().unwrap();
+    let policy = PathPolicy::new(PathPolicyConfig {
+        workspace_root: Some(root.path().to_owned()),
+        ..Default::default()
+    })
+    .unwrap();
+    let walk = policy.discovery_walk();
+    assert!(walk.permits_entry(
+        root.path(),
+        Some(std::fs::metadata(root.path()).unwrap().file_type())
+    ));
+    let names = CREDENTIAL_FILE_NAMES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .chain(
+            CREDENTIAL_FILE_EXTENSIONS
+                .iter()
+                .map(|suffix| format!("file{suffix}")),
+        );
+    for name in names {
+        for name in [name.clone(), format!("{name}.bak.old")] {
+            let path = root.path().join(&name);
+            std::fs::write(&path, "synthetic fixture").unwrap();
+            assert!(policy.validate_read(&path).is_err(), "{name}");
+            assert!(
+                !walk.permits_entry(&path, Some(std::fs::metadata(&path).unwrap().file_type())),
+                "{name}"
+            );
+            assert!(policy.withholds_repository_file(&name), "{name}");
+            assert!(withheld_text_by_default(&name, None, None), "{name}");
+        }
+    }
 }

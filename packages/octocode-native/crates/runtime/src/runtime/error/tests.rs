@@ -89,7 +89,7 @@ fn invalid_inputs_keep_structured_field_errors_without_repairing_the_request() {
         ),
         (
             "localFetch",
-            json_fixture(r#"{"mainGoal": "g", "queries": [{"path": "a.rs"}]}"#),
+            json_fixture(r#"{"mainGoal": 7, "queries": [{"path": "a.rs"}]}"#),
         ),
         ("localFetch", json_fixture(r#"{"queries": "x"}"#)),
         ("localFetch", json_fixture(r#"{"path": "a.rs"}"#)),
@@ -186,7 +186,10 @@ fn every_timeout_names_its_next_step() {
     let lsp = tool_error_result("lspSearch", &timeout());
     assert!(lsp.text.starts_with("Tool call timed out."), "{}", lsp.text);
     assert!(
-        lsp.text.contains("still working") && lsp.text.contains("localSearch, then localFetch"),
+        lsp.text.contains("still working")
+            && lsp.text.contains("idle")
+            && lsp.text.contains("inspect the source")
+            && !lsp.text.contains("localFetch"),
         "{}",
         lsp.text
     );
@@ -219,5 +222,26 @@ fn errors_are_secret_scrubbed_in_envelope_and_text() {
         let printed = format!("{} {}", result.envelope, result.text);
         assert!(!printed.contains("ghp_"), "{printed}");
         assert!(printed.contains("[REDACTED-"), "{printed}");
+    }
+}
+
+#[test]
+fn mcp_formats_only_the_safe_envelope_and_only_for_live_requests() {
+    for code in [ErrorCode::Cancelled, ErrorCode::Closed] {
+        let ended = mcp_rejection("localFetch", RuntimeError::new(code, "gone"), |_| {
+            panic!("a closed request must not render")
+        });
+        assert_eq!(ended.unwrap_err().code, code);
+    }
+    for tool in ["localFetch", "ghGetFileContent"] {
+        let error = invalid(tool, json!({"queries":[{}]}));
+        let expected = tool_error_result(tool, &error);
+        let answer = mcp_rejection(tool, error, |envelope| {
+            assert_eq!(envelope, &expected.envelope);
+            String::from("rendered")
+        })
+        .unwrap();
+        assert!(answer.is_error);
+        assert_eq!(answer.text, "rendered");
     }
 }

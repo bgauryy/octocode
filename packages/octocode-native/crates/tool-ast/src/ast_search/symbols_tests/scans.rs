@@ -20,7 +20,6 @@ fn cut_page(resume: u32) -> serde_json::Value {
         &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .expect("source evidence")
-    .0
 }
 
 /// A time-budget cut resumes with `next.expandScan` wherever it stopped,
@@ -37,11 +36,11 @@ fn a_scan_cut_resumes_past_the_former_walk_ceiling() {
             "resume {resume}: {page}"
         );
         let row = octocode_runtime_base::test_support::opened(
-            octocode_runtime_base::id::ToolId::AstSearch,
+            octocode_runtime_base::id::ToolId::StructureSearch,
             lead,
         );
         assert!(
-            serde_json::from_value::<octocode_contract_types::AstSearchQuery>(row).is_ok(),
+            serde_json::from_value::<octocode_tools_shared::structure_rows::CodeShape>(row).is_ok(),
             "resume {resume}: {page}"
         );
     }

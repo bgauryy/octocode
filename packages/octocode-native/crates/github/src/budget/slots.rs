@@ -92,6 +92,13 @@ pub(super) struct PlannedStart {
 
 impl PlannedStart {
     /// The wait from `now` to the start.
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Dynamic delta between planned slot start and `now` (`start - now`), not a fixed duration"
+        )
+    )]
     pub(super) fn wait(self) -> Duration {
         Duration::from_millis(self.start.saturating_sub(self.now))
     }

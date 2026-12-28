@@ -23,6 +23,7 @@ fn is_prerelease(version: &str) -> bool {
 }
 mod pom;
 
+pub(super) use pom::coordinate;
 use pom::read_pom;
 
 /// The versions a `maven-metadata.xml`, comments removed, lists, in its order.
@@ -198,15 +199,20 @@ async fn exact(
         // here: a bracketed range is not a published version).
         Some(wanted) => {
             let published = listed_versions(&clean);
-            if !published.iter().any(|version| version == wanted) {
+            // Maven publishes versions that start with a `v` too, so the
+            // version as written comes first.
+            let listed = [wanted, super::versions::bare(wanted)]
+                .into_iter()
+                .find(|wanted| published.iter().any(|version| version == wanted));
+            let Some(listed) = listed else {
                 return Err(super::versions::version_not_found(
                     ArtifactType::Maven,
                     &artifact.package_name,
                     wanted,
                     &published,
                 ));
-            }
-            Some(wanted.to_owned())
+            };
+            Some(listed.to_owned())
         }
         // `<release>` is the last deployment, a milestone or release candidate
         // as easily as a final release. A stable one stands: it, not the
@@ -314,7 +320,7 @@ async fn discovery_repositories(artifacts: &mut [ArtifactItem], client: &Registr
 /// The release a Maven version names without its variant classifier:
 /// `33.0.0-jre` and `33.0.0-android` are both release `33.0.0`. A
 /// pre-release qualifier (`2.0.0-rc1`, `1.0-SNAPSHOT`) stays.
-fn release_version(version: &str) -> &str {
+pub(super) fn release_version(version: &str) -> &str {
     version
         .rsplit_once('-')
         .filter(|(_, classifier)| matches!(*classifier, "jre" | "android"))
@@ -353,7 +359,7 @@ async fn published_day(
     (doc.get("v").and_then(serde_json::Value::as_str) == Some(version))
         .then(|| doc.get("timestamp")?.as_i64())
         .flatten()
-        .map(octocode_runtime_base::civil_date::date_millis)
+        .map(super::util::millis_time)
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 import { posix, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { fileOf } from '../ids.ts';
 import { isInteger, isRecord, octocode } from './lib.ts';
 import { readResponse } from './tools.ts';
 import type {
@@ -28,7 +29,8 @@ type GraphQueryFields = Pick<
   | 'errorCode'
   | 'errorClass'
   | 'graph'
-  | 'freshness'
+  | 'fresh'
+  | 'analysisCurrent'
   | 'pagination'
   | 'next'
   | 'summary'
@@ -61,7 +63,7 @@ export type BuiltGraph = GraphBuildDataGraph & {
 export type GraphRun = (
   tool: string,
   input: unknown,
-  options?: { onStderr?: (line: string) => void }
+  options?: { onStderr?: (line: string) => void; signal?: AbortSignal }
 ) => Promise<unknown>;
 
 // The row data of a graphBuild or graphQuery response; a tool error rejects with its code and message, so a caller
@@ -84,10 +86,11 @@ export function dataOf(
 
 // One graph tool call through the CLI's generated tool command (`octocode-mcp graphQuery --json '<envelope>'`).
 // A fresh query carries the response budget; a continuation is the tool's own input, sent unchanged.
-export const graphCall: GraphRun = (tool, input, { onStderr } = {}) =>
+export const graphCall: GraphRun = (tool, input, { onStderr, signal } = {}) =>
   octocode([tool, '--json', JSON.stringify(input)], {
     partial: true,
     onStderr,
+    signal,
   });
 export const envelope = <Row>(row: Row) => ({
   queries: [row],
@@ -110,15 +113,22 @@ export async function graphBuild(
   row: GraphBuildQuery,
   {
     run = graphCall,
-    onProgress = () => {},
-  }: { run?: GraphRun; onProgress?: (line: string) => void } = {}
+    onProgress,
+    signal,
+  }: {
+    run?: GraphRun;
+    onProgress?: (line: string) => void;
+    signal?: AbortSignal;
+  } = {}
 ) {
-  const onStderr = (line: string) =>
-    onProgress(line.replace(/^# graphBuild: /, ''));
+  const onStderr = onProgress
+    ? (line: string) => onProgress(line.replace(/^# graphBuild: /, ''))
+    : undefined;
   let input: unknown = envelope(row);
   for (;;) {
+    signal?.throwIfAborted();
     const response = await readResponse('graphBuild', input, {
-      run: (tool, args) => run(tool, args, { onStderr }),
+      run: (tool, args) => run(tool, args, { onStderr, signal }),
     });
     // graphBuild row data (the contract's GraphBuildData): dataOf has refused an error row; `graph` is checked below.
     const data = dataOf('graphBuild', {
@@ -134,6 +144,29 @@ export async function graphBuild(
         'graphBuild returned no published snapshot or resume continuation'
       );
     return data;
+  }
+}
+
+/** The node fields a graph page states once when every row shares them. */
+const SHARED_NODE_FIELDS = ['kind', 'language'] as const;
+
+/**
+ * Each row as the engine knows it: a node field the page stated once (no row states it) back on every row, and a
+ * symbol node's file and name, which its id (`file#name`, a member `file#Parent.name`) names, as `path` and
+ * `symbolName` where the row leaves them to the id.
+ */
+function restoreRows(data: GraphPage) {
+  const rows = (data.rows ?? []).filter(isRecord);
+  for (const field of SHARED_NODE_FIELDS) {
+    const shared = data[field];
+    if (shared === undefined || rows.some(row => field in row)) continue;
+    for (const row of rows) row[field] = shared;
+  }
+  for (const row of rows) {
+    if (typeof row.id !== 'string' || !row.id.includes('#')) continue;
+    const member = row.id.slice(row.id.indexOf('#') + 1);
+    row.path ??= fileOf(row.id);
+    row.symbolName ??= member.split('.').pop() ?? member;
   }
 }
 
@@ -247,6 +280,7 @@ function listOf(
 
 export interface ReadGraphOptions {
   run?: GraphRun;
+  signal?: AbortSignal;
   /** Each raw page before it is joined, with its first row's data restated as snapshot keys. */
   save?: (input: unknown, raw: ToolReply, data: GraphPage | undefined) => void;
   onPage?: (data: GraphPage, index: number) => void;
@@ -254,6 +288,8 @@ export interface ReadGraphOptions {
   workspaceRoot?: string;
   collectionPaths?: string[];
   collectionRefs?: CollectionSchema['collectionRefs'];
+  /** Caller guarantees `run` returns fresh objects not retained elsewhere; ignored when `save` is set. */
+  ownedRows?: boolean;
   /** The page size of the fresh call (default RESPONSE_CHARS); its continuations keep it. */
   responseChars?: number;
   /**
@@ -303,6 +339,8 @@ export async function readGraphs(
   queries: readonly GraphQueryQuery[],
   {
     run = graphCall,
+    ownedRows,
+    signal,
     save,
     onPage = () => {},
     snapshotRoot,
@@ -314,7 +352,13 @@ export async function readGraphs(
   }: ReadGraphOptions = {}
 ) {
   const seen = new Set<string>();
+  // Internal exports and freshness checks pin a published id. A verbatim CLI
+  // request may instead name a native alias, resolved by its first answer.
   const snapshots = new Map<number, string>();
+  if (!verbatim)
+    queries.forEach(({ graph }, index) => {
+      if (graph) snapshots.set(index, graph);
+    });
   const scoped = (data: GraphPage, index: number) =>
     verbatim
       ? data
@@ -325,6 +369,7 @@ export async function readGraphs(
           workspaceRoot
         );
   async function read(input: unknown, branch?: number) {
+    signal?.throwIfAborted();
     const key = JSON.stringify(input);
     if (seen.has(key))
       throw new Error('Repeated graph continuation; evidence is incomplete');
@@ -337,7 +382,8 @@ export async function readGraphs(
       return index;
     };
     const response = await readResponse('graphQuery', input, {
-      run,
+      run: signal ? (tool, args) => run(tool, args, { signal }) : run,
+      ownedRows: ownedRows ?? run === graphCall,
       collectionPaths,
       collectionRefs,
       onPage:
@@ -372,6 +418,7 @@ export async function readGraphs(
           for (const edge of data.rows as { from?: unknown }[])
             edge.from ??= data.from;
         }
+        if (Array.isArray(data.rows)) restoreRows(data);
         onPage(data, index);
       },
     });

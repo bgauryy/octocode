@@ -5,7 +5,8 @@ use super::{Note, sketch};
 use serde_json::Value;
 
 /// How the value at `label` was read: from the JSON its text holds, as the
-/// one-item list its type declares, or as the value it now holds. The
+/// one-item list its type declares, as the one item its list holds, or as the
+/// value it now holds. The
 /// reading is stated, never an instruction: the call ran as read.
 pub(super) fn reading(label: &str, received: &Value, meant: &Value) -> String {
     let from_text = received
@@ -21,7 +22,23 @@ pub(super) fn reading(label: &str, received: &Value, meant: &Value) -> String {
     {
         return format!("{label} as a list");
     }
+    if received
+        .as_array()
+        .is_some_and(|items| items.len() == 1 && items[0] == *meant)
+    {
+        return format!("{label} as its one item");
+    }
     format!("{label}: {}", sketch(meant))
+}
+
+/// A whitespace-holding text read as one keyword (`meant`), said with the
+/// list that sends its `words` as separate keywords.
+pub(super) fn one_keyword(label: &str, meant: &Value, words: &[String]) -> String {
+    format!(
+        "{label} as {}, one keyword; send {} for separate keywords",
+        sketch(meant),
+        Value::from(words.to_vec())
+    )
 }
 
 /// `path` as a note names it: object keys joined by `.`, a list item by its

@@ -7,12 +7,14 @@ pub(in crate::gh_get_history_item::patch) struct HunkMatch {
     /// The numbered view ([`super::number_patch`]'s gutter).
     pub(in crate::gh_get_history_item::patch) text: String,
     pub(in crate::gh_get_history_item::patch) clipped: Vec<(usize, usize)>,
+    /// Whether the search selected a subset of the patch.
+    pub(in crate::gh_get_history_item::patch) narrowed: bool,
     /// Line indices in `text` of the hit lines, ascending.
     pub(in crate::gh_get_history_item::patch) hit_lines: Vec<usize>,
 }
 
 /// A `matchString` patch view: only the diff lines containing `needle`
-/// (lowercase) plus `context` lines around them, numbered as
+/// plus `context` lines around them, numbered as
 /// [`super::number_patch`] numbers a whole patch, line text verbatim. Each
 /// run shows the hunk headers of the hunks it reads exactly as the diff
 /// has them, never a header recomputed for the run: the run opens under the
@@ -22,8 +24,8 @@ pub(in crate::gh_get_history_item::patch) struct HunkMatch {
 /// follows a `--` line. With `head` (the file at the PR head) a run reaches past its
 /// hunk into unchanged lines, numbered at the head; without it, a run its
 /// hunk cuts short of `context` names the new-side window it wanted
-/// (`clipped`). `None` when no diff line matches (the file matched by
-/// path), so the caller keeps the whole patch.
+/// (`clipped`). A header-only hit keeps that hunk, even when other hunks
+/// match by body. `None` leaves an unparseable patch whole.
 pub(in crate::gh_get_history_item::patch) fn matching_hunks(
     patch: &str,
     needle: &crate::gh_get_history_item::matcher::Matcher,
@@ -32,6 +34,11 @@ pub(in crate::gh_get_history_item::patch) fn matching_hunks(
 ) -> Option<HunkMatch> {
     let hunks = parse_hunks(patch);
     let headers: Vec<&str> = hunks.iter().map(|hunk| hunk.header).collect();
+    let header_hits = headers
+        .iter()
+        .map(|header| needle.matches(header))
+        .collect::<Vec<_>>();
+    let mut header_only = header_hits.clone();
     let (segments, cut_edges) = match head {
         Some(head) => match with_head_text(hunks, head) {
             Ok(stream) => (vec![stream], vec![(false, false)]),
@@ -46,38 +53,29 @@ pub(in crate::gh_get_history_item::patch) fn matching_hunks(
     // The hunk whose header the view printed last: a hunk's header prints
     // once, and a later run in the same hunk follows a `--` line.
     let mut under = None;
+    let mut narrowed = false;
     for (lines, (cut_above, cut_below)) in segments.iter().zip(cut_edges) {
-        let is_hit = |line: &DiffLine<'_>| line.diff && needle.matches(&line.text);
+        // Match each diff line just once. Context imported from the head
+        // is never a hit and must not widen a header-only hunk.
         let hits = lines
             .iter()
-            .enumerate()
-            .filter(|(_, line)| is_hit(line))
-            .map(|(i, _)| i)
+            .map(|line| {
+                let hit = line.diff && needle.matches(&line.text);
+                if hit {
+                    header_only[line.hunk] = false;
+                }
+                hit
+            })
             .collect::<Vec<_>>();
-        let mut runs: Vec<(usize, usize)> = Vec::new();
-        for hit in hits {
-            let (from, to) = (
-                hit.saturating_sub(context.0),
-                (hit + context.1).min(lines.len() - 1),
-            );
-            if (cut_above && hit < context.0) || (cut_below && hit + context.1 >= lines.len()) {
-                let at = lines[hit..]
-                    .iter()
-                    .find_map(|line| line.new)
-                    .unwrap_or_else(|| {
-                        lines[..hit]
-                            .iter()
-                            .rev()
-                            .find_map(|line| line.new)
-                            .map_or(1, |n| n + 1)
-                    });
-                clipped.push((at.saturating_sub(context.0).max(1), at + context.1));
-            }
-            match runs.last_mut() {
-                Some(run) if from <= run.1 + 1 => run.1 = run.1.max(to),
-                _ => runs.push((from, to)),
-            }
-        }
+        narrowed |= hits.contains(&true);
+        let runs = hit_runs(
+            lines,
+            &hits,
+            &header_only,
+            context,
+            (cut_above, cut_below),
+            &mut clipped,
+        );
         for (from, to) in runs {
             let run = &lines[from..=to];
             // Head lines above the run's first diff line read under that
@@ -99,10 +97,13 @@ pub(in crate::gh_get_history_item::patch) fn matching_hunks(
                 {
                     under = Some(hunk);
                     end_line(&mut out);
+                    if header_hits[hunk] {
+                        hit_lines.push(line_index);
+                    }
                     out.push_str(header);
                     line_index += 1;
                 }
-                if is_hit(line) {
+                if hits[from + at] {
                     hit_lines.push(line_index);
                 }
                 end_line(&mut out);
@@ -113,9 +114,57 @@ pub(in crate::gh_get_history_item::patch) fn matching_hunks(
     }
     (!out.is_empty()).then(|| HunkMatch {
         text: out,
+        narrowed: narrowed || header_hits.contains(&false),
         clipped: clipped_ranges(clipped),
         hit_lines,
     })
+}
+
+/// Merge hit windows and header-only hunks before numbering the result.
+fn hit_runs(
+    lines: &[DiffLine<'_>],
+    hits: &[bool],
+    header_only: &[bool],
+    context: (usize, usize),
+    (cut_above, cut_below): (bool, bool),
+    clipped: &mut Vec<(usize, usize)>,
+) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (hit, line) in lines.iter().enumerate() {
+        let context = if hits[hit] {
+            context
+        } else if line.diff && header_only[line.hunk] {
+            (0, 0)
+        } else {
+            continue;
+        };
+        let (from, to) = (
+            hit.saturating_sub(context.0),
+            (hit + context.1).min(lines.len() - 1),
+        );
+        if (cut_above && hit < context.0) || (cut_below && hit + context.1 >= lines.len()) {
+            let at = lines[hit..]
+                .iter()
+                .find_map(|line| line.new)
+                .unwrap_or_else(|| {
+                    lines[..hit]
+                        .iter()
+                        .rev()
+                        .find_map(|line| line.new)
+                        .map_or(1, |n| n + 1)
+                });
+            clipped.push((at.saturating_sub(context.0).max(1), at + context.1));
+        }
+        // A late body match can reach back past a header-only hunk
+        // whose own context is zero. Merge every intersecting run.
+        let mut next = (from, to);
+        while let Some(&(start, end)) = runs.last().filter(|(_, end)| next.0 <= end + 1) {
+            next = (start.min(next.0), end.max(next.1));
+            runs.pop();
+        }
+        runs.push(next);
+    }
+    runs
 }
 
 /// The line between two runs of one hunk, as `grep` separates its groups.
@@ -130,9 +179,9 @@ fn end_line(out: &mut String) {
 }
 
 /// One diff line with [`super::number_patch`]'s gutter: a removed line
-/// opens with its old-file number, a `\ No newline` marker with a bare
-/// separator, every other line (added, kept, or head text) with its
-/// new-file number.
+/// opens with its old-file number, every other line (added, kept, or head
+/// text) with its new-file number; a `\ No newline` marker has none and
+/// stays verbatim.
 fn push_numbered(out: &mut String, line: &DiffLine<'_>) {
     let number = match line.text.as_bytes().first() {
         Some(b'-') => line.old,
@@ -141,8 +190,8 @@ fn push_numbered(out: &mut String, line: &DiffLine<'_>) {
     };
     if let Some(number) = number {
         out.push_str(&number.to_string());
+        out.push(super::PATCH_GUTTER);
     }
-    out.push(octocode_runtime_base::response::numbered::SEPARATOR);
     out.push_str(&line.text);
 }
 

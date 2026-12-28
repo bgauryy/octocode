@@ -48,7 +48,7 @@ pub(super) fn raw_byte_of_column(text: &str, column: usize) -> usize {
 /// found, maps to the first changed character. A non-boundary or out-of-range
 /// input is refused; every result is a character boundary of `view`.
 pub(super) fn view_offset(raw: &str, view: &str, at: usize) -> Option<usize> {
-    use octocode_engine::security::{CONTENT_REDACTION_PREFIX, REDACTION_PREFIX};
+    use octocode_security::{CONTENT_REDACTION_PREFIX, REDACTION_PREFIX};
     raw.get(..at)?;
     let next_marker = |from: usize| {
         let remaining = view.get(from..)?;
@@ -102,7 +102,7 @@ pub(super) fn view_offset(raw: &str, view: &str, at: usize) -> Option<usize> {
 /// Start of the redaction marker that byte `at` of `view` opens or falls
 /// inside, looking back no further than its line.
 fn marker_at(view: &str, at: usize) -> Option<usize> {
-    use octocode_engine::security::{CONTENT_REDACTION_PREFIX, REDACTION_PREFIX};
+    use octocode_security::{CONTENT_REDACTION_PREFIX, REDACTION_PREFIX};
     let bytes = view.as_bytes();
     let open = (0..=at.min(bytes.len().saturating_sub(1)))
         .rev()

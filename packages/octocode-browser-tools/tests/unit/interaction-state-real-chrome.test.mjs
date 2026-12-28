@@ -107,6 +107,79 @@ test(
 );
 
 test(
+  'fill sets picker inputs (date, time, color, range) and fires change',
+  { skip },
+  async () => {
+    const values = {
+      date: '2000-01-31',
+      time: '13:45',
+      'datetime-local': '2000-01-31T13:45',
+      month: '2000-01',
+      week: '2000-W05',
+      color: '#336699',
+      range: '70',
+    };
+    const inputs = Object.keys(values)
+      .map(type => `<input id=f-${type} type=${type}>`)
+      .join('');
+    await withSite(async ({ connection, call, ok }) => {
+      const reply = await call('run', {
+        connection,
+        plan: {
+          steps: [
+            {
+              op: 'goto',
+              url: pageUrl(
+                `${inputs}<script>window.changes=0;document.addEventListener('change',()=>window.changes++)</script>`
+              ),
+            },
+            ...Object.entries(values).map(([type, value]) =>
+              act(`#f-${type}`, 'fill', value)
+            ),
+          ],
+        },
+      });
+      assert.equal(reply.ok, true, JSON.stringify(reply));
+      const observed = await ok('run', {
+        connection,
+        plan: {
+          steps: [
+            {
+              op: 'evaluate',
+              expression:
+                '({changes: window.changes, values: Object.fromEntries([...document.querySelectorAll("input")].map(el => [el.type, el.value]))})',
+            },
+          ],
+        },
+      });
+      assert.deepEqual(observed.flow.steps[0].data.result, {
+        changes: Object.keys(values).length,
+        values,
+      });
+    });
+  }
+);
+
+test(
+  'fill reports a malformed picker value instead of claiming success',
+  { skip },
+  async () => {
+    await withSite(async ({ connection, call }) => {
+      const reply = await call('run', {
+        connection,
+        plan: {
+          steps: [
+            { op: 'goto', url: pageUrl('<input id=day type=date>') },
+            act('#day', 'fill', '31/01/2000'),
+          ],
+        },
+      });
+      assert.match(reply.refused ?? JSON.stringify(reply), /VERIFY_MISMATCH/);
+    });
+  }
+);
+
+test(
   'select rejects a changed selection whose label only contains the requested label',
   { skip },
   async () => {

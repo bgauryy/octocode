@@ -31,9 +31,14 @@ fn first_line(tool: &str, input: Value) -> String {
 fn every_misuse_shape_gets_a_one_line_repair() {
     let cases = [
         (
-            "localSearch",
-            json_fixture(r#"{"queries": [{"path": ".", "matchString": "x"}]}"#),
+            "localFetch",
+            json_fixture(r#"{"queries": [{"path": "a.ts", "matchString": "x"}]}"#),
             r#"queries.0.matchString: Expected a JSON array; send ["x"], not "x""#,
+        ),
+        (
+            "localSearch",
+            json_fixture(r#"{"queries": [{"path": "src", "matchString": ["x"]}]}"#),
+            r#"queries.0: localSearch takes its whole query as one command, rgCommand: send {"rgCommand":"rg x src"}."#,
         ),
         (
             "ghSearchCode",
@@ -41,8 +46,8 @@ fn every_misuse_shape_gets_a_one_line_repair() {
             r#"queries.0.keywords: Expected a JSON array; send ["retry"], not "retry""#,
         ),
         (
-            "localSearch",
-            json_fixture(r#"{"queries": [{"path": ".", "matchString": "[\"x\"]"}]}"#),
+            "localFetch",
+            json_fixture(r#"{"queries": [{"path": "a.ts", "matchString": "[\"x\"]"}]}"#),
             "queries.0.matchString: Expected a JSON array; send the JSON value itself, not a string holding it",
         ),
         (
@@ -56,13 +61,30 @@ fn every_misuse_shape_gets_a_one_line_repair() {
             r#"queries: queries must be an array of query objects; send "queries":[{…}], not "queries":5"#,
         ),
         (
-            "localSearch",
-            json_fixture(r#"{"queries": [{"path": ".", "match_string": ["x"]}]}"#),
+            "localFetch",
+            json_fixture(r#"{"queries": [{"path": "a.ts", "match_string": ["x"]}]}"#),
             "Unknown field 'match_string' in queries[0]; use 'matchString'.",
+        ),
+        // A field beside a command is unknown as on every tool, near misses
+        // named.
+        (
+            "localSearch",
+            json_fixture(r#"{"queries": [{"rgCommand": "rg x", "serchText": "x"}]}"#),
+            "Unknown field 'serchText' in queries[0]. Allowed fields: rgCommand, minify.",
         ),
         (
             "localSearch",
-            json_fixture(r#"{"queries": [{"path": ".", "matchstring": ["x"]}]}"#),
+            json_fixture(r#"{"queries": [{"rgCommand": "rg x", "minfy": true}]}"#),
+            "Unknown field 'minfy' in queries[0]; use 'minify'.",
+        ),
+        (
+            "localSearch",
+            json_fixture(r#"{"queries": [{"rgcommand": "rg x src", "rgCommand": "rg x"}]}"#),
+            "Unknown field 'rgcommand' in queries[0]; use 'rgCommand'.",
+        ),
+        (
+            "localFetch",
+            json_fixture(r#"{"queries": [{"path": "a.ts", "matchstring": ["x"]}]}"#),
             "Unknown field 'matchstring' in queries[0]; use 'matchString'.",
         ),
         (
@@ -83,15 +105,6 @@ fn every_misuse_shape_gets_a_one_line_repair() {
             "Unknown field 'commentCount' in queries[0].filters; use 'commentsCount'.",
         ),
         (
-            "localSearch",
-            json_fixture(
-                r#"{
-                    "queries": [{"path": ".", "matchString": ["x"], "view": "file"}]
-                }"#,
-            ),
-            r#"queries.0.view: Value "file" is outside the allowed enum; use "files"; allowed: content, files, filesWithout, countLines, countMatches, matchOnly"#,
-        ),
-        (
             "localFetch",
             json_fixture(r#"{"queries": [{"path": ["a.ts", "b.ts"]}]}"#),
             "queries.0.path: Expected string, not an array; send one value, and each other value in its own query row",
@@ -100,6 +113,12 @@ fn every_misuse_shape_gets_a_one_line_repair() {
             "localFetch",
             json_fixture(r#"{"queries": [{"path": 5}]}"#),
             r#"queries.0.path: Expected string; send "5", not 5"#,
+        ),
+        (
+            // A boolean is a switch: its quoted form is no value the field means.
+            "localFetch",
+            json_fixture(r#"{"queries": [{"path": true}]}"#),
+            "queries.0.path: Expected string, not a boolean",
         ),
         (
             "localFetch",
@@ -150,10 +169,10 @@ fn every_misuse_shape_gets_a_one_line_repair() {
             "localSearch",
             json_fixture(
                 r#"{
-                    "queries": [{"path": ".", "matchString": ["x"], "page": 2}]
+                    "queries": [{"path": ".", "matchString": ["x"], "scanOffset": 2}]
                 }"#,
             ),
-            "queries.0.page: page is private progress; copy the issued cursor from next.*.",
+            "queries.0.scanOffset: scanOffset is private progress; copy the issued cursor from next.*.",
         ),
         (
             "localFetch",
@@ -177,12 +196,30 @@ fn every_misuse_shape_gets_a_one_line_repair() {
                     ]
                 }"#,
             ),
-            r#"'view' is not allowed in this form of queries[0]; it requires operation one of "definition", "typeDefinition", "implementation", "references"."#,
+            r#"'view' is not allowed in this form of queries[0]; it requires operation one of "definition", "typeDefinition", "implementation", "references", or drop it."#,
         ),
         (
             "localFetch",
             json_fixture(r#"{"cursor": "issued", "queries": [{"path": "a.ts"}]}"#),
-            r#"A cursor call takes the cursor alone: send {"cursor":"…"} as the reply's next gives it, without 'queries'; a new request sends 'queries' without cursor."#,
+            r#"Resume the request with cursor alone. Copy {"cursor":"…"} from next. Omit 'queries'."#,
+        ),
+        (
+            // A cursor no reply issued, beside rows: never "unknown field
+            // 'cursor'" with cursor among the allowed fields.
+            "localFetch",
+            json_fixture(r#"{"cursor": 5, "queries": [{"path": "a.ts"}]}"#),
+            r#"'cursor' is not allowed beside queries: omit it to run them, or send {"cursor":"…"} from next alone."#,
+        ),
+        (
+            // The tool that bills repairs nothing, so an empty cursor stays.
+            "clasify",
+            json_fixture(
+                r#"{
+                    "cursor": "",
+                    "queries": [{"operation": "models"}]
+                }"#,
+            ),
+            r#"'cursor' is not allowed beside queries: omit it to run them, or send {"cursor":"…"} from next alone."#,
         ),
         (
             // A row that is wrong beside the cursor: the cursor rule leads.
@@ -193,7 +230,7 @@ fn every_misuse_shape_gets_a_one_line_repair() {
                     "queries": [{"sort": {"by": "stars", "order": "desc"}}]
                 }"#,
             ),
-            r#"A cursor call takes the cursor alone: send {"cursor":"…"} as the reply's next gives it, without 'queries'; a new request sends 'queries' without cursor."#,
+            r#"Resume the request with cursor alone. Copy {"cursor":"…"} from next. Omit 'queries'."#,
         ),
         (
             // A former sort value names the value it is now, in any spelling.
@@ -209,7 +246,7 @@ fn every_misuse_shape_gets_a_one_line_repair() {
                     ]
                 }"#,
             ),
-            r#"queries.0.sort.by: Value "best-match" is outside the allowed enum; use "relevance"; allowed: relevance, stars, forks, helpWantedIssueCount, updatedAt"#,
+            r#"queries.0.sort.by: Value "best-match" is outside the allowed enum; use "relevance"; allowed: relevance, stars, forks, helpWantedIssueCount, pushedAt"#,
         ),
         (
             "ghSearchRepo",
@@ -224,7 +261,7 @@ fn every_misuse_shape_gets_a_one_line_repair() {
                     ]
                 }"#,
             ),
-            r#"queries.0.sort.by: Value "forkCount" is outside the allowed enum; use "forks"; allowed: relevance, stars, forks, helpWantedIssueCount, updatedAt"#,
+            r#"queries.0.sort.by: Value "forkCount" is outside the allowed enum; use "forks"; allowed: relevance, stars, forks, helpWantedIssueCount, pushedAt"#,
         ),
         (
             // A cursor keeps the page size it was issued with.
@@ -262,7 +299,7 @@ fn every_misuse_shape_gets_a_one_line_repair() {
                     ]
                 }"#,
             ),
-            r#"'keywords' is not allowed in this form of queries[0]; it requires operation:"search"."#,
+            r#"'keywords' is not allowed in this form of queries[0]; it requires operation:"search", or drop it."#,
         ),
     ];
     let failures: Vec<String> = cases
@@ -372,14 +409,14 @@ fn a_distribution_purl_type_names_each_ecosystem_the_contract_lists() {
     }
 }
 
-/// An astSearch rule sent as a string, or holding only a key rules do not
+/// An structureSearch rule sent as a string, or holding only a key rules do not
 /// take, reads the error of what was sent: the type, or the unknown key with
 /// the keys a rule takes. Neither reads a relation or matcher rule of a
 /// shape it never had.
 #[test]
 fn a_misshapen_ast_rule_names_its_own_fault() {
     let row = |rule: Value| json!({"queries":[{"operation":"match","path":".","rule":rule}]});
-    let string = first_line("astSearch", row(json!("errorMessage($E)")));
+    let string = first_line("structureSearch", row(json!("errorMessage($E)")));
     assert_eq!(
         string,
         r#"queries.0.rule: Expected object {all, any, field, follows, has, inside, kind, not, nthChild, pattern, precedes, range, regex, stopBy}; "errorMessage($E)" is the value of one field: send {"<field>":"errorMessage($E)"} with <field> one of field, kind, pattern, regex"#
@@ -395,13 +432,13 @@ fn a_misshapen_ast_rule_names_its_own_fault() {
         ),
     ] {
         assert_eq!(
-            first_line("astSearch", row(rule)),
+            first_line("structureSearch", row(rule)),
             format!("Unknown field 'contains' in queries[0].rule. {allowed}")
         );
     }
     // A rule of the right shape without a matcher still reads its guidance.
     assert_eq!(
-        first_line("astSearch", row(json!({}))),
+        first_line("structureSearch", row(json!({}))),
         "queries.0.rule: rule must contain at least one matcher"
     );
 }
@@ -539,28 +576,29 @@ fn the_example_is_of_the_operation_the_row_sent() {
     );
 }
 
-/// A field at fault as a whole is shown as a visible placeholder beside the
-/// row's own values, never core's example value: core's owner beside the
-/// row's repository would name a repository that may not exist.
+/// A refusal can name a repair without inventing a replacement request.
+pub(super) fn assert_guidance(tool: &str, row: Value, expected: &[&str]) {
+    let (_, lines) = answered(tool, &json!({"queries": [row]}));
+    let text = lines.join("\n");
+    assert!(
+        !lines.iter().any(|line| line.starts_with("Example: ")),
+        "{tool}: {row}: {text}"
+    );
+    for phrase in expected {
+        assert!(
+            text.contains(phrase),
+            "{tool}: {row}: missing {phrase} in {text}"
+        );
+    }
+}
+
 #[test]
-fn a_field_at_fault_is_a_placeholder_beside_the_rows_own_values() {
-    let sent =
-        json_fixture(r#"{"queries": [{"owner": "a b", "repo": "bat", "path": "README.md"}]}"#);
-    let error = prepare_rows("ghGetFileContent", sent.clone())
-        .map(|rows| rows.into_iter().find_map(Result::err).expect("rejected"))
-        .unwrap_or_else(|error| error);
-    let example = format_input_error("ghGetFileContent", &error, &sent)["details"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .find_map(|line| line.strip_prefix("Example: "))
-        .map(|example| serde_json::from_str::<Value>(example).expect("request"))
-        .expect("an example");
-    let row = &example["queries"][0];
-    assert_eq!(row["owner"], "OWNER", "{example}");
-    assert_eq!(row["repo"], "bat", "{example}");
-    assert_eq!(row["path"], "README.md", "{example}");
+fn a_refused_owner_cannot_be_replaced_by_a_placeholder() {
+    assert_guidance(
+        "ghGetFileContent",
+        json!({"owner":"a b","repo":"bat","path":"README.md"}),
+        &["owner", "a b", "GitHub"],
+    );
 }
 
 /// A value the input guard refused sits in a well-formed call: the cause
@@ -694,13 +732,32 @@ fn a_field_of_a_named_tool_says_which_tool_takes_it() {
         // The owner is named among the tools that take the field (a
         // description may name more than one partner tool).
         let named = line
-            .split_once("it is a ")
-            .and_then(|(_, rest)| rest.split_once(" field"))
+            .split_once("it belongs to ")
+            .and_then(|(_, rest)| rest.split_once(", not "))
             .map_or("", |(tools, _)| tools);
         assert!(
             named.split(" or ").any(|name| name == owner),
             "{tool}: {line}"
         );
+    }
+}
+
+#[test]
+fn partner_suggestions_require_a_compatible_value() {
+    for view in ["auto", "unknown-view"] {
+        let (_, lines) = answered(
+            "ghGetHistoryItem",
+            &json!({"queries": [{
+                "operation": "pullRequest", "owner": "o", "repo": "r", "number": 1, "view": view
+            }]}),
+        );
+        let line = &lines[0];
+        assert!(line.contains("sections"), "{line}");
+        assert!(!line.contains("clasify"), "{line}");
+        assert_eq!(line.contains("ghGetFileContent"), view == "auto", "{line}");
+        if view == "unknown-view" {
+            assert!(!line.contains("it belongs to"), "{line}");
+        }
     }
 }
 
@@ -755,31 +812,22 @@ pub(super) fn read_as_runtime(tool: &str, sent: &Value) -> (Vec<String>, Value, 
     (notes, input, refusal)
 }
 
-/// A field no operation of the row uses runs without it: the row normalizes,
+/// A field the row's operation does not use, and that cannot change which rows
+/// come back, runs without it: the row normalizes,
 /// says so, keeps every other field and then validates, where the strict
 /// contract alone would refuse the call.
 #[test]
 fn a_dropped_field_normalizes_warns_keeps_the_row_and_validates() {
     for (tool, row, field) in [
         (
-            "localSearch",
-            json!({"path": ".", "matchString": ["x"], "unique": "list"}),
-            "unique",
-        ),
-        (
             "graphQuery",
-            json!({"operation": "stats", "path": ".", "depth": 2}),
-            "depth",
+            json!({"operation": "stats", "path": ".", "limit": 2}),
+            "limit",
         ),
         (
-            "lspSearch",
-            json!({"operation": "diagnostic", "path": "a.ts", "locals": true}),
-            "locals",
-        ),
-        (
-            "ghSearchCode",
-            json!({"owner": "a", "keywords": ["x"], "ref": "main"}),
-            "ref",
+            "ghStructure",
+            json!({"operation": "refs", "owner": "a", "repo": "b", "sort": {"by": "path", "order": "desc"}}),
+            "sort",
         ),
     ] {
         let sent = json!({"queries": [row.clone()]});
@@ -1010,19 +1058,22 @@ fn a_row_level_fault_is_shown_the_rows_own_repository() {
     );
 }
 
-/// Forms that take the row's fields alike are told apart by the row's
-/// values: a Maven row, whether its coordinate or another field is at
-/// fault, is shown a Maven example, never the first form's npm one, and
-/// the example is a request the tool accepts.
+/// A missing group needs caller input. A complete coordinate identifies
+/// the Maven form even beside an unrelated bad field.
 #[test]
 fn a_tie_between_forms_picks_the_one_sharing_the_rows_values() {
-    for row in [
-        json!({"operation": "resolve", "ecosystem": "maven", "packageName": "log4j-core"}),
-        json!({"operation": "resolve", "ecosystem": "maven",
-            "packageName": "org.apache.logging.log4j:log4j-core", "noSuchField": 1}),
-    ] {
-        let shown = shown_example("artifactSearch", row.clone());
-        assert_eq!(shown["ecosystem"], row["ecosystem"], "{shown} beside {row}");
+    let mut row =
+        json!({"operation": "resolve", "ecosystem": "maven", "packageName": "log4j-core"});
+    assert_guidance(
+        "artifactSearch",
+        row.clone(),
+        &["packageName", "log4j-core", "group:artifact"],
+    );
+    row["packageName"] = json!("org.apache.logging.log4j:log4j-core");
+    row["noSuchField"] = json!(1);
+    let shown = shown_example("artifactSearch", row.clone());
+    for field in ["operation", "ecosystem", "packageName"] {
+        assert_eq!(shown[field], row[field], "{shown} beside {row}");
     }
 }
 
@@ -1094,9 +1145,51 @@ fn a_nested_fault_keeps_the_rows_own_nested_value() {
     );
 }
 
+/// A file source sent fields its reader selects lines with (`matchString`,
+/// `contextLines`, `regexEngine`), which a clasify source refuses, is shown
+/// the caller's own row with only those fields removed: its file (owner,
+/// repo, path, ref) and its questions, never placeholders or core's example
+/// question, so running the example judges the file the caller named and
+/// asks what the caller asked. Invariant: every field the example sets is
+/// the caller's own (example ⊆ row).
+#[test]
+fn a_refused_file_source_field_is_shown_the_callers_own_row_without_it() {
+    let questions = json!({
+        "compress": {"type": "noul", "instructions": "Does it compress the history?"}
+    });
+    let sources = [
+        json!({"tool": "ghGetFileContent", "query": {
+            "owner": "NousResearch", "repo": "hermes-agent",
+            "path": "agent/context_compressor.py", "ref": "b692dd16",
+            "matchString": ["summary"], "contextLines": {"before": 3, "after": 3},
+            "regexEngine": "rust"}}),
+        json!({"tool": "localFetch", "query": {
+            "path": "src/lib.rs", "matchString": ["x"], "contextLines": {"before": 2}}}),
+    ];
+    for source in sources {
+        let row = json!({"operation": "evaluate", "source": source, "questions": questions});
+        let shown = shown_example("clasify", row.clone());
+        let mut kept = source.clone();
+        for refused in ["matchString", "contextLines", "regexEngine"] {
+            kept["query"]
+                .as_object_mut()
+                .expect("query")
+                .shift_remove(refused);
+        }
+        assert_eq!(shown["source"], kept, "{shown}");
+        assert_eq!(shown["questions"], questions, "{shown}");
+        for (field, value) in shown.as_object().expect("row") {
+            assert!(
+                row.get(field).is_some(),
+                "{field}: {value} is not the caller's: {shown}"
+            );
+        }
+    }
+}
+
 /// A nested query at fault by an unknown field and a missing one (clasify
-/// `source.query` with `pattern` for `matchString`) is shown the form the
-/// row sent: the tool it names, with the missing field a placeholder.
+/// `source.query` with `symbol` for `symbolName`) is shown the form the row
+/// sent: the tool it names, with the missing field a placeholder.
 #[test]
 fn a_nested_unknown_and_missing_field_keep_the_rows_tool_in_the_example() {
     let shown = shown_example(
@@ -1104,15 +1197,16 @@ fn a_nested_unknown_and_missing_field_keep_the_rows_tool_in_the_example() {
         json_fixture(
             r#"{"operation": "evaluate",
                 "questions": {"x": {"type": "noul", "instructions": "is it x"}},
-                "source": {"tool": "localSearch", "query": {"path": ".", "pattern": "x"}}}"#,
+                "source": {"tool": "lspSearch",
+                    "query": {"operation": "references", "path": "a.ts", "symbol": "x"}}}"#,
         ),
     );
     assert_eq!(
-        shown["source"]["tool"], "localSearch",
+        shown["source"]["tool"], "lspSearch",
         "the example is the caller's own form: {shown}"
     );
-    assert_eq!(shown["source"]["query"]["path"], ".", "{shown}");
-    assert!(shown["source"]["query"].get("pattern").is_none(), "{shown}");
+    assert_eq!(shown["source"]["query"]["path"], "a.ts", "{shown}");
+    assert!(shown["source"]["query"].get("symbol").is_none(), "{shown}");
 }
 
 /// An `http://` url (refused for its scheme) is shown as the caller's url
@@ -1141,8 +1235,8 @@ fn a_nested_unknown_field_gets_the_name_suggestion_a_direct_call_gets() {
     let sent = json_fixture(
         r#"{"queries": [{"operation": "evaluate",
             "questions": {"x": {"type": "noul", "instructions": "is it x"}},
-            "source": {"tool": "localSearch",
-                "query": {"path": ".", "matchString": ["x"], "contextLine": 2}}}]}"#,
+            "source": {"tool": "ghSearchCode",
+                "query": {"keywords": ["x"], "contextLine": 2}}}]}"#,
     );
     let (_, lines) = answered("clasify", &sent);
     assert!(
@@ -1156,8 +1250,7 @@ fn a_nested_unknown_field_gets_the_name_suggestion_a_direct_call_gets() {
 /// The example also keeps each field the row sent without an issue that
 /// core's example of the form leaves out: a graphQuery `hubs` of a package
 /// with a misspelt field is shown a `hubs` of that package, and a `deps`
-/// keeps its `target` and `path`. The row's brief (`mainGoal`, `reasoning`)
-/// describes the call, not its form, and stays out of the example.
+/// keeps its `target` and `path`.
 #[test]
 fn the_example_keeps_the_rows_fields_its_form_example_leaves_out() {
     for (row, shown) in [
@@ -1166,8 +1259,7 @@ fn the_example_keeps_the_rows_fields_its_form_example_leaves_out() {
             r#"{"operation": "hubs", "path": "packages/app"}"#,
         ),
         (
-            r#"{"operation": "deps", "target": "core.js", "path": "packages/app", "bogus": 1,
-                "mainGoal": "What core.js imports", "reasoning": "deps lists them"}"#,
+            r#"{"operation": "deps", "target": "core.js", "path": "packages/app", "bogus": 1}"#,
             r#"{"operation": "deps", "target": "core.js", "path": "packages/app"}"#,
         ),
     ] {
@@ -1218,9 +1310,9 @@ fn a_cursor_beside_queries_is_answered_of_the_request() {
             "{tool}: {envelope}"
         );
         assert!(
-            !lines
-                .iter()
-                .any(|line| line.contains("queries[0]") || line.contains("Allowed fields")),
+            !lines.iter().any(|line| line.contains("queries[0]")
+                || line.contains("Allowed fields")
+                || line.starts_with("Example: ")),
             "{tool}: {envelope}"
         );
     }
@@ -1241,8 +1333,8 @@ fn the_example_takes_the_literal_a_near_miss_means() {
             json!({"by": "modifiedAt", "order": "desc"}),
         ),
         (
-            "localSearch",
-            json!({"path": "src", "matchString": ["needle"], "caseMode": "insensitiv"}),
+            "localFetch",
+            json!({"path": "src/a.rs", "matchString": ["needle"], "caseMode": "insensitiv"}),
             "caseMode",
             json!("insensitive"),
         ),
@@ -1283,37 +1375,24 @@ fn example_of(tool: &str, input: &Value) -> Value {
     serde_json::from_str(&line).expect("request")
 }
 
-/// A field sent with the wrong shape stays in the example, in a shape its
-/// schema accepts, wherever it sits (a row field, a nested object, a field
-/// of a form chosen by another field): the example repairs the field, it
-/// does not drop it.
+/// A count or date with no unique reading must not silently disappear.
 #[test]
-fn the_example_keeps_a_wrongly_shaped_field_in_a_valid_shape() {
-    let cases = [
-        (
-            "localSearch",
-            json!({"queries": [{"path": ".", "matchString": ["x"], "contextLines": "abc"}]}),
-            "/queries/0/contextLines",
-        ),
-        (
-            "ghSearchHistory",
-            json!({"queries": [{"operation": "pullRequest", "owner": "a", "repo": "b",
-                "filters": {"createdAt": "2024-01-01"}}]}),
-            "/queries/0/filters/createdAt",
-        ),
-        (
-            "structureSearch",
-            json!({"queries": [{"operation": "files", "path": ".", "modifiedAt": "P1D"}]}),
-            "/queries/0/modifiedAt",
-        ),
-    ];
-    for (tool, input, pointer) in cases {
-        let example = example_of(tool, &input);
-        assert!(example.pointer(pointer).is_some(), "{tool}: {example}");
-        assert_ne!(example.pointer(pointer), input.pointer(pointer), "{tool}");
-        crate::contracts::validate(tool, example.clone())
-            .unwrap_or_else(|error| panic!("{tool}: {example} is rejected: {error}"));
-    }
+fn an_unreadable_bound_names_its_field_and_the_required_shape() {
+    assert_guidance(
+        "localFetch",
+        json!({"path":"a.rs","matchString":["x"],"contextLines":"abc"}),
+        &["contextLines", "Expected"],
+    );
+    assert_guidance(
+        "ghSearchHistory",
+        json!({"operation":"pullRequest","owner":"a","repo":"b","filters":{"createdAt":"last week"}}),
+        &["filters.createdAt", "from", "to"],
+    );
+    assert_guidance(
+        "structureSearch",
+        json!({"operation":"files","path":".","modifiedAt":"P1D"}),
+        &["modifiedAt", "from", "to"],
+    );
 }
 
 /// The literals clasify's question forms pin `type` to.
@@ -1399,13 +1478,13 @@ fn a_non_object_in_a_union_of_forms_names_every_selector_literal() {
 fn a_renamed_field_is_shown_holding_the_value_sent() {
     let cases = [
         (
-            "localSearch",
-            json!({"path": "src", "pattern": "fooBar"}),
+            "localFetch",
+            json!({"path": "src/a.rs", "pattern": "fooBar"}),
             ("pattern", "matchString", json!(["fooBar"])),
         ),
         (
-            "localSearch",
-            json!({"path": "src", "matchString": ["x"], "glob": "*.rs"}),
+            "structureSearch",
+            json!({"operation": "files", "path": "src", "glob": "*.rs"}),
             ("glob", "include", json!(["*.rs"])),
         ),
         (
@@ -1414,7 +1493,7 @@ fn a_renamed_field_is_shown_holding_the_value_sent() {
             ("branch", "ref", json!("main")),
         ),
         (
-            "astSearch",
+            "structureSearch",
             json!({"operation": "syntaxTree", "parser": "rust", "code": "fn a() {}"}),
             ("code", "content", json!("fn a() {}")),
         ),
@@ -1444,15 +1523,15 @@ fn a_renamed_field_is_shown_holding_the_value_sent() {
     }
 }
 
-/// A value that does not carry over to the field meant (a number where an
-/// object is declared, text where ranges are) gets no example: one without
+/// A value that does not carry over to the field meant (a text where an
+/// object of counts is declared, or where ranges are) gets no example: one without
 /// the field would run something the row did not ask.
 #[test]
 fn a_renamed_field_whose_value_does_not_carry_over_gets_no_example() {
     let cases = [
         (
-            "localSearch",
-            json!({"path": "src", "matchString": ["x"], "context": 2}),
+            "localFetch",
+            json!({"path": "a.rs", "matchString": ["x"], "context": "some"}),
             "contextLines",
         ),
         (
@@ -1563,39 +1642,67 @@ fn a_one_field_scalar_repair_does_not_offer_an_incomplete_object() {
     }
 }
 
-/// R10: a renamed field that then needs another the row lacks is still shown
-/// holding the value sent, beside a value the missing field accepts.
+/// R10: a renamed field is shown holding the value sent. When the row also
+/// lacks a field its other fields leave open (a parser for a snippet: any
+/// literal would read as the caller's choice, `typescript` beside Rust), no
+/// example picks it: the rename is still said and the field's values listed.
 #[test]
 fn a_renamed_field_keeps_its_value_when_the_row_lacks_another_field() {
     let shown = shown_example(
-        "astSearch",
-        json!({"operation": "syntaxTree", "snippet": "fn a() {}"}),
+        "structureSearch",
+        json!({"operation": "syntaxTree", "snippet": "fn a() {}", "parser": "rust"}),
     );
     assert_eq!(shown["content"], "fn a() {}", "{shown}");
-    assert!(shown["parser"].is_string(), "{shown}");
+    assert_eq!(shown["parser"], "rust", "{shown}");
     assert!(shown.get("path").is_none(), "{shown}");
+    let (_, lines) = answered(
+        "structureSearch",
+        &json!({"queries": [{"operation": "syntaxTree", "snippet": "fn a() {}"}]}),
+    );
+    assert!(lines[0].contains("'content'"), "{lines:?}");
+    assert!(
+        lines.iter().any(|line| line.starts_with("parser: one of ")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.starts_with("Example: ")),
+        "{lines:?}"
+    );
 }
 
-/// R10: an example applies the fix its cause states. A number sent for an
-/// object of several members is refused with `send {"<field>":2}`; an
-/// example cannot choose the member, so none is shown. (A cause that states
-/// no fix keeps its example: the shape is the guidance.)
+/// R10: an example applies the fix its cause states. A value sent for an
+/// object of several members that take it is refused with `send
+/// {"<field>":500}`; an example cannot choose the member, so none is shown. (A
+/// cause that states no fix keeps its example: the shape is the guidance.)
 #[test]
 fn a_value_the_example_cannot_place_gets_no_example() {
     let cases = [
         (
-            "localSearch",
-            json!({"path": ".", "matchString": ["x"], "contextLines": 2}),
+            "ghSearchRepo",
+            "stars",
+            json!({"operation": "search", "keywords": ["x"], "filters": {"stars": 500}}),
         ),
         (
-            "lspSearch",
-            json!({"operation": "definition", "path": "a.ts", "symbolName": "x", "line": 1,
-                "contextLines": 2}),
+            "ghSearchRepo",
+            "one of max, min",
+            json!({"operation": "search", "keywords": ["x"], "filters": {"stars": "500"}}),
+        ),
+        (
+            "ghSearchRepo",
+            r#"send {"<field>":"2025-01-01"} with <field> one of from, to"#,
+            json!({"operation": "search", "keywords": ["x"],
+                "filters": {"createdAt": "2025-01-01"}}),
+        ),
+        (
+            "ghSearchHistory",
+            "commentsCount",
+            json!({"operation": "issue", "owner": "o", "repo": "r",
+                "filters": {"commentsCount": 2}}),
         ),
     ];
-    for (tool, row) in cases {
+    for (tool, field, row) in cases {
         let (_, lines) = answered(tool, &json!({"queries": [row]}));
-        assert!(lines[0].contains("contextLines"), "{tool}: {lines:?}");
+        assert!(lines[0].contains(field), "{tool}: {lines:?}");
         assert!(
             !lines.iter().any(|line| line.starts_with("Example: ")),
             "{tool}: {lines:?}"
@@ -1613,6 +1720,24 @@ fn a_refused_text_is_shown_repaired_by_its_own_constraint() {
         json!({"keywords": ["a"], "extensions": [".js", "*.ts"]}),
     );
     assert_eq!(shown["extensions"], json!(["js", "ts"]), "{shown}");
+}
+
+/// A repair example never invents a value: the constraint may trim refused
+/// characters off the ends of the text sent, never out of its middle (a
+/// name "Jun Yang" is not the login "JunYang").
+#[test]
+fn a_refused_text_is_never_repaired_by_removing_its_inner_characters() {
+    assert_guidance(
+        "ghSearchHistory",
+        json!({"operation":"pullRequest","owner":"cli","repo":"cli","filters":{"author":"Jun Yang"}}),
+        &["filters.author", "Jun Yang", "whitespace"],
+    );
+    let trimmed = shown_example(
+        "ghSearchHistory",
+        json!({"operation": "pullRequest", "owner": "cli", "repo": "cli",
+            "filters": {"author": " octocat "}}),
+    );
+    assert_eq!(trimmed["filters"]["author"], "octocat", "{trimmed}");
 }
 
 /// A value outside an enum that names a boolean sibling of the same object
@@ -1634,15 +1759,126 @@ fn an_enum_value_naming_a_boolean_sibling_is_shown_as_that_sibling() {
     }
 }
 
-/// An unknown key inside an object that must hold one of its declared keys
-/// leaves the object in the example with a declared key, not dropped.
 #[test]
-fn an_unknown_key_in_a_required_range_keeps_the_field_with_a_declared_key() {
-    let shown = shown_example(
+fn an_unknown_range_key_names_the_declared_bounds_without_guessing_the_date() {
+    assert_guidance(
         "structureSearch",
-        json!({"operation": "files", "path": ".", "modifiedAt": {"after": "yesterday"}}),
+        json!({"operation":"files","path":".","modifiedAt":{"after":"yesterday"}}),
+        &["modifiedAt", "after", "from, to"],
     );
-    let range = shown["modifiedAt"].as_object().expect("modifiedAt kept");
-    assert!(range.contains_key("from"), "{shown}");
-    assert!(!range.contains_key("after"), "{shown}");
+}
+
+/// Inline source sent to a form that reads files (`structureSearch` symbols): the
+/// example names the file it means, never the walk's default root, which
+/// would outline a whole repository.
+#[test]
+fn an_inline_source_example_names_a_file_path() {
+    let input = serde_json::json!({"queries":[{"operation":"symbols","content":"function foo() {}","parser":"typescript"}]});
+    let example = example_of("structureSearch", &input);
+    let row = &example["queries"][0];
+    assert_eq!(row["operation"], "symbols", "{example}");
+    assert!(row["path"].is_string(), "{example}");
+    assert!(row.get("content").is_none(), "{example}");
+}
+
+/// A resumed call mixed with queries has one repair, the cursor alone: an
+/// example of a fresh `queries` call would contradict it.
+#[test]
+fn a_cursor_mixed_with_queries_gets_no_queries_example() {
+    let sent = json_fixture(r#"{"cursor": "zzz", "queries": [{"path": "a.ts"}]}"#);
+    let (_, lines) = answered("localFetch", &sent);
+    assert!(
+        lines.iter().any(|line| line.contains("Omit 'queries'")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().all(|line| !line.starts_with("Example: ")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_refused_permissions_mode_requires_an_explicit_octal_value() {
+    let mut row = json!({"operation":"files","path":"src","permissions":"rwxr-xr-x"});
+    assert_guidance(
+        "structureSearch",
+        row.clone(),
+        &["permissions", "rwxr-xr-x", "octal"],
+    );
+    row["permissions"] = json!("755");
+    crate::contracts::validate("structureSearch", json!({"queries":[row]}))
+        .expect("octal accepted");
+}
+
+/// A repair must work even when history search is disabled. An invented
+/// example number might point at a real issue.
+#[test]
+fn a_missing_history_number_says_where_to_find_it() {
+    for operation in ["pullRequest", "issue"] {
+        let sent = json!({"queries": [{"operation": operation, "owner": "o", "repo": "r"}]});
+        let (_, lines) = answered("ghGetHistoryItem", &sent);
+        assert!(lines.iter().any(|line| line.contains("URL")), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.starts_with("Example: ") && !line.contains("ghSearchHistory")),
+            "{lines:?}"
+        );
+    }
+}
+
+/// A command sent beside `path` is refused naming `path` as the command's
+/// positional search path, never a flag, and its example keeps the path.
+#[test]
+fn a_path_beside_the_command_is_a_positional_not_a_flag() {
+    let sent = json!({"queries": [{"rgCommand": "rg foo", "path": "."}]});
+    let (_, lines) = answered("localSearch", &sent);
+    assert!(
+        lines.iter().all(|line| !line.contains("as a flag")),
+        "{lines:?}"
+    );
+    assert!(lines[0].contains("PATH"), "{lines:?}");
+    let shown = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("Example: "))
+        .unwrap_or_else(|| panic!("an example in {lines:?}"));
+    assert!(shown.contains(r#""rgCommand":"rg foo .""#), "{shown}");
+}
+
+/// A structured search sent as `pattern` and `path` is written as the
+/// command with the caller's path and no `-i` it never asked for.
+#[test]
+fn a_structured_search_keeps_its_path_and_adds_no_case_flag() {
+    for sent in [
+        json!({"pattern": "foo", "path": "."}),
+        json!({"queries": [{"pattern": "foo", "path": "."}]}),
+    ] {
+        let (_, lines) = answered("localSearch", &sent);
+        let text = lines.join("\n");
+        assert!(text.contains("rg foo ."), "{text}");
+        assert!(!text.contains("-i"), "{text}");
+    }
+    let (_, lines) = answered(
+        "localSearch",
+        &json!({"queries": [{"pattern": "foo", "path": "src", "caseMode": "insensitive"}]}),
+    );
+    assert!(lines.join("\n").contains("rg -i foo src"), "{lines:?}");
+}
+
+/// A registry's domain names the ecosystem it hosts.
+#[test]
+fn a_registry_domain_names_the_ecosystem_it_hosts() {
+    for (sent, meant) in [
+        ("crates.io", "crates"),
+        ("rubygems.org", "rubygems"),
+        ("pypi.org", "pypi"),
+        ("npmjs", "npm"),
+        ("npmjs.com", "npm"),
+    ] {
+        let line = first_line(
+            "securityCheck",
+            json!({"queries":[{"operation":"package","ecosystem":sent,"packageName":"time"}]}),
+        );
+        assert!(line.contains(&format!("use \"{meant}\"")), "{sent}: {line}");
+    }
 }

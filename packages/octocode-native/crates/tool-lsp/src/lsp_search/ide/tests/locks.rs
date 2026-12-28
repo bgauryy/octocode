@@ -52,7 +52,6 @@ mod unix {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     async fn outline(editor: &Editor) -> Value {
-        editor.without_server();
         editor
             .ask(json_fixture(r#"{"operation": "documentSymbols"}"#))
             .await

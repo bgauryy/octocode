@@ -137,7 +137,8 @@ fn every_match_page_states_the_same_coverage() {
         json!({"operation":"match","path":root.0,"parser":"rust","rule":{"kind":"function_item"}});
     let first = run(&root.0, row).expect("page 1");
     let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
-    assert_eq!(next["page"], 2, "{first}");
+    let shown = first["pagination"]["length"].clone();
+    assert_eq!(next["rowOffset"], shown, "{first}");
     let later = run(&root.0, next).expect("page 2");
     assert!(!discloses(&first), "{first}");
     assert!(!discloses(&later), "{later}");

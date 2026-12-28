@@ -55,10 +55,16 @@ fn a_directory_holding_withheld_files_is_not_disclosed_as_the_file() {
     let mut paths = shown
         .entries
         .iter()
-        .map(|entry| (entry.path.as_str().to_owned(), entry.count))
+        .map(|entry| {
+            (
+                entry.path.as_str().to_owned(),
+                entry.count.map(std::num::NonZeroU64::get),
+            )
+        })
         .collect::<Vec<_>>();
     paths.sort();
-    let mut expected_paths = vec![(walked.clone(), None), (held_at.clone(), None)];
+    // Each holder states how many it withholds, one included.
+    let mut expected_paths = vec![(walked.clone(), Some(1)), (held_at.clone(), Some(1))];
     expected_paths.sort();
     assert_eq!(paths, expected_paths, "{shown:?}");
     // The detailed view still exposes both holder directories exactly once,
@@ -77,8 +83,8 @@ fn a_directory_holding_withheld_files_is_not_disclosed_as_the_file() {
         .expect("entries")
         .sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
     let mut expected = serde_json::json!([
-        {"cause": "withheld", "path": walked, "reason": WithheldKind::CredentialFile.reason()},
-        {"cause": "withheld", "path": held_at, "reason": WithheldKind::CredentialFile.reason()}
+        {"cause": "withheld", "count": 1, "path": walked, "reason": WithheldKind::CredentialFile.reason()},
+        {"cause": "withheld", "count": 1, "path": held_at, "reason": WithheldKind::CredentialFile.reason()}
     ]);
     expected
         .as_array_mut()

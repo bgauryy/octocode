@@ -103,7 +103,7 @@ fn malformed_specifiers_name_the_clause() {
         );
     }
     assert_eq!(
-        Specifiers::parse(">=2.8,<<3").expect_err("<<3"),
+        Specifiers::parse(">=2.8,<<3").expect_err("<<3").to_string(),
         "<<3",
         "the error names the clause"
     );

@@ -1,10 +1,10 @@
 // Self-test for the report viewer: Markdown engine, widgets, routes, collection, checks and manifest.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import { mdKit } from './markdown.mjs';
+import { makeScratch } from './scratch.mjs';
 import { KINDS, SCRIPT_SKILL_DIR, resolveRefs } from './workspace.mjs';
 import { checkReport, contractFor, localDate } from './checks.mjs';
 import { buildManifest, buildReport, defaultOut, linksIn } from './render.mjs';
@@ -183,7 +183,7 @@ function scratchChecks(dir, today, check) {
     const apDir = path.join(dir, '.octocode', 'octocode-agentic');
     fs.mkdirSync(apDir, { recursive: true });
     const mk = (name, sec) => { fs.writeFileSync(path.join(apDir, `${today}-${name}.md`), `---\nstatus: Ready\nquestion: Q?\n---\n# T\n\nLead.\n\n${sec}\n`); return buildReport(path.join(apDir, `${today}-${name}.md`)).warnings.join('\n'); };
-    check('either-or sections accept a review or a change report', mk('review', '## Findings') === '' && mk('change', '## Changes') === '');
+    check('either-or sections accept a review or a change report', mk('review', '## Findings\n\nNo issues found.') === '' && mk('change', '## Changes\n\nUpdated the title.') === '');
     check('either-or sections flag a report with neither', /## Findings or ## Changes/.test(mk('neither', '## Notes')));
   }
 }
@@ -236,11 +236,11 @@ export function selfTest(entryFile) {
   routeChecks(kit, check);
   inlineChecks(kit, html, check);
   blockChecks(kit, html, check);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'render-report-'));
+  const [dir, cleanup] = makeScratch('render-report-');
   try {
     workspaceChecks(dir, entryFile, check);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    cleanup();
   }
   const failed = cases.filter((c) => !c.ok);
   for (const c of failed) console.error(`FAIL ${c.name}`);

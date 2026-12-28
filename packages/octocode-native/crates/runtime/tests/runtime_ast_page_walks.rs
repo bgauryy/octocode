@@ -1,4 +1,4 @@
-//! Paged astSearch results started from an absolute `path` state, in their
+//! Paged structureSearch results started from an absolute `path` state, in their
 //! JSON envelope, that pages remain (`pagination.hasMore`, `pagination.total`)
 //! and lead on with an executable `next.nextPage`. Continuations respell
 //! that path workspace-relative, and following only them still reaches
@@ -24,14 +24,14 @@ const DECLARATIONS_PER_FILE: usize = 60;
 async fn call(runtime: &ToolRuntime, mcp: bool, id: usize, input: Value) -> Value {
     if mcp {
         let result = runtime
-            .run_mcp(format!("walk-{id}"), "astSearch".into(), input)
+            .run_mcp(format!("walk-{id}"), "structureSearch".into(), input)
             .await
             .expect("mcp call");
         assert_ne!(result["isError"], true, "{result}");
         crate::support::mcp_payload(&result)
     } else {
         runtime
-            .run(format!("walk-{id}"), "astSearch".into(), input)
+            .run(format!("walk-{id}"), "structureSearch".into(), input)
             .await
             .expect("cli call")
             .structured_content
@@ -174,7 +174,7 @@ async fn walk_input(
         let Some(next) = next else {
             break;
         };
-        assert_eq!(next["tool"], "astSearch", "mcp={mcp}: {next}");
+        assert_eq!(next["tool"], "structureSearch", "mcp={mcp}: {next}");
         input = next["input"].clone();
         assert!(input["cursor"].is_string(), "mcp={mcp}: {next}");
     }
@@ -264,6 +264,79 @@ async fn a_directory_match_walk_from_an_absolute_path_reaches_every_match_once_a
         read.sort();
         scanned.sort();
         assert_eq!(read, scanned, "mcp={mcp}: the rows a full scan lists");
+    }
+    runtime.close().await;
+}
+
+/// Each structureSearch row states the operation that wrote it on a page
+/// read through a cursor, where nothing beside the page says it: a
+/// code-shape row (match in every view, a snippet's match, symbols,
+/// syntaxTree) states it in its data, or in the page's shared data; a
+/// listing row (tree, files) states none. A fresh page leaves it out: its
+/// query states it. Likewise a cursor page of one file's declarations or
+/// nodes (symbols, syntaxTree) names that file (`path`), and no other row
+/// does: its entries and files are row paths themselves.
+#[tokio::test]
+async fn a_cursor_page_states_each_code_shape_rows_operation() {
+    let workspace = Workspace::new();
+    let root = fixture(&workspace);
+    let file = format!("{root}/file_00.ts");
+    let snippet = (0..5)
+        .map(|index| format!("function f{index}() {{}}\n"))
+        .collect::<String>();
+    let rule = json!({"kind": "function_declaration"});
+    let runtime = workspace.runtime(&[]);
+    for query in [
+        json!({"operation": "match", "path": root, "rule": rule, "limit": 1}),
+        json!({"operation": "match", "path": root, "rule": rule, "view": "paths", "limit": 1}),
+        json!({"operation": "match", "path": root, "rule": rule, "view": "countMatches", "limit": 1}),
+        json!({"operation": "match", "content": snippet, "parser": "typescript", "rule": rule, "limit": 1}),
+        json!({"operation": "symbols", "path": file, "limit": 1}),
+        json!({"operation": "syntaxTree", "path": file}),
+        json!({"operation": "files", "path": root, "limit": 1}),
+        json!({"operation": "tree", "path": root, "limit": 1}),
+    ] {
+        let operation = query["operation"].as_str().expect("operation").to_owned();
+        let code_shape = !matches!(operation.as_str(), "tree" | "files");
+        let mut input = json!({"queries": [query]});
+        let mut pages = 0;
+        loop {
+            let envelope = call(&runtime, false, pages, input.clone()).await;
+            for row in envelope["results"].as_array().expect("rows") {
+                assert_ne!(row["status"], "error", "{row}");
+                let stated = row["data"]
+                    .get("operation")
+                    .or_else(|| envelope.pointer("/shared/data/operation"));
+                if pages == 0 || !code_shape {
+                    assert_eq!(stated, None, "{operation} page {pages}: {envelope}");
+                } else {
+                    assert_eq!(
+                        stated,
+                        Some(&json!(operation)),
+                        "{operation} page {pages}: {envelope}"
+                    );
+                }
+                // A cursor page of one file's declarations or nodes names
+                // that file; a listing's and a match's rows name their own.
+                let path = row["data"]
+                    .get("path")
+                    .or_else(|| envelope.pointer("/shared/data/path"));
+                let names_file = matches!(operation.as_str(), "symbols" | "syntaxTree");
+                if pages > 0 {
+                    assert_eq!(
+                        path.is_some(),
+                        names_file,
+                        "{operation} page {pages}: {envelope}"
+                    );
+                }
+            }
+            pages += 1;
+            let Some(next) = envelope.get("next") else {
+                break;
+            };
+            input = next["input"].clone();
+        }
+        assert!(pages > 1, "{operation} reads on through a cursor");
     }
     runtime.close().await;
 }

@@ -23,7 +23,16 @@ pub(super) fn enum_message(
         .filter(|meant| !meant.is_empty())
         .map(|meant| format!("use {}; ", quoted_choice(&meant)))
         .unwrap_or_default();
-    let sent = received.map_or_else(String::new, |value| format!(" {value}"));
+    const MAX_SHOWN_VALUE_CHARS: usize = 120;
+    let sent = received.map_or_else(String::new, |value| {
+        let rendered = value.to_string();
+        if rendered.chars().count() > MAX_SHOWN_VALUE_CHARS {
+            let shown: String = rendered.chars().take(MAX_SHOWN_VALUE_CHARS).collect();
+            format!(" {shown}...")
+        } else {
+            format!(" {rendered}")
+        }
+    });
     format!("Value{sent} is outside the allowed enum; {meant}allowed: {allowed}")
 }
 
@@ -40,13 +49,33 @@ fn quoted_choice(names: &[String]) -> String {
     }
 }
 
+/// Words other tools use for a literal of an enum (`tags` / `branches` for
+/// `ghStructure`'s `refs`, `gh pr diff` for a pull request's `patches`),
+/// applied only when the enum declares the target literal and not the word
+/// sent.
+const FOREIGN_LITERALS: &[(&str, &str)] = &[
+    ("tag", "refs"),
+    ("tags", "refs"),
+    ("branch", "refs"),
+    ("branches", "refs"),
+    ("diff", "patches"),
+    ("diffs", "patches"),
+    ("size", "bytes"),
+    ("updated", "pushedAt"),
+    ("updatedAt", "pushedAt"),
+    ("incomingCalls", "callers"),
+    ("outgoingCalls", "callees"),
+];
+
 /// The literals `sent` means. First the value the contract says a former
-/// one is now (`x-replacedValues`, in any case or separator style). For the
-/// ecosystem enum, the contract's purl type of that name (`cargo`, `golang`,
-/// `deb`, `rpm`): its ecosystems, all of them when the type spans several
-/// distributions. Else the nearest spelling, else the one literal it is the
-/// start of (`rocky` for `Rocky Linux`).
-fn meant(sent: &str, literals: &[Value], replaced: Option<&Value>) -> Vec<String> {
+/// one is now (`x-replacedValues`, in any case or separator style). For an
+/// ecosystem enum, what the contract's names for ecosystems say
+/// ([`ecosystems`]): all of them when one spans several distributions. Else a
+/// foreign word whose target this enum declares, else the nearest spelling,
+/// else the one literal it is the start of (`rocky` for `Rocky Linux`), shares
+/// its words with (`findReferences` for `references`) or is short for (`defn`
+/// for `definition`). None for a word nothing explains: no literal is a guess.
+pub(super) fn meant(sent: &str, literals: &[Value], replaced: Option<&Value>) -> Vec<String> {
     let names = || literals.iter().filter_map(Value::as_str);
     if let Some(now) = replaced
         .and_then(Value::as_object)
@@ -58,39 +87,60 @@ fn meant(sent: &str, literals: &[Value], replaced: Option<&Value>) -> Vec<String
     {
         return vec![now.to_owned()];
     }
-    if let Some(named) = purl_ecosystems(sent, literals) {
+    if let Some(named) = ecosystems(sent, literals) {
         return named;
+    }
+    if let Some((_, target)) = FOREIGN_LITERALS.iter().find(|(word, target)| {
+        super::repair::same_name(word, sent)
+            && names().any(|name| name == *target)
+            && !names().any(|name| super::repair::same_name(name, word))
+    }) {
+        return vec![(*target).to_owned()];
+    }
+    if let Some(site) = super::repair::registry_site(&sent.to_ascii_lowercase())
+        && let Some(literal) = names().find(|name| name.eq_ignore_ascii_case(site))
+    {
+        return vec![literal.to_owned()];
     }
     if let Some(near) = super::repair::closest(sent, names()) {
         return vec![near.to_owned()];
     }
     let folded = |text: &str| text.to_ascii_lowercase();
-    let sent = folded(sent);
-    let mut starting = names().filter(|name| folded(name).starts_with(&sent));
-    if let (Some(only), None) = (starting.next(), starting.next())
-        && sent.len() >= 3
-    {
-        return vec![only.to_owned()];
+    let start = folded(sent);
+    let starting = names()
+        .filter(|name| start.len() >= 3 && folded(name).starts_with(&start))
+        .collect::<Vec<_>>();
+    for meant in [
+        starting,
+        super::repair::sharing_words(sent, names()),
+        super::repair::short_for(sent, names()),
+    ] {
+        if let [only] = meant.as_slice() {
+            return vec![(*only).to_owned()];
+        }
     }
     Vec::new()
 }
 
-/// The ecosystems the contract's purl type `sent` names, when `literals` is the
-/// ecosystem enum and holds every one of them.
-fn purl_ecosystems(sent: &str, literals: &[Value]) -> Option<Vec<String>> {
-    let names = || literals.iter().filter_map(Value::as_str);
-    let contract = crate::contracts::security::security_contract().ok()?;
-    let is_ecosystems = contract
-        .ecosystems
-        .distros
-        .iter()
-        .all(|distro| names().any(|name| name == distro));
-    let named = contract
-        .ecosystems
-        .purl_types
-        .get(&sent.to_ascii_lowercase())?;
-    (is_ecosystems && named.iter().all(|one| names().any(|name| name == one)))
-        .then(|| named.clone())
+/// The ecosystems `sent` names where `literals` is an ecosystem enum (it lists
+/// every registry the contract reads): those of the contract's purl type of that
+/// name (`cargo`, `golang`, `deb`), else the one GitHub's advisories call so
+/// (`rust`, `actions`), as far as the enum holds them.
+fn ecosystems(sent: &str, literals: &[Value]) -> Option<Vec<String>> {
+    let holds = |one: &String| literals.iter().any(|literal| literal == one.as_str());
+    let known = &crate::contracts::security::security_contract()
+        .ok()?
+        .ecosystems;
+    if !known.registry_readers.iter().all(holds) {
+        return None;
+    }
+    let word = sent.to_ascii_lowercase();
+    let named = match known.purl_types.get(&word) {
+        Some(named) => named.clone(),
+        None => vec![known.github_ecosystems.get(&word)?.clone()],
+    };
+    let held = named.into_iter().filter(holds).collect::<Vec<_>>();
+    (!held.is_empty()).then_some(held)
 }
 
 /// JSON Schema compares numeric values, independently of JSON integer/float spelling.

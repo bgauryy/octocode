@@ -1,9 +1,11 @@
 ---
 name: octocode-context-audit
-description: "Load this skill first when asked to measure configured agent context (instructions, skills, MCP schemas, duplicate installs, Claude transcript usage): its script measures sizes and use instead of guessing."
+description: "Load before estimating agent startup context, duplicate instructions, Claude usage or MCP schema overhead. Include static measurements that must avoid starting servers."
 ---
 
 # Context audit
+
+For static or no-startup requests use `--no-probe`. It can identify duplicate skill names and measure file text. Unprobed live MCP schemas are unknown, never zero. Explain what an authorized probe adds. For advice skip execution. Under a word limit aim for half. Count the entire reply and remove repetition.
 
 Run the [audit script](scripts/context-audit.mjs):
 
@@ -11,13 +13,13 @@ Run the [audit script](scripts/context-audit.mjs):
 node skills-dev/octocode-context-audit/scripts/context-audit.mjs --workspace <repo> --no-probe
 ```
 
-- `--workspace` defaults to the current directory. `--no-probe` starts no MCP server; keep it when a server may have startup side effects. Without it, each stdio server gets `initialize` and every `tools/list` page within 20 s, or stays unmeasured (a `high` finding).
-- `--days N` (default 30) picks this workspace's Claude transcripts by mtime. Use `--all-projects` only for a cross-project audit the user asked for.
-- Each run writes `context-audit.json` to a fresh `<workspace>/.octocode/octocode-context-audit/<date>-audit-*/`; `--out DIR` replaces it and can overwrite a baseline. `--json` also prints it, `--html` adds `context-audit.html`, `--render <context-audit.json>` renders a saved report without collecting.
+- `--workspace` defaults to cwd. Keep `--no-probe` for risky startups. Otherwise each stdio server must finish `initialize` and all `tools/list` pages in 20 s or count as unmeasured (`high`).
+- `--days N` selects workspace transcripts by mtime (default 30). Use `--all-projects` only on request.
+- Find `context-audit.json` under a fresh `<workspace>/.octocode/octocode-context-audit/<date>-audit-*/`. `--out DIR` risks overwriting a baseline. Use `--json` for stdout, `--html` for `context-audit.html` or `--render <context-audit.json>` to reuse data.
 
 ## What it measures
 
-Sizes are characters against `BUDGET` (`scripts/lib/audit-common.mjs`); tokens ≈ characters ÷ 4, not billed input.
+Sizes are characters against `BUDGET` (`scripts/lib/audit-common.mjs`); tokens ≈ characters ÷ 4, not billing.
 
 | Surface | Read from | Flags |
 |---|---|---|
@@ -28,11 +30,11 @@ Sizes are characters against `BUDGET` (`scripts/lib/audit-common.mjs`); tokens �
 
 ## Act on it
 
-1. Start with `high` findings. Zero calls in a short window is no reason to delete: check routing with `octocode-agentic` first, and leave installation repairs to `octocode-skills`.
-2. After a repair, rerun to a new `--out` and compare: `node skills-dev/octocode-context-audit/scripts/context-audit.mjs --compare <before.json> <after.json>` prints size deltas and findings resolved, new and still open.
-3. Stop when each high finding fills a row below. Lead with `N findings (high H, medium M, low L)` and the report path, then a row per finding acted on and the decisions left to the user (deletions, install changes). Report sizes, counts and tool names; never quote prompt or transcript text.
+1. Start with `high`. Short inactivity cannot justify deletion. Check routing with `octocode-agentic` and installs with `octocode-skills`.
+2. Rerun into a fresh `--out`. Compare size and finding changes via `node skills-dev/octocode-context-audit/scripts/context-audit.mjs --compare <before.json> <after.json>`.
+3. Lead with `N findings (high H, medium M, low L)` and report path. Cover every high finding, action and pending user decision (deletion, install). Give counts, sizes and tool names. Never quote prompts or transcripts.
 
 | Finding (severity, area) | Size (~tokens) | Owner file | Repair or reason to keep | Before → after |
 |---|---|---|---|---|
 
-After changing a collector, budget or output mode, run `node --test skills-dev/octocode-context-audit/scripts/tests/*.test.mjs`.
+After changing a collector, budget or output, run `node --test skills-dev/octocode-context-audit/scripts/tests/*.test.mjs`.

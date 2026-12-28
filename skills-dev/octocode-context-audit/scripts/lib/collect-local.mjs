@@ -74,7 +74,7 @@ export function collectInstructions(workspace) {
 }
 
 function frontmatter(text) {
-  const match = /^---\n([\s\S]*?)\n---/.exec(text);
+  const match = /^---\n([\s\S]*?)\n---/.exec(text.replaceAll("\r\n", "\n"));
   if (!match) return {};
   const fields = {};
   let key = null;
@@ -82,9 +82,10 @@ function frontmatter(text) {
     const pair = /^([A-Za-z_-]+):\s*(.*)$/.exec(line);
     if (pair) {
       key = pair[1];
-      fields[key] = pair[2].replace(/^["']|["']$/g, "");
+      // Folded descriptions use the marker as syntax, never as a word.
+      fields[key] = pair[2] === ">-" ? "" : pair[2].replace(/^["']|["']$/g, "");
     } else if (key && /^\s+/.test(line)) {
-      fields[key] += ` ${line.trim()}`;
+      fields[key] += (fields[key] ? " " : "") + line.trim();
     }
   }
   return fields;

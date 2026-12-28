@@ -135,6 +135,12 @@ fn tool_help_states_each_contract_tools_trigger() {
                 .collect::<Vec<_>>()
                 .join(" ");
             assert!(text.contains(trigger), "{name} {flag}: {text}");
+            assert!(text.contains("results[].data"), "{name} {flag}: {text}");
+            assert!(text.contains("Query fields:"), "{name} {flag}: {text}");
+            if flag == "-h" {
+                assert!(text.contains("Example:"), "{name}: {text}");
+                assert!(!text.contains("Required fields, by"), "{name}: {text}");
+            }
             assert!(
                 !text.contains("MCP beta"),
                 "{name} {flag} no longer names the beta gate: {text}"

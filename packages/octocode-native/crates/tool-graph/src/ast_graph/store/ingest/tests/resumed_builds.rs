@@ -120,6 +120,25 @@ fn a_scope_past_one_deadline_completes_across_builds() {
         "{}",
         receipt.value
     );
+    // Verify none of the committed `.fact` checkpoint artifacts recorded a
+    // bogus `ParseDeadline` diagnostic from an interrupted parse.
+    for entry in std::fs::read_dir(&job).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "fact") {
+            let bytes = std::fs::read(&path).expect("read .fact");
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(
+                !text.contains("parse-deadline") && !text.contains("ParseDeadline"),
+                "interrupted pause-resume wrote a ParseDeadline .fact file: {}",
+                path.display()
+            );
+        }
+    }
+    assert!(
+        receipt.value.get("diagnostics").is_none(),
+        "resumed build must have zero parse-deadline/recovery diagnostics: {}",
+        receipt.value
+    );
 }
 
 /// A checkpointed build whose call has no budget left for extraction pauses

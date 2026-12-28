@@ -1,13 +1,14 @@
 #!/usr/bin/env node
-// Upgrade-path check for one release line: installs the published (`--from`)
-// `octocode-mcp`, uses it and writes state, upgrades to the local tarballs in
+// Upgrade-path check for one release line: installs the published launcher
+// (`--from`, a spec kept as given), uses it and writes state, upgrades to the local tarballs in
 // `--packages`, checks the new package (the MCP server and the CLI) reads that
 // state, rolls back, and covers global, npx and skipped-optional-dependency
 // installs. Every install, home, cache, npm prefix and temp dir lives under one
-// temporary root.
+// temporary root outside any package tree (the temp dir in /tmp when the root is
+// too long for a warm-server socket path).
 //
 //   node packages/octocode-native/scripts/upgrade-path.mjs --packages <dir> \
-//     [--from octocode-mcp@19.1.0] --json <out.json> [--keep]
+//     [--from octocode-mcp@19.1.0 | --from @octocodeai/octocode-mcp@20.3.2] --json <out.json> [--keep]
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -15,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
   binPath, callText, findTarballs, graphResultIds, graphVerdict, isolatedEnv, killTree, listDaemons, listFiles,
-  LAUNCHERS, McpSession, packageDir, parseArgs, readJson, run, sameVersion, shim, USAGE,
+  LAUNCHER_BIN, LAUNCHERS, McpSession, moduleAncestor, packageDir, parseArgs, readJson, run, sameVersion, shim, socketFits, USAGE,
 } from './upgrade-path-lib.mjs';
 import { pathChecks } from './upgrade-path-steps.mjs';
 
@@ -53,12 +54,25 @@ try {
 }
 const tgz = name => join(packagesDir, tarballs[name]);
 
-// A short root: the warm-server socket path (<root>/t/octocode-<uid>/serve-<16 hex>.sock)
-// must fit sockaddr_un, 104 bytes on macOS. A long TMPDIR falls back to /tmp.
-const root = mkdtempSync(join(process.platform !== 'win32' && tmpdir().length > 56 ? '/tmp' : tmpdir(), 'ocu'));
+// Every install resolves packages it lacks from node_modules above it: under a package tree (this
+// repository's .octocode/tmp included) the run would use the workspace's packages, not the release's.
+const above = moduleAncestor(realpathSync(tmpdir()));
+if (above) {
+  console.error(`upgrade-path: the temp dir ${tmpdir()} is under ${join(above, 'node_modules')}, which every install of the run would ` +
+    'resolve missing packages from; set TMPDIR to a directory outside any package tree');
+  process.exit(2);
+}
+
+// One root in the temp dir holds every install, home, cache and npm prefix. The steps' temp dir holds
+// the warm-server sockets (<tmp>/octocode-<uid>/serve-<16 hex>.sock), which must fit sockaddr_un: under
+// a temp dir too long for that it is a short directory of its own in /tmp, since the server would
+// otherwise put its sockets in the user's real /tmp/octocode-<uid>.
+const root = mkdtempSync(join(tmpdir(), 'ocu'));
+const POSIX = process.platform !== 'win32';
+const stepTmp = POSIX && !socketFits(join(root, 't'), process.getuid()) ? mkdtempSync('/tmp/ocu') : join(root, 't');
 const dirs = {
   home: join(root, 'home'),
-  tmp: join(root, 't'),
+  tmp: stepTmp,
   npmCache: join(root, 'npm-cache'),
   globalPrefix: join(root, 'global'),
 };
@@ -77,9 +91,10 @@ const report = {
   startedAt: new Date().toISOString(),
   host: { platform: process.platform, arch: process.arch, suffix, node: process.version },
   packages: packagesDir,
-  to: { version: tarballs.version, tarballs },
-  from: {},
+  to: { name: tarballs.launcher, version: tarballs.version, tarballs },
+  from: null,
   root,
+  tmp: dirs.tmp,
   steps: [],
 };
 const sessions = new Set();
@@ -134,11 +149,11 @@ function newProject(name) {
 }
 
 /**
- * Start an MCP session from an installed `octocode-mcp` as a client does: its
+ * Start an MCP session from an installed launcher as a client does: its
  * command bare, through the shim npm wrote (the bin may be the native binary).
  */
 function startMcp(installDir, kind, extraEnv = {}) {
-  return mcpCommand(binPath(installDir, 'octocode-mcp', kind), [], extraEnv);
+  return mcpCommand(binPath(installDir, LAUNCHER_BIN, kind), [], extraEnv);
 }
 
 /**
@@ -157,6 +172,7 @@ function mcpCommand(command, args, extraEnv = {}) {
 /** A local tool call that works on every contract era: the first argument shape the server accepts. */
 async function mcpLocalSearch(session) {
   const shapes = [
+    { rgCommand: `rg helper '${workspace}'` },
     { path: workspace, matchString: ['helper'] },
     { path: workspace, matchString: 'helper' },
     { path: workspace, operation: 'text', searchText: 'helper' },
@@ -206,11 +222,11 @@ function toolCall(bin, tool, query, cwd = workspace) {
   return exec(bin, [tool, '--input', file], { cwd });
 }
 
-/** `localSearch` across contract eras: matchString as an array (20.2+) or a string (older). */
+/** `localSearch` across contract eras: one rgCommand (current), matchString as an array (20.2+) or a string (older). */
 function cliLocalSearch(bin) {
   let result;
-  for (const matchString of [['helper'], 'helper']) {
-    result = toolCall(bin, 'localSearch', { queries: [{ path: workspace, matchString }] });
+  for (const query of [{ rgCommand: `rg helper '${workspace}'` }, { path: workspace, matchString: ['helper'] }, { path: workspace, matchString: 'helper' }]) {
+    result = toolCall(bin, 'localSearch', { queries: [query] });
     if (result.status === 0 && result.stdout.includes('util.ts')) return { ok: true, result };
   }
   return { ok: false, result };
@@ -273,16 +289,17 @@ function nativeBinary(dir, kind) {
   return join(installed, file);
 }
 
+/** The `--from` spec as given; without one, npm's `latest` of the launcher the release ships. */
 async function resolveFrom() {
-  for (const name of LAUNCHERS) {
-    if (options.from[name]) {
-      report.from[name] = options.from[name];
-      continue;
-    }
-    const view = run(NPM, ['view', name, 'dist-tags.latest'], { cwd: root, env, timeoutMs: 60_000 });
-    if (view.status !== 0 || !view.stdout.trim()) throw new Error(`npm view ${name} dist-tags.latest failed: ${view.stderr}`);
-    report.from[name] = view.stdout.trim();
+  if (options.from) {
+    report.from = options.from;
+    return;
   }
+  const name = tarballs.launcher;
+  const view = run(NPM, ['view', name, 'dist-tags.latest'], { cwd: root, env, timeoutMs: 60_000 });
+  if (view.status !== 0 || !view.stdout.trim()) throw new Error(`npm view ${name} dist-tags.latest failed: ${view.stderr}`);
+  const version = view.stdout.trim();
+  report.from = { name, version, spec: `${name}@${version}` };
 }
 
 async function cleanup() {
@@ -290,10 +307,12 @@ async function cleanup() {
   for (const child of children) killTree(child.pid);
   for (const daemon of listDaemons(dirs.tmp)) killTree(daemon.pid);
   if (!options.keep) {
-    try {
-      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
-    } catch (error) {
-      console.error(`upgrade-path: could not remove ${root}: ${error.message}`);
+    for (const dir of new Set([root, dirs.tmp])) {
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+      } catch (error) {
+        console.error(`upgrade-path: could not remove ${dir}: ${error.message}`);
+      }
     }
   }
 }
@@ -308,7 +327,7 @@ const context = {
 let exitCode = 0;
 try {
   await resolveFrom();
-  console.log(`upgrade-path: octocode-mcp ${report.from['octocode-mcp']} → ${tarballs.version} on ${suffix}; root ${root}`);
+  console.log(`upgrade-path: ${report.from.spec} → ${tarballs.launcher}@${tarballs.version} on ${suffix}; root ${root}; temp ${dirs.tmp}`);
   await pathChecks(context);
 } catch (error) {
   report.fatal = String(error.stack ?? error);

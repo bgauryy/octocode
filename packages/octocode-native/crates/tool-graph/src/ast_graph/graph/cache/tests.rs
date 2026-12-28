@@ -26,6 +26,6 @@ fn the_known_format_list_is_part_of_the_artifact_namespace() {
     assert_ne!(under("list-a").unwrap(), under("list-b").unwrap());
     assert_eq!(
         namespace(&scan, root, RegistryView::installed()).unwrap(),
-        under(octocode_engine::security::patterns_identity()).unwrap()
+        under(octocode_security::patterns_identity()).unwrap()
     );
 }

@@ -7,6 +7,7 @@
 //! has one definition. Which types land here follows from the source: the
 //! names native reaches through `octocode_contract_base::`. A crate of its own,
 //! so the GitHub provider compiles without waiting for every tool's types.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 #![allow(
     dead_code,
     clippy::all,

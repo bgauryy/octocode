@@ -33,9 +33,9 @@ fn calls_the_contract_rejects_fail_at_their_building_site() {
 }
 
 /// A related call is fresh work: its row repeats the search, and the brief
-/// (`mainGoal`, `reasoning`) is the caller's to state for it, however the
-/// row was built: clasify's generated row (the one tool that declares the
-/// brief) and a plain row of any tool alike.
+/// (`mainGoal`, `reasoning`) is the caller's to state for it, beside its
+/// `queries`. No generated row declares the brief; a row built by hand that
+/// holds it loses it, on every tool.
 #[test]
 fn a_related_call_never_repeats_the_callers_brief() {
     let brief = json_fixture(r#"{"mainGoal": "the task", "reasoning": "why this query"}"#);
@@ -45,13 +45,7 @@ fn a_related_call_never_repeats_the_callers_brief() {
             .extend(brief.as_object().cloned().expect("brief"));
         row
     };
-    let clasify: octocode_contract_types::ClasifyQuery =
-        serde_json::from_value(with_brief(json_fixture(r#"{"operation": "models"}"#)))
-            .expect("a clasify row");
-    let typed = serde_json::to_value(&clasify).expect("a typed row serializes");
-    assert_eq!(typed["mainGoal"], brief["mainGoal"], "{typed}");
     let calls = [
-        Continuation::related_query(clasify).build(),
         Continuation::related(
             ToolId::Clasify,
             with_brief(json_fixture(r#"{"operation": "models"}"#)),
@@ -69,40 +63,8 @@ fn a_related_call_never_repeats_the_callers_brief() {
         let row = &call["input"]["queries"][0];
         assert!(row.get("mainGoal").is_none(), "{call}");
         assert!(row.get("reasoning").is_none(), "{call}");
+        assert!(call["input"].get("mainGoal").is_none(), "{call}");
     }
-}
-
-#[test]
-fn related_calls_keep_distinct_work_once_in_first_seen_order() {
-    let search = Continuation::related(
-        ToolId::LocalSearch,
-        json_fixture(r#"{"path": "src", "matchString": ["exported"]}"#),
-    )
-    .build();
-    let broader = Continuation::related(
-        ToolId::LocalSearch,
-        json_fixture(
-            r#"{
-                "path": "src",
-                "matchString": ["exported"],
-                "includeIgnored": true
-            }"#,
-        ),
-    )
-    .build();
-    let resume =
-        Continuation::continued(ToolId::LocalFetch, json_fixture(r#"{"path": "src/a.rs"}"#))
-            .build();
-    let mut row = json!({"content":"unchanged evidence","related":[search.clone()]});
-    attach_related(&mut row, search.clone());
-    attach_related(&mut row, broader.clone());
-    attach_calls(
-        &mut row,
-        json!({"anotherReason": search.clone(), "page": resume.clone()}),
-    );
-    assert_eq!(row["related"], json!([search, broader]));
-    assert_eq!(row["next"]["page"], resume);
-    assert_eq!(row["content"], "unchanged evidence");
 }
 
 #[test]
@@ -177,6 +139,24 @@ fn explicit_kind_routes_error_work_independently_of_names() {
     );
     assert_eq!(data["next"]["restart"], resume);
     assert_eq!(data["related"], json!([related]));
+}
+
+/// A related call the row needs comes before the optional ones, whatever
+/// order its producers placed them in: a hint that names "the related rule"
+/// points at the first lead.
+#[test]
+fn a_needed_related_call_leads_the_optional_ones() {
+    let optional =
+        Continuation::related(ToolId::LocalFetch, json_fixture(r#"{"path": "tree"}"#)).build();
+    let needed = Continuation::related(ToolId::LocalFetch, json_fixture(r#"{"path": "rule"}"#))
+        .required()
+        .build();
+    let mut data = json!({});
+    attach_calls(
+        &mut data,
+        json!({"inspectTree": optional.clone(), "broadenSearch": needed.clone()}),
+    );
+    assert_eq!(data["related"], json!([needed, optional]));
 }
 
 #[test]

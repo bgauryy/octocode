@@ -66,8 +66,10 @@ async fn a_text_answer_is_its_values_and_ceiling_by_default() {
     let workspace = Workspace::new();
     let runtime = clasify_runtime(&workspace, &server, &[]);
     let row = |view: &str| {
+        // Each view's own text: an identical evaluation is reused, never
+        // billed, and the two rows must each state what they billed.
         json!({"operation":"evaluate","view":view,
-            "content":"The service rotates credentials nightly and restarts after each rotation.",
+            "content":format!("The service rotates credentials nightly and restarts after each rotation ({view})."),
             "questions":questions()})
     };
     let summary = clasify(&runtime, vec![row("summary")]).await;

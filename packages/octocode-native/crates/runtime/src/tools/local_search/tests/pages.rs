@@ -6,9 +6,9 @@ use octocode_tool_local::test_support::search_in;
 use std::fs;
 
 /// A declaration in localSearch `declarations[]` is its identity and one
-/// locator: `symbolName`, `kind`, `line` (the name line astSearch `symbols`
+/// locator: `symbolName`, `kind`, `line` (the name line structureSearch `symbols`
 /// prints) and `endLine`; `line`-`endLine` is the localFetch range that reads
-/// it. Its attribute and doc lines stay with astSearch `symbols`, so a row
+/// it. Its attribute and doc lines stay with structureSearch `symbols`, so a row
 /// carries neither `startLine` nor `docStartLine`.
 #[test]
 fn declarations_carry_one_locator_and_no_start_lines() {
@@ -30,14 +30,13 @@ fn declarations_carry_one_locator_and_no_start_lines() {
         .expect("declarations")
         .clone();
     let symbols_row = octocode_runtime_base::test_support::opened(
-        octocode_runtime_base::id::ToolId::AstSearch,
+        octocode_runtime_base::id::ToolId::StructureSearch,
         &serde_json::json!({"operation":"symbols","path":source}),
     );
     let symbols = octocode_tool_ast::ast_search::execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
-        &serde_json::from_value(symbols_row).expect("astSearch row"),
+        &serde_json::from_value(symbols_row).expect("structureSearch row"),
         &policy,
-        &security,
         &NeverCancel,
         None,
     )

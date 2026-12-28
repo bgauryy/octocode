@@ -8,7 +8,7 @@
    "Hello"
   ]
  },
- "recordedAt": "2026-11-05",
+ "recordedAt": "2026-12-21",
  "unread": [
   "items[*].git_url",
   "items[*].html_url",
@@ -79,7 +79,7 @@
   {
    "request": {
     "method": "GET",
-    "url": "https://api.github.com/search/code?q=Hello+repo%3Aoctocat%2FHello-World+in%3Afile&page=1&per_page=50",
+    "url": "https://api.github.com/search/code?q=Hello+in%3Afile+repo%3Aoctocat%2FHello-World&page=1&per_page=100",
     "accept": "application/vnd.github.v3.text-match+json"
    },
    "status": 200,
@@ -192,27 +192,48 @@
   },
   {
    "request": {
-    "method": "GET",
-    "url": "https://api.github.com/repos/octocat/Hello-World/contents/README?ref=7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
-    "accept": "application/vnd.github.raw"
+    "method": "POST",
+    "url": "https://api.github.com/graphql",
+    "accept": "application/vnd.github+json",
+    "body": {
+     "query": "query($f0:String!,$o0:String!,$n0:String!,$c0:String!){ r0: repository(owner:$o0,name:$n0){ c0: object(expression:$c0) { ... on Commit { oid f0: file(path:$f0) { mode type oid object { ... on Blob { oid byteSize isBinary isTruncated text } } } } } } }",
+     "variables": {
+      "f0": "README",
+      "o0": "octocat",
+      "n0": "Hello-World",
+      "c0": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+     }
+    }
    },
    "status": 200,
    "headers": [
     [
-     "cache-control",
-     "private, max-age=60, s-maxage=60"
-    ],
-    [
      "content-type",
-     "application/vnd.github.raw; charset=utf-8"
-    ],
-    [
-     "etag",
-     "\"980a0d5f19a64b4b30a87d4206aade58726b60e3\""
+     "application/json; charset=utf-8"
     ]
    ],
-   "digest": "sha256:03ba204e50d126e4674c005e04d82e84c21366780af1f43bd54a37816b6ab340",
-   "body": "Hello World!\n"
+   "digest": "sha256:b690e97bd6ef98c9a2f2c50630bfaca9ec1a8656231b7ef359d8eafd18619e2f",
+   "body": {
+    "data": {
+     "r0": {
+      "c0": {
+       "oid": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
+       "f0": {
+        "mode": 33188,
+        "type": "blob",
+        "oid": "980a0d5f19a64b4b30a87d4206aade58726b60e3",
+        "object": {
+         "oid": "980a0d5f19a64b4b30a87d4206aade58726b60e3",
+         "byteSize": 13,
+         "isBinary": false,
+         "isTruncated": false,
+         "text": "Hello World!\n"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  ]
 }

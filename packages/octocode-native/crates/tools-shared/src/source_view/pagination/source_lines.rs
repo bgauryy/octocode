@@ -20,14 +20,14 @@ impl SourceLines {
             .map_or(self.total, |line| line - 1)
     }
 
-    /// The source line of every line of a gutter-numbered view (`N\t…`);
-    /// `None` when a line carries no number or the numbers do not ascend.
+    /// The source line of every line of a gutter-numbered view (`N:…`);
+    /// `None` when a line carries no plain number or the numbers do not
+    /// ascend.
     pub(in crate::source_view) fn of_gutter(view: &str, total: usize) -> Option<Self> {
         let mut lines = Vec::new();
         for record in view.split_inclusive('\n') {
-            let (number, _) =
-                record.split_once(octocode_runtime_base::response::numbered::SEPARATOR)?;
-            let line = number.parse::<usize>().ok()?;
+            let line = octocode_runtime_base::response::numbered::plain_line(record)
+                .and_then(|line| usize::try_from(line).ok())?;
             if lines.last().is_some_and(|last| *last >= line) || line > total {
                 return None;
             }
@@ -36,37 +36,29 @@ impl SourceLines {
         Some(Self { lines, total })
     }
 
-    /// [`Self::of_gutter`] for a view of an extraction (ranges): `selected`
-    /// maps each line of the extracted text to its source line
-    /// ([`OMISSION_LINE`] for an omission marker), so a gutter line counts
-    /// as its line of the extracted text and a gap line
-    /// ([`octocode_runtime_base::response::numbered::GAP`]) as its marker. `None` when a view
-    /// line maps onto no extracted line.
+    /// Map a compact selection's visible rows to their positions in the raw
+    /// selection. The line pager skips separators in both views. A removed
+    /// comment still counts in the raw selection, but an omission never does.
     pub(in crate::source_view) fn of_selected_gutter(
         view: &str,
         selected: &[usize],
     ) -> Option<Self> {
+        let mut source = selected
+            .iter()
+            .copied()
+            .filter(|&line| line != OMISSION_LINE)
+            .enumerate();
         let mut lines = Vec::new();
-        let mut next = 0;
         for record in view.split_inclusive('\n') {
-            let wanted = if record == octocode_runtime_base::response::numbered::GAP {
-                OMISSION_LINE
-            } else {
-                let (number, _) =
-                    record.split_once(octocode_runtime_base::response::numbered::SEPARATOR)?;
-                number.parse::<usize>().ok()?
-            };
-            let at = next
-                + selected
-                    .get(next..)?
-                    .iter()
-                    .position(|line| *line == wanted)?;
+            if octocode_runtime_base::response::numbered::is_separator(record) {
+                continue;
+            }
+            let wanted = octocode_runtime_base::response::numbered::plain_line(record)
+                .and_then(|line| usize::try_from(line).ok())?;
+            let (at, _) = source.find(|&(_, line)| line == wanted)?;
             lines.push(at + 1);
-            next = at + 1;
         }
-        Some(Self {
-            lines,
-            total: selected.len(),
-        })
+        let total = lines.last().copied().unwrap_or_default() + source.count();
+        Some(Self { lines, total })
     }
 }

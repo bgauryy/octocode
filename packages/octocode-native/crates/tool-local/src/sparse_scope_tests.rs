@@ -1,10 +1,10 @@
 //! A recorded sparse checkout seen by the local tools
-//! ([`octocode_tools_shared::gh_git::sparse_miss`]): a path its scope
+//! ([`octocode_tools_shared::clone_scope::sparse_miss`]): a path its scope
 //! leaves out is a miss that names the scope and leads to the clone that
 //! checks it out; a search or listing inside it says what is on disk.
 use crate::test_support::{ls_query, policy_for, search_in};
 use octocode_runtime_base::execution::cancel::NeverCancel;
-use octocode_tools_shared::gh_git::clone_scope::{CloneRecord, write_record};
+use octocode_tools_shared::clone_scope::{CloneRecord, write_record};
 use serde_json::json;
 
 /// A workspace holding `clone/`, a checkout of `src` only, as ghCloneRepo

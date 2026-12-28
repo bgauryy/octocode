@@ -8,8 +8,33 @@
 //! ([`super::super::cancellable`]) bound each call, so a hung editor leaves
 //! the other half of the request to the server and syntax rungs.
 use super::lock::Lock;
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HOST};
+use reqwest::header::{ACCEPT_ENCODING, AUTHORIZATION, CONTENT_TYPE, HOST};
 use serde_json::{Value, json};
+use std::time::Duration;
+
+/// Bounded connect timeout for the loopback IDE bridge (250 ms).
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Loopback IDE bridge connect bound so a hung extension host fails over cleanly"
+    )
+)]
+const IDE_CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Bounded call cap for the loopback IDE bridge (3 s), eliminating the 300 s
+/// `READ_STALL` hang past MCP timeouts when no caller deadline is set.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Bounded loopback IDE bridge call cap preventing 300s READ_STALL stalls"
+    )
+)]
+pub(super) const IDE_CALL_CAP: Duration = Duration::from_secs(3);
+
+/// Upper bound on an IDE bridge JSON response body (16 MiB).
+const MAX_IDE_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Why a bridge call did not produce an answer.
 #[derive(Debug)]
@@ -22,6 +47,9 @@ pub(super) enum BridgeError {
     TimedOut,
     /// The editor has no provider for this language.
     Unsupported,
+    /// The editor holds unsaved changes for the queried document, so its
+    /// coordinates would diverge from disk text and snippets.
+    DirtyBuffer,
 }
 
 impl BridgeError {
@@ -50,6 +78,7 @@ impl BridgeError {
             }
             Self::TimedOut => "ide timed out".to_owned(),
             Self::Unsupported => "the editor has no provider for this language".to_owned(),
+            Self::DirtyBuffer => "the editor has unsaved changes to this document".to_owned(),
         }
     }
 }
@@ -59,22 +88,26 @@ pub(super) struct Bridge {
     base: String,
     host: String,
     token: String,
-    /// Where the rung's share of the request ends; `None` for a request no
-    /// deadline bounds (its cancellation ends the wait).
-    ends: Option<std::time::Instant>,
+    /// Bounded deadline for every bridge call (minimum of caller deadline,
+    /// cancel halfway budget, and `IDE_CALL_CAP`).
+    ends: std::time::Instant,
+    /// SHA-256 hex digest of the disk anchor document, when available, to
+    /// cross-check optional `contentSha256` from the bridge.
+    anchor_sha256: Option<String>,
     /// `ide.name` of the receipt: the editor's own name.
     pub(super) ide: String,
 }
 
 impl Bridge {
     /// The bridge of `lock`, whose every call ends by `ends`.
-    pub(super) fn of(lock: &Lock, ends: Option<std::time::Instant>) -> Self {
+    pub(super) fn of(lock: &Lock, ends: std::time::Instant, anchor_sha256: Option<String>) -> Self {
         let host = format!("127.0.0.1:{}", lock.port);
         Self {
             base: format!("http://{host}"),
             host,
             token: lock.token.clone(),
             ends,
+            anchor_sha256,
             ide: lock.ide.clone(),
         }
     }
@@ -82,11 +115,8 @@ impl Bridge {
     /// The editor's answer (`result`) to an LSP `method` with its `params`
     /// (the fields the bridge reads beside `method`).
     pub(super) async fn ask(&self, method: &str, params: Value) -> Result<Value, BridgeError> {
-        let Some(ends) = self.ends else {
-            return self.exchange(method, params).await;
-        };
         tokio::time::timeout_at(
-            tokio::time::Instant::from_std(ends),
+            tokio::time::Instant::from_std(self.ends),
             self.exchange(method, params),
         )
         .await
@@ -99,20 +129,38 @@ impl Bridge {
             body.extend(params);
         }
         let client = http()?;
-        let response = client
+        let mut response = client
             .post(format!("{}/lsp", self.base))
             .header(HOST, &self.host)
             .header(AUTHORIZATION, format!("Bearer {}", self.token))
+            .header(ACCEPT_ENCODING, "identity")
             .header(CONTENT_TYPE, "application/json")
             .body(body.to_string())
             .send()
             .await
-            .map_err(|error| BridgeError::Transport(without_url(&error)))?;
+            .map_err(|error| {
+                if error.is_timeout() {
+                    BridgeError::TimedOut
+                } else {
+                    BridgeError::Transport(without_url(&error))
+                }
+            })?;
         let code = response.status().as_u16();
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| BridgeError::Transport(without_url(&error)))?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|error| {
+            if error.is_timeout() {
+                BridgeError::TimedOut
+            } else {
+                BridgeError::Transport(without_url(&error))
+            }
+        })? {
+            if bytes.len().saturating_add(chunk.len()) > MAX_IDE_RESPONSE_BYTES {
+                return Err(BridgeError::Transport(format!(
+                    "the IDE bridge response exceeded {MAX_IDE_RESPONSE_BYTES} bytes"
+                )));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
         let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         if code != 200 {
             let reason = answer
@@ -126,6 +174,16 @@ impl Bridge {
         if answer.get("unsupported").and_then(Value::as_bool) == Some(true) {
             return Err(BridgeError::Unsupported);
         }
+        if answer.get("dirty").and_then(Value::as_bool) == Some(true) {
+            return Err(BridgeError::DirtyBuffer);
+        }
+        if let (Some(expected), Some(actual)) = (
+            self.anchor_sha256.as_deref(),
+            answer.get("contentSha256").and_then(Value::as_str),
+        ) && !actual.eq_ignore_ascii_case(expected)
+        {
+            return Err(BridgeError::DirtyBuffer);
+        }
         match answer {
             Value::Object(mut fields) if fields.contains_key("result") => {
                 Ok(fields.remove("result").unwrap_or(Value::Null))
@@ -138,16 +196,17 @@ impl Bridge {
 }
 
 /// The loopback client from the one HTTP constructor: no proxy (a bridge is
-/// never behind one) and no redirect (a service answering in its place must
-/// not be able to send the request's paths and symbol names on). Its only
-/// wait is the stall bound between reads of a silent socket; the rung's
-/// share of the request's deadline ([`Bridge::of`]) ends every call first.
+/// never behind one), no redirect (a service answering in its place must not
+/// send paths/symbols elsewhere), a tight 250 ms connect timeout, and a 3 s
+/// read timeout capping silent sockets.
 fn http() -> Result<&'static reqwest::Client, BridgeError> {
     static CLIENT: std::sync::LazyLock<Result<reqwest::Client, String>> =
         std::sync::LazyLock::new(|| {
             octocode_io::http::client(&octocode_io::http::ClientPolicy {
                 proxy: octocode_io::http::Proxy::Direct,
-                ..octocode_io::http::ClientPolicy::without_deadline()
+                connect_timeout: Some(IDE_CONNECT_TIMEOUT),
+                read_timeout: Some(IDE_CALL_CAP),
+                ..octocode_io::http::ClientPolicy::default()
             })
             .map_err(|error| error.to_string())
         });

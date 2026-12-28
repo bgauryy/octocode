@@ -187,62 +187,34 @@ fn admission_preserves_content_and_does_not_rewrite_legacy_inputs() {
     }
 }
 
-/// The brief (`mainGoal`, `reasoning`) is clasify's alone: only its rows
-/// declare it, take it as sent, keep it beside a saved request's private
-/// progress and bound it. Another tool's schema names it as undeclared; its
-/// lenient reading drops it with a stated warning (`normalize`).
+/// The brief (`mainGoal`, `reasoning`) is the call's, on every tool: no row
+/// declares it, every request form takes it as sent and bounds it, and a
+/// row's is named as undeclared by the schema (the lenient reading drops it
+/// with a stated warning, or on clasify refuses its goal: `normalize`).
 #[test]
-fn only_clasify_rows_take_the_brief_and_bound_it() {
+fn every_call_takes_the_brief_beside_queries_and_bounds_it() {
     use crate::{contracts::BRIEF_FIELDS, id::ToolId};
+    let brief = json!({"mainGoal": "Find the retry policy", "reasoning": "The reader owns it"});
     for id in ToolId::ALL {
         let schema = &crate::contracts::tool_contract(id).expect("contract")["querySchema"];
         let declared = crate::contracts::schema_facts::property_names(schema, &schema["$defs"]);
         for field in BRIEF_FIELDS {
-            assert_eq!(
-                declared.contains(field),
-                id == ToolId::Clasify && field != "reasoning",
-                "{id} {field}"
-            );
+            assert!(!declared.contains(field), "{id} {field}");
+        }
+        let mut cursor = brief.clone();
+        cursor["cursor"] = json!("issued");
+        let parsed = validate(id.as_str(), cursor.clone()).expect("a cursor with the brief");
+        assert_eq!(parsed, cursor, "{id}");
+        for field in BRIEF_FIELDS {
+            let mut long = json!({"cursor": "issued"});
+            long[field] = json!("x".repeat(501));
+            assert!(validate(id.as_str(), long).is_err(), "{id} {field}");
         }
     }
-    let row = json_fixture(
-        r#"{
-            "operation": "models",
-            "mainGoal": "Find the retry policy"
-        }"#,
-    );
-    let parsed = validate("clasify", json!({"queries":[row.clone()]})).expect("brief accepted");
-    assert_eq!(parsed["queries"][0]["mainGoal"], row["mainGoal"]);
-    // `reasoning` is read and dropped before validation, never judged.
-    let (read, notes) = crate::contracts::normalized_input(
-        "clasify",
-        json!({"queries":[{"operation":"models","reasoning":"x"}]}),
-    );
-    assert!(read["queries"][0].get("reasoning").is_none(), "{read}");
-    assert!(
-        notes.iter().any(|note| note.contains("reasoning dropped")),
-        "{notes:?}"
-    );
-    // A saved request keeps the brief beside its private progress.
-    let saved = json_fixture(
-        r#"{
-            "queries": [
-                {
-                    "operation": "evaluate",
-                    "source": {"tool": "ghSearchCode", "query": {"keywords": ["useState"], "owner": "vercel", "repo": "next.js"}},
-                    "sourceProgress": {"page": 2, "listed": "0123456789abcdef"},
-                    "questions": {"hook": {"type": "noul", "instructions": "Calls a React hook."}},
-                    "mainGoal": "Find the retry policy"
-                }
-            ]
-        }"#,
-    );
-    let rows = prepare_saved_rows("clasify", saved).expect("saved brief accepted");
-    let row = rows[0].as_ref().expect("row");
-    assert_eq!(row["mainGoal"], "Find the retry policy");
-    assert_eq!(row["sourceProgress"]["page"], 2);
-    let long = json!({"operation":"models","mainGoal":"x".repeat(501)});
-    assert!(validate("clasify", json!({"queries":[long]})).is_err());
+    let mut call = brief.clone();
+    call["queries"] = json!([{"operation": "models"}]);
+    let parsed = validate("clasify", call.clone()).expect("brief accepted");
+    assert_eq!(parsed["mainGoal"], brief["mainGoal"]);
     let elsewhere = json_fixture(
         r#"{"path": "/tmp/source.rs", "mainGoal": "Find the retry policy", "reasoning": "The reader owns it"}"#,
     );
@@ -283,4 +255,108 @@ fn saved_rows_may_pass_the_batch_limit_a_fresh_call_keeps() {
     );
     let refused = prepare_rows("localFetch", input).expect_err("a fresh batch is capped");
     assert!(refused.issues[0].message.contains("exceeds the maximum"));
+}
+
+#[test]
+fn replies_match_core_on_the_wire() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../../../../octocode-config/tests/wire-replies.json"
+    ))
+    .expect("shared tool reply cases");
+    assert!(!cases.is_empty());
+    for case in cases {
+        let tool = case["tool"].as_str().expect("fixture tool");
+        let mut reply = json!({"results": [{"index": 0, "data": case["data"]}]});
+        let original = reply.clone();
+        let result = crate::contracts::validate_output_in_place(tool, &mut reply);
+        assert_eq!(
+            result.is_ok(),
+            case["accepted"].as_bool().unwrap(),
+            "{}: {result:?}",
+            case["id"]
+        );
+        if result.is_ok() {
+            assert_eq!(reply, original, "{}", case["id"]);
+        }
+    }
+}
+
+/// An explicit null must not silently remove a filter. Start with each
+/// valid query form and change one field at a time, including optional ones.
+#[test]
+fn explicit_null_never_silently_broadens_a_research_query() {
+    let contract = crate::contracts::parsed_contract().expect("embedded tool contract");
+    let mut failures = Vec::new();
+    for tool in contract["tools"].as_array().expect("tools") {
+        let name = tool["name"].as_str().expect("tool name");
+        for form in tool["variants"].as_array().expect("query forms") {
+            let row = &form["example"];
+            let valid = json!({"queries":[row]});
+            prepare_rows(name, valid).expect("the starting query must be admissible");
+            for key in form["fields"].as_array().expect("advertised fields") {
+                let key = key.as_str().expect("field name");
+                let mut malformed = row.clone();
+                malformed[key] = Value::Null;
+                let sent = json!({"queries":[malformed]});
+                if prepare_rows(name, sent).is_ok() {
+                    failures.push(format!("{name} {}.{key}", form["name"]));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "accepted invalid input: {failures:?}");
+}
+
+/// Every tool's advertised batch limit must hold during admission. A bad
+/// sibling at the limit should keep its own diagnostics and leave the other
+/// rows exactly as if they were sent on their own.
+#[test]
+fn batch_boundaries_and_error_isolation_follow_each_tool_contract() {
+    use crate::{
+        contracts::{batch_limit, tool_contract},
+        id::ToolId,
+    };
+    for id in ToolId::ALL {
+        let name = id.as_str();
+        let limit = batch_limit(id).expect("a bounded batch");
+        let row = &tool_contract(id).expect("contract")["variants"][0]["example"];
+        let single = prepare_rows(name, json!({"queries":[row]})).expect("example");
+        let mut queries = vec![row.clone(); limit];
+        let batch = prepare_rows(name, json!({"queries":queries})).expect("at limit");
+        assert_eq!(batch.len(), limit, "{name}");
+        assert!(
+            batch
+                .iter()
+                .all(|item| item.as_ref().ok() == single[0].as_ref().ok()),
+            "{name}"
+        );
+        queries.push(row.clone());
+        let error = prepare_rows(name, json!({"queries":queries})).expect_err("too many rows");
+        assert!(
+            error.issues.iter().any(|issue| issue.path == ["queries"]),
+            "{name}: {error:?}"
+        );
+        if limit > 1 {
+            queries.pop();
+            // A non-object is an invalid envelope, not an isolatable row.
+            queries[limit - 1]["unknownField"] = json!(true);
+            let mixed = prepare_rows(name, json!({"queries":queries})).expect("valid siblings");
+            assert_eq!(mixed.len(), limit, "{name}");
+            assert!(
+                mixed[..limit - 1]
+                    .iter()
+                    .all(|r| r.as_ref().ok() == single[0].as_ref().ok()),
+                "{name}"
+            );
+            let rejected = mixed[limit - 1].as_ref().expect_err("invalid sibling");
+            let prefix = ["queries".to_owned(), (limit - 1).to_string()];
+            assert!(
+                rejected
+                    .issues
+                    .iter()
+                    .any(|issue| issue.path.starts_with(&prefix)),
+                "{name}: {rejected:?}"
+            );
+        }
+    }
 }

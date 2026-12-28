@@ -7,19 +7,79 @@
 #[path = "../../../runtime/tests/support/mod.rs"]
 mod runtime_fixture;
 pub(crate) use runtime_fixture::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod persistent_cli;
 pub(crate) use persistent_cli::PersistentCli;
 
-/// Cargo and nextest supply the executable at run time so archived tests relocate.
-/// Direct test-binary runs fall back to Cargo's compiled path.
+/// Cargo's name for the built CLI. Cargo and nextest supply the executable at
+/// run time so archived tests relocate; direct test-binary runs fall back to
+/// Cargo's compiled path.
 /// See <https://nexte.st/docs/ci-features/archiving/#making-tests-relocatable>.
-fn cli_executable() -> PathBuf {
+pub(crate) fn cargo_executable() -> PathBuf {
     std::env::var_os("CARGO_BIN_EXE_octocode-mcp")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_octocode-mcp")))
+}
+
+/// The built CLI as these tests run it.
+fn cli_executable() -> PathBuf {
+    unchanging_file(cargo_executable())
+}
+
+/// macOS checks each new executable before it first runs, and its policy
+/// service kills (SIGKILL) a call whose binary Cargo's name stopped naming
+/// during that check: every Cargo build in the tree replaces that name, so a
+/// call that ran from it, or from a fixture's link to it, died for no fault of
+/// the CLI. Tests run a copy named by the build it copies (on APFS a clone,
+/// which writes no data) that no build replaces; persistent fixtures run it too.
+/// A run's test processes share the copy and its one check, and it leaves
+/// with the run's temporary directory.
+#[cfg(target_os = "macos")]
+fn unchanging_file(built: PathBuf) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::MetadataExt as _;
+    static COPY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    COPY.get_or_init(|| {
+        let file = std::fs::metadata(&built).expect("the built CLI");
+        let dir = std::env::temp_dir().join(format!(
+            "octocode-mcp-{}-{}-{}.{}",
+            file.ino(),
+            file.size(),
+            file.mtime(),
+            file.mtime_nsec()
+        ));
+        let copy = dir.join("octocode-mcp");
+        if copy.exists() {
+            return copy;
+        }
+        match std::fs::create_dir(&dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                panic!("a directory for the CLI copy: {error}")
+            }
+            _ => {}
+        }
+        let draft = dir.join(format!(".draft-{}", std::process::id()));
+        std::fs::copy(&built, &draft).expect("copy the built CLI");
+        let from = std::ffi::CString::new(draft.as_os_str().as_bytes()).expect("a path");
+        let to = std::ffi::CString::new(copy.as_os_str().as_bytes()).expect("a path");
+        // SAFETY: both are NUL-terminated paths that outlive the call. The
+        // rename names the copy only if no other test process named one first.
+        if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } != 0 {
+            let error = std::io::Error::last_os_error();
+            let _ = std::fs::remove_file(&draft);
+            assert!(copy.exists(), "name the CLI copy: {error}");
+        }
+        copy
+    })
+    .clone()
+}
+
+/// Other systems run no such check, so Cargo's file runs as it is.
+#[cfg(not(target_os = "macos"))]
+fn unchanging_file(built: PathBuf) -> PathBuf {
+    built
 }
 
 impl Workspace {
@@ -27,7 +87,12 @@ impl Workspace {
     /// (`storage.mode = memory`), so no test leaves a warm server behind;
     /// Persistent tests use `persistent_cli` to own and stop their servers.
     pub(crate) fn cli(&self) -> Command {
-        let mut command = Command::new(cli_executable());
+        self.cli_running(&cli_executable())
+    }
+
+    /// [`Self::cli`], run from the file `executable`.
+    fn cli_running(&self, executable: &Path) -> Command {
+        let mut command = Command::new(executable);
         command
             .current_dir(&self.workspace)
             .env_clear()
@@ -57,8 +122,7 @@ impl Workspace {
 
 /// The research skill's reference files, the sources of the served references.
 pub(crate) fn research_references() -> PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../skills/octocode-research/references")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../skills/octocode-research/references")
 }
 
 /// The tool-flow guide as served, from the skill files: `tool-flow.md`, then

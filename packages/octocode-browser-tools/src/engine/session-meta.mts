@@ -16,6 +16,8 @@ export type SessionMeta = {
   contexts?: Record<string, string>;
   /** Validated `open --emulation` object the runner re-applies on every connection to this port. */
   emulation?: Record<string, unknown>;
+  /** The browser `open` last reported ready on this port (`/devtools/browser/<id>`); other routes act on that browser launch without new consent. */
+  browserEndpoint?: string;
 };
 
 export const metaFileIn = (stateDir: string, port: string | number) =>
@@ -45,6 +47,8 @@ function sanitize(raw: unknown): SessionMeta {
     meta.contexts = Object.fromEntries(
       Object.entries(contexts).filter(([, id]) => typeof id === 'string')
     );
+  if ('browserEndpoint' in raw && typeof raw.browserEndpoint === 'string')
+    meta.browserEndpoint = raw.browserEndpoint;
   const emulation = recordAt(raw, 'emulation');
   if (emulation) meta.emulation = emulation as Record<string, unknown>;
   const groups = recordAt(raw, 'groups');

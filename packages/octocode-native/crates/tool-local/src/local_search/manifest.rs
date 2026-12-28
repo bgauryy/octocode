@@ -12,7 +12,7 @@
 //! secret checks to those bytes) and restarts on any difference, and it
 //! proves the submitted query still derives the stored snapshot before
 //! serving it.
-use super::layout::{FilePrice, StreamCuts};
+use super::layout::FilePrice;
 use super::packed::{Encoded, Packed};
 use super::sources::Digest;
 use super::verify::{JudgedWindows, Redaction};
@@ -55,20 +55,11 @@ pub(crate) struct Learned {
     pub(super) prices: NamePrices,
     /// The row windows its pages judged (see [`JudgedWindows`]).
     pub(super) judged: JudgedWindows,
-    /// Its stream cut (see [`StreamCuts`]).
-    pub(super) cuts: StreamCuts,
 }
 
 impl Learned {
     fn weight(&self) -> usize {
-        self.prices.weight() + self.judged.weight() + self.cuts.weight()
-    }
-
-    /// Drop the prices and the stream cut its first page made: a seekable
-    /// scan's index holds the cut, so no later page reads them.
-    fn forget_cut(&self) {
-        self.prices.clear();
-        self.cuts.clear();
+        self.prices.weight() + self.judged.weight()
     }
 
     /// Charge what its pages learn from now on to `bill`: the scan was stored
@@ -76,7 +67,6 @@ impl Learned {
     fn bill_to(&self, bill: impl Fn(usize) -> bool + Send + Sync + 'static) {
         let bill: Arc<dyn Fn(usize) -> bool + Send + Sync> = Arc::new(bill);
         self.prices.1.set(Arc::clone(&bill));
-        self.cuts.billing().set(Arc::clone(&bill));
         self.judged.billing().set(bill);
     }
 }
@@ -147,10 +137,6 @@ impl NamePrices {
         }
     }
 
-    fn clear(&self) {
-        self.lock().clear();
-    }
-
     fn weight(&self) -> usize {
         self.lock()
             .iter()
@@ -180,7 +166,7 @@ pub(super) enum StoredValue {
     /// Decoded whole: the page is cut from it again.
     Whole(Box<TextSearchResult>),
     /// Read by page: only the page's frames are decoded (see
-    /// [`super::page_view::PageView::stored`]).
+    /// [`super::page_view::PageView::stored_window`]).
     Seek(Arc<Packed>),
 }
 
@@ -351,11 +337,6 @@ pub(super) fn put_checked(
         return;
     }
     let redaction = (!value.seekable() && holds).then_some(redaction);
-    // A seekable scan's pages are its index: what its first page learned to
-    // cut them is not read again.
-    if value.seekable() {
-        learned.forget_cut();
-    }
     // Verdicts a later page learns grow the stored scan: each is charged to
     // it when learned, as what is learned up to here is weighed below.
     {
@@ -445,7 +426,7 @@ fn value_matches_source(lines: &[&str], line: u32, value: &str) -> bool {
     let window = lines[lo - 1..hi].join("\n");
     value.lines().all(|value_line| {
         // A long line's row shows a secret's place by its placeholder.
-        octocode_engine::security::placeholder_regex()
+        octocode_security::placeholder_regex()
             .split(octocode_runtime_base::security::cut::strip_clip_markers(
                 value_line,
             ))

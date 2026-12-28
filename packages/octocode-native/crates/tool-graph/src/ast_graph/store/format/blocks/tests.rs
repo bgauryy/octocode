@@ -117,3 +117,75 @@ fn every_sealed_section_admits_exactly_its_expanded_byte_bound() {
         );
     }
 }
+
+#[test]
+fn parallel_twenty_block_sealing_matches_sequential_sealing_byte_for_byte() {
+    use octocode_runtime_base::execution::cancel::NeverCancel;
+
+    let limit = LIMITS.snapshot_bytes as u64;
+    let mut pending = Vec::with_capacity(20);
+    for block_idx in 0..20u32 {
+        let first = block_idx * (ROWS as u32);
+        let count = ROWS as u32;
+        let mut raw = Vec::new();
+        for row in 0..count {
+            let line = format!("block={block_idx:02};row={row:03};evidence=call_site_payload\n");
+            raw.extend_from_slice(line.as_bytes());
+        }
+        pending.push(PendingBlock {
+            first,
+            last: first + count - 1,
+            count,
+            raw,
+        });
+    }
+
+    for tag in [b"STRE", b"SRCO"] {
+        let mut seq_dir = directory_start(20 * ROWS).expect("seq dir");
+        let mut seq_bodies = Vec::new();
+        let start = (PREFIX + 20 * ENTRY) as u64;
+        for block in &pending {
+            let stored = seal(tag, &block.raw, limit).expect("seq seal");
+            let body = Body {
+                first: block.first,
+                last: block.last,
+                count: block.count,
+                bytes: &stored,
+            };
+            directory_entry(&mut seq_dir, &body, start + seq_bodies.len() as u64);
+            seq_bodies.extend_from_slice(&stored);
+        }
+        seq_dir.extend(seq_bodies);
+
+        let cloned_pending = pending
+            .iter()
+            .map(|b| PendingBlock {
+                first: b.first,
+                last: b.last,
+                count: b.count,
+                raw: b.raw.clone(),
+            })
+            .collect();
+        let par_sealed =
+            seal_blocks(tag, cloned_pending, limit, &NeverCancel).expect("parallel seal");
+        assert_eq!(par_sealed.len(), 20);
+        let mut par_dir = directory_start(20 * ROWS).expect("par dir");
+        let mut par_bodies = Vec::new();
+        for sealed_block in &par_sealed {
+            directory_entry_prehashed(
+                &mut par_dir,
+                (sealed_block.first, sealed_block.last, sealed_block.count),
+                start + par_bodies.len() as u64,
+                sealed_block.bytes.len() as u64,
+                &sealed_block.digest,
+            );
+            par_bodies.extend_from_slice(&sealed_block.bytes);
+        }
+        par_dir.extend(par_bodies);
+
+        assert_eq!(
+            par_dir, seq_dir,
+            "parallel 20-block {tag:?} bytes must match sequential"
+        );
+    }
+}

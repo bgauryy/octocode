@@ -94,7 +94,8 @@ function walk(diff, tokens) {
       page.pagination.tokens <= tokens || page.pagination.oversized === true
     );
     assert.deepEqual(page.summary, diff.summary);
-    assert.deepEqual(page.snapshots, diff.snapshots);
+    if (!page.pagination.continuation) assert.deepEqual(page.snapshots, diff.snapshots);
+    for (const side of ['before','after']) assert.equal(page.snapshots[side].contentSha256,diff.snapshots[side].contentSha256);
     assert.ok(
       pages.length <= maxPages,
       'each page advances by a complete evidence item'
@@ -210,4 +211,40 @@ test('large diffs page by default while a small unpaged diff retains its shape',
     files: { added: [], removed: [], renamed: [] },
   };
   assert.deepEqual(pageDiff(small, before, after, paths), small);
+});
+
+test('small budgets spend continuation bytes on evidence and retain first-page context', () => {
+  const diff = fixture(18);
+  for (const side of ['before', 'after']) {
+    diff.coverage[side].coverage = { isPartial: true, note: 'A long inventory note. '.repeat(42), partialReasons:['unprobed'] };
+    diff.snapshots[side].stitchedSnapshot = { root:'/workspace/'.repeat(16), isPartial:true };
+  }
+  const pages = walk(diff, 1024);
+  assert.ok(pages.length < 14, `${pages.length} pages repeat fixed metadata`);
+  assert.equal(pages[0].coverage.before.coverage.note, diff.coverage.before.coverage.note);
+  for (const page of pages.slice(1)) {
+    assert.equal(page.pagination.continuation, true);
+    assert.equal(page.coverage.before.coverage.isPartial, true);
+    assert.equal(page.coverage.before.coverage.note, undefined);
+  }
+});
+
+test('compact pages accept previous JSON cursors and keep zero counts on page one', () => {
+  const diff = fixture(18);
+  diff.summary.callsAdded = 0;
+  diff.coverage.scopeWarning = 'Only shared scope';
+  diff.coverage.before.note = 'inventory '.repeat(220);
+  const first = pageDiff(diff, before, after, { ...paths, tokens: 768 });
+  assert.equal(first.summary.callsAdded,0);
+  const args = first.next.arguments;
+  const [version,identity,from,budget] = args.cursor.split('.');
+  assert.equal(version,'2');
+  const cursor = Buffer.from(JSON.stringify({v:1, identity, from:Number(from), budget:Number(budget)})).toString('base64url');
+  const second = pageDiff(diff,before,after,{...args,cursor});
+  assert.deepEqual(second,pageDiff(diff,before,after,args));
+  assert.equal(second.pagination.continuation,true);
+  assert.equal(second.coverage.scopeWarning,diff.coverage.scopeWarning);
+  assert.equal(second.summary.callsAdded,undefined);
+  assert.equal(second.summary.filesAdded,18);
+  assert.throws(()=>pageDiff(diff,before,after,{...args,cursor:`2.${identity}.99999999999999999.768`}),/invalid diff cursor/);
 });

@@ -67,8 +67,24 @@ export function decodedTypes(
   ]);
 }
 
-const DESERIALIZE_DERIVE =
-  /(#\[derive\(\s*)::\s*serde\s*::\s*Deserialize\s*,\s*/;
+const DERIVE_ATTR = /#\[derive\(([^)]*)\)\]/g;
+const DESERIALIZE_ITEM_LEADING_OR_MID = /::\s*serde\s*::\s*Deserialize\s*,\s*/;
+const DESERIALIZE_ITEM_TRAILING =
+  /,\s*::\s*serde\s*::\s*Deserialize\s*(?=,?\s*$)/;
+const DESERIALIZE_ITEM_SOLE = /^\s*::\s*serde\s*::\s*Deserialize\s*,?\s*$/;
+
+function stripDeserializeDerive(text: string): string {
+  return text.replace(DERIVE_ATTR, (full, inner: string) => {
+    if (DESERIALIZE_ITEM_SOLE.test(inner)) return '';
+    if (DESERIALIZE_ITEM_TRAILING.test(inner)) {
+      return `#[derive(${inner.replace(DESERIALIZE_ITEM_TRAILING, '')})]`;
+    }
+    if (DESERIALIZE_ITEM_LEADING_OR_MID.test(inner)) {
+      return `#[derive(${inner.replace(DESERIALIZE_ITEM_LEADING_OR_MID, '')})]`;
+    }
+    return full;
+  });
+}
 
 /**
  * `generated` with `Deserialize` only on the `decoded` types: every other
@@ -87,7 +103,7 @@ export function encodeOnly(
     const target =
       item.kind === 'impl' ? deserializeTarget(item.header) : undefined;
     if (item.kind === 'type' && !decoded.has(item.name))
-      out.push(text.replace(DESERIALIZE_DERIVE, '$1'));
+      out.push(stripDeserializeDerive(text));
     else if (target === undefined || decoded.has(target)) out.push(text);
     at = end;
   }

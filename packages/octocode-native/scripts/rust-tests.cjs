@@ -9,9 +9,9 @@
  *                                                 under libtest without PROCESS_TESTS, and
  *                                                 PROCESS_TESTS under nextest beside it
  *   rust-tests.cjs dev [--crate <name>]... [--lib] [--] [libtest args...]
- *                                                 `test:dev`: the same build, then only the named
- *                                                 crates' binaries (every crate without --crate;
- *                                                 only unit-test binaries with --lib), side by side
+ *                                                 `test:dev`: the named crates' tests alone,
+ *                                                 built and run (every crate without --crate; only
+ *                                                 unit-test binaries with --lib), side by side
  *   rust-tests.cjs --coverage [report args...]    `coverage:rust`: the selections under
  *                                                 cargo-llvm-cov, then one merged report
  *                                                 (`--html`, `--lcov --output-path lcov.info`)
@@ -41,6 +41,7 @@
  */
 
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
 const nodePath = require('node:path');
 const { runForwardingSignals, takeSignals } = require('../bin/launch-native.cjs');
 const { exitOnSignals, withSlot } = require('./build-slot.cjs');
@@ -52,7 +53,7 @@ const SELECTIONS = [
   // Every workspace crate in one selection: `dev-unify` (crates/runtime) gives its
   // non-test units the features `build:dev` compiles, so the tests reuse that build
   // and no crate compiles a second copy for a narrower selection.
-  ['--locked', '-p', 'octocode-native', '-p', 'octocode-runtime-base', '-p', 'octocode-tools-shared', '-p', 'octocode-tool-graph', '-p', 'octocode-tool-lsp', '-p', 'octocode-tool-github', '-p', 'octocode-tool-local', '-p', 'octocode-tool-ast', '-p', 'octocode-tool-packages', '-p', 'octocode-tool-clasify', '-p', 'octocode-github', '-p', 'octocode-io', '-p', 'octocode-cli', '-p', 'octocode-engine', '-p', 'octocode-contract-types', '-p', 'octocode-test-support', '--features', 'octocode-native/dev-unify'],
+  ['--locked', '-p', 'octocode-native', '-p', 'octocode-runtime-base', '-p', 'octocode-providers', '-p', 'octocode-tools-shared', '-p', 'octocode-tool-graph', '-p', 'octocode-tool-lsp', '-p', 'octocode-tool-github', '-p', 'octocode-tool-local', '-p', 'octocode-tool-ast', '-p', 'octocode-tool-packages', '-p', 'octocode-tool-clasify', '-p', 'octocode-github', '-p', 'octocode-io', '-p', 'octocode-cli', '-p', 'octocode-engine', '-p', 'octocode-syntax', '-p', 'octocode-security', '-p', 'octocode-lsp', '-p', 'octocode-contract-types', '-p', 'octocode-test-support', '--features', 'octocode-native/dev-unify'],
 ];
 
 // What nextest runs, one process per test: each is a literal piece of a test's name. libtest's
@@ -61,6 +62,8 @@ const SELECTIONS = [
 // runs under nextest too, at a process's cost.
 const PROCESS_TESTS = [
   'lsp_search::process_tests',
+  'lsp_search::tests::fetched_code',
+  'lsp_search::tests::build_scripts_gate',
   'loading_server',
   'gh_clone',
   'warm_server::',
@@ -74,13 +77,13 @@ const PROCESS_TESTS = [
   // (2026-11-18: stderr_ring failed under the side-by-side unit run, 30 s initialize
   // timeout; one rustup test failed there, each passing alone.)
   // A node fake language server per test, through the client or the runtime.
-  'lsp::client::tests::',
+  'client::tests::',
   'runtime_local::lsp_ast',
   'runtime_local::lsp_rows',
-  'runtime_one_walk::channels',
+  'runtime_one_walk::channels::lsp_references',
   // Process supervision: children held, limited, killed and reaped.
   'process::tests::live',
-  'lsp::spawn_limits::tests',
+  'spawn_limits::tests',
   'bounded_process::tests',
   // Fake servers, daemons and windows a test starts and signals (2026-11-18: the live checks'
   // fake servers missed their 30 s initialize and the stand-in browser its 15 s start under the
@@ -96,6 +99,7 @@ const PROCESS_TESTS = [
   'a_rustup_proxy_resolves_only_when_the_toolchain_rustup_selects_ships_the_component',
   'a_toolchain_matched_rustup_component_wins_over_the_managed_install',
   'auth::discovery::tests',
+  'auth::discovery::containment_tests',
   'auth_discovery::',
   // Writers re-executed from this test binary, sharing one disk budget.
   'cache::tests::capacity::independent_processes_share_one_disk_budget',
@@ -118,7 +122,43 @@ const RUNS = [
 
 const NATIVE = nodePath.join(__dirname, '..');
 
-/** The one build of `test:rust` and `test:dev`: every test executable of the selection, named in cargo's JSON messages. */
+// The crate whose dependencies carry `dev-unify`: with it selected, a crate's tests link the
+// same units the full selection builds. It adds no target of its own: it has no library for `--lib`,
+// and no other crate's test target has the name of its one.
+const CARRIER = 'octocode-cli';
+
+/** Each selected crate's directory, by package name. */
+function crateDirs() {
+  const selected = new Set(SELECTIONS[0].filter((_, index, all) => all[index - 1] === '-p'));
+  const root = nodePath.join(NATIVE, 'crates');
+  return new Map(
+    fs
+      .readdirSync(root)
+      .map(name => nodePath.join(root, name))
+      .filter(dir => fs.existsSync(nodePath.join(dir, 'Cargo.toml')))
+      .map(dir => [/^name = "([^"]+)"/m.exec(fs.readFileSync(nodePath.join(dir, 'Cargo.toml'), 'utf8'))?.[1], dir])
+      .filter(([name]) => selected.has(name)),
+  );
+}
+
+/**
+ * What `test:dev` builds for `crates`: their test targets alone. The full selection compiles
+ * every crate's tests after an edit in a low crate (one runtime-base edit on the same busy
+ * machine: 1 crate in 99 s here, 13 crates in 334 s there, 2026-12-12).
+ */
+function devSelection(crates, lib, dirs = crateDirs()) {
+  const targets = crates.flatMap(crate => {
+    const dir = dirs.get(crate);
+    const unit = fs.existsSync(nodePath.join(dir, 'src', 'lib.rs')) ? '--lib' : '--bins';
+    const manifest = fs.readFileSync(nodePath.join(dir, 'Cargo.toml'), 'utf8');
+    const tests = lib ? [] : [...manifest.matchAll(/^\[\[test\]\]\nname = "([^"]+)"/gm)];
+    return [unit, ...tests.map(([, name]) => `--test=${name}`)];
+  });
+  const packages = [...new Set([...crates, CARRIER])].flatMap(name => ['-p', name]);
+  return ['--locked', ...packages, '--features', 'octocode-native/dev-unify', ...new Set(targets)];
+}
+
+/** The build of `test:rust` and `test:dev`: every test executable of the selection, named in cargo's JSON messages. */
 const buildArgs = ({ selection }) => ['test', '--no-run', '--message-format', 'json-render-diagnostics', ...selection];
 
 /** The libtest arguments of the unit run: every test but PROCESS_TESTS. */
@@ -145,9 +185,9 @@ const coverageSteps = reportArgs => [
 
 /**
  * The build: human output passes through, cargo's JSON messages are kept, recorded for
- * target-hygiene.cjs, and returned with the status.
+ * target-hygiene.cjs under `keep`, and returned with the status.
  */
-function build(args, env, children) {
+function build(args, env, children, keep = 'test-octocode-native') {
   const startedMs = Date.now();
   console.log(`$ cargo ${args.join(' ')}`);
   return new Promise(resolve => {
@@ -167,7 +207,7 @@ function build(args, env, children) {
     const done = status => {
       children.delete(child);
       read(partial);
-      finishCargoRun({ selection: 'test-octocode-native', messages, success: status === 0, startedMs });
+      finishCargoRun({ selection: keep, messages, success: status === 0, startedMs });
       resolve({ status, messages });
     };
     child.on('error', error => {
@@ -272,28 +312,31 @@ function devOptions(args) {
   return { crates, lib, rest };
 }
 
-/** The focused loop: the same build as test:rust, then only the binaries asked for, side by side. */
+/** The focused loop: the tests of the crates asked for, built and run side by side. */
 async function runDev(args, { buildEnv, env }) {
   const { crates, lib, rest } = devOptions(args);
-  return withChildren(async children => {
-    const built = await build(buildArgs(UNIT), buildEnv, children);
-    if (built.status !== 0) return built.status;
-    const binaries = testExecutables(built.messages);
-    const known = new Set(binaries.map(binary => binary.crate));
-    const wanted = new Set();
-    for (const name of crates) {
-      const crate = crateNamed(name, known);
-      if (!crate) {
-        console.error(`Unknown crate ${name}. Crates: ${[...known].sort().join(', ')}`);
-        return 2;
-      }
-      wanted.add(crate);
+  const dirs = crateDirs();
+  const wanted = new Set();
+  for (const name of crates) {
+    const crate = crateNamed(name, dirs);
+    if (!crate) {
+      console.error(`Unknown crate ${name}. Crates: ${[...dirs.keys()].sort().join(', ')}`);
+      return 2;
     }
-    const chosen = binaries.filter(binary => (wanted.size === 0 || wanted.has(binary.crate)) && (!lib || binary.kind === 'lib'));
-    // All at once, so no order to keep; a filtered run's times are not the binaries' own, so
-    // they never replace the full run's in DURATIONS, which orders test:rust.
-    const { threads } = budget(env);
-    return runBinaries(chosen, { args: rest, threads, concurrency: chosen.length, env, children });
+    wanted.add(crate);
+  }
+  const named = [...wanted].sort();
+  return withChildren(async children => {
+    const built = named.length
+      ? await build(buildArgs({ selection: devSelection(named, lib, dirs) }), buildEnv, children, `dev-${named.join('+')}`)
+      : await build(buildArgs(UNIT), buildEnv, children);
+    if (built.status !== 0) return built.status;
+    const chosen = testExecutables(built.messages).filter(
+      binary => (wanted.size === 0 || wanted.has(binary.crate)) && (!lib || ['lib', 'rlib', 'bin'].includes(binary.kind)),
+    );
+    // A filtered run's times are not the binaries' own, so they never replace the full run's
+    // in DURATIONS, which orders test:rust.
+    return runBinaries(chosen, { args: rest, ...budget(env), env, children });
   });
 }
 
@@ -337,4 +380,4 @@ if (require.main === module) {
   );
 }
 
-module.exports = { SELECTIONS, PROCESS_TESTS, PROCESS_FILTER, UNIT, RUNS, buildArgs, coverageSteps, devOptions, runArgs, unitTestArgs };
+module.exports = { SELECTIONS, PROCESS_TESTS, PROCESS_FILTER, UNIT, RUNS, buildArgs, coverageSteps, devOptions, devSelection, runArgs, unitTestArgs };

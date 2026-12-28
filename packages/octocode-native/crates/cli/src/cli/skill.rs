@@ -170,7 +170,9 @@ fn install(store: &Path, args: InstallArgs) -> Reply {
         let name = match selected.first() {
             Some(name) => name.clone(),
             None => {
-                let text = fs::read_to_string(manifest).map_err(|error| error.to_string())?;
+                let text = octocode_io::read::read_string_limited(&manifest, 1024 * 1024)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| format!("SKILL.md exceeds 1 MiB: {}", manifest.display()))?;
                 let declared = bundle::declared_name(&text)?;
                 if directory
                     .file_name()

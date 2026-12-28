@@ -13,13 +13,13 @@ fn a_later_windows_pages_restart_on_an_edit() {
             with_window(WINDOW_ROWS, || {
                 let first = run_budget(&root.0, row.clone(), 40).expect("first page");
                 let mut next = next_query(&first).expect("a next page");
-                while next.get("page").is_some() {
+                while next.get("rowOffset").is_some() {
                     let page = run_budget(&root.0, next, 40).expect("page");
                     next = next_query(&page).expect("a next window");
                 }
                 let window = run_budget(&root.0, next, 40).expect("second window");
                 let page = next_query(&window).expect("its next page");
-                assert!(page.get("page").is_some(), "{window}");
+                assert!(page.get("rowOffset").is_some(), "{window}");
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 if edit.is_empty() {
                     for dir in 0..6 {

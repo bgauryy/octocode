@@ -14,7 +14,7 @@ fn values(name: &str, text: &str, needle: &str) -> Vec<String> {
     let (policy, _) = policy_for(root.path());
     let security = ContentSecurity::with_limits(LIMITS);
     let request = ls_query(
-        serde_json::json!({"path": path.to_string_lossy(), "matchString": [needle], "limit": 20}),
+        serde_json::json!({"path": path.to_string_lossy(), "matchString": [needle]}),
         None,
     );
     let found = search_in(&request, &policy, &security, None)

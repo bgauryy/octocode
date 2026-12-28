@@ -99,3 +99,95 @@ fn sha256_handles_multi_block_input() {
     assert_eq!(out.len(), 64);
     assert!(out.chars().all(|c| c.is_ascii_hexdigit()));
 }
+
+#[test]
+fn stamped_sha256_verifies_expected_stamp_and_cancellation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sample.ts");
+    let content = "export const x = 42;\n".repeat(4096);
+    std::fs::write(&path, content.as_bytes()).expect("write");
+    let meta = std::fs::symlink_metadata(&path).expect("meta");
+    let stamp = crate::stamp::cache_stamp(&meta).expect("stamp");
+    let expected_digest = sha256(content.as_bytes());
+
+    assert_eq!(
+        super::stamped_sha256(&path, Some(stamp), &|| false).as_deref(),
+        Some(expected_digest.as_str())
+    );
+    assert_eq!(
+        super::stamped_sha256(&path, None, &|| false).as_deref(),
+        Some(expected_digest.as_str())
+    );
+    assert_eq!(super::stamped_sha256(&path, Some(stamp), &|| true), None);
+
+    let wrong_stamp = crate::stamp::SourceStamp {
+        size: stamp.size + 1,
+        ..stamp
+    };
+    assert_eq!(
+        super::stamped_sha256(&path, Some(wrong_stamp), &|| false),
+        None
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stamped_sha256_refuses_final_symlink() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("target.ts");
+    let link = dir.path().join("link.ts");
+    std::fs::write(&target, b"const a = 1;\n").expect("write");
+    std::os::unix::fs::symlink(&target, &link).expect("symlink");
+    assert_eq!(super::stamped_sha256(&link, None, &|| false), None);
+}
+
+#[test]
+fn source_matches_stamp_or_sha256_uses_settled_stamp_or_falls_back_to_hash() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("mod.rs");
+    let bytes = b"pub fn answer() -> u32 { 42 }\n";
+    std::fs::write(&path, bytes).expect("write");
+    let digest = sha256(bytes);
+
+    assert_eq!(
+        super::source_matches_stamp_or_sha256(&path, &digest, None),
+        Some(true)
+    );
+    assert_eq!(
+        super::source_matches_stamp_or_sha256(&path, "wrong", None),
+        Some(false)
+    );
+
+    let meta = std::fs::metadata(&path).expect("meta");
+    let matching_stamp = crate::stamp::SourceStamp::of(&meta).expect("stamp");
+    assert_eq!(
+        super::source_matches_stamp_or_sha256(&path, "unhashed-sentinel", Some(&matching_stamp)),
+        Some(true)
+    );
+
+    let different_size = crate::stamp::SourceStamp {
+        size: matching_stamp.size + 5,
+        ..matching_stamp
+    };
+    assert_eq!(
+        super::source_matches_stamp_or_sha256(&path, &digest, Some(&different_size)),
+        Some(false)
+    );
+
+    let different_mtime_same_size = crate::stamp::SourceStamp {
+        modified_ns: matching_stamp.modified_ns.saturating_sub(1_000_000_000),
+        ..matching_stamp
+    };
+    assert_eq!(
+        super::source_matches_stamp_or_sha256(&path, &digest, Some(&different_mtime_same_size)),
+        Some(true)
+    );
+    assert_eq!(
+        super::source_matches_stamp_or_sha256(
+            &dir.path().join("missing.rs"),
+            &digest,
+            Some(&matching_stamp)
+        ),
+        None
+    );
+}

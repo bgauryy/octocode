@@ -163,8 +163,14 @@ export function entitiesNamed(entities: readonly ContractEntity[]) {
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const QUOTES = ["'", '"', '`'];
-// localSearch takes at most this many patterns per query (its matchString limit).
+// localSearch reads at most this many patterns (`-e`) per command.
 const PATTERNS_PER_QUERY = 100;
+/**
+ * `word` as one word of an rgCommand, which reads shell quoting: single-quoted, or double-quoted with `"`, `\`, `$`
+ * and backtick escaped when it holds a single quote.
+ */
+const commandWord = (word: string) =>
+  word.includes("'") ? `"${word.replace(/["\\$`]/g, '\\$&')}"` : `'${word}'`;
 
 interface SearchFile {
   path: string;
@@ -191,14 +197,16 @@ export async function contractLinks(
   const sites = new Map<string, Set<number>>();
   const workspace = await nativeWorkspaceRoot();
   for (let i = 0; i < patterns.length; i += PATTERNS_PER_QUERY) {
+    // Each pattern is a literal (-F), matched as spelled (-s).
+    const command = [
+      'rg -s -F',
+      ...patterns
+        .slice(i, i + PATTERNS_PER_QUERY)
+        .map(pattern => `-e ${commandWord(pattern)}`),
+      commandWord(root),
+    ].join(' ');
     const pages = await pagedTool('localSearch', {
-      queries: [
-        {
-          path: root,
-          matchString: patterns.slice(i, i + PATTERNS_PER_QUERY),
-          caseMode: 'sensitive',
-        },
-      ],
+      queries: [{ rgCommand: command }],
     });
     for (const page of pages)
       for (const row of page.results ?? [])

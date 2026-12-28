@@ -184,3 +184,59 @@ fn directory_ignore_inputs_are_read_when_the_record_is_taken() {
         assert!(walked.entries.contains(&nested.join(".gitignore")));
     }
 }
+
+#[test]
+fn a_small_walk_reads_its_directory_inputs_on_the_calling_thread() {
+    // A thread is worth at least STATS_PER_THREAD lookups.
+    let small = STATS_PER_THREAD / STATS_PER_DIRECTORY - 1;
+    assert_eq!(input_threads(0), 1);
+    assert_eq!(input_threads(2), 1);
+    assert_eq!(input_threads(small), 1);
+    for dirs in [STATS_PER_THREAD, 10 * STATS_PER_THREAD] {
+        let threads = input_threads(dirs);
+        assert!(threads >= 1);
+        assert!(threads * STATS_PER_THREAD <= dirs * STATS_PER_DIRECTORY);
+        assert!(threads <= octocode_engine::cpu::host_cores());
+    }
+}
+
+/// A searched file the search reported its stamp for is proved by that
+/// stamp: the proof takes it instead of stating the file again, and a change
+/// to the file after the search fails the proof.
+#[test]
+fn a_searched_file_is_proved_by_the_stamp_the_search_read() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let file = dir.path().join("a.txt");
+    let other = dir.path().join("b.txt");
+    std::fs::write(&file, "x").expect("fixture");
+    std::fs::write(&other, "y").expect("fixture");
+    let recording = recorder(dir.path(), usize::MAX);
+    assert!(recording.allows(&file, false));
+    assert!(recording.allows(&other, false));
+    let stamp = octocode_engine::stamp::SourceStamp::of(&std::fs::metadata(&file).expect("meta"))
+        .expect("stamp");
+    recording.searched(&file, stamp);
+    let mut walked = recording.walked();
+    walked.started = SystemTime::now()
+        + octocode_engine::stamp::SourceStamp::SETTLE
+        + std::time::Duration::from_secs(1);
+    assert_eq!(walked.taken, vec![(file.clone(), stamp)]);
+    assert!(
+        !walked.entries.contains(&file),
+        "a taken file is not stated again"
+    );
+    assert!(
+        walked.entries.contains(&other),
+        "an unstamped searched file still is"
+    );
+    let before = octocode_engine::stamp::stamp_stats_of(&file);
+    let proof = walked.proof().expect("a settled walk is proved");
+    assert_eq!(
+        octocode_engine::stamp::stamp_stats_of(&file),
+        before,
+        "the proof read no stat of the taken file"
+    );
+    assert!(proof.holds());
+    std::fs::write(&file, "changed after the search").expect("edit");
+    assert!(!proof.holds(), "the taken stamp proves the bytes searched");
+}

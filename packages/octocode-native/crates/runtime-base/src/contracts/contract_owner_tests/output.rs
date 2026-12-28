@@ -150,8 +150,7 @@ fn heritage_scan_rows_keep_their_label_under_the_lsp_contract() {
         r#"{
             "operation": "implementation",
             "lsp": {
-                "serverAvailable": true,
-                "provider": "implementationProvider"
+                "level": "syntax"
             },
             "matches": [
                 {

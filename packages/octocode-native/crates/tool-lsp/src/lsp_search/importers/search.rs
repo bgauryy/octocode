@@ -77,8 +77,9 @@ async fn candidate_list(
     } else {
         None
     };
+    let policy = sources.policy();
     let (candidates, unreached) =
-        split_reachable(candidates, module.clone(), sources.policy(), cancel).await?;
+        split_reachable(candidates, module.clone(), policy, Some(sources), cancel).await?;
     // A relay may export the symbol under another name: its importers spell
     // only that name, so they join the list as candidates of their own.
     let Some(renamed) = Renamed::among(
@@ -86,7 +87,7 @@ async fn candidate_list(
         module.as_ref(),
         &candidates,
         anchor_file,
-        sources.policy(),
+        sources,
         cancel,
     )
     .await?
@@ -260,7 +261,7 @@ pub(in super::super) async fn verified_anchors(
         unverified,
         module,
         Arc::clone(&renamed.relays),
-        sources.policy(),
+        sources,
         cancel,
     )
     .await?;
@@ -305,7 +306,7 @@ impl Renamed {
         module: Option<&Arc<AnchorModule>>,
         reachable: &[String],
         anchor_file: &str,
-        policy: &PathPolicy,
+        sources: &mut SourceCache<'_>,
         cancel: &dyn CancellationCheck,
     ) -> Result<Option<Self>, LspFailure> {
         let Some(module) = module else {
@@ -319,11 +320,12 @@ impl Renamed {
         let mut relays = HashMap::<String, Vec<Arc<AnchorModule>>>::new();
         let mut pending = vec![(Arc::clone(module), reachable.to_vec())];
         while let Some((exporter, files)) = pending.pop() {
-            for relay in renamed_exports(files, exporter, policy, cancel).await? {
+            for relay in renamed_exports(files, exporter, sources, cancel).await? {
                 if !followed.insert(own(&relay)) {
                     continue;
                 }
                 let (relay_file, alias) = relay.export();
+                let policy = sources.policy();
                 let Some(spelling) = scope.files_spelling(alias, policy, cancel).await? else {
                     return Ok(None);
                 };
@@ -331,8 +333,14 @@ impl Renamed {
                     .into_iter()
                     .filter(|file| file != anchor_file && Path::new(file) != relay_file)
                     .collect();
-                let (reached, _) =
-                    split_reachable(importers, Some(Arc::clone(&relay)), policy, cancel).await?;
+                let (reached, _) = split_reachable(
+                    importers,
+                    Some(Arc::clone(&relay)),
+                    policy,
+                    Some(sources),
+                    cancel,
+                )
+                .await?;
                 for file in &reached {
                     relays
                         .entry(file.clone())

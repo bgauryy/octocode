@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isObject, pascal, type Json } from './json.ts';
 import { mergeDuplicateTypes } from './rust-merge.ts';
+import { unicodePatterns } from './rust-patterns.ts';
+export { unicodePatterns };
 import {
   keepReachable,
   namesThrough,
@@ -32,6 +34,13 @@ export const rustHeader = (fingerprint: string, schemaSha256: string): string =>
 pub const TOOL_TYPES_CONTRACT_FINGERPRINT: &str = ${JSON.stringify(fingerprint)};
 pub const TOOL_TYPES_SCHEMA_SHA256: &str = ${JSON.stringify(schemaSha256)};
 `;
+
+/** The base crate shares contract identity comments without duplicating the constants. */
+export const rustBaseHeader = (header: string): string =>
+  `${header
+    .split('\n')
+    .filter(line => line.startsWith('//'))
+    .join('\n')}\n`;
 
 function requireTypify(): void {
   let version = '';
@@ -303,10 +312,6 @@ export function renderRust(
     const calls = dispatch
       ? `\n${renderDispatch(dispatch.tools, dispatch.channels, dispatch.errorChannels, queryBranches(types, dispatch.tools))}`
       : '';
-    const comments = header
-      .split('\n')
-      .filter(line => line.startsWith('//'))
-      .join('\n');
     // Each base type has its one definition there; this crate names it through the re-export.
     const shared = [
       'error',
@@ -316,7 +321,7 @@ export function renderRust(
     ];
     return {
       types: `${header}pub use ::${BASE_CRATE}::{${shared.join(', ')}};\n${finished(types)}${calls}\n`,
-      base: `${comments}\n${finished(base)}\n`,
+      base: `${rustBaseHeader(header)}${finished(base)}\n`,
     };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -341,12 +346,4 @@ function finished(generated: string): string {
     )
     .join('\n');
   return `${unicodePatterns(generated)}\n${display}`;
-}
-
-/** JSON Schema patterns use Unicode mode in both admission and typed decoding. */
-function unicodePatterns(generated: string): string {
-  return generated.replace(
-    /::\s*regress\s*::\s*Regex\s*::\s*new\s*\(\s*("(?:\\.|[^"\\])*")\s*,?\s*\)/g,
-    '::regress::Regex::with_flags($1, "u")'
-  );
 }

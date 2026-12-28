@@ -1,0 +1,9 @@
+round,model,judge,X,Y,XQuality,XDepth,XSupported,YQuality,YDepth,YSupported,input,cached,output
+previous,Astra,Astra,mcp,gh,9,5,True,9,5,True,9753,5120,244
+previous,Astra,Sol,gh,mcp,9,4,True,10,4,True,9750,4864,292
+previous,Sol,Astra,mcp,gh,10,5,True,10,5,True,9510,5120,214
+previous,Sol,Sol,gh,mcp,10,5,True,10,5,True,9510,4864,249
+final,Astra,Astra,gh,mcp,10,5,True,10,5,True,9751,5120,209
+final,Astra,Sol,mcp,gh,10,4,True,10,4,True,9749,3840,309
+final,Sol,Astra,gh,mcp,10,5,True,10,5,True,9471,5120,192
+final,Sol,Sol,mcp,gh,10,5,True,10,5,True,9471,0,228

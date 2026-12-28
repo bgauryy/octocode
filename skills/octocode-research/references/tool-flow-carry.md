@@ -7,13 +7,26 @@ Load when evidence moves between local code, packages and GitHub, or a route has
 | Import in local code | symbol + hit line | `lspSearch` definition | The installed file in `node_modules` |
 | Lockfile or installed `package.json` | `packageName`, `version` | `artifactSearch` resolve | `owner`, `repo`, `ref`, `verification` |
 | Lockfile or installed `package.json` | `ecosystem`, `packageName`, `version` | `securityCheck` package | `affected`, `upgradeTo` and CVE ids at that version (the `answer` sentence lists up to five; every advisory's `cves` is in the details, `advisories[].cves`) |
-| Resolved `ref` | `ref` | `ghStructure`, then `ghGetFileContent` | Source of that exact release |
+| Resolved `ref` | `ref` and a known path | `ghGetFileContent` directly. Use `ghStructure` for missing paths | Source at that revision |
 | Two resolved versions | `baseRef`, `headRef` | `ghGetHistoryItem` compare | What changed between releases |
-| Commit SHA + paths | `ref`, `include`, `materialize:true` | `ghStructure` | `location.path` for local tools |
+| Snapshot of named paths | `ref`, `include`, `materialize:true` | `ghStructure` | `location.path` for local tools |
+| Git checkout, even for one directory | `ref`, `paths` for a sparse checkout | `ghCloneRepo` | `path` and `commitSha` |
 | Local path + git remote | `owner`, `repo`, `path` | `ghSearchHistory` commit | Commits that touched it, then their PRs |
 | A line in local code | `<start>,<end>:<path>`; else `path` | `git log -L` when a shell is available; else `ghSearchHistory` commit, then `ghGetHistoryItem` patches with `include` | The commit, then its PR |
 | History `files` row | path + commit as `ref` | `ghGetFileContent` | The code at that revision |
 | Local or GitHub path | `source` | `clasify` | A screen of unread files, then `next.read` |
+
+## Batch pinned reads
+
+Group independent files in one `ghGetFileContent` call. Use one row per owner, repository, commit and path. Combine overlapping spans within a row. Subtract only lines already verified at that same source. A search hit, outline, masked value or partial page leaves the unread lines open.
+
+For example, you need lines 3–8 and 15, and already verified 5–6 at this commit. Request the three gaps together.
+
+```sh
+octocode-mcp ghGetFileContent '{"queries":[{"owner":"BurntSushi","repo":"ripgrep","ref":"e50df40a1967708b9781486b1c017e48040bceb0","path":"README.md","view":"content","ranges":[{"startLine":3,"endLine":4},{"startLine":7,"endLine":8},{"startLine":15,"endLine":15}]}]}'
+```
+
+Check each row for errors, revision and returned lines. Follow required continuations unchanged. Keep gaps explicit when the evidence stops short. For behavior claims, read the caller and relevant exits before deciding.
 
 ## Route conditions
 
@@ -24,7 +37,7 @@ Load when evidence moves between local code, packages and GitHub, or a route has
 - **`ghSearchCode` requires `owner`.** With no owner, start from `artifactSearch` or `ghSearchRepo`; never guess.
 - **Match search scope to the claim.** LSP references can reach workspace importers beyond the anchor package; graph, AST and text stay within their requested paths.
 - **AST and graph edges are candidates.** Check grammar capabilities, parse assessment and scan coverage, then confirm with LSP. Empty LSP while `analysisContext` reports errors is not absence.
-- **Graph needs the workspace.** When listed, `graphBuild` rejects a materialized or cloned path outside it; use AST and text there.
+- **Graph scope.** By default `graphBuild` requires a path in the workspace. A readable clone or materialized tree outside it needs `OCTOCODE_GRAPH_HOME` set to a writable directory outside the scan. Otherwise use AST and text there.
 - **Materialize until `location.coverage.state` is `complete`.** A large selection returns `partial`; follow `next.continueMaterialize`.
 - **Fetched code has no LSP by default.** Text and AST work on materialized and cloned trees. `lspSearch` refuses them (`errorCode:"policy"`), and any root holding them, because a server can run repository code; only the user's `lsp.trustFetchedCode` opts in. With it on, LSP reports `inferredProject` without a tsconfig and `documentAnalysisErrors` when imported files were left out, so include project config and the source tree, then read `coverage`. A whole-repo claim needs `ghCloneRepo` (CLI, or MCP with `OCTOCODE_ENABLE_CLONE` and the local tools on); sparse paths limit what it proves.
 - **Discussion lives only on GitHub.** Prefer a local checkout for code; use `ghGetHistoryItem` for PR intent.

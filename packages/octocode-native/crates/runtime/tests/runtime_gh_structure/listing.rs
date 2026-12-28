@@ -3,38 +3,42 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
-/// Tree-only fields have no effect on refs and languages (ref also on
-/// languages): the row is not refused, and a warning names the dropped field.
+/// A field only a tree takes: one that cannot change which refs or languages
+/// come back is left out with a warning that names it, and one that narrows
+/// (a path, a ref) refuses the call and names the operations that take it.
 #[tokio::test]
-async fn refs_and_languages_drop_tree_fields_with_a_warning() {
+async fn refs_and_languages_refuse_a_tree_scope_and_drop_what_only_shapes() {
     let workspace = Workspace::new();
     let runtime = workspace.runtime(&[("GITHUB_API_URL", "http://127.0.0.1:9/api/v3".into())]);
-    for (operation, field) in [
-        ("refs", json_fixture(r#"{"path": "src"}"#)),
-        ("refs", json_fixture(r#"{"materialize": true}"#)),
-        ("languages", json_fixture(r#"{"ref": "main"}"#)),
+    let row = |operation: &str, field: &str, value: serde_json::Value| {
+        let mut row = json!({"owner": "a", "repo": "b", "operation": operation});
+        row[field] = value;
+        row
+    };
+    for (operation, field, value) in [
+        ("refs", "path", json!("src")),
+        ("languages", "ref", json!("main")),
     ] {
-        let mut query = json!({"owner": "a", "repo": "b", "operation": operation});
-        for (key, value) in field.as_object().expect("field") {
-            query[key] = value.clone();
-        }
-        let out = call(&runtime, "ghStructure", query)
+        let refused = call(&runtime, "ghStructure", row(operation, field, value))
             .await
-            .expect("a field with no effect does not refuse the row");
-        let key = field
-            .as_object()
-            .expect("field")
-            .keys()
-            .next()
-            .expect("field name");
-        let said = out.structured_content["warnings"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|warning| warning.as_str())
-            .any(|warning| warning.contains(&format!("{key} dropped: it needs operation")));
-        assert!(said, "{operation} {key}: {}", out.structured_content);
+            .expect_err("a scope the listing cannot apply");
+        let text = format!("{refused:?}");
+        assert!(text.contains(field) && text.contains("tree"), "{text}");
     }
+    let out = call(
+        &runtime,
+        "ghStructure",
+        row("refs", "materialize", json!(true)),
+    )
+    .await
+    .expect("a field that shapes nothing does not refuse the row");
+    let said = out.structured_content["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|warning| warning.as_str())
+        .any(|warning| warning.contains("materialize dropped: it needs operation tree"));
+    assert!(said, "{}", out.structured_content);
     runtime.close().await;
 }
 
@@ -76,6 +80,37 @@ async fn languages_list_bytes_per_language_largest_first() {
     runtime.close().await;
 }
 
+/// The languages reply states its unit and the default branch the bytes
+/// belong to, with the commit that branch stands at.
+#[tokio::test]
+async fn languages_state_bytes_as_the_unit_with_the_branch_and_commit() {
+    let server = MockServer::builder().start().await;
+    mount_head_at_sha(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/languages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(r#"{"Rust":9000}"#)
+                .insert_header("content-type", "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let workspace = Workspace::new();
+    let runtime = github(&workspace, &server);
+    let outcome = call(
+        &runtime,
+        "ghStructure",
+        json_fixture(r#"{"owner": "a", "repo": "b", "operation": "languages"}"#),
+    )
+    .await
+    .expect("languages");
+    let data = row_data(&outcome);
+    assert_eq!(data["unit"], "bytes", "{data}");
+    assert_eq!(data["defaultBranch"], "main", "{data}");
+    assert_eq!(data["commitSha"], SHA, "{data}");
+    runtime.close().await;
+}
+
 /// A listing states each file's size, in the structureSearch entry
 /// form `"<name> (<bytes>)"`; a folder is `"<name>/"` and dates key bare names.
 #[tokio::test]
@@ -107,7 +142,7 @@ async fn a_listing_states_each_file_size() {
     .expect("listing");
     let data = row_data(&outcome);
     assert_eq!(
-        data["files"][0]["files"],
+        data["files"],
         json_fixture(r#"["big (1).bin (400000)", "small.rs (10)", "src/"]"#),
         "{data}"
     );
@@ -125,10 +160,10 @@ async fn caller_supplied_progress_is_rejected_before_provider_dispatch() {
     let workspace = Workspace::new();
     let runtime = github(&workspace, &server);
     for (operation, field) in [
-        ("tree", "page"),
+        ("tree", "rowOffset"),
         ("tree", "pageSize"),
         ("tree", "materializeOffset"),
-        ("refs", "page"),
+        ("refs", "rowOffset"),
     ] {
         let mut query = json!({"operation":operation,"owner":"a","repo":"b"});
         query[field] = json!(2);
@@ -339,10 +374,9 @@ async fn a_busy_answer_cache_leaves_the_response_whole_and_quiet() {
             .contains(&workspace.home.display().to_string()),
         "{envelope}"
     );
+    // The root's own entries are names in `files`.
     assert_eq!(
-        row_data(&outcome)["files"][0]["files"]
-            .as_array()
-            .map(Vec::len),
+        row_data(&outcome)["files"].as_array().map(Vec::len),
         Some(2)
     );
     runtime.close().await;

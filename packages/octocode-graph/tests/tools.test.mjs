@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { pagedTool, rowsOf } from '../src/runtime/tools.ts';
+import { pagedTool, readResponse, responseShape, rowsOf } from '../src/runtime/tools.ts';
 import { graphBuild, readGraph } from '../src/runtime/graph-pages.ts';
 
 const next = (cursor, tool = 'lspSearch') => ({ kind: 'continue', tool, input: { cursor } });
@@ -42,9 +42,93 @@ test('tool response fragments reconstruct nested sites, text and mixed batch row
   assert.deepEqual(files[0].matches[0].sites, [{ line: 7 }, { line: 8 }]);
 });
 
+test('a later fragment states required evidence its first fragment delivered as an empty string: the first value holds', async () => {
+  const fragment = (part, label, detail) => row({ meta: { label }, files: [{ path: 'a.ts', matches: [{ symbolName: 't', line: 4, detail }] }] }, { part, of: 2, ...(part > 1 ? { text: '/data/files/0/matches/0/detail' } : {}) });
+  const pages = (later) => ({ first: response([fragment(1, 'first', 'ab')], 'p2'), p2: response([fragment(2, later, 'cd')]) });
+  const result = await pagedTool('lspSearch', {}, { run: fake(pages(''), []), collectionPaths });
+  assert.deepEqual(rowsOf(result, 'meta'), [{ label: 'first' }]);
+  assert.equal(rowsOf(result, 'files')[0].matches[0].detail, 'abcd');
+  await assert.rejects(pagedTool('lspSearch', {}, { run: fake(pages('second'), []), collectionPaths }), /disagrees/);
+});
+
+// A listing folds its entries by folder, `{"<folder>/": [entries]}`, and the contract spells that member `*~1`: any key
+// that ends in `/`. A folder split across parts appends its entries; any other repeated list is still context.
+test('a folder group split across parts joins into one folder', async () => {
+  const folders = ['/data/files', '/data/files/*/*~1', '/data/files/*/*~1/*/matches'];
+  const at = { array: '/data/files', index: 0 };
+  const read = (parts, calls = []) => readResponse('lspSearch', {}, {
+    run: fake(Object.fromEntries(parts.map(([files, marker], i) => [i ? `p${i}` : 'first',
+      response([row({ files }, { part: i + 1, of: parts.length, ...marker })], i + 1 < parts.length ? `p${i + 1}` : undefined)])), calls),
+    collectionPaths: folders,
+  });
+  const names = await read([
+    [[{ 'src/runtime/': ['all-pages.ts (lines 6|38)', 'lib.ts (lines 26)'] }]],
+    [[{ 'src/runtime/': ['tools.ts (5, lines 4|238)'] }, { 'tests/': ['a.mjs (1)'] }], { continues: at }],
+  ]);
+  assert.deepEqual(names.results[0].data.files, [
+    { 'src/runtime/': ['all-pages.ts (lines 6|38)', 'lib.ts (lines 26)', 'tools.ts (5, lines 4|238)'] },
+    { 'tests/': ['a.mjs (1)'] },
+  ]);
+  // The split falls inside an entry of the folder: the marker's route names the folder by its escaped key.
+  const inside = await read([
+    [[{ 'src/': [{ path: 'a.ts', matches: ['1:x'] }, { path: 'b.ts', matches: ['2:y'] }] }]],
+    [[{ 'src/': [{ path: 'b.ts', matches: ['9:z'] }, { path: 'c.ts', matches: ['3:w'] }] }], { continues: { array: '/data/files/0/src~1', index: 1 } }],
+  ]);
+  assert.deepEqual(inside.results[0].data.files, [{ 'src/': [
+    { path: 'a.ts', matches: ['1:x'] }, { path: 'b.ts', matches: ['2:y', '9:z'] }, { path: 'c.ts', matches: ['3:w'] },
+  ] }]);
+  await assert.rejects(read([
+    [[{ path: 'a.ts', tags: ['x'] }]],
+    [[{ path: 'a.ts', tags: ['y'] }], { continues: at }],
+  ]), /context disagrees at \/data\/files\/0\/tags/, 'a list of a file row is no folder');
+});
+
+test('a reply counts the entries of its folder groups, not the folders', () => {
+  const files = [{ 'src/': ['a.ts', 'b.ts', 'c.ts'] }, { 'tests/': ['a.mjs'] }, 'README.md', { path: 'x.ts', matches: ['1:a', '2:b'] }];
+  assert.equal(responseShape(response([row({ files })])).rows, 3 + 1 + 1 + 2);
+});
+
+// Every caller takes the joined row as the whole row, so a walk that starts inside one is refused, and says why.
+test('a walk that starts inside a row is refused by naming the parts it never read', async () => {
+  const pages = { first: response([row({ files: [{ path: 'b.ts' }] }, { part: 2, of: 3, continues: { array: '/data/files', index: 0 } })]) };
+  await assert.rejects(readResponse('lspSearch', { cursor: 'first' }, { run: fake(pages, []), collectionPaths }),
+    /starts at part 2 of 3.*without the cursor/);
+});
+
+// A warning a later page's rows share stands on that page's envelope alone: the combined reply is its only other place.
+test('the combined reply keeps every page warning once, in page order', async () => {
+  const page = (envelope, index, cursor) => ({ ...envelope, ...response([row({ a: index }, null, index)], cursor) });
+  const walk = (...envelopes) => {
+    const last = envelopes.length - 1;
+    return Object.fromEntries(envelopes.map((e, i) => [i ? `p${i}` : 'first', page(e, i, i < last ? `p${i + 1}` : undefined)]));
+  };
+  const read = (pages) => readResponse('localFetch', {}, { run: fake(pages, []), collectionPaths });
+  const reply = await read(walk({ warnings: ['one'] }, { warnings: ['one', 'two'], hints: ['retry'] }, { warnings: ['three'] }));
+  assert.deepEqual(reply.warnings, ['one', 'two', 'three']);
+  assert.deepEqual(reply.hints, ['retry']);
+  assert.deepEqual(reply.results.map(r => r.index), [0, 1, 2]);
+  assert.deepEqual((await read(walk({}, { warnings: ['late'] }))).warnings, ['late'], 'a warning only a later page states');
+  assert.equal('warnings' in (await read(walk({}, {}))), false);
+});
+
+// Each page's shared.data is already in that page's rows, so the combined reply states none: kept from page 1, it
+// would restate every row's facts and give a later page's rows facts their own page did not share.
+test('the combined reply states no shared data its rows already hold', async () => {
+  const pages = {
+    first: { shared: { data: { commitSha: 'c', worktree: 'modified' } }, ...response([row({ a: 1 })], 'p2') },
+    p2: { shared: { data: { commitSha: 'c' } }, ...response([row({ a: 2 }, null, 1)]) },
+  };
+  const reply = await readResponse('localFetch', {}, { run: fake(pages, []), collectionPaths });
+  assert.equal('shared' in reply, false, JSON.stringify(reply));
+  assert.deepEqual(reply.results, [
+    { index: 0, data: { a: 1, commitSha: 'c', worktree: 'modified' } },
+    { index: 1, data: { a: 2, commitSha: 'c' } },
+  ]);
+});
+
 test('an unfinished or out-of-order response fragment cannot claim completeness', async () => {
   for (const part of [{ part: 1, of: 2 }, { part: 2, of: 2 }]) {
-    await assert.rejects(pagedTool('astSearch', {}, { run: async () => response([row({ symbols: [] }, part)]) }), /fragment|part/i);
+    await assert.rejects(pagedTool('structureSearch', {}, { run: async () => response([row({ symbols: [] }, part)]) }), /fragment|part/i);
   }
 });
 
@@ -129,10 +213,10 @@ test('text fragments preserve repeated atomic provenance arrays exactly once', a
 
 test('recursive schema collection references append nested evidence, including duplicate occurrences', async () => {
   const pages = {
-    first:response([row({symbols:[{symbolName:'root',members:[{symbolName:'container',members:[{symbolName:'same'}]}]}]},{part:1,of:2})],'tail','astSearch'),
+    first:response([row({symbols:[{symbolName:'root',members:[{symbolName:'container',members:[{symbolName:'same'}]}]}]},{part:1,of:2})],'tail','structureSearch'),
     tail:response([row({symbols:[{symbolName:'root',members:[{symbolName:'container',members:[{symbolName:'same'}]}]}]},{part:2,of:2,continues:{array:'/data/symbols/0/members',index:0}})]),
   };
-  const [page] = await pagedTool('astSearch',{}, {run:fake(pages,[]),collectionPaths:['/data/symbols','/data/symbols/*/members'],collectionRefs:[{path:'/data/symbols/*/members/*',target:'/data/symbols/*'}]});
+  const [page] = await pagedTool('structureSearch',{}, {run:fake(pages,[]),collectionPaths:['/data/symbols','/data/symbols/*/members'],collectionRefs:[{path:'/data/symbols/*/members/*',target:'/data/symbols/*'}]});
   assert.deepEqual(page.results[0].data.symbols[0].members[0].members,[{symbolName:'same'},{symbolName:'same'}]);
 });
 
@@ -167,9 +251,9 @@ test('a hoisted build response selects its published receipt after progress slic
 test('a failed continuation cannot mix old rows with a restarted snapshot', async () => {
   const calls = [];
   const pages = {
-    first:response([row({files:[{dir:'.',files:['old.ts']}],next:{nextPage:next('stale','structureSearch')}})]),
+    first:response([row({files:['old.ts'],next:{nextPage:next('stale','structureSearch')}})]),
     stale:response([{index:0,status:'error',data:{errorCode:'staleSnapshot',error:'scope changed',next:{restart:{kind:'continue',tool:'structureSearch',input:{cursor:'restart'}}}}}]),
-    restart:response([row({files:[{dir:'.',files:['new.ts']}]})]),
+    restart:response([row({files:['new.ts']})]),
   };
   await assert.rejects(pagedTool('structureSearch',{}, {run:fake(pages,calls)}), /staleSnapshot/);
   assert.deepEqual(calls,['first','stale'],'a restart requires discarding the old walk first');
@@ -177,7 +261,7 @@ test('a failed continuation cannot mix old rows with a restarted snapshot', asyn
 
 test('top-level tool failures reject before pages or recovery calls are emitted', async () => {
   let emitted = 0, called = 0;
-  await assert.rejects(pagedTool('astSearch',{}, {run:async()=>{called++;return {errorCode:'executionFailed',error:'parser failed',next:{restart:next('restart','astSearch')}};},onPage:()=>emitted++}), /executionFailed/);
+  await assert.rejects(pagedTool('structureSearch',{}, {run:async()=>{called++;return {errorCode:'executionFailed',error:'parser failed',next:{restart:next('restart','structureSearch')}};},onPage:()=>emitted++}), /executionFailed/);
   assert.equal(emitted,0);
   assert.equal(called,1);
 });
@@ -229,4 +313,19 @@ test('graph cursor pages must retain the selected snapshot and the exact total',
       tail:response([row({graph:{id},pagination:{total},rows:['b']})])};
     await assert.rejects(readGraph({operation:'find'}, {run:fake(pages,[])}), /snapshot|total/i);
   }
+});
+
+test('a streamed listing can stop at a complete result before requesting its next cursor', async () => {
+  const seen = [];
+  await assert.rejects(pagedTool('structureSearch', {}, {
+    run: async (_tool, input) => {
+      seen.push(input);
+      return response([row({files:['src/a.ts','src/b.ts']})], 'more', 'structureSearch');
+    },
+    onResult: result => {
+      if (result.data.files.length > 1) throw new Error('source budget exceeded');
+    },
+    retainPages: false,
+  }), /source budget/);
+  assert.equal(seen.length,1);
 });

@@ -13,23 +13,32 @@ pub(in crate::lsp_search) async fn sync_document(
     target: &Target,
     document: Option<&source::Source>,
     sources: &mut SourceCache<'_>,
-    client: &octocode_engine::lsp::client::NativeLspClient,
+    client: &octocode_lsp::client::NativeLspClient,
     cancel: &dyn CancellationCheck,
 ) -> Result<Option<Readiness>, Exit> {
     if let Some(document) = document {
         let path = target.path.clone();
         // A building index is no load to wait for: the row says it is partial.
         let synced = if lsp_search_query::op(query) == Op::DocumentSymbols || client.is_indexing() {
-            cancellable(cancel, client.open_document(path, &document.content))
-                .await?
-                .map(|()| None)
+            cancellable(
+                cancel,
+                client.open_document_stamped(path, &document.content, document.stamp),
+            )
+            .await?
+            .map(|()| None)
         } else {
             reporting(
                 "Indexing with",
                 &target.config,
                 cancellable(
                     cancel,
-                    client.open_document_and_wait(path, &document.content, None, None),
+                    client.open_document_and_wait_stamped(
+                        path,
+                        &document.content,
+                        document.stamp,
+                        None,
+                        None,
+                    ),
                 ),
             )
             .await?
@@ -51,21 +60,33 @@ pub(in crate::lsp_search) async fn sync_document(
         // A monorepo directory is searched member by member when the query
         // runs (`ops::member_symbols`); any other directory opens its one
         // representative.
-        if crate::lsp_search::ops::directory_members(&target.path, &target.config.workspace_root)
-            .is_some()
+        if crate::lsp_search::ops::directory_members_with_options(
+            &target.path,
+            &target.config.workspace_root,
+            &target.fallback.discovery,
+        )
+        .is_some()
         {
             return Ok(None);
         }
-        if let Some(representative) =
-            directory_representative(&target.path, &target.config.workspace_root)
-            && let Some(source) = sources.get(&representative).await
+        if let Some(representative) = octocode_lsp::config::directory_representative_with_options(
+            &target.path,
+            &target.config.workspace_root,
+            &target.fallback.discovery,
+        ) && let Some(source) = sources.get(&representative).await
         {
             let opened = reporting(
                 "Indexing with",
                 &target.config,
                 cancellable(
                     cancel,
-                    client.open_document_and_wait(representative, &source.content, None, None),
+                    client.open_document_and_wait_stamped(
+                        representative,
+                        &source.content,
+                        source.stamp,
+                        None,
+                        None,
+                    ),
                 ),
             )
             .await?;

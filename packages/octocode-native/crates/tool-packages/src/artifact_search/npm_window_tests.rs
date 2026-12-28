@@ -669,3 +669,19 @@ async fn a_one_keyword_npm_walk_reaches_every_row_npm_serves() {
         );
     }
 }
+
+#[tokio::test]
+async fn an_anded_npm_sparse_search_prefetches_consecutive_windows_in_parallel() {
+    // Match only at row 800 across 1,000 rows: window 0 (0..250) is empty,
+    // then wave 1 prefetches windows 250..500, 500..750, 750..1000 concurrently
+    // and finds row 800 without sequential window-by-window stalls.
+    let server = npm_terms(1_000, &[800]).await;
+    let first = npm_terms_page(&server, 1).await;
+    assert_eq!(
+        first["artifacts"][0]["packageName"], "by-text-800",
+        "{first}"
+    );
+    let (names, pages) = npm_terms_walk(&server, 20).await;
+    assert_eq!(names, ["by-text-800"]);
+    assert_eq!(pages, 1);
+}

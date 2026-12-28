@@ -33,14 +33,11 @@ async fn a_credential_named_github_image_is_withheld_before_any_fetch() {
             "query":{"owner":"octo","repo":"demo","path":file}});
         query
     };
-    for allow in ["withhold", "allow"] {
+    {
         let runtime = runtime(
             &workspace,
             &server,
-            &[
-                ("GITHUB_API_URL", format!("{}/api/v3", github.uri())),
-                ("OCTOCODE_CREDENTIAL_FILES", allow.to_owned()),
-            ],
+            &[("GITHUB_API_URL", format!("{}/api/v3", github.uri()))],
         );
         for file in [".Env.Prod", "KEY.PEM", "a/.ssh/config", "server.pem"] {
             let out = clasify(&runtime, vec![image(file), image("photo.png")]).await;
@@ -165,7 +162,12 @@ async fn github_image_resolves_the_commit_and_pins_its_capture() {
         out["results"][0]["data"]["assets"]["image_a"]["source"]["query"]["ref"], sha,
         "{out}"
     );
-    let again = clasify(&runtime, vec![query.clone()]).await;
+    // Its own wording: an identical evaluation is reused, never sent, and
+    // this repeat must reach the provider.
+    let mut reworded = query.clone();
+    reworded["questions"]["visible"]["instructions"] =
+        json!("Does image_a contain visible content, however small?");
+    let again = clasify(&runtime, vec![reworded]).await;
     assert!(again["results"][0]["data"].get("replayed").is_none());
     assert_eq!(
         again["results"][0]["data"]["assets"]["image_a"]["sourceDigest"],

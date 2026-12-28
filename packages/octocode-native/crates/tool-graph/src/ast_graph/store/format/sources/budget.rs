@@ -18,12 +18,11 @@ pub(super) struct Budget<'a> {
     ticks: std::cell::Cell<u32>,
 }
 
-/// Source steps between polls of the request's cancellation and deadline.
-/// A step is a few instructions, while a poll can take the request's lock:
-/// a stop is still seen within microseconds. Tests poll every step, so
+/// Source steps between polls of the request's cancellation and deadline
+/// ([`crate::ast_graph::limits::POLL_STEPS`]). Tests poll every step, so
 /// their poll counts name exact stopping points.
 #[cfg(not(test))]
-pub(super) const POLL: u32 = 256;
+pub(super) const POLL: u32 = crate::ast_graph::limits::POLL_STEPS;
 #[cfg(test)]
 pub(super) const POLL: u32 = 1;
 impl<'a> Budget<'a> {
@@ -207,7 +206,7 @@ impl<'a, 'b, 'c> Input<'a, 'b, 'c> {
             .take(len)
             .map_err(|_| invalid("truncated source string"))?;
         let value =
-            std::str::from_utf8(value).map_err(|_| invalid("source string is not UTF-8"))?;
+            simdutf8::basic::from_utf8(value).map_err(|_| invalid("source string is not UTF-8"))?;
         self.budget.string(value)
     }
     pub(super) fn finish(&self) -> Result<(), SourceError> {

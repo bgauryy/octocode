@@ -308,10 +308,9 @@ fn budget_sized_file_pages_pin_their_grid_on_the_continuation() {
     assert!(out["calls"].get("readPatches").is_none(), "{out}");
 }
 
-/// A page block's cursor rides the `next` continuation it was read into,
-/// never the block, and `hasMore` beside that continuation already says the
-/// rest is unread: `isPartial` is set only for an axis no continuation
-/// reaches.
+/// A page block's cursor is read into its `next` continuation, and `hasMore`
+/// beside that continuation already says the rest is unread: `isPartial` is
+/// set only for an axis no continuation reaches.
 #[test]
 fn cursors_ride_next_and_is_partial_marks_only_unreached_axes() {
     let pr = HistoryItemRequest::from_row(json_fixture(
@@ -347,8 +346,6 @@ fn cursors_ride_next_and_is_partial_marks_only_unreached_axes() {
     assert_eq!(pr_page(&out, "files")["input"]["queries"][0]["page"], 2);
     assert_eq!(pr_page(&out, "body")["input"]["queries"][0]["offset"], 10);
     let pages = &out["pullRequests"][0]["sectionPagination"];
-    assert!(pages["body"].get("nextOffset").is_none(), "{out}");
-    assert!(pages["files"].get("nextPage").is_none(), "{out}");
     assert_eq!(pages["files"]["hasMore"], true, "{out}");
     // More to read and no cursor: nothing reaches it.
     let mut out = json_fixture(
@@ -388,12 +385,6 @@ fn cursors_ride_next_and_is_partial_marks_only_unreached_axes() {
     assert_eq!(
         row_page(&out, "issues", "comments")["input"]["queries"][0]["page"],
         2
-    );
-    assert!(
-        out["issues"][0]["sectionPagination"]["comments"]
-            .get("nextPage")
-            .is_none(),
-        "{out}"
     );
 }
 

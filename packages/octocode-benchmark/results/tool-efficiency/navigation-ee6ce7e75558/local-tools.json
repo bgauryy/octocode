@@ -1,0 +1,13 @@
+{
+  "started": "2026-12-28T14:34:14+00:00",
+  "host": "macOS-26.5.2-arm64-arm-64bit-Mach-O",
+  "rounds": 12,
+  "node": "v26.4.0",
+  "languageServerOnPath": "6.1.0",
+  "sha256": {
+    "csv": "661385c4f156947ee9b7505657933daacfdec2c5562c0524af90903858258607",
+    "manifest": "424fcbd44abda09984d4629bf79d91f0807d6b1a03bcc13344076d086203f9ce",
+    "harness": "bb423635ca404edfc09caf28b29470c2069b978f48d23eb31420c32096377bba",
+    "script": "09d11825cb5cb4006cbe53d4602e8e22c504c4cb982e182cb4a6c3185824ea05"
+  }
+}

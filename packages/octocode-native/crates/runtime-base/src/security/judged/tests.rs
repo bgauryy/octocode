@@ -61,12 +61,15 @@ fn a_changed_or_moved_leaf_is_gated_again() {
     let mut marks = JudgedLeaves::default();
     marks.mark(CONTENT, judged(FRAGMENT));
     let changed = format!("{FRAGMENT}// hint\n");
+    let unmarked = |text: &str| seal(row(text), &JudgedLeaves::default());
     let sealed = seal(row(&changed), &marks);
     assert_ne!(sealed["results"][0]["data"]["content"], changed.as_str());
+    assert_eq!(sealed, unmarked(&changed));
     let mut elsewhere = JudgedLeaves::default();
     elsewhere.mark("/results/0/data/other", judged(FRAGMENT));
     let sealed = seal(row(FRAGMENT), &elsewhere);
     assert_ne!(sealed["results"][0]["data"]["content"], FRAGMENT);
+    assert_eq!(sealed, unmarked(FRAGMENT));
 }
 
 /// Nothing in the value can mark a leaf: look-alike keys are plain data.
@@ -77,7 +80,9 @@ fn look_alike_keys_in_the_value_mark_nothing() {
     value["results"][0]["data"]["judgedLeaves"] = json!([[CONTENT, "digest"]]);
     value["results"][0]["judged"] = json!({"pointer": CONTENT});
     let sealed = seal(value, &JudgedLeaves::default());
+    let unmarked = seal(row(FRAGMENT), &JudgedLeaves::default());
     assert_ne!(sealed["results"][0]["data"]["content"], FRAGMENT);
+    assert_eq!(sealed.pointer(CONTENT), unmarked.pointer(CONTENT));
 }
 
 /// A text that is no piece of the judged source is never marked, and a
@@ -148,25 +153,6 @@ fn a_cut_shows_the_whole_source_judgment_at_its_place() {
     });
 }
 
-/// A fragment is placed by its line and column, in whatever unit the tool
-/// counts.
-#[test]
-fn a_fragment_is_placed_and_never_judged_alone() {
-    let judged = keyed();
-    let quoted = format!("\"{VALUE}\"");
-    for column in [Some(2), None] {
-        let (shown, placed) = judged.fragment(3, column, &quoted);
-        assert!(placed);
-        assert!(!shown.contains(VALUE), "{shown}");
-    }
-    let code = "  token: <string>raw,";
-    assert_eq!(judged.fragment(6, Some(0), code), (code.into(), true));
-    // Text that is not the source's at its place is judged by its lines.
-    assert_eq!(judged.fragment(4, None, "edited").0, "edited");
-    assert!(!judged.fragment(3, None, "edited").0.contains("edited"));
-    assert!(judged.fragment(99, None, "x").0.contains("REDACTED"));
-}
-
 /// A fact with no place (a stored name) shows no value the pass replaced.
 #[test]
 fn a_placeless_fact_is_scrubbed_of_the_redacted_values() {
@@ -178,6 +164,59 @@ fn a_placeless_fact_is_scrubbed_of_the_redacted_values() {
         "{scrubbed}"
     );
     assert_eq!(judged.scrubbed("getGitHubToken"), None);
+}
+
+/// A row masked in place hides each value the pass replaced wherever it
+/// shows source or quotes it, and keeps every path, file name and call: a
+/// place that holds a hidden word must still open. The value is fake.
+#[test]
+fn a_masked_row_hides_the_values_and_keeps_every_place_and_call() {
+    let judged = keyed();
+    let call = json!({"tool": "localFetch", "input": {"queries": [{"path": VALUE}]}});
+    let mut row = json!({
+        "path": VALUE,
+        "root": format!("/w/{VALUE}"),
+        "files": [
+            format!("{VALUE}/b.rs"),
+            {(format!("{VALUE}/")): [VALUE]},
+            {"path": VALUE, "matches": [
+                format!("3:\"{VALUE}\""),
+                "4:const label = \"plain\";",
+                {"line": 3, "value": VALUE, "metavars": {"V": VALUE}},
+            ]},
+        ],
+        "hover": {"path": VALUE, "contents": {"value": format!("const K: &str = \"{VALUE}\"")}},
+        "warnings": [format!("cannot parse \"{VALUE}\"")],
+        "next": {"read": call.clone()},
+        "related": [call],
+    });
+    let before = row.clone();
+    assert!(judged.mask_row(&mut row));
+    for kept in [
+        "/path",
+        "/root",
+        "/files/0",
+        "/files/1",
+        "/files/2/path",
+        "/files/2/matches/1",
+        "/hover/path",
+        "/next",
+        "/related",
+    ] {
+        assert_eq!(row.pointer(kept), before.pointer(kept), "{kept}: {row}");
+    }
+    for hidden in [
+        "/files/2/matches/0",
+        "/files/2/matches/2",
+        "/hover/contents",
+        "/warnings",
+    ] {
+        let shown = row.pointer(hidden).expect("kept").to_string();
+        assert!(!shown.contains(VALUE), "{hidden}: {row}");
+        assert!(shown.contains("[REDACTED"), "{hidden}: {row}");
+    }
+    let mut plain = json!({"matches": ["4:const label = \"plain\";"]});
+    assert!(!judged.mask_row(&mut plain), "{plain}");
 }
 
 /// A request judges a source once, and the gate honors the texts it showed.
@@ -203,5 +242,41 @@ fn a_request_judges_a_source_once_and_its_shown_texts_pass_the_gate() {
     assert_ne!(
         seal(row(&other), &marks)["results"][0]["data"]["content"],
         other.as_str()
+    );
+}
+
+#[test]
+fn mask_row_spans_masks_clipped_long_lines_and_sub_node_captures() {
+    let judged = keyed();
+    let partial_prefix = &VALUE[..16];
+    let clipped_line = format!("3:  \"{partial_prefix}...");
+    let mut row = json!({
+        "matches": [
+            clipped_line,
+            {"line": 3, "value": partial_prefix, "metavars": {"PART": partial_prefix}},
+            "4:const label = \"plain\";",
+        ]
+    });
+    assert!(judged.mask_row_spans(&mut row));
+    let shown_clipped = row["matches"][0].as_str().expect("clipped");
+    assert!(
+        !shown_clipped.contains(partial_prefix) && shown_clipped.contains("[REDACTED"),
+        "clipped line overlapping redacted span must be masked: {shown_clipped}"
+    );
+    let shown_sub = row["matches"][1]["value"].as_str().expect("sub value");
+    assert!(
+        !shown_sub.contains(partial_prefix) && shown_sub.contains("[REDACTED"),
+        "sub-node capture overlapping redacted span must be masked: {shown_sub}"
+    );
+    let shown_meta = row["matches"][1]["metavars"]["PART"]
+        .as_str()
+        .expect("meta");
+    assert!(
+        !shown_meta.contains(partial_prefix) && shown_meta.contains("[REDACTED"),
+        "metavar overlapping redacted span must be masked: {shown_meta}"
+    );
+    assert_eq!(
+        row["matches"][2], "4:const label = \"plain\";",
+        "clean line outside redacted spans must stay intact"
     );
 }

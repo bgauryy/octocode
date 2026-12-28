@@ -89,18 +89,23 @@ async fn a_cross_fork_compare_pins_its_head_to_a_commit() {
     });
     assert_eq!(narrow.get("kind"), None, "{data}");
     assert_eq!(narrow["input"]["queries"][0]["ref"], FORK_HEAD_SHA);
-    Mock::given(method("GET"))
-        .and(path("/api/v3/repos/a/b/commits"))
-        .and(query_param("sha", FORK_HEAD_SHA))
-        .and(query_param("path", "lib/"))
-        .and(query_param("since", "2024-03-01T10:00:00Z"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!([commit_row(FORK_HEAD_SHA, "scoped change")])),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
+    // The listing's first page, and beside it the list's size read (one
+    // row per page), which a page that is the whole list may drop unsent.
+    for (size_read, sent) in [(false, 1..=1), (true, 0..=1)] {
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/a/b/commits"))
+            .and(query_param("sha", FORK_HEAD_SHA))
+            .and(query_param("path", "lib/"))
+            .and(query_param("since", "2024-03-01T10:00:00Z"))
+            .and(support::list_size_read(size_read))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!([commit_row(FORK_HEAD_SHA, "scoped change")])),
+            )
+            .expect(sent)
+            .mount(&server)
+            .await;
+    }
     let scoped = call(&runtime, "ghSearchHistory", narrow["input"].clone())
         .await
         .expect("pinned scope continuation");
@@ -125,10 +130,10 @@ fn commit_with_files(sha: &str, message: &str) -> Value {
     })
 }
 
-/// A commit's patch read keeps one lead, its source read naming the commit
-/// and its parent; the pull request it names stays reachable: a `(#N)`
-/// headline states it on the row, and the whole message (one documented
-/// call, the commit without `sections`) states a `PR-URL:` trailer.
+/// A commit's patch read returns the patches beside the commit and its
+/// parent (the two sides its lines number); the pull request it names stays
+/// reachable: the summary read (one documented call, the commit without
+/// `sections`) states it, from a `(#N)` headline or a `PR-URL:` trailer.
 #[tokio::test]
 async fn a_commit_patch_read_keeps_its_pull_request_reachable() {
     let server = MockServer::builder().start().await;
@@ -171,6 +176,12 @@ async fn a_commit_patch_read_keeps_its_pull_request_reachable() {
             ],
             "{data}"
         );
+        for key in ["message", "pullRequest"] {
+            assert!(
+                data.get(key).is_none(),
+                "a patches read states {key}: {data}"
+            );
+        }
         let named = format!("#{number}");
         let full = call(
             &runtime,
@@ -184,10 +195,7 @@ async fn a_commit_patch_read_keeps_its_pull_request_reachable() {
                 text.contains(&named) || text.contains(&format!("/pull/{number}"))
             })
         };
-        assert!(
-            stated(&data["message"]) && stated(&row_data(&full)["message"]),
-            "{data}"
-        );
+        assert!(stated(&row_data(&full)["message"]), "{data}");
     }
     runtime.close().await;
 }

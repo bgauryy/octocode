@@ -92,6 +92,22 @@ async fn pinned_ref_code_search_warns_and_names_the_route_in_words() {
     );
     assert!(data.get("related").is_none(), "{data}");
     assert!(data.get("hints").is_none(), "{data}");
+    // The index head resolves beside the ref, before the search is sent.
+    let order = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|request| request.url.path().to_owned())
+        .collect::<Vec<_>>();
+    let at = |route: &str| order.iter().position(|sent| sent == route);
+    assert!(
+        matches!(
+            (at("/api/v3/repos/a/b/commits/HEAD"), at("/api/v3/search/code")),
+            (Some(head), Some(search)) if head < search
+        ),
+        "{order:?}"
+    );
     runtime.close().await;
 }
 

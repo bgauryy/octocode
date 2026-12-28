@@ -23,8 +23,8 @@ fn counted(notice: Option<String>) -> usize {
 /// warning names only examples while the entries list every file.
 #[test]
 fn the_warning_and_the_entries_count_the_same_files() {
-    let ts = known_type(Path::new("x.ts")).expect("ts is a known type");
-    let json = known_type(Path::new("x.json")).expect("json is a known type");
+    let ts = known_type(Path::new("x.ts"), Vec::new).expect("ts is a known type");
+    let json = known_type(Path::new("x.json"), Vec::new).expect("json is a known type");
     let mut found = Unparsed::default();
     let mut record = |name: &str| {
         let path = format!("/w/{name}");
@@ -123,21 +123,51 @@ fn the_warning_names_no_file_its_skipped_paths_already_name() {
     }
 }
 
-/// A name that is no file type is refused as the walk refuses it, and the
-/// types of a file name are every type whose globs take it.
+/// The types of a file name are every type whose globs take it, each one a
+/// search can select.
 #[test]
 fn a_file_name_lists_every_type_it_is_of() {
-    assert!(select_file_type("rust").is_ok());
-    assert!(select_file_type("rs").is_err());
     assert_eq!(file_types_of("x.rs"), ["rust"]);
     let several = file_types_of("CMakeLists.txt");
     assert!(several.len() > 1, "{several:?}");
     assert_eq!(
-        known_type(Path::new("CMakeLists.txt")),
+        known_type(Path::new("CMakeLists.txt"), Vec::new),
         several.first().copied()
     );
     assert!(file_types_of("x.unknowntype0").is_empty());
     for name in file_types_of("x.h") {
-        assert!(select_file_type(name).is_ok(), "{name}");
+        let selected = octocode_engine::search::file_types::select_file_type(name);
+        assert!(selected.is_ok(), "{name}");
     }
+}
+
+/// The reason a skipped file carries is the language its name and, for the
+/// ambiguous `.m`, its content say: `.rb` is Ruby (never Puppet), `.m` is
+/// Objective-C with `#import`/`@interface`/`@implementation`, else MATLAB.
+#[test]
+fn an_ambiguous_name_is_typed_by_its_language() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let reason_of = |name: &str, content: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, content).expect("write");
+        let mut found = Unparsed::default();
+        found.add(Passed::of(&path, name.to_owned()).expect("not binary"));
+        let entries = found.skipped(None);
+        assert_eq!(entries.len(), 1);
+        entries[0].reason.clone().expect("a known type")
+    };
+    assert_eq!(reason_of("a.rb", "def a\nend\n"), "ruby");
+    assert_eq!(reason_of("m.m", "function f()\nend\n"), "matlab");
+    for objc in [
+        "#import <X.h>\nint f;\n",
+        "@interface Z\n@end\n",
+        "% c\n@implementation Z\n@end\n",
+    ] {
+        assert_eq!(reason_of("o.m", objc), "objc", "{objc}");
+    }
+    let types = file_types_of("x.m");
+    assert!(
+        types.contains(&"objc") && types.contains(&"matlab"),
+        "{types:?}"
+    );
 }

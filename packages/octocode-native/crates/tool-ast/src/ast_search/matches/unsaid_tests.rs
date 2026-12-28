@@ -181,10 +181,10 @@ fn a_spelled_part_that_differs_is_a_counted_near_miss() {
             .is_some_and(|m| m.contains("2 arrow_function node(s)")),
         "{arrow}"
     );
-    let lead = &checks::related_call(&arrow, "astSearch", |input| {
+    let lead = &checks::related_call(&arrow, "structureSearch", |input| {
         input["queries"][0]["rule"].get("kind").is_some()
     })["input"]["queries"][0];
-    octocode_runtime_base::contracts::validate_query("astSearch", lead.clone())
+    octocode_runtime_base::contracts::validate_query("structureSearch", lead.clone())
         .expect("a valid lead row");
     assert_eq!(run(&root.0, lead.clone()).expect("lead")["matchCount"], 2);
     // A return type it spells that the function does not have.
@@ -214,10 +214,10 @@ fn a_reading_the_scope_holds_none_of_says_so() {
             .is_some_and(|m| m.contains("constructor_declaration")),
         "{out}"
     );
-    let lead = &checks::related_call(&out, "astSearch", |input| {
+    let lead = &checks::related_call(&out, "structureSearch", |input| {
         input["queries"][0]["operation"] == "symbols"
     })["input"]["queries"][0];
-    octocode_runtime_base::contracts::validate_query("astSearch", lead.clone())
+    octocode_runtime_base::contracts::validate_query("structureSearch", lead.clone())
         .expect("a valid lead row");
 }
 
@@ -267,10 +267,10 @@ fn an_empty_relation_says_what_stop_by_end_holds() {
     .expect("neighbor");
     assert_eq!(near["status"], "empty", "{near}");
     assert_eq!(notes(&near), 1, "{near}");
-    let lead = &checks::related_call(&near, "astSearch", |input| {
+    let lead = &checks::related_call(&near, "structureSearch", |input| {
         input["queries"][0]["rule"]["has"]["stopBy"] == "end"
     })["input"]["queries"][0];
-    octocode_runtime_base::contracts::validate_query("astSearch", lead.clone())
+    octocode_runtime_base::contracts::validate_query("structureSearch", lead.clone())
         .expect("a valid lead row");
     assert_eq!(run(&root.0, lead.clone()).expect("lead")["matchCount"], 1);
 
@@ -346,10 +346,10 @@ fn an_empty_kind_says_which_kind_holds_its_text() {
         assert_eq!(notes.len(), 1, "{out}");
         assert!(notes[0].contains("type_identifier"), "{notes:?}");
         assert!(notes[0].contains('2'), "{notes:?}");
-        let lead = &checks::related_call(&out, "astSearch", |input| {
+        let lead = &checks::related_call(&out, "structureSearch", |input| {
             input["queries"][0]["rule"]["regex"] == "^Result$"
         })["input"]["queries"][0];
-        octocode_runtime_base::contracts::validate_query("astSearch", lead.clone())
+        octocode_runtime_base::contracts::validate_query("structureSearch", lead.clone())
             .expect("a valid lead row");
         assert_eq!(run(&root.0, lead.clone()).expect("lead")["matchCount"], 2);
     }
@@ -388,7 +388,7 @@ fn a_broaden_search_lead_keeps_the_view() {
             "structural.rule.neighbor",
         ),
         (
-            json!({"operation":"match","path":rust,"view":"files","parser":"rust",
+            json!({"operation":"match","path":rust,"view":"paths","parser":"rust",
                 "rule":{"kind":"identifier","regex":"^Result$"}}),
             "structural.rule.otherKind",
         ),
@@ -401,11 +401,11 @@ fn a_broaden_search_lead_keeps_the_view() {
             .find(|d| d["code"] == code)
             .unwrap_or_else(|| panic!("{code}: {out}"));
         assert!(note.get("recovery").is_none(), "{out}");
-        let lead = &checks::related_call(&out, "astSearch", |input| {
+        let lead = &checks::related_call(&out, "structureSearch", |input| {
             input["queries"][0]["operation"] == "match"
         })["input"]["queries"][0];
         assert_eq!(lead["view"], row["view"], "{out}");
-        octocode_runtime_base::contracts::validate_query("astSearch", lead.clone())
+        octocode_runtime_base::contracts::validate_query("structureSearch", lead.clone())
             .expect("a valid lead row");
     }
 }

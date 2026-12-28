@@ -59,22 +59,26 @@ async fn sections_with_next(runtime: &ToolRuntime, resources: Value) -> (Value, 
     )
 }
 
-/// C5/D7: without `maxRequests` a sections plan sends one request per
-/// resource it names, so a plan of more sections sends nothing and offers
-/// `next.confirm` at its price. With `maxRequests` each page takes the
-/// sections whose first round fits the cap and `next.nextPage` the rest:
-/// walking the pages judges every section once, never past the cap per page.
+/// A sections plan packs its sections into as few requests as the provider's
+/// windows take: one for a file that fits them, so without `maxRequests` it
+/// runs within the one request per resource it names. With `maxRequests`
+/// each page takes the sections whose packed first round fits the cap and
+/// `next.nextPage` the rest: walking the pages judges every section once,
+/// never past the cap per page.
 #[tokio::test]
 async fn a_sections_plan_is_bounded_by_its_max_requests_per_page() {
     use crate::support::Run as _;
     let provider = provider().await;
     let workspace = crate::support::Workspace::new();
     workspace.write("sections.rs", separate_functions(5));
+    // More sections than one packed request holds: the cap pages them.
+    let many = 2 * octocode_tool_clasify::selection::judge::PACKED_UNITS + 4;
+    workspace.write("more.rs", separate_functions(many));
     let runtime = crate::support::clasify_runtime(&workspace, &provider, &[]);
-    let row = |max: Option<u64>| {
+    let row = |file: &str, max: Option<u64>| {
         let mut row = json!({
             "operation":"sections",
-            "resources":{"file":{"tool":"localFetch","query":{"path":"sections.rs"}}},
+            "resources":{"file":{"tool":"localFetch","query":{"path":file}}},
             "questions":{"q":{"type":"noul","instructions":"Does this section say to restart?"}}
         });
         if let Some(max) = max {
@@ -82,18 +86,20 @@ async fn a_sections_plan_is_bounded_by_its_max_requests_per_page() {
         }
         row
     };
-    let out = clasify(&runtime, vec![row(None)]).await;
+    let out = clasify(&runtime, vec![row("sections.rs", None)]).await;
     let data = &out["results"][0]["data"];
-    assert_eq!(data["errorCode"], "classificationOverBudget", "{out}");
-    assert_eq!(data["usage"]["calls"], 0, "{out}");
-    let planned = data["usage"]["requestsPlanned"].as_u64().expect("a plan");
-    assert!(planned > 1, "several sections: {out}");
-    assert_eq!(data["next"]["confirm"]["tool"], "clasify", "{out}");
-    assert_eq!(provider_calls(&provider).await, 0, "nothing was sent");
+    assert!(data.get("errorCode").is_none(), "{out}");
+    assert_eq!(data["usage"]["calls"], 1, "one packed request: {out}");
+    let file = &data["resources"]["file"];
+    let total = file["coverage"]["totalSections"].as_u64().expect("total");
+    assert!(total > 1, "several sections: {out}");
+    assert_eq!(file["coverage"]["answered"], json!(total), "{out}");
+    assert_eq!(provider_calls(&provider).await, 1);
 
     let cap = 2;
-    let mut page = clasify(&runtime, vec![row(Some(cap))]).await;
-    let (mut spent, mut pages) = (0, 0);
+    let before = provider_calls(&provider).await as u64;
+    let mut page = clasify(&runtime, vec![row("more.rs", Some(cap))]).await;
+    let (mut spent, mut pages, mut judged) = (0, 0, 0);
     loop {
         let data = page["results"][0]["data"].clone();
         assert!(data.get("errorCode").is_none(), "{page}");
@@ -101,6 +107,9 @@ async fn a_sections_plan_is_bounded_by_its_max_requests_per_page() {
         assert!(calls <= cap, "{calls} past the cap: {page}");
         spent += calls;
         pages += 1;
+        judged += data["resources"]["file"]["sections"]
+            .as_array()
+            .map_or(0, Vec::len);
         let Some(next) = page.get("next").cloned() else {
             break;
         };
@@ -112,8 +121,8 @@ async fn a_sections_plan_is_bounded_by_its_max_requests_per_page() {
             .into_value();
     }
     assert!(pages > 1, "the cap paged the plan");
-    assert_eq!(spent, planned, "each section once: {page}");
-    assert_eq!(provider_calls(&provider).await as u64, spent);
+    assert_eq!(judged, many, "each section once");
+    assert_eq!(provider_calls(&provider).await as u64 - before, spent);
     runtime.close().await;
 }
 

@@ -11,9 +11,11 @@ fn a_server_stopped_by_sigterm_exits_cleanly_and_removes_its_socket() {
     let workspace = Workspace::new();
     let persistent = workspace.persistent_cli();
     let socket = persistent.sockets().join("serve-signal.sock");
-    let mut server = workspace
+    // The fixture's own link to the binary: a build elsewhere relinks
+    // Cargo's name for it, and a server keyed by that file would see its
+    // binary replaced.
+    let mut server = persistent
         .cli()
-        .env("TMPDIR", persistent.sockets())
         .args(["serve", "--socket"])
         .arg(&socket)
         .stdout(Stdio::piped())

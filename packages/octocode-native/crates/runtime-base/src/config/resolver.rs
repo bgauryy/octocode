@@ -356,6 +356,21 @@ pub fn resolve_config(input: &ConfigInput) -> ConfigOutput {
     };
     diagnostics.extend(unknown_tool_names(&resolved, &source_path));
     diagnostics.extend(preset_overrides(&resolved, &setting_sources, &source_path));
+    if input.runtime_surface == RuntimeSurface::Mcp
+        && resolved.tools.preset == ToolPreset::Default
+        && resolved.tools.enabled.as_ref().is_some_and(Vec::is_empty)
+    {
+        diagnostics.push(ConfigDiagnostic {
+            severity: Severity::Warning,
+            code: EMPTY_TOOLS_ENABLED_CODE.into(),
+            field_path: Some(field::TOOLS_ENABLED.path.into()),
+            message: format!(
+                "{} is an empty list: no tools will be exposed on MCP",
+                field::TOOLS_ENABLED.display_name()
+            ),
+            source_path: source_path(field::TOOLS_ENABLED),
+        });
+    }
     // Diagnostics are data returned to tools and printed before an output
     // envelope exists. Scrub once here for both JSON and startup stderr;
     // source_path remains the exact filesystem locator.
@@ -393,13 +408,21 @@ pub fn is_persistent_storage_enabled(resolved: &ResolvedConfig) -> bool {
     resolved.storage.mode == StorageMode::Persistent
 }
 
-/// Whether results of local reads may be saved to disk. Under
-/// `security.credentialFiles: allow` a row can hold what redaction left of a
-/// credential file, so those results stay in memory; provider answers, clones
-/// and graph snapshots hold none and follow `storage.mode`.
-pub fn saves_local_results(resolved: &ResolvedConfig) -> bool {
-    is_persistent_storage_enabled(resolved)
-        && resolved.security.credential_files == CredentialFilesPolicy::Withhold
+/// Whether a call may reuse what an earlier call computed, and keep what it
+/// computes for a later one (`storage.cache`). Off, calls run in a
+/// cache-bypass scope ([`octocode_io::memo::is_cache_bypassed`]) and no reuse
+/// store is opened; what one call issues for the next (continuation pages,
+/// `ghCloneRepo` checkouts) follows `storage.mode` alone.
+pub fn is_cache_enabled(resolved: &ResolvedConfig) -> bool {
+    resolved.storage.cache
+}
+
+/// Whether local results may be saved to disk for a later call to reuse
+/// (saved language-server symbols, the local index, outlines): local results
+/// are saved ([`is_persistent_storage_enabled`]) and caching is on
+/// ([`is_cache_enabled`]).
+pub fn saves_cached_local_results(resolved: &ResolvedConfig) -> bool {
+    is_persistent_storage_enabled(resolved) && is_cache_enabled(resolved)
 }
 
 #[cfg(test)]

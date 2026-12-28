@@ -7,11 +7,18 @@
 //! to refuse, led by the fields that refuse it, and the refusal can name what
 //! the cursor holds. A private progress field
 //! ([`crate::contracts::state_fields`]) is never compared: only the issued
-//! cursor supplies one.
+//! cursor supplies one. The call's brief (`mainGoal`, `reasoning`) is the
+//! continuing call's own and passes as sent.
+//!
+//! `queries` beside a cursor are read by the same rule, row by row
+//! ([`asks_for_the_walk`]): rows that ask for what the saved query already
+//! reads, or for part of it, mean its next page and are dropped and said;
+//! rows that ask for anything else refuse the call.
 
 use serde_json::{Map, Value};
 
 use super::PAGE_SIZE;
+use crate::contracts::field_effects::{narrows, selects_only};
 use crate::id::ToolId;
 
 /// What the fields beside a cursor are, read against its saved query.
@@ -50,16 +57,36 @@ pub fn read_beside_cursor(tool_name: &str, input: &mut Value, saved: &Value) -> 
     if !request.get("cursor").is_some_and(Value::is_string) {
         return BesideCursor::AsSent;
     }
+    let mut notes = Vec::new();
+    if request
+        .get("queries")
+        .is_some_and(|queries| asks_for_the_walk(id, queries, saved))
+    {
+        request.shift_remove("queries");
+        notes.push(
+            "`queries` beside `cursor` were not applied: the cursor's query already reads what they ask for, and this is its next page; send {\"cursor\":\"…\"} alone."
+                .to_owned(),
+        );
+    }
+    // The brief is the continuing call's own, not its query's: it stays as
+    // sent and is compared with nothing.
     let beside: Vec<String> = request
         .keys()
-        .filter(|field| *field != "cursor" && *field != PAGE_SIZE)
+        .filter(|field| {
+            *field != "cursor"
+                && *field != PAGE_SIZE
+                && !crate::contracts::BRIEF_FIELDS.contains(&field.as_str())
+        })
         .cloned()
         .collect();
     if beside.is_empty() {
         return match drop_lone_page_size(request, Some(saved)) {
-            PageSize::Absent => BesideCursor::AsSent,
-            PageSize::AtIssued => BesideCursor::Held(Vec::new()),
-            PageSize::Said(note) => BesideCursor::Held(vec![note]),
+            PageSize::Absent if notes.is_empty() => BesideCursor::AsSent,
+            PageSize::Absent | PageSize::AtIssued => BesideCursor::Held(notes),
+            PageSize::Said(note) => {
+                notes.push(note);
+                BesideCursor::Held(notes)
+            }
         };
     }
     // Private progress is the issued cursor's alone: a caller's is refused
@@ -85,6 +112,12 @@ pub fn read_beside_cursor(tool_name: &str, input: &mut Value, saved: &Value) -> 
             .filter_map(|field| {
                 held(saved, field).map(|value| format!("`{field}: {}`", super::sketch(value)))
             })
+            .chain(
+                request
+                    .get("queries")
+                    .map(|queries| held_otherwise(id, queries, saved))
+                    .unwrap_or_default(),
+            )
             .collect();
         for field in &at_saved {
             request.shift_remove(field.as_str());
@@ -120,9 +153,9 @@ pub fn read_beside_cursor(tool_name: &str, input: &mut Value, saved: &Value) -> 
     } else {
         ("were", "them")
     };
-    let mut notes = vec![format!(
+    notes.push(format!(
         "{named} beside `cursor` {was} not applied: the cursor's query already holds {them}; send {{\"cursor\":\"…\"}} alone."
-    )];
+    ));
     if let PageSize::Said(note) = drop_lone_page_size(request, Some(saved)) {
         notes.push(note);
     }
@@ -139,15 +172,98 @@ pub fn drop_unopened_page_size(input: &mut Value) -> Option<String> {
     }
 }
 
-/// A page size sent beside a cursor and nothing else, dropped: the cursor
-/// names a page of a walk cut at the size it was issued with (another size
-/// would cut other pages, so the same cursor would skip or repeat rows), so
-/// a size has one reading, no effect. [`PageSize::Absent`]: nothing to drop. [`PageSize::AtIssued`]:
-/// the size is the one the walk was cut at (`saved`'s, else the default), so
-/// dropping it needs no note. [`PageSize::Said`]: another size, dropped and
-/// said.
+/// Whether `queries` beside a cursor ask for nothing its `saved` query does
+/// not read, so the one reading of the call is the cursor's next page: each
+/// row (or the one row sent bare) matches a saved row field by field, where
+/// a field matches when it only shapes the answer (the page keeps the saved
+/// shape), holds the saved value, or picks parts of an item out of a list the
+/// saved row picked already (`sections`). A filter, a source or an unknown
+/// field at another value asks for another answer, as does any request that
+/// bills. No row at all asks for nothing more.
+fn asks_for_the_walk(id: ToolId, queries: &Value, saved: &Value) -> bool {
+    let rows = match queries {
+        Value::Array(rows) => rows.as_slice(),
+        row @ Value::Object(_) => std::slice::from_ref(row),
+        _ => return false,
+    };
+    let Some(saved) = saved.get("queries").and_then(Value::as_array) else {
+        return false;
+    };
+    !super::bills(id)
+        && rows.iter().all(|row| {
+            row.as_object().is_some_and(|row| {
+                saved.iter().any(|saved| {
+                    row.iter()
+                        .all(|(field, sent)| field_matches(id, saved, field, sent))
+                })
+            })
+        })
+}
+
+/// Whether `field`, sent beside a cursor in a row, asks for nothing the
+/// `saved` row does not read ([`asks_for_the_walk`]).
+fn field_matches(id: ToolId, saved: &Value, field: &String, sent: &Value) -> bool {
+    if crate::contracts::state_fields(id).contains(field)
+        || !crate::contracts::query_declares(id, field)
+    {
+        return false;
+    }
+    !narrows(id, field)
+        || saved.get(field).is_some_and(|held| {
+            held == sent
+                || selects_only(id, field)
+                    && held
+                        .as_array()
+                        .zip(sent.as_array())
+                        .is_some_and(|(held, sent)| sent.iter().all(|part| held.contains(part)))
+        })
+}
+
+/// The values the saved rows hold where the rows sent beside their cursor
+/// hold others, each as `` `queries[n].field: value` ``: a row is compared
+/// with the saved one in its place. A walk pins what its first call left open
+/// (a tag to its commit), so the caller who repeats that call reads here why
+/// it differs. Rows that are not one for one have no such reading.
+fn held_otherwise(id: ToolId, queries: &Value, saved: &Value) -> Vec<String> {
+    let rows = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let (sent, saved) = (
+        rows(queries),
+        saved.get("queries").map(rows).unwrap_or_default(),
+    );
+    if sent.len() != saved.len() {
+        return Vec::new();
+    }
+    let mut holds = Vec::new();
+    for (index, (row, saved)) in sent.iter().zip(&saved).enumerate() {
+        for (field, value) in row.as_object().into_iter().flatten() {
+            if let Some(held) = saved.get(field)
+                && !field_matches(id, saved, field, value)
+            {
+                holds.push(format!(
+                    "`queries[{index}].{field}: {}`",
+                    super::sketch(held)
+                ));
+            }
+        }
+    }
+    holds
+}
+
+/// A page size sent beside a cursor and nothing else but the call's brief,
+/// dropped: the cursor names a page of a walk cut at the size it was issued
+/// with (another size would cut other pages, so the same cursor would skip
+/// or repeat rows), so a size has one reading, no effect.
+/// [`PageSize::Absent`]: nothing to drop. [`PageSize::AtIssued`]: the size
+/// is the one the walk was cut at (`saved`'s, else the default), so dropping
+/// it needs no note. [`PageSize::Said`]: another size, dropped and said.
 fn drop_lone_page_size(request: &mut Map<String, Value>, saved: Option<&Value>) -> PageSize {
-    if request.len() != 2 || !request.contains_key("cursor") {
+    let lone = request.contains_key("cursor")
+        && request.keys().all(|field| {
+            field == "cursor"
+                || field == PAGE_SIZE
+                || crate::contracts::BRIEF_FIELDS.contains(&field.as_str())
+        });
+    if !lone {
         return PageSize::Absent;
     }
     let Some(sent) = request.shift_remove(PAGE_SIZE) else {

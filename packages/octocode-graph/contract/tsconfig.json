@@ -1,0 +1,11 @@
+{
+  // The tool contract: Zod sources octocode-config bundles; nothing here ships in this package's dist.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": ["node"]
+  },
+  "include": ["./**/*.ts"],
+  "exclude": []
+}

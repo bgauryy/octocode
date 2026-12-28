@@ -26,7 +26,11 @@ pub(super) fn build_walk_builder(
     );
 
     let mut selection = Selection::default();
-    let rule = EntryRule::of(Path::new(&opts.path), opts.ignore, opts.global_ignore);
+    let rule = EntryRule::of(
+        Path::new(&opts.path),
+        opts.ignore,
+        opts.global_ignore.clone(),
+    );
     if let Some(lang) = opts.lang_type.as_deref().filter(|l| !l.is_empty()) {
         let mut tb = TypesBuilder::new();
         tb.add_defaults();
@@ -85,11 +89,14 @@ impl Selection {
     }
 }
 
-pub(super) fn capture_sort_time(opts: &TextSearchOptions, path: &Path) -> Option<SystemTime> {
+pub(super) fn capture_sort_time(
+    opts: &TextSearchOptions,
+    meta: &std::fs::Metadata,
+) -> Option<SystemTime> {
     match opts.sort {
-        SearchSort::Modified => std::fs::symlink_metadata(path).ok()?.modified().ok(),
-        SearchSort::Accessed => std::fs::symlink_metadata(path).ok()?.accessed().ok(),
-        SearchSort::Created => std::fs::symlink_metadata(path).ok()?.created().ok(),
-        SearchSort::Path | SearchSort::Traversal | SearchSort::MatchCount => None,
+        SearchSort::Modified => meta.modified().ok(),
+        SearchSort::Accessed => meta.accessed().ok(),
+        SearchSort::Created => meta.created().ok(),
+        SearchSort::Path | SearchSort::Traversal => None,
     }
 }

@@ -1,9 +1,6 @@
 // Value handling shared by the storage-dump recipe: values are redacted unless the caller asked
 // for them, and only the saved file ever receives a value.
 
-/** What a redacted value leaves behind: its type and size, never its content. */
-export type RedactedValue = { redacted: true; type: string; bytes: number };
-
 const byteLength = (value: unknown) =>
   Buffer.byteLength(
     typeof value === 'string' ? value : (JSON.stringify(value) ?? '')

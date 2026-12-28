@@ -1,5 +1,6 @@
 // Saved evidence comparison. Locations are witnesses, not relation identity: inserting a line must not
 // remove/re-add a declaration or call. Preserve the complete original rows whenever their semantics change.
+import { fileOf } from '../ids.ts';
 import { sha256 } from './paging/hash.ts';
 import type { QueryData } from './query-index.ts';
 import type { CallEdge, Declaration, GraphEdge, ImportEdge } from './types.ts';
@@ -90,7 +91,7 @@ function renamedSymbol(id: string, name: (path: string) => string) {
 
 const relationKey = (edge: GraphEdge, name: (path: string) => string) =>
   `${renamedSymbol(edge.source, name)}\0${renamedSymbol(edge.target, name)}`;
-const declarationsOf = (D: QueryData) =>
+export const declarationsOf = (D: QueryData) =>
   (D as QueryData & { declarations?: Declaration[] }).declarations;
 const declarationPair = (
   before: QueryData,
@@ -284,7 +285,72 @@ function coverage(D: QueryData) {
   };
 }
 
-export function snapshotEvidence(before: QueryData, after: QueryData) {
+// Different selections can only establish changes inside their intersection.
+// Keep the original graph digests and report which evidence could be compared.
+function inside(path: string, scopes: Set<string>) {
+  for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1))
+    if (scopes.has(path.slice(0, i))) return true;
+  return false;
+}
+
+function restrict(
+  D: QueryData,
+  scopes: Set<string>
+): QueryData & { declarations?: Declaration[] } {
+  const local = (edge: { source: string; target: string }) =>
+    inside(fileOf(edge.source), scopes) && inside(fileOf(edge.target), scopes);
+  const declared = (d: Declaration) => inside(d.file ?? fileOf(d.id), scopes);
+  // Global rankings, package boundaries, cycles and links describe different universes.
+  return {
+    files: D.files
+      ?.filter(f => inside(f.id, scopes))
+      .map(({ metrics: _metrics, chunk: _chunk, ...f }) => f),
+    declarations: declarationsOf(D)?.filter(declared),
+    // Call-graph symbols can appear solely because a new scope adds a caller or
+    // callee. Compare declarations only when both exports retain that full family.
+    calls: D.calls?.filter(local),
+    imports: D.imports?.filter(local),
+    fileEdges: D.fileEdges?.filter(local),
+  };
+}
+
+export function comparisonScope(before: QueryData, after: QueryData) {
+  const a = before.coverage?.scopes,
+    b = after.coverage?.scopes;
+  if (!a && !b) return { before, after };
+  const left = new Set(a),
+    right = new Set(b);
+  if (a && b && left.size === right.size && a.every(path => right.has(path)))
+    return { before, after };
+  const common = new Set(
+    [...(a ?? []), ...(b ?? [])].filter(
+      path =>
+        (!a || left.has(path) || inside(path, left)) &&
+        (!b || right.has(path) || inside(path, right))
+    )
+  );
+  if (!common.size)
+    throw new Error(
+      'No shared scope. Compare builds with overlapping repository-relative directories.'
+    );
+  return {
+    before: restrict(before, common),
+    after: restrict(after, common),
+    commonScopes: [...common].sort(),
+  };
+}
+
+export function snapshotEvidence(
+  originalBefore: QueryData,
+  originalAfter: QueryData,
+  { before, after, commonScopes }: ReturnType<typeof comparisonScope>,
+  available: ReturnType<typeof comparisonAvailability>
+) {
+  const scopeWarning = commonScopes
+    ? 'Compared only the shared scope. Changes outside it and whole-graph metrics are excluded.'
+    : originalBefore.coverage?.isPartial || originalAfter.coverage?.isPartial
+      ? 'Partial graph coverage. Missing evidence cannot establish absence.'
+      : undefined;
   const snapshot = (D: QueryData) => ({
     contentSha256: sha256(identity(D)),
     root: D.section ?? null,
@@ -293,14 +359,24 @@ export function snapshotEvidence(before: QueryData, after: QueryData) {
         ? { stitchedSnapshot: D.snapshot }
         : { nativeSnapshot: D.snapshot })),
   });
+  const left = snapshot(originalBefore);
   return {
-    snapshots: { before: snapshot(before), after: snapshot(after) },
+    snapshots: {
+      before: left,
+      after: originalBefore === originalAfter ? left : snapshot(originalAfter),
+    },
     coverage: {
-      before: coverage(before),
-      after: coverage(after),
-      unavailableComparisons: Object.entries(
-        comparisonAvailability(before, after)
-      )
+      declarationPopulation:
+        declarationsOf(before) && declarationsOf(after)
+          ? 'declarations'
+          : available.declarations
+            ? 'callGraphMembership'
+            : 'unavailable',
+      before: coverage(originalBefore),
+      after: coverage(originalAfter),
+      ...(commonScopes && { commonScopes }),
+      ...(scopeWarning && { scopeWarning }),
+      unavailableComparisons: Object.entries(available)
         .filter(([, supported]) => !supported)
         .map(([group]) => group),
       uncertainFields: unavailableFields(before, after),

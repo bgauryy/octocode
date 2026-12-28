@@ -36,6 +36,8 @@ const {
   chromeHelperDescriptions,
   chromeHelperNames,
   chromeGuideTopics,
+  chromeGuideAliases,
+  resolveGuideTopic,
   chromeInstructions,
   chromeOutputLimits,
   chromePlanOperations,
@@ -49,6 +51,7 @@ const {
   chromeFlagDenylist,
   chromeLaunchGuide,
   chromeEmulationGuide,
+  chromeWaitGuide,
   chromePlanOperationGuides,
   chromeRecipeGuides,
   chromeDomainFamilies,
@@ -82,13 +85,12 @@ const runtime = await build({
     js: "import { createRequire as bundleRequire } from 'node:module'; const require = bundleRequire(import.meta.url);",
   },
 });
-const files = new Map([
-  [contractFile, readFileSync(contractFile)],
-  ...[...compiled.outputFiles, ...runtime.outputFiles].map(file => [
+const files = new Map(
+  [...compiled.outputFiles, ...runtime.outputFiles].map(file => [
     file.path,
     file.contents,
-  ]),
-]);
+  ])
+);
 // Engines need the authored discovery/limit data, not the complete schema runtime.
 files.set(
   join(dist, 'engine/chrome-contract.mjs'),
@@ -98,6 +100,7 @@ files.set(
       chromeHelperDescriptions,
       chromeHelperNames,
       chromeGuideTopics,
+      chromeGuideAliases,
       chromeInstructions,
       chromeOutputLimits,
       chromePlanOperations,
@@ -111,6 +114,7 @@ files.set(
       chromeFlagDenylist,
       chromeLaunchGuide,
       chromeEmulationGuide,
+      chromeWaitGuide,
       chromePlanOperationGuides,
       chromeRecipeGuides,
       chromeDomainFamilies,
@@ -118,7 +122,7 @@ files.set(
       .map(
         ([name, value]) => `export const ${name} = ${JSON.stringify(value)};`
       )
-      .join('\n')}\n`
+      .join('\n')}\nexport ${resolveGuideTopic.toString()}\n`
   )
 );
 files.set(join(dist, 'engine/octocode-config.mjs'), readFileSync(config));
@@ -131,6 +135,61 @@ for (const name of ['cli', 'mcp'])
         : "import { main } from './runtime.js';\nexport { spec } from './runtime.js';\nexport const runChromeMcp = (args = []) => main(['--mcp', ...args]);\n"
     )
   );
+const commandUnion = Object.keys(chromeCommands)
+  .map(name => JSON.stringify(name))
+  .join(' | ');
+const specType = `{
+  readonly name: string;
+  readonly version: string;
+  readonly instructions: string;
+  readonly commands: readonly {
+    readonly name: string;
+    readonly description: string;
+  }[];
+}`;
+files.set(
+  join(dist, 'runtime.d.ts'),
+  Buffer.from(
+    `export type ChromeCommandName = ${commandUnion};
+export type CallOptions = { signal?: AbortSignal };
+export type CommandPolicy = {
+  readonly kind: 'readOnly' | 'destructive' | 'other';
+  readonly openWorld: boolean;
+};
+export declare const annotationRules: Readonly<Record<ChromeCommandName, CommandPolicy>>;
+export declare const spec: ${specType};
+export declare function call(
+  name: ChromeCommandName,
+  input: unknown,
+  options?: CallOptions
+): Promise<Record<string, unknown>>;
+export declare const chrome: Readonly<
+  Record<
+    ChromeCommandName,
+    (input: unknown, options?: CallOptions) => Promise<Record<string, unknown>>
+  >
+>;
+export declare function closeChrome(): void;
+export declare function main(argv?: string[]): Promise<number>;
+`
+  )
+);
+files.set(
+  join(dist, 'cli.d.ts'),
+  Buffer.from(
+    `export declare const spec: ${specType};
+export declare function runChromeCli(args?: string[]): Promise<number>;
+`
+  )
+);
+files.set(
+  join(dist, 'mcp.d.ts'),
+  Buffer.from(
+    `export declare const spec: ${specType};
+export declare function runChromeMcp(args?: string[]): Promise<number>;
+`
+  )
+);
 for (const file of walk(engine).filter(file => !file.endsWith('.mts')))
   files.set(join(dist, 'engine', relative(engine, file)), readFileSync(file));
 for (const [file, bytes] of files) {

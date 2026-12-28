@@ -39,15 +39,22 @@ impl JudgeGate {
     /// The gate of a search of `opts`, whose pattern the Rust engine reads
     /// as `spelled`.
     pub(super) fn of(opts: &TextSearchOptions, spelled: &str) -> Self {
-        Self::gated(opts, spelled).unwrap_or(Self::Always)
+        Self::gated(opts, spelled, false).unwrap_or(Self::Always)
     }
 
-    fn gated(opts: &TextSearchOptions, spelled: &str) -> Option<Self> {
+    /// Whether `spelled` cannot match placeholder text written by `opts.judge`,
+    /// ignoring `opts.count_masked` (used for skipping files whose settled
+    /// version was already judged whole with `masked == 0`).
+    pub(super) fn pattern_avoids_written(opts: &TextSearchOptions, spelled: &str) -> bool {
+        opts.judge.is_none() || Self::gated(opts, spelled, true).is_some()
+    }
+
+    fn gated(opts: &TextSearchOptions, spelled: &str, allow_count_masked: bool) -> Option<Self> {
         let judge = opts.judge.as_ref()?;
         // A count of masked spans takes every file's judgment, whatever the
         // pattern: a gated count would tell where the pattern's literals
         // occur in a secret.
-        if opts.count_masked {
+        if opts.count_masked && !allow_count_masked {
             return None;
         }
         // A files-without view or an inverted search shows the files and
@@ -68,6 +75,15 @@ impl JudgeGate {
         // each literal in every case, which the extractor cuts to a few
         // bytes, mid-character at a `k` (the Kelvin sign) or an `s`.
         let caseless_groups = with_case(&mut ast);
+        // A smart-case search compares without case when its pattern has no
+        // capital; comparing without case here only judges more.
+        let fold = opts.case != CaseRule::Sensitive || caseless_groups;
+        // Under case-insensitive matching, stripping `(?i)` before HIR
+        // translation would evaluate class intersections/differences (e.g.
+        // `[a-z&&[A-Z]]`) case-sensitively to empty and falsely prune branches.
+        if fold && ast_has_class_binary_op(&ast) {
+            return None;
+        }
         let hir = regex_syntax::hir::translate::TranslatorBuilder::new()
             .multi_line(true)
             .dot_matches_new_line(multiline && opts.multiline_dotall.unwrap_or(false))
@@ -77,9 +93,6 @@ impl JudgeGate {
             .ok()?;
         let seq = Extractor::new().kind(ExtractKind::Prefix).extract(&hir);
         let literals = seq.literals()?;
-        // A smart-case search compares without case when its pattern has no
-        // capital; comparing without case here only judges more.
-        let fold = opts.case != CaseRule::Sensitive || caseless_groups;
         let mut alternates = Vec::with_capacity(literals.len());
         let mut reach = 0;
         let mut cut = false;
@@ -87,11 +100,14 @@ impl JudgeGate {
             // A literal the extractor cut inside a character is a prefix
             // through its last whole character.
             let bytes = literal.as_bytes();
-            let text = match std::str::from_utf8(bytes) {
+            let text = match simdutf8::basic::from_utf8(bytes) {
                 Ok(text) => text,
-                Err(error) => {
+                Err(_) => {
                     cut = true;
-                    std::str::from_utf8(&bytes[..error.valid_up_to()]).ok()?
+                    let valid = std::str::from_utf8(bytes)
+                        .err()
+                        .map_or(bytes.len(), |error| error.valid_up_to());
+                    simdutf8::basic::from_utf8(&bytes[..valid]).ok()?
                 }
             };
             if text.is_empty() || (judge.writes)(text, fold) {
@@ -195,6 +211,40 @@ fn with_case(ast: &mut regex_syntax::ast::Ast) -> bool {
         | Ast::ClassUnicode(_)
         | Ast::ClassPerl(_)
         | Ast::ClassBracketed(_) => false,
+    }
+}
+
+/// Whether `ast` contains any bracketed character-class binary operation
+/// (`&&`, `--`, `~~`), which cannot safely be translated case-sensitively
+/// when case-insensitive matching applies.
+pub(crate) fn ast_has_class_binary_op(ast: &regex_syntax::ast::Ast) -> bool {
+    use regex_syntax::ast::{Ast, ClassSet, ClassSetItem};
+    fn set_has_binary_op(set: &ClassSet) -> bool {
+        match set {
+            ClassSet::BinaryOp(_) => true,
+            ClassSet::Item(item) => item_has_binary_op(item),
+        }
+    }
+    fn item_has_binary_op(item: &ClassSetItem) -> bool {
+        match item {
+            ClassSetItem::Bracketed(bracketed) => set_has_binary_op(&bracketed.kind),
+            ClassSetItem::Union(union) => union.items.iter().any(item_has_binary_op),
+            _ => false,
+        }
+    }
+    match ast {
+        Ast::ClassBracketed(bracketed) => set_has_binary_op(&bracketed.kind),
+        Ast::Group(group) => ast_has_class_binary_op(&group.ast),
+        Ast::Repetition(rep) => ast_has_class_binary_op(&rep.ast),
+        Ast::Alternation(alt) => alt.asts.iter().any(ast_has_class_binary_op),
+        Ast::Concat(cat) => cat.asts.iter().any(ast_has_class_binary_op),
+        Ast::Empty(_)
+        | Ast::Flags(_)
+        | Ast::Literal(_)
+        | Ast::Dot(_)
+        | Ast::Assertion(_)
+        | Ast::ClassUnicode(_)
+        | Ast::ClassPerl(_) => false,
     }
 }
 

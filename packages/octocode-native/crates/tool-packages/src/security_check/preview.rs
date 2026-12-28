@@ -7,11 +7,13 @@ pub fn preview(
     query: &SecurityCheckQuery,
     github: &str,
     osv: &str,
+    deps_dev: &str,
 ) -> Result<Value, ArtifactError> {
     let mut destinations = Vec::new();
     let mut plan = Plan {
         github,
         osv,
+        deps_dev,
         destinations: &mut destinations,
     };
     match query {
@@ -35,16 +37,19 @@ pub fn preview(
                 plan.commit(&sha, Some((&owner, &repo)));
             }
             Some(url_source::GithubUrl::Advisory { id }) => plan.advisory(&id, None),
-            None => {
-                let coord = url_source::parse(&r.url)
-                    .map_err(|e| ArtifactError::new(ErrorCode::InvalidInput, e.reason))?;
-                plan.package(
-                    coord.ecosystem,
-                    &coord.name,
-                    coord.version.as_deref(),
-                    coord.release.as_deref(),
-                )?;
-            }
+            None => match url_source::advisory_id(&r.url) {
+                Some(id) => plan.advisory(&id, None),
+                None => {
+                    let coord = url_source::parse(&r.url)
+                        .map_err(|e| ArtifactError::new(ErrorCode::InvalidInput, e.reason))?;
+                    plan.package(
+                        coord.ecosystem,
+                        &coord.name,
+                        coord.version.as_deref(),
+                        coord.release.as_deref(),
+                    )?;
+                }
+            },
         },
     }
     Ok(json!({"preview":{"destinations":destinations}}))
@@ -53,6 +58,7 @@ pub fn preview(
 struct Plan<'a> {
     github: &'a str,
     osv: &'a str,
+    deps_dev: &'a str,
     destinations: &'a mut Vec<Value>,
 }
 
@@ -65,6 +71,8 @@ impl Plan<'_> {
         release: Option<&str>,
     ) -> Result<(), ArtifactError> {
         ecosystem::check_release(ecosystem, release)?;
+        let named = repository_name::named(ecosystem, name, version)?;
+        let (name, version) = (named.name.as_str(), named.version.as_deref());
         let mut coordinates = vec![
             format!("ecosystem={ecosystem}"),
             format!("packageName={name}"),
@@ -88,11 +96,25 @@ impl Plan<'_> {
                 &["repository, directory and release identifiers supplied by the registry".into()],
                 Some("registry metadata identifies a GitHub source"),
             ));
+            self.destinations.push(destination(
+                "depsDev",
+                Some(self.deps_dev),
+                &[
+                    "project=github.com/<owner>/<repo> of the source repository the registry names"
+                        .into(),
+                ],
+                Some("GitHub confirms that source repository is public"),
+            ));
         }
-        let mut osv_sends = vec![
-            format!("ecosystem={}", ecosystem::osv_name(ecosystem, release)),
-            format!("packageName={name}"),
-        ];
+        let mut osv_sends = vec![format!(
+            "ecosystem={}",
+            ecosystem::osv_name(ecosystem, release)
+        )];
+        osv_sends.extend(
+            repository_name::filed_under(name, named.path.as_deref())
+                .iter()
+                .map(|name| format!("packageName={name}")),
+        );
         if ecosystem::osv_orders_versions(ecosystem)? {
             if let Some(version) = version {
                 osv_sends.push(format!("version={version}"));
@@ -105,6 +127,14 @@ impl Plan<'_> {
             .push("advisory IDs and aliases from returned records when cross-checking them".into());
         self.destinations
             .push(destination("osv", Some(self.osv), &osv_sends, None));
+        if let Some((owner, repo)) = repository_name::on_github(ecosystem, name) {
+            self.destinations.push(destination(
+                "github",
+                Some(self.github),
+                &[format!("repository={owner}/{repo}")],
+                Some("OSV lists no advisory under this name"),
+            ));
+        }
         if release.is_none()
             && let Some(gh_ecosystem) =
                 octocode_runtime_base::contracts::security::security_contract()
@@ -141,6 +171,12 @@ impl Plan<'_> {
             Some(self.osv),
             &["public advisory IDs reported by GitHub".into()],
             Some("GitHub confirms the repository is public and lists advisories"),
+        ));
+        self.destinations.push(destination(
+            "depsDev",
+            Some(self.deps_dev),
+            &[format!("project=github.com/{owner}/{repo}")],
+            Some("GitHub confirms the repository is public"),
         ));
     }
     fn commit(&mut self, sha: &str, repo: Option<(&str, &str)>) {

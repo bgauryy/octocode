@@ -128,7 +128,11 @@ async fn a_format_served_as_is_carries_no_compact_size_note() {
     );
     let runtime = workspace.runtime(&[]);
     let md = compact_row(&runtime, &markdown).await;
-    assert_eq!(md["viewFallback"]["applied"], "content", "{md}");
+    // Kept as it is: exact, so the row says nothing of minifying.
+    assert!(
+        md.get("minified").is_none() && md.get("viewFallback").is_none(),
+        "{md}"
+    );
     assert_eq!(size_notes(&md), 0, "{md}");
     let rs = compact_row(&runtime, &code).await;
     assert_eq!(size_notes(&rs), 0, "{rs}");

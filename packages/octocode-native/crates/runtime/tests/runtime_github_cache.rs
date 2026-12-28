@@ -56,7 +56,10 @@ async fn a_restarted_runtime_answers_a_pinned_file_with_nothing_sent() {
     let outcome = call(&second, "ghGetFileContent", query).await.unwrap();
     assert_eq!(row_status(&outcome), "success");
     assert_eq!(row_data(&outcome), &answered);
-    assert_eq!(answered["content"], "1\tsource body\n");
+    assert_eq!(
+        answered["content"],
+        octocode_runtime_base::response::numbered::fixture_rows("1\tsource body\n")
+    );
     second.close().await;
     server.verify().await;
 }
@@ -301,7 +304,10 @@ async fn memory_storage_mode_does_not_persist_github_content_to_disk() {
     let second = workspace.runtime(&settings);
     let outcome = call(&second, "ghGetFileContent", query).await.unwrap();
     assert_eq!(row_status(&outcome), "success");
-    assert_eq!(row_data(&outcome)["content"], "1\tmem-only body\n");
+    assert_eq!(
+        row_data(&outcome)["content"],
+        octocode_runtime_base::response::numbered::fixture_rows("1\tmem-only body\n")
+    );
     // Verify neither request sent If-None-Match (no cached ETag from disk).
     let requests = server.received_requests().await.unwrap();
     let content_requests: Vec<_> = requests

@@ -2,7 +2,7 @@
 //! the file, and an optional match, line window or plain start. A value the
 //! contract rejects (an empty path, a zero line) yields no read.
 use octocode_contract_types::{
-    CaseMode, ContentView, ContextLines, GhGetFileContentQuery, GhGetFileContentQueryContent0,
+    CaseMode, ContextLines, GhGetFileContentQuery, GhGetFileContentQueryContent0,
     GhGetFileContentQueryContentMatchString, RegexEngine,
 };
 
@@ -32,6 +32,11 @@ impl Terms {
     }
 }
 
+/// Omit the default literal engine for localSearch leads.
+pub fn named_engine(engine: RegexEngine) -> Option<RegexEngine> {
+    (engine != RegexEngine::Literal).then_some(engine)
+}
+
 /// A ghGetFileContent read of `target` for `terms`, `context` lines around
 /// each match (unset: the contract's), whole declarations with `block`.
 pub fn match_read(
@@ -56,15 +61,17 @@ pub fn match_read(
             ranges: Vec::new(),
             read_progress: None,
             ref_: target.reference.map(TryInto::try_into).transpose().ok()?,
-            regex_engine: terms.regex_engine,
+            // An omitted engine lets the file reader retry literal misses as regexes.
+            regex_engine: Some(terms.regex_engine),
             repo: target.repo.try_into().ok()?,
-            view: ContentView::Content,
+            view: None,
         }
         .into(),
     )
 }
 
-/// A ghGetFileContent read of `target`'s start.
+/// A ghGetFileContent read of `target`'s start, in the view the minify
+/// setting gives an omitted one.
 pub fn plain_read(target: &Target<'_>) -> Option<GhGetFileContentQuery> {
     Some(
         GhGetFileContentQueryContent0 {
@@ -73,7 +80,7 @@ pub fn plain_read(target: &Target<'_>) -> Option<GhGetFileContentQuery> {
             read_progress: None,
             ref_: target.reference.map(TryInto::try_into).transpose().ok()?,
             repo: target.repo.try_into().ok()?,
-            view: ContentView::Content,
+            view: None,
         }
         .into(),
     )

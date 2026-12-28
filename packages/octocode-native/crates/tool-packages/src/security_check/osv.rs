@@ -11,7 +11,7 @@ use super::ecosystem::{self, Ecosystem, osv_name};
 use super::record::{Selection, rows};
 use super::source::{Confirmed, Source, SourceResult, Target};
 use crate::artifact::{
-    ArtifactError, ArtifactHttpRequest, ArtifactHttpResponse, JSON, rejection_detail,
+    ArtifactError, ArtifactHttpRequest, JSON, Shared, SharedBody, rejection_detail,
 };
 use octocode_contract_types::ErrorCode;
 use octocode_github::ProviderErrorKind;
@@ -23,6 +23,17 @@ use url::Url;
 /// ([`crate::artifact::CallShare`]): how politely a call asks the public API,
 /// not a limit on how many it reads.
 pub(super) const CONCURRENT_READS: usize = 8;
+
+/// Count only a validated answer that avoided a provider request. A window
+/// hit also needs its observation disclosed, unlike a fresh or pinned answer.
+fn record_hit(net: &Net<'_>, observed: Option<u64>) {
+    if let Some(stats) = net.budget.stats() {
+        stats.count_reused();
+    }
+    if let Some(observed) = observed {
+        net.reused.record(observed);
+    }
+}
 
 /// What one OSV query asks about.
 enum Ask<'a> {
@@ -106,17 +117,23 @@ impl Ask<'_> {
 pub(super) async fn ask(target: &Target, net: &Net<'_>) -> Result<SourceResult, ArtifactError> {
     match target {
         Target::Package(confirmed) => {
-            let names = [confirmed.name.clone()];
-            walk(
-                net,
-                &Ask::Package {
+            let names =
+                super::repository_name::filed_under(&confirmed.name, confirmed.path.as_deref());
+            let by_name = !ecosystem::osv_orders_versions(confirmed.ecosystem)?;
+            let asks = names
+                .iter()
+                .map(|name| Ask::Package {
                     ecosystem: confirmed.ecosystem,
                     release: confirmed.release.as_deref(),
-                    name: &confirmed.name,
+                    name,
                     version: confirmed.version.as_deref(),
                     import: confirmed.import.as_deref(),
-                    by_name: !ecosystem::osv_orders_versions(confirmed.ecosystem)?,
-                },
+                    by_name,
+                })
+                .collect::<Vec<_>>();
+            walk(
+                net,
+                &asks,
                 &Selection::Named(confirmed.ecosystem, &names, confirmed.release.as_deref()),
                 confirmed.resume.as_deref(),
             )
@@ -125,7 +142,7 @@ pub(super) async fn ask(target: &Target, net: &Net<'_>) -> Result<SourceResult, 
         Target::Commit { commit, resume } => {
             walk(
                 net,
-                &Ask::Commit(commit),
+                &[Ask::Commit(commit)],
                 &Selection::All,
                 resume.as_deref(),
             )
@@ -135,25 +152,73 @@ pub(super) async fn ask(target: &Target, net: &Net<'_>) -> Result<SourceResult, 
     }
 }
 
-/// Every page of the query from `start` until no token follows, and every record
-/// it lists. A page with no `vulns` and a token is not empty: only the end of
+/// Every page of the first query from `start` until no token follows, and every
+/// record it lists, with what the others (the same target under its other
+/// names) list besides. A page with no `vulns` and a token is not empty: only the end of
 /// the walk says so. A later page or record lost to time or a transient failure
 /// saves what was read with the state that reaches the rest, so the row lists
 /// its advisories once the walk finished or not at all; anything else fails
 /// whole, so a record is never dropped and a failure never reads as clean.
 async fn walk(
     net: &Net<'_>,
-    ask: &Ask<'_>,
+    asks: &[Ask<'_>],
     selection: &Selection<'_>,
     start: Option<&str>,
 ) -> Result<SourceResult, ArtifactError> {
+    let Some(ask) = asks.first() else {
+        return Err(malformed("no query", "a target with no name"));
+    };
     let target = ask.target();
-    let walked = walk::walk_one(net, ask, start).await?;
+    let starts = asks
+        .iter()
+        .enumerate()
+        .map(|(index, ask)| walk::Start {
+            ask,
+            resume: start.filter(|_| index == 0),
+        })
+        .collect::<Vec<_>>();
+    let mut walks = walk::walk_all(net, &starts).await.into_iter();
+    let mut walked = walks
+        .next()
+        .unwrap_or_else(|| Err(malformed("no answer", &target)))?;
     if let Some(stopped) = walked.stopped {
         return Ok(SourceResult::new(Source::Osv).stopped(stopped.saved, stopped.reason));
     }
+    for other in walks {
+        let other = other?;
+        // Its saved state has no place in the row's one walk: not read whole,
+        // it is OSV not answering, never a name with no advisory.
+        if let Some(stopped) = other.stopped {
+            return Err(ArtifactError::new(ErrorCode::ProviderError, stopped.reason));
+        }
+        for record in other.read {
+            let Some(known) = walked
+                .read
+                .iter_mut()
+                .find(|known| known["id"] == record["id"])
+            else {
+                walked.read.push(record);
+                continue;
+            };
+            // A resumed walk can predate the record an alias just read.
+            // Only a strictly newer instant supersedes it, in its original slot.
+            if !std::sync::Arc::ptr_eq(known, &record)
+                && let (Some(old), Some(new)) = (modified(known), modified(&record))
+                && new > old
+            {
+                *known = record;
+            }
+        }
+    }
     let mut result = SourceResult::new(Source::Osv);
-    let (kept, apart) = imports::split(walked.read, walked.import.as_deref(), selection);
+    // Alias walks have merged. Take ownership of each unique record without
+    // copying its JSON, preserving any intentional repeats within one walk.
+    let records = walked
+        .read
+        .into_iter()
+        .map(std::sync::Arc::unwrap_or_clone)
+        .collect();
+    let (kept, apart) = imports::split(records, walked.import.as_deref(), selection);
     let kept = match ask.compared() {
         Some(version) => {
             let narrowed = versions::narrow(kept, selection, version);
@@ -166,6 +231,10 @@ async fn walk(
     result.advisories = rows(&kept, selection, &target)?;
     result.module_only = rows(&apart, selection, &target)?;
     Ok(result)
+}
+
+fn modified(record: &Value) -> Option<(i64, u32)> {
+    octocode_runtime_base::civil_date::parse_rfc3339(record.get("modified")?.as_str()?)
 }
 
 /// Whether OSV lists the package in the release at all, whatever the version.
@@ -278,10 +347,16 @@ async fn check_advisory(net: &Net<'_>, id: &str) -> Result<SourceResult, Artifac
 /// OSV failed in a way a later call may not. A rejected request or a cancelled
 /// call does not resume.
 fn can_resume(error: &ArtifactError) -> bool {
+    if error.retryable == Some(false) {
+        return false;
+    }
     match (error.code, error.status) {
         (ErrorCode::Cancelled, _) => false,
         (_, Some(status)) => octocode_io::retry::classify_status(status).is_retryable(),
-        (_, None) => true,
+        (_, None) => {
+            use octocode_runtime_base::id::error_codes::{ErrorClass, class};
+            answered_unreadably(error) || class(error.code) == ErrorClass::Transient
+        }
     }
 }
 
@@ -305,6 +380,22 @@ fn transport_failure(mut error: ArtifactError, target: &str) -> ArtifactError {
         what.trim_end_matches('.')
     );
     error
+}
+
+/// Keep the reason and the retry offer in sync with OSV pagination. A
+/// different failed source may already have made the row retryable.
+pub(super) fn record_failure(data: &mut Value, error: &ArtifactError, context: &str) {
+    let mut why = format!("{}{context}.", unread_reason(error));
+    if can_resume(error) {
+        why.push_str(" Retry later.");
+        data["retryable"] = json!(true);
+    }
+    let entry = json!({"source": "osv", "status": "failed", "errorCode": error.code, "why": why});
+    match data["sources"].as_array_mut() {
+        Some(sources) => sources.insert(0, entry),
+        None => data["sources"] = json!([entry]),
+    }
+    super::source::source_failed(data, &[]);
 }
 
 /// Why OSV did not answer, from the failure's code and HTTP status only: an
@@ -355,42 +446,48 @@ pub(super) fn malformed(reason: &str, target: &str) -> ArtifactError {
     )
 }
 
-/// A POST of `body`, sent once in the call however many rows send it, under
-/// the call's bound on OSV requests in flight.
+/// A POST of `body` (its SHA-256 `digest`), sent once in the call however
+/// many rows send it, under the call's bound on OSV requests in flight.
 async fn post(
     net: &Net<'_>,
     path: &str,
-    body: &Value,
+    body: String,
+    digest: &str,
     target: &str,
-) -> Result<ArtifactHttpResponse, ArtifactError> {
+) -> Result<Shared, ArtifactError> {
     let request = request(net, path)?;
-    let body = body.to_string();
-    let key = format!(
-        "POST {}\n{}",
-        request.url,
-        octocode_engine::digest::sha256(body.as_bytes())
-    );
+    let key = format!("POST {}\n{digest}", request.url);
     let response = net
         .share
         .requests
         .once(key, async move {
             let _permit = net.share.advisory_permit(CONCURRENT_READS).await;
-            net.http.post(request, body.into_bytes(), net.budget).await
+            net.http
+                .post(request, body.into_bytes(), net.budget)
+                .await
+                .map(Shared::from)
         })
         .await
         .map_err(|error| transport_failure(error, target))?;
     if (200..300).contains(&response.status) {
         return Ok(response);
     }
-    Err(status_failure(response.status, &response.body, target))
+    Err(status_failure(
+        response.status,
+        response.body.bytes(),
+        target,
+    ))
 }
 
 /// A decoded record with the origin policy that accompanied that exact body.
-/// Internal callers return the record value; hydration also needs its policy.
+/// Internal callers return the record value; hydration also needs its policy,
+/// and keeps the body it was read from ([`FetchedRecord::text`]).
 pub(super) struct FetchedRecord {
     pub(super) record: Value,
     pub(super) status: u16,
     pub(super) headers: Vec<(String, String)>,
+    /// The text OSV sent: a JSON record, so always text.
+    pub(super) text: octocode_github::AnswerBody,
 }
 
 /// One record by id, withdrawn ones included; `None` when OSV has no such id.
@@ -405,22 +502,26 @@ pub(super) async fn by_id(net: &Net<'_>, id: &str) -> Result<Option<FetchedRecor
         .requests
         .once(key, async move {
             let _permit = net.share.advisory_permit(CONCURRENT_READS).await;
-            net.http.get(request, net.budget).await
+            net.http.get(request, net.budget).await.map(Shared::from)
         })
         .await
         .map_err(|error| transport_failure(error, id))?;
     match response.status {
         200..=299 => {
-            let record = serde_json::from_slice(&response.body)
-                .map_err(|_| malformed("a body that is not JSON", id))?;
+            let not_json = || malformed("a body that is not JSON", id);
+            let SharedBody::Text(text) = response.body else {
+                return Err(not_json());
+            };
+            let record = serde_json::from_slice(text.as_bytes()).map_err(|_| not_json())?;
             Ok(Some(FetchedRecord {
                 record,
                 status: response.status,
                 headers: response.headers,
+                text,
             }))
         }
         404 => Ok(None),
-        status => Err(status_failure(status, &response.body, id)),
+        status => Err(status_failure(status, response.body.bytes(), id)),
     }
 }
 
@@ -430,7 +531,18 @@ mod imports;
 mod versions;
 mod walk;
 
-pub(super) use versions::written_ranges_clear;
+pub(super) use versions::{is_whole_tag, whole, written_ranges_clear};
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn cancelled_osv_does_not_offer_a_retry_or_erase_another_sources_retry() {
+    let cancelled = ArtifactError::new(ErrorCode::Cancelled, "cancelled");
+    for mut row in [json!({}), json!({"retryable":true})] {
+        let prior = row["retryable"].clone();
+        record_failure(&mut row, &cancelled, "");
+        assert_eq!(row["retryable"], prior);
+        assert!(!row["sources"][0]["why"].to_string().contains("Retry"));
+    }
+}

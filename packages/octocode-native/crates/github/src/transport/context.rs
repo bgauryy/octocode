@@ -1,7 +1,7 @@
 //! One request's context: its budget, its credential, and what it observed.
 use octocode_io::budget::RequestBudget;
 use std::{
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use url::Url;
@@ -15,6 +15,9 @@ use crate::{ProviderError, ResolvedCredential};
 pub struct RequestContext {
     pub budget: RequestBudget,
     credential: Option<ResolvedCredential>,
+    /// Clones share one partition calculation. A transport at another
+    /// REST base must derive its own identity, even on the same host.
+    answer_scope: Arc<OnceLock<(Url, String)>>,
     /// What this request observed: what it saw, never a later one's.
     pub(super) journal: Arc<evidence::Journal>,
     /// Repositories GitHub answered for this request without a redirect.
@@ -48,6 +51,7 @@ impl RequestContext {
         Self {
             budget,
             credential,
+            answer_scope: Arc::default(),
             journal: Arc::default(),
             resolved: Arc::default(),
             proven: Arc::default(),
@@ -56,6 +60,25 @@ impl RequestContext {
             ref_memo: None,
             waits: Arc::default(),
             wait_bound: None,
+        }
+    }
+
+    pub(super) fn answer_scope(&self, origin: Url) -> String {
+        let identity = || {
+            crate::Partition::new(
+                origin.as_str(),
+                self.resolved_credential().map(ResolvedCredential::secret),
+            )
+            .identity()
+            .to_owned()
+        };
+        let (cached_origin, scope) = self
+            .answer_scope
+            .get_or_init(|| (origin.clone(), identity()));
+        if cached_origin == &origin {
+            scope.clone()
+        } else {
+            identity()
         }
     }
 
@@ -93,9 +116,9 @@ impl RequestContext {
     /// cooldown, a `retry-after`): latency the provider did not cause. Routine
     /// spacing between starts is how every request is sent, not news to the
     /// caller: it is left out. Empty when no limit held it.
-    pub fn client_waits(&self) -> Vec<octocode_contract_base::ClientWait> {
+    pub fn client_waits(&self) -> Vec<crate::ClientWait> {
         let mut waits = self.waits.summed();
-        waits.retain(|wait| wait.kind != octocode_contract_base::ClientWaitKind::Spacing);
+        waits.retain(|wait| wait.kind != crate::ClientWaitKind::Spacing);
         waits
     }
 
@@ -142,19 +165,29 @@ impl RequestContext {
         );
     }
 
-    /// When the oldest answer this request reused without asking its origin
+    /// When the oldest answer this request used without asking its origin
     /// was observed (milliseconds since the Unix epoch): what it may not show.
+    /// Only the answers this request itself used count, replayed ones
+    /// included: what else the continuation it resumes holds states its own.
     pub fn reused_since(&self) -> Option<u64> {
-        self.journal.note(REUSED_SINCE)?.parse().ok()
+        self.journal.reused_since()
     }
 
-    /// Remember that an answer observed at `observed_ms` was reused unasked.
-    pub(super) fn record_reused(&self, observed_ms: u64) {
-        let oldest = self
-            .reused_since()
-            .map_or(observed_ms, |known| known.min(observed_ms));
+    /// Remember that the answer to `request` (a request key), observed at
+    /// `observed_ms`, was reused unasked.
+    pub(super) fn record_reused(&self, request: &str, observed_ms: u64) {
+        self.journal.record_reused(request, observed_ms);
+    }
+
+    /// Opaque GraphQL positions belong to the listing's continuation,
+    /// never to the credential's reusable REST routing facts.
+    pub fn owner_position(&self, walk: &str, offset: usize) -> Option<String> {
+        self.journal.note(&format!("ownerPosition:{walk}:{offset}"))
+    }
+
+    pub fn record_owner_position(&self, walk: &str, offset: usize, cursor: String) {
         self.journal
-            .set_note(REUSED_SINCE.to_owned(), oldest.to_string());
+            .set_note(format!("ownerPosition:{walk}:{offset}"), cursor);
     }
 
     /// The listing route this request found for `owner`'s repositories.
@@ -332,12 +365,22 @@ impl RequestContext {
     /// The held not-found answers whose commit has since been proven: GitHub
     /// returned it, or answered a contents read at it with a plain
     /// `Not Found` (no "No commit found") while its repository answered.
+    /// Either proves the commit for every miss held at it, the tree a file
+    /// read asked beside its contents among them.
     pub(super) fn take_proved_missing(&self) -> Vec<super::route::Missing> {
         let held = std::mem::take(&mut *lock(&self.missing));
-        let (proved, waiting): (Vec<_>, Vec<_>) = held.into_iter().partition(|missing| {
-            self.commit_proven(&missing.commit)
-                || (missing.commit.contents && self.answered_for(&missing.url))
-        });
+        for missing in &held {
+            if missing.commit.contents && self.answered_for(&missing.url) {
+                let commit = (
+                    missing.commit.repository.clone(),
+                    missing.commit.sha.clone(),
+                );
+                lock(&self.proven).insert(commit);
+            }
+        }
+        let (proved, waiting): (Vec<_>, Vec<_>) = held
+            .into_iter()
+            .partition(|missing| self.commit_proven(&missing.commit));
         lock(&self.missing).extend(waiting);
         proved
     }
@@ -354,9 +397,6 @@ impl RequestContext {
         Ok(self.budget.check()?)
     }
 }
-
-/// The request fact naming when a reused answer was observed.
-const REUSED_SINCE: &str = "reusedSince";
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex

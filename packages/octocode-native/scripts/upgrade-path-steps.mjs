@@ -1,9 +1,11 @@
 // The upgrade paths upgrade-path.mjs checks, in order. They share one
 // isolated home, so state written by one version is read by the next.
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { binPath, compareText, excerpt, packageDir, reportsVersion } from './upgrade-path-lib.mjs';
+import {
+  binPath, compareText, excerpt, fileIdentity, LAUNCHER_BIN, packageDir, reportsVersion, shimTarget,
+} from './upgrade-path-lib.mjs';
 import { legacySettings, omitChecks, rollbackChecks, survives } from './upgrade-path-rollback.mjs';
 
 const require = createRequire(import.meta.url);
@@ -19,23 +21,6 @@ function parseJson(text) {
   } catch {
     return null;
   }
-}
-
-/**
- * The file a `.bin`/global shim runs: the bin the installed `octocode-mcp`
- * package declares (its postinstall may have made it the native binary), not
- * another package's bin.
- */
-function shimTarget(bin, pkgDir) {
-  const declared = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')).bin;
-  const wanted = join('octocode-mcp', typeof declared === 'string' ? declared : declared['octocode-mcp']);
-  if (!existsSync(bin)) return { ok: false, note: `${bin} missing` };
-  if (!POSIX) {
-    const text = readFileSync(bin, 'utf8');
-    return { ok: text.includes(wanted), note: `shim runs ${/"%dp0%\\([^"]+)"/.exec(text)?.[1] ?? '?'}` };
-  }
-  const target = realpathSync(bin);
-  return { ok: target.endsWith(wanted), note: `shim → ${target}` };
 }
 
 /** Daemons whose socket answered a request since `before` was taken, and the ones started since. */
@@ -98,25 +83,25 @@ function writeConfig(ctx, bin) {
  */
 async function oldCliPhase(ctx, run) {
   const { step, npm, exec } = ctx;
-  const { from, cli } = run;
-  const installed = await step('cli.old.install', `npm install octocode-mcp@${from}`, () => ({ ok: npm(['install', `octocode-mcp@${from}`], cli).status === 0 }));
-  if (installed.status !== 'PASS') throw new Error(`octocode-mcp@${from} did not install`);
+  const { fromSpec, cli } = run;
+  const installed = await step('cli.old.install', `npm install ${fromSpec}`, () => ({ ok: npm(['install', fromSpec], cli).status === 0 }));
+  if (installed.status !== 'PASS') throw new Error(`${fromSpec} did not install`);
   const native = ctx.nativeBinary(cli, 'project');
   run.oldCli = existsSync(native) ? native : null;
-  const old = body => () => (run.oldCli ? body(run.oldCli) : { skip: true, note: `octocode-mcp@${from} ships no native CLI` });
-  await step('cli.old.use', `octocode-mcp@${from}: --version, schema, localSearch`, old(bin => useCheck(ctx, bin)), { required: false });
-  run.oldConfig = await step('state.old.config', `octocode-mcp@${from} writes the home .env (dummy token, a setting) and .octocoderc`, old(bin => writeConfig(ctx, bin)));
-  run.oldCache = await step('state.old.cache', `octocode-mcp@${from} fills its response cache (npm registry read)`, old(bin => {
+  const old = body => () => (run.oldCli ? body(run.oldCli) : { skip: true, note: `${fromSpec} ships no native CLI` });
+  await step('cli.old.use', `${fromSpec}: --version, schema, localSearch`, old(bin => useCheck(ctx, bin)), { required: false });
+  run.oldConfig = await step('state.old.config', `${fromSpec} writes the home .env (dummy token, a setting) and .octocoderc`, old(bin => writeConfig(ctx, bin)));
+  run.oldCache = await step('state.old.cache', `${fromSpec} fills its response cache (npm registry read)`, old(bin => {
     const result = ctx.artifactSearch(bin);
     return { ok: result.status === 0, note: `artifactSearch exit ${result.status}` };
   }), { required: false });
-  run.oldGraph = await step('state.old.graph', `octocode-mcp@${from} builds a code graph`, old(bin => {
+  run.oldGraph = await step('state.old.graph', `${fromSpec} builds a code graph`, old(bin => {
     if (!ctx.hasGraph(bin)) return { skip: true, note: 'no graphBuild tool' };
     const build = ctx.graphBuild(bin);
     const ids = ctx.graphResultIds(ctx.graphCallers(bin).stdout);
     return { ok: build.status === 0 && Boolean(ids?.includes(CALLER)), note: `callers: ${JSON.stringify(ids)}` };
   }));
-  await step('state.old.daemon', `octocode-mcp@${from} binary runs a warm \`serve\` daemon in the shared socket dir`, old(async bin => {
+  await step('state.old.daemon', `${fromSpec} binary runs a warm \`serve\` daemon in the shared socket dir`, old(async bin => {
     if (!POSIX) return { skip: true, note: 'the warm server is unix-only' };
     if (exec(bin, ['serve', '--help']).status !== 0) return { skip: true, note: 'old binary has no serve' };
     const daemon = ctx.startOldDaemon(bin);
@@ -130,16 +115,22 @@ async function oldCliPhase(ctx, run) {
 /** Path 1 and 4 (after): upgrade the project dependency in place; its command is the CLI and reads the old state. */
 async function upgradeCliPhase(ctx, run) {
   const { step, npm, exec, tgz } = ctx;
-  const { from, to, cli, bin, platformName } = run;
+  const { from, fromSpec, fromName, to, toName, renamed, cli, bin, newTarballs } = run;
   const homeBefore = ctx.listFiles(ctx.env.OCTOCODE_HOME);
   const daemonsBefore = ctx.listDaemons(ctx.dirs.tmp);
-  await step('cli.upgrade.install', `npm install <octocode-mcp-${to}.tgz> <${platformName}-${to}.tgz> over octocode-mcp@${from}`, () => {
+  await step('cli.upgrade.install', `npm install ${newTarballs} over ${fromSpec}`, () => {
     const install = npm(['install', tgz('mcp'), tgz('platform')], cli);
-    const shim = shimTarget(bin, packageDir(cli, 'octocode-mcp', 'project'));
+    const shim = shimTarget(bin, packageDir(cli, toName, 'project'), toName);
     const stale = existsSync(packageDir(cli, '@octocodeai/octocode-native', 'project'));
-    return { ok: install.status === 0 && shim.ok && !stale, note: `${shim.note}${stale ? '; @octocodeai/octocode-native is still installed' : ''}` };
+    // A renamed launcher is another package: npm installs it beside the old one, whose bin it takes over.
+    const beside = renamed && existsSync(packageDir(cli, fromName, 'project'));
+    run.upgradedBinary = fileIdentity(ctx.nativeBinary(cli, 'project'));
+    return {
+      ok: install.status === 0 && shim.ok && !stale,
+      note: `${shim.note}${stale ? '; @octocodeai/octocode-native is still installed' : ''}${beside ? `; ${fromSpec} stays installed beside it` : ''}`,
+    };
   });
-  await step('cli.new.use', `octocode-mcp ${to}: --version, schema, localSearch`, () => {
+  await step('cli.new.use', `${toName}@${to}: --version, schema, localSearch`, () => {
     const result = useCheck(ctx, bin);
     return { ok: result.ok && reportsVersion(result.version, to), note: result.note };
   });
@@ -187,64 +178,100 @@ async function upgradeCliPhase(ctx, run) {
 }
 
 /** Path 2 (before): the published MCP server, left running across its upgrade. */
-async function mcpOldPhase(ctx, { from, mcp }) {
-  await ctx.step('mcp.old.install', `npm install octocode-mcp@${from}`, () => ({ ok: ctx.npm(['install', `octocode-mcp@${from}`], mcp).status === 0 }));
+async function mcpOldPhase(ctx, { from, fromSpec, mcp }) {
+  await ctx.step('mcp.old.install', `npm install ${fromSpec}`, () => ({ ok: ctx.npm(['install', fromSpec], mcp).status === 0 }));
   const session = ctx.startMcp(mcp, 'project');
-  await ctx.step('mcp.old.session', `octocode-mcp@${from}: initialize, tools/list, tools/call localSearch`, () => ctx.mcpCheck(session), { required: false });
+  await ctx.step('mcp.old.session', `${fromSpec}: initialize, tools/list, tools/call localSearch`, () => ctx.mcpCheck(session, from), { required: false });
   return session;
 }
 
-/** Path 2: upgrade octocode-mcp while the old server runs (Windows locks running files: stop it first). */
+/** Path 2: upgrade the launcher while the old server runs (Windows locks running files: stop it first). */
 async function mcpUpgradePhase(ctx, run, oldSession) {
   const { step, npm, tgz } = ctx;
-  const { from, to, mcp, platformName } = run;
+  const { fromSpec, to, toName, mcp, newTarballs } = run;
   if (!POSIX) await oldSession.close();
-  await step('mcp.upgrade.install', `npm install <octocode-mcp-${to}.tgz> <${platformName}-${to}.tgz> over octocode-mcp@${from}${POSIX ? ', old server running' : ''}`, () => ({
-    ok: npm(['install', tgz('mcp'), tgz('platform')], mcp).status === 0,
-  }));
-  await step('mcp.old.survives', `the running octocode-mcp@${from} answers after npm replaced its files, or fails clearly`, () => (
+  await step('mcp.upgrade.install', `npm install ${newTarballs} over ${fromSpec}${POSIX ? ', old server running' : ''}`, () => {
+    const install = npm(['install', tgz('mcp'), tgz('platform')], mcp);
+    const shim = shimTarget(binPath(mcp, LAUNCHER_BIN, 'project'), packageDir(mcp, toName, 'project'), toName);
+    return { ok: install.status === 0 && shim.ok, note: shim.note };
+  });
+  await step('mcp.old.survives', `the running ${fromSpec} answers after npm replaced its files, or fails clearly`, () => (
     POSIX ? survives(ctx, oldSession) : { skip: true, note: 'Windows: npm cannot replace files of a running server; it was stopped first' }
   ));
-  await step('mcp.new.session', `octocode-mcp ${to}, bare: initialize, tools/list, tools/call; home .octocoderc applies`, async () => {
+  await step('mcp.new.session', `${toName}@${to}, bare: initialize, tools/list, tools/call; home .octocoderc applies`, async () => {
     const session = ctx.startMcp(mcp, 'project');
     const result = await ctx.mcpCheck(session, to);
     await session.close();
     const rc = !result.names.includes('ghSearchRepo');
     return { ok: result.ok && rc, note: `${result.note}; .octocoderc tools.disabled ${rc ? 'applied' : 'NOT applied'}` };
   });
-  await step('mcp.legacy.settings', `${to} with ${from}-era settings: renamed names no longer read, removed ones reported`, () => legacySettings(ctx, mcp), { required: false });
+  await step('mcp.legacy.settings', `${to} with ${run.from}-era settings: renamed names no longer read, removed ones reported`, () => legacySettings(ctx, mcp), { required: false });
 }
 
-/** Path 3: a global install with a temp prefix, and npx. */
+/**
+ * Path 3: a global install with a temp prefix, and npx. A launcher renamed since `--from` is another
+ * package that installs the same global command: npm refuses to link it over the old package's
+ * (`EEXIST`), so the upgrade removes the old package first; `global.over-renamed` records what a user
+ * who skips that gets.
+ */
 async function globalPhase(ctx, run) {
   const { step, npm, exec, tgz, NPX } = ctx;
-  const { from, to, platformName } = run;
+  const { from, fromSpec, fromName, to, toName, renamed, newTarballs } = run;
   const prefix = ctx.dirs.globalPrefix;
-  const gbin = binPath(prefix, 'octocode-mcp', 'global');
-  await step('global.old', `npm install -g --prefix <tmp> octocode-mcp@${from}`, () => {
-    const install = npm(['install', '-g', '--prefix', prefix, `octocode-mcp@${from}`], ctx.root);
+  const gbin = binPath(prefix, LAUNCHER_BIN, 'global');
+  const installNew = () => npm(['install', '-g', '--prefix', prefix, tgz('mcp'), tgz('platform')], ctx.root);
+  const mcpVersion = async expect => {
+    const session = ctx.startMcp(prefix, 'global');
+    const result = await ctx.mcpCheck(session, expect);
+    await session.close();
+    return result;
+  };
+  await step('global.old', `npm install -g --prefix <tmp> ${fromSpec}`, () => {
+    const install = npm(['install', '-g', '--prefix', prefix, fromSpec], ctx.root);
     return { ok: install.status === 0 && existsSync(gbin), note: existsSync(gbin) ? gbin : `${gbin} missing` };
   });
-  await step('global.upgrade', `npm install -g --prefix <tmp> <octocode-mcp, ${platformName} ${to} tarballs>`, async () => {
-    const install = npm(['install', '-g', '--prefix', prefix, tgz('mcp'), tgz('platform')], ctx.root);
-    const use = useCheck(ctx, gbin);
-    const shim = shimTarget(gbin, packageDir(prefix, 'octocode-mcp', 'global'));
-    const session = ctx.startMcp(prefix, 'global');
-    const result = await ctx.mcpCheck(session, to);
-    await session.close();
+  await step('global.over-renamed', `npm install -g --prefix <tmp> ${newTarballs} over global ${fromSpec} without uninstalling it: upgraded, or refused with ${fromSpec} intact`, async () => {
+    if (!renamed) return { skip: true, note: `${fromSpec} is the release's package (${toName}): npm upgrades it in place` };
+    const install = installNew();
+    if (install.status === 0) {
+      const use = useCheck(ctx, gbin);
+      const shim = shimTarget(gbin, packageDir(prefix, toName, 'global'), toName);
+      return { ok: use.ok && reportsVersion(use.version, to) && shim.ok, note: `npm installed it (exit 0); ${shim.note}; ${use.note}` };
+    }
+    // Refused: the old command must still be the old package, working, with nothing of the new one left.
+    const old = shimTarget(gbin, packageDir(prefix, fromName, 'global'), fromName);
+    const result = await mcpVersion(from);
+    const left = [toName, run.platformName].filter(name => existsSync(packageDir(prefix, name, 'global')));
+    const error = install.stderr.split('\n').filter(line => /npm error (code|path|File exists|Remove)/.test(line)).join(' | ');
     return {
-      ok: install.status === 0 && use.ok && reportsVersion(use.version, to) && shim.ok && result.ok,
-      note: `${use.note}; ${shim.note}; MCP ${result.note}`,
+      ok: old.ok && result.ok && left.length === 0,
+      note: `npm refused (exit ${install.status}): ${excerpt(error || install.stderr, 400)}; global ${LAUNCHER_BIN}: ${old.note}; ` +
+        `MCP ${result.note}${left.length ? `; left installed: ${left.join(', ')}` : ''}`,
     };
   });
-  await step('npx.old', `npx -y octocode-mcp@${from}, bare: initialize, tools/list, tools/call`, async () => {
-    const session = ctx.mcpCommand(NPX, ['-y', `octocode-mcp@${from}`]);
-    const result = await ctx.mcpCheck(session);
+  await step('global.upgrade', renamed
+    ? `npm uninstall -g ${fromName}, then npm install -g --prefix <tmp> ${newTarballs}`
+    : `npm install -g --prefix <tmp> ${newTarballs} over ${fromSpec}`, async () => {
+    const remove = renamed ? npm(['uninstall', '-g', '--prefix', prefix, fromName], ctx.root) : null;
+    const install = installNew();
+    const use = useCheck(ctx, gbin);
+    const shim = shimTarget(gbin, packageDir(prefix, toName, 'global'), toName);
+    const left = renamed && existsSync(packageDir(prefix, fromName, 'global'));
+    const result = await mcpVersion(to);
+    return {
+      ok: (!remove || remove.status === 0) && install.status === 0 && use.ok && reportsVersion(use.version, to) && shim.ok && !left && result.ok,
+      note: `${remove ? `uninstall exit ${remove.status}; ` : ''}install exit ${install.status}; ${use.note}; ${shim.note}` +
+        `${left ? `; ${fromSpec} still installed` : ''}; MCP ${result.note}`,
+    };
+  });
+  await step('npx.old', `npx -y ${fromSpec}, bare: initialize, tools/list, tools/call`, async () => {
+    const session = ctx.mcpCommand(NPX, ['-y', fromSpec]);
+    const result = await ctx.mcpCheck(session, from);
     await session.close();
     return result;
   }, { required: false });
-  await step('npx.new', `npx -y -p <octocode-mcp-${to}.tgz> -p <platform.tgz> octocode-mcp: --version, schema, and bare as the MCP server`, async () => {
-    const npx = ['-y', '-p', tgz('mcp'), '-p', tgz('platform'), 'octocode-mcp'];
+  await step('npx.new', `npx -y -p <${ctx.tarballs.mcp}> -p <${ctx.tarballs.platform}> ${LAUNCHER_BIN}: --version, schema, and bare as the MCP server`, async () => {
+    const npx = ['-y', '-p', tgz('mcp'), '-p', tgz('platform'), LAUNCHER_BIN];
     const version = exec(NPX, [...npx, '--version'], { timeoutMs: 600_000 });
     const schema = exec(NPX, [...npx, 'schema'], { timeoutMs: 600_000 });
     const session = ctx.mcpCommand(NPX, npx);
@@ -259,12 +286,19 @@ async function globalPhase(ctx, run) {
 
 export async function pathChecks(ctx) {
   const cli = ctx.newProject('cli');
+  const { report: { from }, tarballs } = ctx;
   const run = {
-    from: ctx.report.from['octocode-mcp'],
-    to: ctx.tarballs.version,
+    from: from.version,
+    fromName: from.name,
+    fromSpec: from.spec,
+    to: tarballs.version,
+    toName: tarballs.launcher,
+    // The release's launcher is another package than the one `--from` installed (v19 → v20).
+    renamed: from.name !== tarballs.launcher,
+    newTarballs: `<${tarballs.mcp}> <${tarballs.platform}>`,
     platformName: platformPackageName(ctx.suffix),
     cli,
-    bin: binPath(cli, 'octocode-mcp', 'project'),
+    bin: binPath(cli, LAUNCHER_BIN, 'project'),
     mcp: ctx.newProject('mcp'),
   };
   await oldCliPhase(ctx, run);

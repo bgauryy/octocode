@@ -4,12 +4,16 @@ use super::*;
 
 /// The published diagnostics the server holds for `path`. An empty answer
 /// (`empty`) waits for them while the server works, then
-/// [`ANCHOR_DIAGNOSTICS_WAIT_MS`] quiet: its absence needs the report. A
-/// listed answer whose document this request opened (`opened`) waits at most
-/// [`ANCHOR_DIAGNOSTICS_WAIT_MS`] in all, since its rows stand without the
-/// report; any other answer reads what the server already sent. A server
-/// that pulls is asked whenever no current push report exists. `None` when
-/// none arrive in time or the request fails; only cancellation is an error.
+/// [`ANCHOR_DIAGNOSTICS_WAIT_MS`] quiet: its absence needs the report. One
+/// from a server that reported its load over, and a listed answer whose
+/// document this request opened (`opened`), wait at most
+/// [`ANCHOR_DIAGNOSTICS_WAIT_MS`] in all: the answer stands without the
+/// report, and a loaded server's CPU is often other callers' work. Any other
+/// answer reads what the server already sent. A pull provider is asked
+/// whenever no current push report exists. A newly opened Rust document
+/// gets the document diagnostic window, other pulls use the anchor window.
+/// Activity can extend either pull within its request and caller budgets.
+/// Only cancellation is an error. A missing report stays unavailable.
 pub(super) async fn anchor_diagnostics(
     client: &NativeLspClient,
     path: &str,
@@ -19,21 +23,31 @@ pub(super) async fn anchor_diagnostics(
     let wait = empty || opened;
     let pulls = client.has_capability("diagnosticProvider".to_owned());
     let pull = async {
+        let base_ms = if opened && client.config().language_id.as_deref() == Some("rust") {
+            DOCUMENT_DIAGNOSTICS_WAIT_MS
+        } else {
+            ANCHOR_DIAGNOSTICS_WAIT_MS
+        };
         Ok::<_, LspFailure>(
-            within_window(cancel, client.get_diagnostics(path.to_owned()))
-                .await?
-                .and_then(Result::ok),
+            cancellable(
+                cancel,
+                client.get_anchor_diagnostics(path.to_owned(), base_ms),
+            )
+            .await?
+            .ok()
+            .flatten(),
         )
     };
     let report = if wait && pulls {
         pull.await?
     } else {
-        let pushed = if wait && !empty {
-            // A server still working (a project load) extends a quiet wait
-            // for as long as it works: this one ends at its window, with
-            // whatever report arrived by then.
+        let pushed = if wait && (!empty || client.reported_loaded()) {
+            // A busy server extends a quiet wait for as long as it works:
+            // this one ends at its window, with whatever report arrived by
+            // then.
             let waited = within_window(
                 cancel,
+                ANCHOR_DIAGNOSTICS_WAIT_MS,
                 client.get_push_diagnostics(path.to_owned(), Some(ANCHOR_DIAGNOSTICS_WAIT_MS)),
             )
             .await?;
@@ -80,13 +94,13 @@ pub(super) async fn anchor_diagnostics(
         .map(|report| diagnostic_items(Some(report))))
 }
 
-/// `wait` bounded by [`ANCHOR_DIAGNOSTICS_WAIT_MS`]: `None` when that window
-/// ends first. Only cancellation is an error.
+/// `None` when the window ends first. Only cancellation is an error.
 async fn within_window<T>(
     cancel: &dyn CancellationCheck,
+    wait_ms: u32,
     wait: impl std::future::Future<Output = T>,
 ) -> Result<Option<T>, LspFailure> {
-    let window = std::time::Duration::from_millis(ANCHOR_DIAGNOSTICS_WAIT_MS.into());
+    let window = std::time::Duration::from_millis(wait_ms.into());
     Ok(cancellable(cancel, tokio::time::timeout(window, wait))
         .await?
         .ok())
@@ -143,8 +157,9 @@ pub(in super::super) fn dedupe_diagnostics(items: Value) -> Value {
     use std::hash::BuildHasher;
 
     let mut listed: Vec<(Value, Vec<Value>)> = Vec::new();
-    let hashes = std::collections::hash_map::RandomState::new();
-    let mut indices = std::collections::HashMap::<u64, Vec<usize>>::new();
+    let hashes = foldhash::fast::FixedState::default();
+    let mut indices =
+        std::collections::HashMap::<u64, Vec<usize>, foldhash::fast::FixedState>::default();
     for mut item in into_items(items) {
         let range = item
             .as_object_mut()

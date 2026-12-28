@@ -169,7 +169,7 @@ impl Listed {
 /// A file's identity across pages: its repository (`owner/repo`, any case)
 /// and path (its blob `sha` changes with the index state, so it is not part
 /// of it), as the first 8 bytes of their SHA-256; never [`PART`].
-fn digest(full_name: &str, path: &str) -> u64 {
+pub(super) fn digest(full_name: &str, path: &str) -> u64 {
     let mut hash = octocode_engine::digest::HashWriter::default();
     hash.update(full_name.to_lowercase().as_bytes());
     hash.update([0]);

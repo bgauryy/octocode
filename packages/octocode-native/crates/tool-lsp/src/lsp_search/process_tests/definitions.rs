@@ -35,7 +35,7 @@ fn nested_definition_failure_keeps_location_with_partial_provenance() {
         crate::lsp_search::tests::write_executable(&script, &server);
         let paths = octocode_runtime_base::test_support::workspace_policy(&root);
         let path = root.join("a.ts").to_string_lossy().into_owned();
-        let uri = octocode_engine::lsp::uri::path_to_uri(&path).expect("uri");
+        let uri = octocode_lsp::uri::path_to_uri(&path).expect("uri");
         let query = serde_json::from_value(json!({
             "operation":"definition", "path":uri, "symbolName":"x", "line":1
         }))
@@ -126,7 +126,7 @@ fn a_definition_outside_the_read_roots_is_reported_withheld() {
             let target = outside.path().join(name);
             std::fs::write(&target, "export const a = 1;\n").expect("target");
             let uri =
-                octocode_engine::lsp::uri::path_to_uri(&target.to_string_lossy()).expect("uri");
+                octocode_lsp::uri::path_to_uri(&target.to_string_lossy()).expect("uri");
             format!(
                 "{{ uri: '{uri}', range: {{ start: {{ line: 0, character: 13 }}, end: {{ line: 0, character: 14 }} }} }}"
             )

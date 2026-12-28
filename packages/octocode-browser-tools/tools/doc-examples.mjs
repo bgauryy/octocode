@@ -1,9 +1,12 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { z } from 'zod';
-import { defineCommand, parseCommandInput } from '@octocodeai/mcp-to-cli';
 import { spec, runCli } from '../dist/runtime.js';
+
+const { defineCommand, parseCommandInput } =
+  await import('@octocodeai/mcp-to-cli').catch(
+    () => import('../../mcp-to-cli/dist/index.js')
+  );
 import { validatePlan } from '../dist/engine/cdp-checks/plan-validate.mjs';
 import { rawCommands } from '../dist/engine/cli-catalog.mjs';
 import { builtinFlows } from '../dist/engine/flows/index.mjs';
@@ -13,34 +16,27 @@ import { expandFlow, resolveParams } from '../dist/engine/flows/flow-core.mjs';
 // native=<tool> or plan; config is syntax-only. Shell is tokenized, never
 // executed. Raw/external/unclassified examples stay visible in the report.
 const root = resolve(import.meta.dirname, '..');
-const nativeContractFile = resolve(
+// A documented request is what an agent sends: each tool's published MCP input (a text-query tool's row is
+// its command, which native reads into the query its contract checks).
+const presentationFile = resolve(
   root,
-  '../octocode-config/contract/tool-contract.json'
+  '../octocode-config/contract/cli-presentation.json'
 );
 const native = (() => {
-  if (!existsSync(nativeContractFile)) return null;
-  const contract = JSON.parse(readFileSync(nativeContractFile, 'utf8'));
-  const defs = contract.$defs ?? {};
+  if (!existsSync(presentationFile)) return null;
+  const presentation = JSON.parse(readFileSync(presentationFile, 'utf8'));
   return new Map(
-    (contract.tools ?? []).map(tool => {
-      const inputJson = { ...tool.inputSchema, $defs: defs };
-      const querySchema = z.fromJSONSchema({
-        ...tool.querySchema,
-        $defs: defs,
+    (presentation.tools ?? []).map(tool => {
+      const command = defineCommand({
+        name: tool.name,
+        description: tool.title ?? tool.name,
+        inputSchema: (tool.selection ?? tool).mcp.inputSchema,
+        run: () => {},
       });
-      return [
-        tool.name,
-        {
-          command: defineCommand({
-            name: tool.name,
-            description: tool.title ?? tool.name,
-            inputSchema: inputJson,
-            run: () => {},
-          }),
-          inputValidator: z.fromJSONSchema(inputJson),
-          querySchema,
-        },
-      ];
+      // The examples supply complete JSON, not CLI flags. Validate with the
+      // command's JSON Schema engine without injecting flag defaults such as
+      // responseChars, which is forbidden alongside a continuation cursor.
+      return [tool.name, { ...command, flags: [] }];
     })
   );
 })();
@@ -152,16 +148,19 @@ export function shellWords(line) {
 
 function validateNative(name, input) {
   if (!native) return;
-  const entry = native.get(name);
-  if (!entry) throw Error(`Unknown native tool ${name}`);
-  entry.inputValidator.parse(input);
-  parseCommandInput(
-    entry.command,
-    entry.command.flags.some(flag => flag.property === 'input')
-      ? { input }
-      : input
-  );
-  for (const query of input.queries ?? []) entry.querySchema.parse(query);
+  const command = native.get(name);
+  if (!command) throw Error(`Unknown native tool ${name}`);
+  parseCommandInput(command, input);
+  // MCP tool inputSchema flattens top-level unions for provider compatibility;
+  // enforce the wire envelope rule: either `{cursor}` alone or `{queries, …}`.
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    throw Error(`${name}: request must be a JSON object`);
+  if ('cursor' in input) {
+    if (Object.keys(input).length !== 1)
+      throw Error(`${name}: a cursor request carries only cursor`);
+  } else if (!Array.isArray(input.queries)) {
+    throw Error(`${name}: request requires queries or cursor`);
+  }
 }
 
 function validateChrome(name, input) {
@@ -227,7 +226,7 @@ export async function validateExample(example) {
       if (words[0] === '-y') words = words.slice(1);
     }
     const executable = words.shift();
-    if (executable === 'octocode-mcp') {
+    if (['octocode-mcp', '@octocodeai/octocode-mcp'].includes(executable)) {
       const [name, input, ...rest] = words;
       if (rest.length || !input)
         throw Error('Native examples need a tool and one JSON input');

@@ -1,5 +1,5 @@
 //! Rust-regex match ranges in one in-memory text (a file read's
-//! `regex:"rust"`). It is the engine `localSearch` runs for the same value (the
+//! `regexEngine:"rust"`). It is the engine `localSearch` runs for the same value (the
 //! `regex` crate, `^`/`$` per line), so one pattern gets one verdict and one
 //! error reason in both tools. It is linear-time: no deadline, no worker, and
 //! the verdict never depends on the text's size.

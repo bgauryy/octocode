@@ -3,7 +3,7 @@ use super::index_proof::open_and_index;
 use super::*;
 use crate::lsp_search::recovery::get_locations;
 use crate::lsp_search::scope::canonical_uri;
-use octocode_engine::lsp::client::LocationRequest;
+use octocode_lsp::client::LocationRequest;
 
 /// What [`freshen_index`] did.
 pub(in super::super) enum Freshened {

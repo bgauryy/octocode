@@ -1,35 +1,49 @@
 ---
 name: octocode-workflows
-description: "Load this skill first when choosing or defining a multi-stage process: its stages, checkpoints, handoffs, retries or rollback. Pick a catalog workflow, order dependencies and verify each checkpoint."
+description: "Design reusable workflows with roles, checkpoints and handoffs. Plan safe retries or resume interrupted work after partial changes."
 metadata:
+  labels: "reusable workflows, checkpoints, handoffs, safe retries, resume interrupted work"
+  related-skills: "octocode-orchestrator octocode-reasoning octocode-consensus octocode-learning"
   excluded-hosts: "octocode-code"
 ---
 
 # Octocode Workflows
 
-Open the catalog's [execution patterns](references/catalog.md#execution-patterns) and take the row whose **Need** matches the outcome; its **Done when** is the acceptance check. If a [task workflow](references/catalog.md#task-workflows) owner can finish the request directly, use it.
+For advice give only the stages and checks. Under a word limit prioritize the retry condition and omit optional steps. For live assignments use `octocode-orchestrator` if installed. Otherwise one coordinator tracks authorized work. For an RFC use `octocode-rfc-generator` if installed.
 
-This skill defines the process; hand running assigned workers against it, integration or replanning to `octocode-orchestrator` with the acceptance criteria and ledger.
+After a timeout verify authoritative state. Missing receipts leave effects unknown. Retry only if the first attempt had no effect and cannot commit later, or the service guarantees deduplication for that intent.
 
-1. Establish current state and constraints; confirm that check is observable.
-2. List participants (tools, services, stores, artifacts); give each shared state one writer and name its dependent readers.
-3. Order dependencies and specify each handoff’s inputs, outputs, owner and recovery. Parallelize separable authorized work and serialize conflicting writes.
-4. Before execution or on resume, use [composition](references/composition.md) for assignments and for reconciling an existing ledger. On interruption, use [verification and recovery](references/verification.md) to check effects before replay. For a consequential path, test a risky assumption and its downstream effects ([mental models](references/mental-models.md)).
-5. For execution or resume, keep one [coverage ledger](references/verification.md#keep-one-compact-coverage-ledger) (it owns the check, resume and claim commands). A full completion claim needs `node <skill-folder>/scripts/ledger.mjs <coverage.md> --claim full` to exit 0.
+Choose one [execution pattern](references/catalog.md#execution-patterns) by the result to verify. Select the [domain owner](references/catalog.md#task-workflows) separately. Never invent thresholds.
+For many unread candidates, [preview `clasify`](references/scout.md). One owner keeps the inventory and reply. Use the [offline helper](scripts/rank-sources.mjs) to [rank or resume](references/rank-sources.md) with checked references. Hand off pinned sources and gaps. Verify every required path.
+
+1. Establish the goal, current state, constraints and acceptance check.
+2. Identify participants, one writer per shared state and its readers.
+3. Order dependencies. Specify inputs, outputs, owner and recovery. Parallelize authorized independent work. Serialize conflicts. If nothing can start, trace missing producers and cycles before assigning work.
+4. Use [composition](references/composition.md) to assign work and reconcile records. Check prior effects before replay ([verification and recovery](references/verification.md)). Test risky assumptions and downstream effects ([mental models](references/mental-models.md)).
+5. Track dependent execution checks in one [coverage ledger](references/verification.md#keep-one-compact-coverage-ledger). For full coverage reconcile the inventory with the rows and require exit 0 from [ledger check](scripts/ledger.mjs) via `node <skill-folder>/scripts/ledger.mjs <coverage.md> --claim full`. Without file or script access, keep rows inline and report only the checks actually verified.
 
 ## Conditional procedures
 
 | Need | Read |
 |---|---|
-| Communication topology, services and passive artifacts | [Interaction patterns](references/interaction-patterns.md); each boundary: [handoff contract](references/handoff-contract.md) |
-| Several actors changing one repository at once | [Parallel write lanes](references/parallel-write-lanes.md) |
-| Concrete duties or an independent check | [Role patterns](references/role-patterns.md) |
+| Before delegating to `assistant_agent` | [Assistant workflow](references/assistant.md) |
+| Generate options and design a deciding test | [Compare alternatives](references/compare-alternatives.md) |
+| Resume a partially completed import, scan or backfill | [Batch reconciliation](references/batch-reconciliation.md) |
+| Move live readers, writers or stored data between versions | [Staged migration](references/staged-migration.md) |
+| Topology, services, passive artifacts | [Interaction patterns](references/interaction-patterns.md); each boundary: [handoff contract](references/handoff-contract.md) |
+| Several actors changing one repository | [Parallel write lanes](references/parallel-write-lanes.md) |
+| Organize a reasoning team or scale down to one agent | [Reasoning council](references/role-patterns.md#reasoning-council) |
+| Duties or independent check | [Role patterns](references/role-patterns.md) |
 | Whole-system scope without fan-out | [Single-actor BFS/DFS audit](references/single-actor-traversal.md) |
-| Activate and replay a running feature change | [Runtime surgery](references/runtime-surgery.md) |
-| Measure context, caches, memory, queues or repeated work | [Resource flow](references/resource-flow.md) |
-| Shared machine builds, suites or servers | [Machine budget](references/machine-budget.md) |
+| Activate and replay a running change | [Runtime surgery](references/runtime-surgery.md) |
+| Context, caches, memory, queues, repeated work | [Resource flow](references/resource-flow.md) |
+| Shared machine builds, suites or servers | [Machine budget](references/machine-budget.md) and [snapshot](scripts/machine-snapshot.mjs) |
 | Structural or semantic evidence | [AST and LSP workflows](references/ast-lsp-workflows.md) |
-| Octocode tools for a role or an evidence question | [Role tools](references/role-tools.md) |
-| Saved selection, handoff or detailed completion | [Output](output.md); [renderer](scripts/render-report.mjs) for a requested report |
+| Octocode tools by role or evidence question | [Role tools](references/role-tools.md) |
+| Saved selection, handoff or completion | [Output](output.md); [renderer](scripts/render-report.mjs) for a requested report |
 
-Done when the selected path is actionable or the executed result has matching evidence. Return outcome, confidence, decisive evidence, changed scope, failed/unverified work, whether an independent check ran, and next action; delivery alone proves no task completion.
+Give outcome, confidence, evidence, scope changes, independent checks, gaps and next action.
+
+- Review — [evidence](references/evidence.md), [style](references/writing-tells.md), [scan](scripts/residue-scan.mjs).
+- Delivery — [handoffs](references/protocol-catalog.md), [format](references/presentation.md), [sections](references/report-output.md), [rendering](references/report-render.md).
+- Visuals — [Mermaid](references/report-mermaid.md), [charts](references/report-widgets.md).

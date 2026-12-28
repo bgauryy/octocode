@@ -27,15 +27,6 @@ fn judge(source: &str, name: &str) -> JudgedText {
     )
 }
 
-/// The 1-based line and 0-based byte column of source byte `at`.
-fn position(source: &str, at: usize) -> (usize, usize) {
-    let before = &source[..at];
-    (
-        before.matches('\n').count() + 1,
-        at - before.rfind('\n').map_or(0, |eol| eol + 1),
-    )
-}
-
 /// A key block inside a string that spans lines, as each language writes
 /// one: the file, what stands before the key on its first line and after it
 /// on its last, and the declared name.
@@ -75,12 +66,6 @@ fn a_key_block_hides_its_bytes_and_leaves_the_code_around_them() {
             let named = at..at + name.len();
             assert!(!judged.exposes(&named), "{layout}: the name is no key byte");
             assert_eq!(judged.cut(named.clone()), name, "{layout}");
-            let (line, column) = position(&source, at);
-            assert_eq!(
-                judged.fragment(line, Some(column), name),
-                (name.into(), true),
-                "{layout}"
-            );
             let led = before.len()..before.len() + lead.len();
             assert_eq!(judged.cut(led), lead, "{layout}");
             let end = source.len() - after.len() - 1;
@@ -103,51 +88,6 @@ fn a_key_block_hides_its_bytes_and_leaves_the_code_around_them() {
                 "{layout}: {shown}"
             );
         }
-    }
-}
-
-/// A column names one place: the bytes there, in whatever unit the tool
-/// counts, and never another occurrence of the same text. Without a column
-/// an occurrence the pass replaced part of decides.
-#[test]
-fn a_column_places_a_fragment_at_its_bytes_and_nowhere_else() {
-    let value = format!("ghp_{}f", body(3, 35));
-    for lead in ["", "/* é· */ ", "var é = \"ππ\"; "] {
-        let source = format!("{lead}func f() {{ secret := \"{value}\"; _ = secret }}\n");
-        let judged = judge(&source, "one.go");
-        let secret = source.find(&value).expect("value");
-        assert!(judged.exposes(&(secret..secret + value.len())), "{source}");
-        let at = lead.len() + "func ".len();
-        let head = &source[..at];
-        // Bytes, characters and UTF-16 units each name the same place.
-        for column in [
-            head.len(),
-            head.chars().count(),
-            head.encode_utf16().count(),
-        ] {
-            assert_eq!(
-                judged.place(1, Some(column), "f"),
-                Some(at..at + 1),
-                "{lead:?}"
-            );
-            assert_eq!(
-                judged.fragment(1, Some(column), "f"),
-                ("f".into(), true),
-                "{lead:?} column {column}"
-            );
-        }
-        // No `f` starts two columns on: the column is not searched from.
-        // (In no unit: bytes, characters and UTF-16 units of it are no `f`.)
-        let off = head.len() + 2;
-        assert_eq!(judged.place(1, Some(off), "f"), None, "{lead:?}");
-        let (shown, placed) = judged.fragment(1, Some(off), "f");
-        assert!(
-            placed && shown == judged.lines(1, 1).expect("line"),
-            "{shown}"
-        );
-        // A value fragment with no column is the hidden occurrence.
-        let unplaced = judged.place(1, None, "f").expect("an occurrence");
-        assert!(judged.exposes(&unplaced), "{lead:?}");
     }
 }
 

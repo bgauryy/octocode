@@ -1,0 +1,3 @@
+Create graph.mjs for analyzePlan(loadPlan(plan), changed) from ./dep-graph.mjs. Protect task dispatch, ownership and recovery decisions.
+Create logic.mjs for checkLogic from ./check-model.mjs. Protect the truth, evidence and validation guarantees of the propositional checker.
+Create rows.mjs for markStale and dedupe from ./ledger.mjs. Protect the handling of changed coverage and duplicate rows. Build normalized in-memory rows as consumed by these functions.

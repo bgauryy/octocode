@@ -19,7 +19,7 @@ function fixture(t: TestContext, git = false) {
  return {workspace,database,call,a,b,c};
 }
 test('one typed envelope covers coordination, mail, leases, documents and generic JSON',t=>{
- const f=fixture(t);
+ const f=fixture(t,true);
  const message=f.call('send_message',{parts: [{ text: 'Review shared records' }], to:f.b,contextId:'records:1'},f.a);
  f.call('subscribe',{topics:['review']},f.b);
  const lease=f.call('lock',{path:'src',kind:'tree'},f.a).lease;
@@ -114,8 +114,8 @@ test('record fetch preserves filters and a fixed high-water mark across every pa
  assert.ok(plan.some(row=>row.detail.includes('records_type')),JSON.stringify(plan));
  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
-test('all 26 operational and generic payloads conform to the discovered envelope and type schemas',t=>{
- const f=fixture(t);
+test('all operational and generic payloads conform to the discovered envelope and type schemas',t=>{
+ const f=fixture(t,true);
  f.call('heartbeat',{branch:'changed',name:'renamed'},f.a);
  f.call('set_status',{task:'Validate payload contracts',status:'busy'},f.a);
  f.call('subscribe',{topics:['schema']},f.b);f.call('subscribe',{topics:[]},f.b);
@@ -129,8 +129,6 @@ test('all 26 operational and generic payloads conform to the discovered envelope
  f.call('attach',{transport:'raw'},f.b);f.call('attach',{transport:'raw'},f.b);
  const mail=f.call('send_message',{parts: [{ text: 'Contract evidence' }], to:f.b,},f.a);
  const db=new DatabaseSync(f.database);
- db.prepare("UPDATE deliveries SET claimedBy='fixture',claimUntil=0 WHERE message=?").run(mail.id);
- db.prepare('UPDATE deliveries SET claimedBy=NULL WHERE message=?').run(mail.id);
  f.call('hook',{format:'json',deferConfirm:true,consumer:'schemas'},f.b);
  db.prepare("UPDATE dispatches SET state='uncertain',error='Receipt unknown' WHERE message=?").run(mail.id);
  f.call('retry_delivery',{message:mail.id,reason:'Confirmed receipt absent'},f.b);

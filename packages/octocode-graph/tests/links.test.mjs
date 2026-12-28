@@ -226,3 +226,15 @@ test('manifests and tsconfigs link the files their fields name; a missing build 
     ['pkg/package.json', 'out/cli.js', 'build-output', []],
   ]);
 });
+
+test('a link leaving the built root is out of scope when the target exists on disk, and broken when it does not', () => {
+  const outer = tempDir('graph-links-outer-');
+  mkdirSync(join(outer, 'docs'), { recursive: true });
+  mkdirSync(join(outer, 'pkg'), { recursive: true });
+  writeFileSync(join(outer, 'docs/TOOLS.md'), '# Tools\n');
+  writeFileSync(join(outer, 'LICENSE'), 'MIT\n');
+  writeFileSync(join(outer, 'pkg/README.md'), 'See [tools](../docs/TOOLS.md), [license](../LICENSE) and [gone](../docs/GONE.md).\n');
+  const { links, unresolved } = docLinks({ symbols: [] }, join(outer, 'pkg'), ['README.md']);
+  assert.deepEqual(links, []);
+  assert.deepEqual(unresolved.map((u) => [u.text, u.reason]), [['../docs/GONE.md', 'no-such-file']]);
+});

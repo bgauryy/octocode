@@ -16,15 +16,80 @@ pub(super) fn rollback_destination(backup: &Path) -> PathBuf {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    // A hidden backup is the rolling `.{name}.bak`; otherwise `{name}.bak`.
-    let Some(original) = name
-        .strip_suffix(".bak")
-        .and_then(|name| name.strip_prefix('.'))
-        .filter(|stem| !stem.is_empty())
-    else {
-        return backup.with_extension("");
+    let Some(without_bak) = name.strip_suffix(".bak") else {
+        return backup.to_path_buf();
     };
-    backup.with_file_name(original)
+    if without_bak.is_empty() || without_bak == "." || without_bak == ".." {
+        return backup.to_path_buf();
+    }
+    // `backup_path(".claude.json")` writes `..claude.json.bak` (`strip_prefix('.')` ->
+    // `.claude.json`), while a manual `.claude.json.bak` also targets `.claude.json`
+    // (never `claude.json`, which no client reads).
+    if without_bak == ".claude.json" {
+        return backup.with_file_name(".claude.json");
+    }
+    // A hidden backup is the rolling `.{name}.bak`; otherwise `{name}.bak`.
+    if let Some(stripped) = without_bak.strip_prefix('.')
+        && !stripped.is_empty()
+        && stripped != "."
+    {
+        return backup.with_file_name(stripped);
+    }
+    backup.with_file_name(without_bak)
+}
+
+pub(super) fn is_valid_rollback_target(backup: &Path, dest: &Path) -> bool {
+    if dest == backup {
+        return false;
+    }
+    let Some(ext) = dest.extension().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    if !matches!(ext, "json" | "jsonc" | "toml") {
+        return false;
+    }
+    let Some(stem) = dest.file_stem().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    if stem.is_empty() || stem == "." || stem == ".." {
+        return false;
+    }
+    let check_dir = dest.parent().and_then(|parent| {
+        std::fs::canonicalize(parent)
+            .ok()
+            .or_else(|| Some(parent.to_path_buf()))
+    });
+    let Some(dir) = check_dir else {
+        return false;
+    };
+    const FORBIDDEN_UNIX_PREFIXES: &[&str] = &[
+        "/etc",
+        "/private/etc",
+        "/bin",
+        "/sbin",
+        "/usr",
+        "/lib",
+        "/lib64",
+        "/boot",
+        "/proc",
+        "/sys",
+        "/dev",
+        "/System",
+        "/Library/LaunchDaemons",
+    ];
+    if FORBIDDEN_UNIX_PREFIXES
+        .iter()
+        .any(|prefix| dir.starts_with(prefix))
+    {
+        return false;
+    }
+    if let Some(system_root) = std::env::var_os("SystemRoot")
+        && !system_root.is_empty()
+        && dir.starts_with(Path::new(&system_root))
+    {
+        return false;
+    }
+    true
 }
 
 pub(super) fn install(target: &Target, args: &InstallArgs) -> Result<u8, String> {
@@ -265,10 +330,9 @@ pub(in super::super) fn valid_server(client: &ClientSpec, root: &Value, keys: &[
         return false;
     };
     args.iter().all(Value::is_string)
-        && args.iter().any(|arg| {
-            arg.as_str()
-                .is_some_and(|value| value == "octocode-mcp" || value.starts_with("octocode-mcp@"))
-        })
+        && args
+            .iter()
+            .any(|arg| arg.as_str().is_some_and(mcp_manage::names_npm_package))
         && (method != Method::Pnpm || args.first().and_then(Value::as_str) == Some("dlx"))
 }
 
@@ -287,7 +351,7 @@ fn missing_native(client: &ClientSpec, command: &str) -> String {
     format!(
         "Warning: this entry starts the server with `{command}`, which is not on this shell's PATH, so {id} cannot start it. Install it with `npm install -g {package}`, or run `{launch} install --ide {id} --force` for an entry that needs only Node.js 22 or later.",
         id = client.id,
-        package = ToolPackage::Research.cli(),
+        package = ToolPackage::Research.npm_package(),
         launch = ToolPackage::Research.launch(),
     )
 }

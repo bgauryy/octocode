@@ -9,12 +9,11 @@ fn structural_zero_is_empty_with_actionable_pattern_guidance() {
     let root = Fixture::new();
     let source = root.0.join("source.ts");
     std::fs::write(&source, "const answer = 42;\n").expect("source");
-    let (paths, security) = simple_policy(&root.0);
+    let (paths, _) = simple_policy(&root.0);
 
     let missing = execute_row(
         json!({"operation":"match","path":source,"rule":{"pattern":"let $A = $B"}}),
         &paths,
-        &security,
         &NeverCancel,
     )
     .expect("structural zero");
@@ -26,9 +25,11 @@ fn structural_zero_is_empty_with_actionable_pattern_guidance() {
     // The coverage is stated by fields; the node shape is the viewSyntax lead.
     assert!(missing.get("hints").is_none(), "{missing}");
     assert_eq!(
-        octocode_runtime_base::test_support::checks::related_call(&missing, "astSearch", |input| {
-            input["queries"][0]["operation"] == "syntaxTree"
-        })["input"]["queries"][0]["operation"],
+        octocode_runtime_base::test_support::checks::related_call(
+            &missing,
+            "structureSearch",
+            |input| { input["queries"][0]["operation"] == "syntaxTree" }
+        )["input"]["queries"][0]["operation"],
         "syntaxTree",
         "{missing}"
     );
@@ -39,7 +40,6 @@ fn structural_zero_is_empty_with_actionable_pattern_guidance() {
         let found = execute_row(
             json!({"operation":"match","path":source,"rule":{"pattern":pattern}}),
             &paths,
-            &security,
             &NeverCancel,
         )
         .expect("structural match");
@@ -172,27 +172,29 @@ fn an_exact_declaration_miss_counts_the_kind_and_leads_to_its_rule() {
             .is_some_and(|m| m.contains("3 function_item node(s) in 2 file(s)")),
         "{note}"
     );
-    let lead =
-        &octocode_runtime_base::test_support::checks::related_call(&miss, "astSearch", |input| {
-            input["queries"][0]["operation"] == "match"
-        })["input"]["queries"][0];
+    let lead = &octocode_runtime_base::test_support::checks::related_call(
+        &miss,
+        "structureSearch",
+        |input| input["queries"][0]["operation"] == "match",
+    )["input"]["queries"][0];
     assert_eq!(
         lead["rule"],
         json_fixture(r#"{"kind": "function_item"}"#),
         "{miss}"
     );
     assert!(lead.get("pattern").is_none(), "{lead}");
-    octocode_runtime_base::contracts::validate_query("astSearch", lead.clone())
+    octocode_runtime_base::contracts::validate_query("structureSearch", lead.clone())
         .expect("a valid lead row");
     let follow = lead.clone();
     let listed = run(&root.0, follow).expect("lead runs");
     assert_eq!(listed["matchCount"], 3, "{listed}");
     // A named pattern lists only its name.
     let named = matched(&dir.join("more.rs"), "fn run() -> u16 { 3 }");
-    let lead =
-        &octocode_runtime_base::test_support::checks::related_call(&named, "astSearch", |input| {
-            input["queries"][0]["operation"] == "match"
-        })["input"]["queries"][0];
+    let lead = &octocode_runtime_base::test_support::checks::related_call(
+        &named,
+        "structureSearch",
+        |input| input["queries"][0]["operation"] == "match",
+    )["input"]["queries"][0];
     assert_eq!(
         lead["rule"],
         json_fixture(
@@ -220,11 +222,12 @@ fn an_exact_declaration_miss_counts_the_kind_and_leads_to_its_rule() {
             .is_some_and(|m| m.contains("trait_item")),
         "{note}"
     );
-    let lead =
-        &octocode_runtime_base::test_support::checks::related_call(&none, "astSearch", |input| {
-            input["queries"][0]["operation"] == "symbols"
-        })["input"]["queries"][0];
-    octocode_runtime_base::contracts::validate_query("astSearch", lead.clone())
+    let lead = &octocode_runtime_base::test_support::checks::related_call(
+        &none,
+        "structureSearch",
+        |input| input["queries"][0]["operation"] == "symbols",
+    )["input"]["queries"][0];
+    octocode_runtime_base::contracts::validate_query("structureSearch", lead.clone())
         .expect("a valid lead row");
     let listed = run(&root.0, lead.clone()).expect("lead runs");
     assert!(
@@ -282,11 +285,12 @@ fn empty_match_leads_to_syntax_tree() {
     .expect("match");
     assert_eq!(out["status"], "empty", "{out}");
     assert_eq!(out["filesScanned"], 1, "{out}");
-    let lead =
-        octocode_runtime_base::test_support::checks::related_call(&out, "astSearch", |input| {
-            input["queries"][0]["operation"] == "syntaxTree"
-        });
-    assert_eq!(lead["tool"], "astSearch", "{out}");
+    let lead = octocode_runtime_base::test_support::checks::related_call(
+        &out,
+        "structureSearch",
+        |input| input["queries"][0]["operation"] == "syntaxTree",
+    );
+    assert_eq!(lead["tool"], "structureSearch", "{out}");
     let row = &lead["input"]["queries"][0];
     assert_eq!(row["operation"], "syntaxTree", "{out}");
     assert!(
@@ -296,7 +300,7 @@ fn empty_match_leads_to_syntax_tree() {
         "{out}"
     );
     assert_eq!(row["line"], 4, "{out}");
-    octocode_runtime_base::contracts::validate_query("astSearch", row.clone())
+    octocode_runtime_base::contracts::validate_query("structureSearch", row.clone())
         .expect("a valid syntaxTree row");
     let tree = run(&root.0, row.clone()).expect("syntax tree");
     assert!(
@@ -334,11 +338,10 @@ fn repairable_failures_carry_one_lead() {
         json!({"operation":"match","path":root.0,"parser":"python","rule":{"pattern":"print($A)"}}),
     )
     .expect("no python file");
-    let repair = &octocode_runtime_base::test_support::checks::related_call(
-        &out,
-        "astSearch",
-        |_| true,
-    )["input"]["queries"][0];
+    let repair =
+        &octocode_runtime_base::test_support::checks::related_call(&out, "structureSearch", |_| {
+            true
+        })["input"]["queries"][0];
     assert_eq!(repair["parser"], "rust", "{out}");
     assert_eq!(repair["rule"]["pattern"], "print($A)", "{out}");
     assert_eq!(

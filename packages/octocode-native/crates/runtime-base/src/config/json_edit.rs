@@ -20,8 +20,44 @@ struct Parser<'a> {
     pos: usize,
 }
 const ERROR: &str = "Configuration must be valid JSON with comments and unique object keys.";
+
+/// Why parsing or editing a JSONC configuration document failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsonEditError {
+    InvalidJsonc,
+    NotObject,
+    ParentNotObject,
+    EmptyPath,
+}
+
+impl JsonEditError {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidJsonc => ERROR,
+            Self::NotObject => "Configuration must be an object.",
+            Self::ParentNotObject => "Setting parent must be an object.",
+            Self::EmptyPath => "Setting path cannot be empty.",
+        }
+    }
+}
+
+impl std::fmt::Display for JsonEditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::error::Error for JsonEditError {}
+
+impl From<JsonEditError> for String {
+    fn from(error: JsonEditError) -> Self {
+        error.as_str().to_owned()
+    }
+}
+
 impl Parser<'_> {
-    fn skip(&mut self) -> Result<(), String> {
+    fn skip(&mut self) -> Result<(), JsonEditError> {
         loop {
             while self
                 .text
@@ -31,22 +67,23 @@ impl Parser<'_> {
             {
                 self.pos += 1;
             }
-            if self.text[self.pos..].starts_with("//") {
+            let tail = self.text.get(self.pos..).unwrap_or_default();
+            if tail.starts_with("//") {
                 while self.pos < self.text.len() && self.text.as_bytes()[self.pos] != b'\n' {
                     self.pos += 1;
                 }
-            } else if self.text[self.pos..].starts_with("/*") {
-                let end = self.text[self.pos + 2..].find("*/").ok_or(ERROR)?;
+            } else if let Some(after_open) = tail.strip_prefix("/*") {
+                let end = after_open.find("*/").ok_or(JsonEditError::InvalidJsonc)?;
                 self.pos += end + 4;
             } else {
                 return Ok(());
             }
         }
     }
-    fn string(&mut self) -> Result<String, String> {
+    fn string(&mut self) -> Result<String, JsonEditError> {
         let start = self.pos;
         if self.text.as_bytes().get(self.pos) != Some(&b'"') {
-            return Err(ERROR.into());
+            return Err(JsonEditError::InvalidJsonc);
         }
         self.pos += 1;
         loop {
@@ -54,17 +91,20 @@ impl Parser<'_> {
                 Some(b'\\') => self.pos += 2,
                 Some(b'"') => {
                     self.pos += 1;
-                    return serde_json::from_str(&self.text[start..self.pos])
-                        .map_err(|_| ERROR.into());
+                    let slice = self
+                        .text
+                        .get(start..self.pos)
+                        .ok_or(JsonEditError::InvalidJsonc)?;
+                    return serde_json::from_str(slice).map_err(|_| JsonEditError::InvalidJsonc);
                 }
                 Some(_) => self.pos += 1,
-                None => return Err(ERROR.into()),
+                None => return Err(JsonEditError::InvalidJsonc),
             }
         }
     }
-    fn node(&mut self, depth: usize) -> Result<Node, String> {
+    fn node(&mut self, depth: usize) -> Result<Node, JsonEditError> {
         if depth > 128 {
-            return Err(ERROR.into());
+            return Err(JsonEditError::InvalidJsonc);
         }
         self.skip()?;
         let start = self.pos;
@@ -79,11 +119,11 @@ impl Parser<'_> {
                     let member_start = self.pos;
                     let key = self.string()?;
                     if !found.insert(key.clone()) {
-                        return Err(ERROR.into());
+                        return Err(JsonEditError::InvalidJsonc);
                     }
                     self.skip()?;
                     if self.text.as_bytes().get(self.pos) != Some(&b':') {
-                        return Err(ERROR.into());
+                        return Err(JsonEditError::InvalidJsonc);
                     }
                     self.pos += 1;
                     let node = self.node(depth + 1)?;
@@ -105,7 +145,7 @@ impl Parser<'_> {
                     });
                     self.skip()?;
                     if comma.is_none() && self.text.as_bytes().get(self.pos) != Some(&b'}') {
-                        return Err(ERROR.into());
+                        return Err(JsonEditError::InvalidJsonc);
                     }
                 }
                 self.pos += 1;
@@ -123,7 +163,7 @@ impl Parser<'_> {
                             self.skip()?;
                         }
                         Some(b']') => (),
-                        _ => return Err(ERROR.into()),
+                        _ => return Err(JsonEditError::InvalidJsonc),
                     }
                 }
                 self.pos += 1;
@@ -138,12 +178,15 @@ impl Parser<'_> {
                     self.pos += 1;
                 }
                 if self.pos == start
-                    || serde_json::from_str::<Value>(&self.text[start..self.pos]).is_err()
+                    || self
+                        .text
+                        .get(start..self.pos)
+                        .is_none_or(|slice| serde_json::from_str::<Value>(slice).is_err())
                 {
-                    return Err(ERROR.into());
+                    return Err(JsonEditError::InvalidJsonc);
                 }
             }
-            None => return Err(ERROR.into()),
+            None => return Err(JsonEditError::InvalidJsonc),
         }
         Ok(Node {
             start,
@@ -152,28 +195,28 @@ impl Parser<'_> {
         })
     }
 }
-fn tree(text: &str) -> Result<Node, String> {
+fn tree(text: &str) -> Result<Node, JsonEditError> {
     let mut p = Parser { text, pos: 0 };
     let n = p.node(0)?;
     p.skip()?;
     if p.pos != text.len() {
-        return Err(ERROR.into());
+        return Err(JsonEditError::InvalidJsonc);
     }
     Ok(n)
 }
-fn value(text: &str, n: &Node) -> Result<Value, String> {
+fn value(text: &str, n: &Node) -> Result<Value, JsonEditError> {
     // The existing loader owns JSONC syntax; the span parser adds duplicate checks.
     if n.members.is_some() {
         let loaded = super::load_config(&super::FileInput::Read {
             path: std::path::PathBuf::new(),
             text: text.into(),
         });
-        loaded.config.ok_or_else(|| ERROR.into())
+        loaded.config.ok_or(JsonEditError::InvalidJsonc)
     } else {
-        Err("Configuration must be an object.".into())
+        Err(JsonEditError::NotObject)
     }
 }
-pub fn parse_config_json(text: &str) -> Result<Value, String> {
+pub fn parse_config_json(text: &str) -> Result<Value, JsonEditError> {
     if text.trim().is_empty() {
         return Ok(serde_json::json!({}));
     }
@@ -184,12 +227,12 @@ fn apply(
     node: &Node,
     path: &[&str],
     replacement: Option<&Value>,
-) -> Result<String, String> {
+) -> Result<String, JsonEditError> {
     let members = node
         .members
         .as_ref()
-        .ok_or("Setting parent must be an object.")?;
-    let key = path.first().ok_or("Setting path cannot be empty.")?;
+        .ok_or(JsonEditError::ParentNotObject)?;
+    let key = path.first().ok_or(JsonEditError::EmptyPath)?;
     if let Some((index, member)) = members.iter().enumerate().find(|(_, m)| m.key == *key) {
         if path.len() > 1 {
             return apply(text, &member.node, &path[1..], replacement);
@@ -198,7 +241,7 @@ fn apply(
         if let Some(v) = replacement {
             out.replace_range(
                 member.node.start..member.node.end,
-                &serde_json::to_string(v).map_err(|_| ERROR)?,
+                &serde_json::to_string(v).map_err(|_| JsonEditError::InvalidJsonc)?,
             );
         } else {
             // Remove punctuation independently to retain comments between members.
@@ -221,8 +264,8 @@ fn apply(
         }
         let property = format!(
             "\n  {}: {}\n",
-            serde_json::to_string(key).map_err(|_| ERROR)?,
-            serde_json::to_string(&nested).map_err(|_| ERROR)?
+            serde_json::to_string(key).map_err(|_| JsonEditError::InvalidJsonc)?,
+            serde_json::to_string(&nested).map_err(|_| JsonEditError::InvalidJsonc)?
         );
         let mut out = text.to_owned();
         out.insert_str(node.end - 1, &property);
@@ -240,7 +283,7 @@ pub fn edit_config_json(
     text: &str,
     path: &[&str],
     replacement: Option<&Value>,
-) -> Result<String, String> {
+) -> Result<String, JsonEditError> {
     let text = if text.trim().is_empty() { "{}" } else { text };
     let node = tree(text)?;
     value(text, &node)?;

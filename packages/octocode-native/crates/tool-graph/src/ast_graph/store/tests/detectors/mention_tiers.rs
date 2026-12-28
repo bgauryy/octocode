@@ -174,6 +174,141 @@ fn a_partly_referenced_export_group_splits_by_evidence() {
     assert_ne!(alpha["id"], beta["id"]);
 }
 
+/// A computed import with a static folder prefix may load any file under that
+/// folder: ``import(`./plugins/${n}`)`` and `require('./cmds/' + n)` keep
+/// `plugins/` and `cmds/` files (at any depth) at tier 60 and name the site in
+/// `mentionedIn` and `computedPrefixIn`, while a computed import with no
+/// prefix (`import(n)`) says nothing about `other/three.ts`, a tier-100 orphan.
+#[test]
+fn a_computed_import_prefix_keeps_the_files_it_may_load_below_tier_100() {
+    let dir = git_app(&[
+        ("package.json", r#"{"name":"app","main":"src/main.ts"}"#),
+        (
+            "src/main.ts",
+            "import { load } from './dyn';\nimport { cat } from './cat';\nexport const main = (k: string) => [load(k), cat(k)];\n",
+        ),
+        (
+            "src/dyn.ts",
+            "export const load = (n: string) => import(`./plugins/${n}`);\nexport const blind = (n: string) => import(n);\n",
+        ),
+        (
+            "src/cat.ts",
+            "declare const require: (path: string) => unknown;\nexport const cat = (n: string) => require('./cmds/' + n);\n",
+        ),
+        ("src/plugins/one.ts", "export const one = 1;\n"),
+        ("src/plugins/deep/two.ts", "export const two = 2;\n"),
+        ("src/cmds/run.ts", "export const run = 3;\n"),
+        ("src/other/three.ts", "export const three = 4;\n"),
+    ]);
+    let root = dir.0.as_path();
+    assert_eq!(ingest_fixture(root, None).class, ExitClass::Success);
+    let issues = every_tier(root, &["unreachable-file"]);
+    for (subject, site) in [
+        ("src/plugins/one.ts", "app/src/dyn.ts:1"),
+        ("src/plugins/deep/two.ts", "app/src/dyn.ts:1"),
+        ("src/cmds/run.ts", "app/src/cat.ts:2"),
+    ] {
+        let found = row(&issues, "unreachable-file", subject);
+        assert_eq!(found["tier"], 60, "{found}");
+        assert_eq!(found["evidence"]["mentionedIn"], json!([site]), "{found}");
+        assert_eq!(
+            found["evidence"]["computedPrefixIn"],
+            json!([site]),
+            "{found}"
+        );
+    }
+    let three = row(&issues, "unreachable-file", "src/other/three.ts");
+    assert_eq!(three["tier"], 100, "{three}");
+    assert!(three["evidence"].get("mentionedIn").is_none(), "{three}");
+}
+
+/// A string that only ends in `/` is no computed import: `startsWith('src/')`
+/// and a call that closes its literal (`join('src/plugins/', n)`) leave the
+/// files below `src/` at tier 100. A literal that continues (`'plugins/' + n`)
+/// outside a loading statement names only a folder that resolves from the
+/// mentioning file or the project root: `web/` building `'plugins/' + n` does
+/// not reach `src/plugins/`, `src/log.ts` building it does.
+#[test]
+fn only_a_continuing_literal_that_resolves_names_a_folder() {
+    let dir = git_app(&[
+        ("package.json", r#"{"name":"app","main":"src/main.ts"}"#),
+        (
+            "src/main.ts",
+            "import { starts } from './starts';\nimport { link } from '../web/link';\nexport const main = (k: string) => [starts(k), link(k)];\n",
+        ),
+        (
+            "src/starts.ts",
+            "export const starts = (k: string) => k.startsWith('src/') || k.startsWith('docs/guides/') || join('docs/guides/', k);\ndeclare function join(a: string, b: string): string;\n",
+        ),
+        (
+            "web/link.ts",
+            "export const link = (n: string) => 'guides/' + n;\n",
+        ),
+        ("src/old/a.ts", "export const a = 1;\n"),
+        ("docs/guides/b.ts", "export const b = 2;\n"),
+        ("web/guides/c.ts", "export const c = 3;\n"),
+        ("src/guides/d.ts", "export const d = 4;\n"),
+    ]);
+    let root = dir.0.as_path();
+    assert_eq!(ingest_fixture(root, None).class, ExitClass::Success);
+    let issues = every_tier(root, &["unreachable-file"]);
+    for subject in ["src/old/a.ts", "docs/guides/b.ts", "src/guides/d.ts"] {
+        let found = row(&issues, "unreachable-file", subject);
+        assert_eq!(found["tier"], 100, "{found}");
+        assert!(
+            found["evidence"].get("computedPrefixIn").is_none(),
+            "{found}"
+        );
+    }
+    let named = row(&issues, "unreachable-file", "web/guides/c.ts");
+    assert_eq!(named["tier"], 60, "{named}");
+    assert_eq!(
+        named["evidence"]["computedPrefixIn"],
+        json!(["app/web/link.ts:1"]),
+        "{named}"
+    );
+}
+
+/// A prefix of dots names the importing file's own folder (`'./' + n`) or an
+/// ancestor (`'../' + n`): files at or under it may load, files beside that
+/// folder may not.
+#[test]
+fn a_relative_computed_import_names_the_folder_it_is_in() {
+    let dir = git_app(&[
+        ("package.json", r#"{"name":"app","main":"src/main.ts"}"#),
+        (
+            "src/main.ts",
+            "import { all } from './lib/loader';\nexport const main = (k: string) => all(k);\n",
+        ),
+        (
+            "src/lib/loader.ts",
+            "export const all = (n: string) => import('./' + n);\nexport const up = (n: string) => import('../shared/' + n);\n",
+        ),
+        ("src/lib/a.ts", "export const a = 1;\n"),
+        ("src/lib/sub/b.ts", "export const b = 2;\n"),
+        ("src/shared/c.ts", "export const c = 3;\n"),
+        ("src/elsewhere/d.ts", "export const d = 4;\n"),
+    ]);
+    let root = dir.0.as_path();
+    assert_eq!(ingest_fixture(root, None).class, ExitClass::Success);
+    let issues = every_tier(root, &["unreachable-file"]);
+    for (subject, site) in [
+        ("src/lib/a.ts", "app/src/lib/loader.ts:1"),
+        ("src/lib/sub/b.ts", "app/src/lib/loader.ts:1"),
+        ("src/shared/c.ts", "app/src/lib/loader.ts:2"),
+    ] {
+        let found = row(&issues, "unreachable-file", subject);
+        assert_eq!(found["tier"], 60, "{found}");
+        assert_eq!(
+            found["evidence"]["computedPrefixIn"],
+            json!([site]),
+            "{found}"
+        );
+    }
+    let elsewhere = row(&issues, "unreachable-file", "src/elsewhere/d.ts");
+    assert_eq!(elsewhere["tier"], 100, "{elsewhere}");
+}
+
 /// A text file the scan cannot read may name the subject: an orphan is
 /// tier 100 ("nothing references it anywhere") only when every text file
 /// was read, and the unread files are named.

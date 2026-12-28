@@ -11,9 +11,9 @@ fn exact_parentage_survives_filtering_and_single_row_pages() {
     let query = json!({"operation":"symbols","path":source});
     let whole = run(&root.0, query.clone()).expect("symbols");
     let mut paged = Vec::new();
-    checks::walker::walk("astSearch", json!({"queries":[query]}), |call| {
+    checks::walker::walk("structureSearch", json!({"queries":[query]}), |call| {
         let input = octocode_runtime_base::test_support::opened_input(
-            octocode_runtime_base::id::ToolId::AstSearch,
+            octocode_runtime_base::id::ToolId::StructureSearch,
             call,
         );
         let page =
@@ -24,7 +24,7 @@ fn exact_parentage_survives_filtering_and_single_row_pages() {
         paged.extend(rows.iter().cloned());
         checks::Page {
             output: octocode_runtime_base::test_support::published(
-                octocode_runtime_base::id::ToolId::AstSearch,
+                octocode_runtime_base::id::ToolId::StructureSearch,
                 &page,
             ),
             rows: rows.iter().map(Value::to_string).collect(),
@@ -51,7 +51,7 @@ fn exact_parentage_survives_filtering_and_single_row_pages() {
         assert!(!out.to_string().contains("_declarationIndex"), "{out}");
         assert!(!out.to_string().contains("_parentIndex"), "{out}");
         octocode_runtime_base::test_support::checks::assert_output_contract(
-            "astSearch",
+            "structureSearch",
             &json!({"results":[{"index":0,"data":out}]}),
         );
     }

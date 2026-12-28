@@ -3,16 +3,43 @@ use super::*;
 use octocode_contract_types::ErrorCode;
 use octocode_test_support::json_fixture;
 
+#[test]
+fn path_filters_must_agree_on_one_side_of_a_rename() {
+    let file = serde_json::json!({"filename":"src/new.rs","previous_filename":"old/name.js","status":"renamed"});
+    for (pattern, matches) in [("^old/", true), ("[.]rs$", false)] {
+        let request = HistoryItemRequest::from_row(serde_json::json!({
+            "operation":"commit","owner":"o","repo":"r","ref":"main",
+            "include":["old/**"],"pathRegex":pattern
+        }))
+        .expect("query");
+        let scope = filter::FileScope::from_query(&request)
+            .expect("scope")
+            .expect("filtered");
+        assert_eq!(scope.matches(&file), matches, "{pattern}");
+    }
+}
+
+#[test]
+fn invalid_path_regex_names_the_field() {
+    let request = HistoryItemRequest::from_row(serde_json::json!({
+        "operation":"commit","owner":"o","repo":"r","ref":"main","pathRegex":"("
+    }))
+    .expect("query");
+    let error = filter::FileScope::from_query(&request)
+        .err()
+        .expect("invalid pattern");
+    assert!(error.contains("pathRegex"), "{error}");
+}
+
 /// A comparison pinned to resolved commits reads head text under the same path
-/// policy as the row it continues: the opt-in that opens a credential name stays
-/// open, and a sensitive directory stays withheld.
+/// policy as the row it continues: credentials and sensitive directories
+/// stay withheld.
 #[test]
 fn a_pinned_comparison_keeps_the_rows_path_policy() {
     let root = tempfile::tempdir().expect("root");
-    let opt_in = octocode_runtime_base::policy::path::PathPolicy::new(
+    let policy = octocode_runtime_base::policy::path::PathPolicy::new(
         octocode_runtime_base::policy::path::PathPolicyConfig {
             workspace_root: Some(root.path().to_path_buf()),
-            allow_credential_files: true,
             ..Default::default()
         },
     )
@@ -27,10 +54,10 @@ fn a_pinned_comparison_keeps_the_rows_path_policy() {
         }"#,
     ))
     .expect("compare row");
-    row.paths = Some(std::sync::Arc::new(opt_in));
-    assert!(!row.withholds_file(".env"));
+    row.paths = Some(std::sync::Arc::new(policy));
+    assert!(row.withholds_file(".env"));
     let pinned = row.with_compare_refs("a1", "b2").expect("pinned");
-    assert!(!pinned.withholds_file(".env"), "the opt-in is lost");
+    assert!(pinned.withholds_file(".env"), "the denylist is lost");
     assert!(pinned.withholds_file(".ssh/config"));
 }
 
@@ -101,6 +128,15 @@ fn sections_resolve_from_the_typed_query() {
     assert_eq!(
         row(json_fixture(r#"{"matchString": ["needle"]}"#)).sections(),
         Sections::of([Section::Patches])
+    );
+    // `stats` names no list: beside it a `matchString` still reads the
+    // patches it searches.
+    assert_eq!(
+        row(json_fixture(
+            r#"{"sections": ["stats"], "matchString": ["needle"]}"#
+        ))
+        .sections(),
+        Sections::of([Section::Stats, Section::Patches])
     );
     let commit = HistoryItemRequest::from_row(json_fixture(
         r#"{
@@ -226,10 +262,9 @@ fn sanitizes_every_nested_returned_string() {
         .expect("GitHub history test data should be valid");
     assert_eq!(value["title"], "[MASKED]");
     assert_eq!(value["nested"][0]["body"], "a [MASKED] value");
-    // The executable `tool` identifier survives verbatim, but the query
-    // leaves are scanned: redaction fires only on a real
-    // secret, so a legitimate path is untouched while a secret is masked.
-    assert_eq!(value["next"]["tool"], "secret-tool");
+    // Names cannot exempt provider data: even continuation-shaped objects
+    // pass the same scanner. Known tool identifiers contain no secret.
+    assert_eq!(value["next"]["tool"], "[MASKED]-tool");
     assert_eq!(value["next"]["query"]["path"], "[MASKED].rs");
 }
 
@@ -239,8 +274,8 @@ fn sanitizes_every_nested_returned_string() {
 /// lift).
 #[tokio::test]
 async fn a_secondary_rate_limit_keeps_its_unknown_remaining_count() {
+    use crate::gh_shared::test_support::{default_context, one_shot_provider};
     use octocode_runtime_base::security::scan::Passthrough;
-    use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 

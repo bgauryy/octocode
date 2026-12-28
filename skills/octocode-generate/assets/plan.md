@@ -2,101 +2,30 @@
 status: Draft
 project: <name>
 target: <absolute folder>
-context: <workspace>/.octocode/octocode-generate/<slug>/context/
-design: <workspace>/.octocode/octocode-generate/<slug>/design.md
+prd: <generation-folder>/PRD.md
 ---
 
-# Generation plan: <name>
+# Execution plan: <name>
 
-## Requirements
+Use only when execution detail needs a separate document. Product scope, feature/task/check definitions and approval stay in the PRD. Reuse its IDs; move commands here instead of keeping duplicate plans.
 
-| Topic | Answer | Source |
-|---|---|---|
-| Purpose and core features | | user |
-| Runs on / rendering | | user |
-| Package manager and runtime | | detected / user / assumed |
-| Deployment target | | |
-| Out of scope | | |
-| Preset | | user / assumed |
+## Starter and tooling
+| Choice / Source ref | Required features present / Adapt / Missing | Runtime, license, hooks, extras | Decision / Gap to fill |
+|---|---|---|---|
 
-## Context
+<Preserve working conventions; inspect the actual scaffold before applying missing templates. Resolve selected versions and peers. Justify additional libraries against platform facilities; list env variables without values.>
 
-Mocks, designs, specs, sample data and reference apps from the user, saved under `context/`.
+## Execution
+| PRD task / Dependencies | Exact command or implementation boundary | Feature / Check IDs | Result / Evidence |
+|---|---|---|---|
 
-| Item | What it decides (screens, fields, flows, style) |
-|---|---|
+<Order: approved creation and baseline → first usable journey and recovery → remaining features → final artifact/acceptance. Link detailed design when it exists.>
 
-## Decisions
-
-One row per choice that is costly to reverse (framework, runtime, package manager, lint lane, database, auth).
-
-| Decision | Chosen | Runner-up and why it lost | Evidence | Revisit if |
-|---|---|---|---|---|
-| Framework | | | | |
-
-## Evidence
-
-Every command, flag, default and version comes from a lookup made in this run (the skill's `references/research.md`).
-
-| Claim | Source (`owner/repo@commitSha:path:line`, URL or tool result) |
-|---|---|
-| Scaffold command and what it sets up | |
-| Template files kept or added | |
-| CI action pins | |
-| Advisories checked (`securityCheck`) | |
-
-## Integrations
-
-| Service | SDK | Env vars | Tested with (fake, emulator, local server) | Docs |
-|---|---|---|---|---|
-
-## Tests
-
-Minimal: one test per core feature, one smoke test of the main flow, end to end only for critical paths.
-
-| Feature | Test |
-|---|---|
-
-## Scaffolder extras
-
-Agent files, telemetry, git init or deploy steps the scaffolder adds, and the flag that turns each off.
-
-| Extra | Keep or opt out (flag) |
-|---|---|
-
-## Versions
-
-Summary of `check-versions.mjs <every planned package>`: chosen versions, conflicts and their fixes, missing peers, deprecations.
-
-| Package | Version | Note |
+## Verification
+| Gate / Target | Command / Actual scope | Evidence / Status |
 |---|---|---|
 
-## Risks
+<Confirm script/ignore/project coverage. Record applicable format/lint/types/tests, bundle/package, runtime/consumer and PRD acceptance. For relevant interfaces add visual, web delivery, performance, reactive/cache checks. Explain non-applicable gates; missing required checks cannot be skipped.>
 
-The likeliest ways this scaffold fails (peer conflicts, a missing toolchain, runtime or adapter limits, licensing, missing env) and the check that catches each.
-
-## Steps
-
-1. [ ] Create: `<creational CLI or boilerplate command with non-interactive flags>` in `<target>` (see the skill's `references/boilerplates.md`)
-2. [ ] Templates: `apply-template.mjs <target> base <templates for the stack> dependabot --pm <pm>` (dry run, then `--write`)
-3. [ ] Install: `<install commands from apply-template and the Versions table>`
-4. [ ] Implement: <feature> → <files> (one line per feature, each with its first test)
-5. [ ] Format once, then verify: `verify-project.mjs <target>` (plus `--gate` rows for custom gates)
-6. [ ] Hand over: README run section and `AGENTS.md` with the dev and gate commands
-
-## Quality gates
-
-| Gate | Command | Required |
-|---|---|---|
-| format | | yes |
-| lint | | yes |
-| typecheck | | when typed |
-| test | | yes |
-| build | | yes |
-| dev server | `<dev command>` starts without errors | apps |
-
-## Approval
-
-Asked through the question tool after `design.md` and this plan were written. Building starts only after approval.
-
-Approved by the user on <date>, with changes: <none or list>. Set `status: Approved` here and in `design.md`; set `Built` after the gates pass.
+## Handoff
+<Checked run/setup commands, acceptance evidence and failed/unverified scope with its resolving action. Mark Approved with PRD scope acceptance; Built only after required checks pass.>

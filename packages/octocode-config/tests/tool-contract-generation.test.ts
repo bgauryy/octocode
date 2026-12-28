@@ -30,10 +30,10 @@ const defsOf = (): Record<string, any> => built.bundle.$defs as Record<string, a
 
 it('keeps Unicode schema patterns in generated typed decoders', () => {
   const generated = read('contract/tool_types.rs');
-  expect(generated).toContain('::regress::Regex::with_flags(');
-  expect(generated).toContain(', "u")');
+  expect(generated).toContain('::regex::Regex::new(');
   expect(generated).toContain('White_Space');
-  expect(generated).not.toMatch(/Regex\s*::\s*new\s*\(/);
+  expect(generated).not.toContain('::regress');
+  expect(generated).not.toMatch(/PATTERN\s*\.\s*find\s*\(/);
 });
 
 it('omits only tautological property names from the native representation', () => {
@@ -75,7 +75,7 @@ it('retains typed literal fields when the enforcement IR omits implied types', (
   expect(defs.AstParser.type).toBe('string');
   const filters = defs.GhSearchRepoQuerySearch.properties.filters;
   expect(filters.properties.isSponsorable).toMatchObject({ type: 'boolean', const: true });
-  const stopBy = defs.AstSearchRule.properties.stopBy.anyOf;
+  const stopBy = defs.AstRule.properties.stopBy.anyOf;
   expect(stopBy.find((branch: any) => branch.enum)).toMatchObject({
     type: 'string', enum: ['neighbor', 'end'],
   });
@@ -108,6 +108,47 @@ it('generates the fingerprinted analysis capabilities through the shared bundle'
 });
 
 describe('generated tool types', () => {
+  const probe = (tool: (typeof ir.tools)[number]) =>
+    buildToolTypesBundle({ ...ir, $defs: {}, analysisCapabilitiesSchema: {type: 'object'}, tools: [tool] }).bundle;
+  it.each(['title', 'description'])('keeps a wire field named %s distinct from schema annotations', field => {
+    const row = (type: string) => ({ type: 'object', properties: { [field]: { type } } });
+    const tool = {
+      name: 'probe',
+      querySchema: row('string'),
+      inputSchema: { type: 'object', properties: { queries: { type: 'array', items: row('integer') } } },
+      outputSchema: row('string'),
+    };
+    const bundle = probe(tool);
+    expect(bundle.$defs).toMatchObject({ ProbeInput: tool.inputSchema });
+  });
+
+  it('leaves literal JSON in schema keywords intact through type generation', () => {
+    const literal = { title: 'Record', description: 'text', const: 'literal', $ref: '#/$defs/_h99' };
+    const values = { default: literal, examples: [literal], enum: [literal], const: literal };
+    const tool = {
+      name: 'probe',
+      querySchema: { type: 'object', properties: { value: values } },
+      inputSchema: { type: 'object' },
+      outputSchema: { type: 'object' },
+    };
+    const bundle = probe(tool);
+    expect(bundle.$defs).toMatchObject({ ProbeQuery: tool.querySchema });
+  });
+
+  it('normalizes schema positions in check rules and preserves their literal payloads', () => {
+    const predicate = { properties: { operation: { const: 'read' } } };
+    const normalized = { properties: { operation: { type: 'string', enum: ['read'] } } };
+    const bundle = probe({
+      name: 'probe',
+      querySchema: { 'x-checks': [{ when: predicate, assert: predicate }], default: predicate },
+      inputSchema: { type: 'object' },
+      outputSchema: { type: 'object' },
+    });
+    expect(bundle.$defs).toMatchObject({
+      ProbeQuery: { 'x-checks': [{ when: normalized, assert: normalized }], default: predicate },
+    });
+  });
+
   it('keeps the per-tool output roots in the Rust bundle, for reachability to prune', () => {
     const bundle = {
       $defs: {

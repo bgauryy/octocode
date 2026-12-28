@@ -23,24 +23,25 @@ fn sparse_sets_key_their_own_entries() {
     assert_ne!(entry(Some("src")), entry(Some("tests")));
 }
 
-/// Checkouts persist across releases: an entry is named exactly as an
-/// earlier build named a row's that requested no history depth
-/// (`<commit>__full[__sp_<scope>]__host_<host>`), so a checkout it
-/// published is found again rather than cloned beside itself.
+/// A checkout's folder names its commit, its sparse scope (a hash of the
+/// path set) and its host: never a history depth, since every checkout holds
+/// the commit's whole ancestry, so a sparse folder never reads as a full one.
 #[test]
-fn an_entry_keeps_the_name_an_earlier_build_gave_it() {
+fn an_entry_names_its_commit_scope_and_host_only() {
     let home = Path::new("/tmp/octocode-clones-root");
     let sha = "c".repeat(40);
     let repository = home.join("clones/o/r");
     let host = hash(HOST, 16);
     assert_eq!(
         clone_dir(home, "o", "r", &sha, None, HOST),
-        repository.join(format!("{sha}__full__host_{host}"))
+        repository.join(format!("{sha}__host_{host}"))
     );
+    let sparse = clone_dir(home, "o", "r", &sha, Some("src"), HOST);
     assert_eq!(
-        clone_dir(home, "o", "r", &sha, Some("src"), HOST),
-        repository.join(format!("{sha}__full__sp_{}__host_{host}", hash("src", 6)))
+        sparse,
+        repository.join(format!("{sha}__sp_{}__host_{host}", hash("src", 6)))
     );
+    assert!(!sparse.to_string_lossy().contains("full"), "{sparse:?}");
 }
 
 const HOST: &str = "https://example.test";

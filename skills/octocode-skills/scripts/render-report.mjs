@@ -39,7 +39,7 @@ next argument array to reach the rest. --query filters titles, paths and questio
 --offset select a page. --all explicitly returns the full unabridged catalog for file processing.
 --check writes no HTML. It validates each saved report with the rules --strict applies: header
 status among the owning skill's accepted statuses, a question, the dated name and folder layout,
-every required ## section in contract order, the either-or sections, graph/chart data and local
+a title and answer, nonempty required ## sections in order, alternatives, graph/chart data and local
 images. The owner's report-contract is in its output.md; the owner is the .octocode/<skill>/ folder
 the report is saved in, else the skill this script is installed in. Exit 0: passed. Exit 2: one
 "violation: <file>: <problem>" line each (--json: {"validation":"failed","files":n,"skills":[...],
@@ -103,9 +103,18 @@ function parseArgs(argv) {
 
 function render(args) {
   try {
-    const report = buildReport(args.positional[0], { title: args.title, workspace: args.workspace });
+    const report = buildReport(args.positional[0], { title: args.title, workspace: args.workspace, strict: args.strict });
     const out = path.resolve(args.out || defaultOut(report.abs, report.isDir, report.workspace));
     if (args.strict && report.warnings.length) { console.error(JSON.stringify({validation:'failed',warnings:report.warnings})); return 2; }
+    // An explicit destination can alias an input via a symlink or hard link.
+    const dest = fs.statSync(out, {throwIfNoEntry:false, bigint:true});
+    if (dest) {
+      const root = report.isDir ? report.abs : path.dirname(report.abs);
+      for (const file of report.files) {
+        const src = fs.statSync(path.join(root, file), {bigint:true});
+        if (dest.dev === src.dev && dest.ino === src.ino) throw new Error('Output would replace a Markdown input. Choose a different --out path.');
+      }
+    }
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, report.html);
     const opened = args.open && canOpen() ? openFile(out) : false;

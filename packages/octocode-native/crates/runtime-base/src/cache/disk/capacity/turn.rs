@@ -1,8 +1,14 @@
 //! Process-local ordering for writers of one disk store. Only holders and
 //! waiters retain a slot; an idle store leaves no registry entry.
-use super::{CANCEL_SLICE, Path, PathBuf};
+use super::{CANCEL_SLICE, Instant, Path, PathBuf};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TurnError {
+    Cancelled,
+    Busy,
+}
 
 type Registry = HashMap<PathBuf, Arc<Turn>>;
 static TURNS: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
@@ -41,23 +47,32 @@ impl Turn {
 }
 
 impl Ticket {
-    /// Wait for the previous writer, checking cancellation at each wakeup.
-    pub(super) fn take(self, stopped: impl Fn() -> bool) -> Option<TurnHeld> {
-        let turn = self.turn.as_ref()?;
+    /// Wait for the previous writer up to `deadline`, checking cancellation at
+    /// each wakeup.
+    pub(super) fn take(
+        self,
+        deadline: Instant,
+        stopped: impl Fn() -> bool,
+    ) -> Result<TurnHeld, TurnError> {
+        let turn = self.turn.as_ref().ok_or(TurnError::Busy)?;
         let mut taken = turn.taken.lock().unwrap_or_else(PoisonError::into_inner);
         while *taken {
             if stopped() {
-                return None;
+                return Err(TurnError::Cancelled);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(TurnError::Busy);
             }
             taken = turn
                 .freed
-                .wait_timeout(taken, CANCEL_SLICE)
+                .wait_timeout(taken, remaining.min(CANCEL_SLICE))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
         *taken = true;
         drop(taken);
-        Some(TurnHeld(self))
+        Ok(TurnHeld(self))
     }
 }
 

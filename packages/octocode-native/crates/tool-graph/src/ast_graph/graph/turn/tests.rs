@@ -35,3 +35,34 @@ fn extraction_takes_half_of_a_resumable_calls_budget() {
     let turn = ExtractionTurn::new(&spent, true);
     assert!(turn.check().is_err() && turn.ended());
 }
+
+/// When `cancel::halfway` is `None`, `ExtractionTurn` still forwards the
+/// cancellation signal and reports cancellation cleanly (never as a pause).
+#[test]
+fn extraction_turn_forwards_cancellation_signal_without_deadline() {
+    struct Signalled(octocode_io::cancellation::Cancellation);
+    impl CancellationCheck for Signalled {
+        fn check(&self) -> Result<(), String> {
+            if self.0.is_cancelled() {
+                Err("cancelled".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn signal(&self) -> Option<&octocode_io::cancellation::Cancellation> {
+            Some(&self.0)
+        }
+    }
+    let token = octocode_io::cancellation::Cancellation::new();
+    let request = Signalled(token.clone());
+    let turn = ExtractionTurn::new(&request, true);
+    assert_eq!(turn.deadline(), None);
+    assert!(turn.signal().is_some());
+    assert!(turn.check().is_ok() && !turn.ended());
+    token.cancel();
+    assert!(turn.check().is_err());
+    assert!(
+        !turn.ended(),
+        "an explicit cancellation must never be reported as a resumable pause"
+    );
+}

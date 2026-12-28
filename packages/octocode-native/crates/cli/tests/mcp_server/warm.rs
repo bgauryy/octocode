@@ -93,7 +93,7 @@ fn a_warm_mcp_call_answers_the_bytes_of_an_in_process_call() {
         json_fixture(
             r#"{
                 "name": "localSearch",
-                "arguments": {"queries": [{"matchString": ["needle"], "path": "."}]}
+                "arguments": {"queries": [{"rgCommand": "rg -i needle"}]}
             }"#,
         )
     };
@@ -140,7 +140,7 @@ fn mcp_policy_holds_on_the_server_the_cli_shares() {
         .env("DISABLE_TOOLS", "localSearch")
         .args([
             "localSearch",
-            r#"{"queries":[{"matchString":["needle"],"path":"."}]}"#,
+            r#"{"queries":[{"rgCommand":"rg -i needle"}]}"#,
             "--json",
         ])
         .output()
@@ -496,5 +496,158 @@ fn an_mcp_session_and_the_cli_share_one_language_server() {
     let started = std::fs::read_to_string(&pids).expect("a language server started");
     assert_eq!(started.lines().count(), 1, "one start for both: {started}");
     assert!(server.finish().success());
+    assert!(persistent.stop(), "the test's server is stopped");
+}
+
+/// Regression for MF-03: editing `.octocoderc` mid-session updates the MCP
+/// client's tracked identity on the next call so the warm server caches the new
+/// runtime once instead of entering an infinite per-call build+destroy fallback
+/// loop. Also verifies `--all-pages` uses the warm server for read-only tools.
+#[test]
+fn editing_octocoderc_mid_session_refreshes_warm_identity_and_all_pages_uses_warm_server() {
+    use std::os::unix::fs::PermissionsExt;
+    let workspace = Workspace::new();
+    let root = workspace.workspace.clone();
+    std::fs::write(root.join("package.json"), "{}\n").unwrap();
+    std::fs::write(root.join("a.ts"), "export function target() {}\n").unwrap();
+    std::fs::write(root.join("notes.txt"), "needle one\nneedle two\n").unwrap();
+    let pids = root.join("lsp-pids-mf03");
+    let script = root.join("fake-lsp-mf03.js");
+    std::fs::write(&script, recording_server(&pids)).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        workspace.home.join("lsp-servers.json"),
+        json!({"languageServers": {".ts": {
+            "command": script.to_string_lossy(), "args": [], "languageId": "typescript"
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let lsp_query = json!({"queries": [{
+        "operation": "definition", "path": root.join("a.ts").to_string_lossy(),
+        "symbolName": "target", "line": 1}]});
+    let node = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .find(|dir| dir.join("node").is_file())
+        .expect("node on the test's PATH");
+    let path = format!("/usr/bin:/bin:{}", node.display());
+    let persistent = workspace.persistent_cli();
+    let mut server = Server::start_persistent(&persistent, &[("PATH", &path)]);
+    initialize(&mut server);
+
+    let first = server.request(
+        "tools/call",
+        json!({"name": "lspSearch", "arguments": lsp_query}),
+    );
+    assert_eq!(first["result"]["isError"], false, "{first}");
+    let warm_pids_before = persistent.server_pids();
+    assert_eq!(warm_pids_before.len(), 1, "one warm daemon running");
+
+    // Edit workspace `.octocoderc` mid-session with a setting proven to change
+    // `call_identity`: without MF-03's refresh, the daemon rejects the stale
+    // identity with `fallback` and the MCP process spawns a second LSP server!
+    let rc_dir = root.join(".octocode");
+    std::fs::create_dir_all(&rc_dir).unwrap();
+    std::fs::write(rc_dir.join(".octocoderc"), r#"{"lsp":{"prewarm":"off"}}"#).unwrap();
+
+    for _ in 0..3 {
+        let after = server.request(
+            "tools/call",
+            json!({"name": "lspSearch", "arguments": lsp_query}),
+        );
+        assert_eq!(after["result"]["isError"], false, "{after}");
+    }
+    assert_eq!(
+        persistent.server_pids(),
+        warm_pids_before,
+        "same warm daemon served post-edit calls"
+    );
+    let started = std::fs::read_to_string(&pids).expect("lsp pids");
+    assert_eq!(
+        started.lines().count(),
+        1,
+        "warm daemon's shared LSP pool stayed at 1 process across .octocoderc edit (no cold fallback storm): {started}"
+    );
+
+    // `--all-pages` on a read-only tool (`lspSearch`) also reuses the warm server's LSP pool!
+    let all_pages_cli = persistent
+        .cli()
+        .env("PATH", &path)
+        .args(["lspSearch", &lsp_query.to_string(), "--all-pages", "--json"])
+        .output()
+        .expect("lspSearch --all-pages");
+    assert_eq!(all_pages_cli.status.code(), Some(0), "{all_pages_cli:?}");
+    let started_after_all_pages = std::fs::read_to_string(&pids).expect("lsp pids");
+    assert_eq!(
+        started_after_all_pages.lines().count(),
+        1,
+        "--all-pages reused the warm server's LSP process instead of cold-spawning: {started_after_all_pages}"
+    );
+
+    assert!(server.finish().success());
+    assert!(persistent.stop(), "the test's server is stopped");
+}
+
+/// A warm server started with a PATH that has no `git` still runs the `git` on
+/// the PATH of the CLI that calls it: `PATH` is a per-call setting, so both
+/// reach one server, and the call's PATH, not the daemon's, finds git.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_warm_server_runs_the_git_on_the_callers_path() {
+    let github = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json_fixture(
+            r#"{"default_branch": "main", "full_name": "a/b", "private": false}"#,
+        )))
+        .mount(&github)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/commits/HEAD"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string("0123456789abcdef0123456789abcdef01234567"),
+        )
+        .mount(&github)
+        .await;
+    let api = format!("{}/api/v3", github.uri());
+    let workspace = Workspace::new();
+    std::fs::write(workspace.workspace.join("a.txt"), "needle\n").unwrap();
+    let persistent = workspace.persistent_cli();
+    let no_git = workspace.workspace.join("no-git-bin");
+    std::fs::create_dir_all(&no_git).unwrap();
+    let started = persistent
+        .cli()
+        .env("PATH", &no_git)
+        .env("GITHUB_API_URL", &api)
+        .env("GITHUB_TOKEN", "t")
+        .args([
+            "localSearch",
+            r#"{"queries":[{"rgCommand":"rg needle"}]}"#,
+            "--json",
+        ])
+        .output()
+        .expect("localSearch on the git-less server");
+    assert_eq!(started.status.code(), Some(0), "{started:?}");
+    assert_eq!(persistent.server_pids().len(), 1, "the daemon is up");
+
+    let cloned = persistent
+        .cli()
+        .env("GITHUB_API_URL", &api)
+        .env("GITHUB_TOKEN", "t")
+        .args([
+            "ghCloneRepo",
+            r#"{"queries":[{"owner":"a","repo":"b"}]}"#,
+            "--json",
+        ])
+        .output()
+        .expect("ghCloneRepo");
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&cloned.stdout),
+        String::from_utf8_lossy(&cloned.stderr)
+    );
+    assert_eq!(persistent.server_pids().len(), 1, "one server for both");
+    assert!(
+        !output.contains("requires git installed"),
+        "git on the caller's PATH was not found: {output}"
+    );
     assert!(persistent.stop(), "the test's server is stopped");
 }

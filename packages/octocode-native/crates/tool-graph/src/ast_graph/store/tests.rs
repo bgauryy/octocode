@@ -28,10 +28,12 @@ mod linking;
 mod navigation;
 mod nested_calls;
 mod pagination;
+mod provenance;
 mod queries;
 mod recursive_calls;
 mod reexport_users;
 mod reexports;
+mod repo_map;
 mod resolution_round2;
 mod rust_macros;
 mod rust_paths;
@@ -43,6 +45,7 @@ mod stale;
 mod stale_scope;
 mod test_roles;
 mod weights;
+mod zz_dump;
 
 fn fixture() -> Fixture {
     let dir = Fixture::new();
@@ -212,6 +215,26 @@ fn ingest_root(dir: &Path, root: &Path, keep: Option<usize>, refresh: bool) -> G
     )
 }
 
+/// `ingest_root` with the fixture TOML provider claiming `*.cfg`: a language
+/// that extracts declarations but no calls (every installed grammar does).
+fn ingest_with_callless_provider(dir: &Path, root: &Path) -> GraphOutput {
+    let options = IngestOptions {
+        path: root.to_path_buf(),
+        workspace: Some(dir.to_path_buf()),
+        language_globs: BTreeMap::from([("toml".into(), vec!["*.cfg".into()])]),
+        ..Default::default()
+    };
+    super::ingest::ingest_with_registry(
+        &options,
+        &workspace_policy(dir),
+        &ContentSecurity::new(),
+        &NeverCancel,
+        None,
+        octocode_test_support::conformance::toml_registry(),
+        &crate::ast_graph::limits::LIMITS,
+    )
+}
+
 /// A published snapshot's answer, built now or the current snapshot of an
 /// unchanged scope (`reused`): every selected input was extracted or reused
 /// from the scope's fact cache, and nothing resumed an interrupted build.
@@ -234,10 +257,8 @@ fn assert_fresh_build(output: &GraphOutput) {
 }
 
 fn impacted(out: &GraphOutput) -> Vec<(String, u64)> {
-    out.value["rows"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    crate::ast_graph::test_support::stated_rows(&out.value)
+        .iter()
         .map(|row| {
             (
                 row["id"].as_str().unwrap_or_default().to_owned(),

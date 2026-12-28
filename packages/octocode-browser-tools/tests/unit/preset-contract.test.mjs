@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { connectStdio, spec, annotationRules } from '../../dist/runtime.js';
+import { spec, annotationRules } from '../../dist/runtime.js';
+import { connectStdio } from '../fixtures/mcp-client.mjs';
 import { chromeCommands } from '../../dist/engine/chrome-contract.mjs';
 
 const bin = resolve(
@@ -124,7 +125,7 @@ test('the annotation table classifies every tool; read-only tools are idempotent
     }
     assert(!(annotations.readOnlyHint && annotations.destructiveHint), name);
   }
-  for (const name of ['helper', 'tabs'])
+  for (const name of ['helper', 'tabs', 'check'])
     assert.equal(annotationRules[name].kind, 'destructive', name);
   assert.equal(annotationRules.wait.kind, 'readOnly');
   assert.deepEqual(

@@ -192,15 +192,49 @@ const CONDITIONS: Record<LoadKind, Set<string>> = {
 const stringOr = (value: unknown, otherwise = '') =>
   typeof value === 'string' ? value : otherwise;
 
-function readPackage(dir: string): Record<string, unknown> | null {
+type PackageOwner = { dir: string; pj: Record<string, unknown> };
+
+/** Per-invocation filesystem memo shared across closures in one `measurePackages` or `installedClosure` call. */
+export interface ClosureMemo {
+  packages: Map<string, Record<string, unknown> | null>;
+  owners: Map<string, PackageOwner | null>;
+  realpaths: Map<string, string>;
+  packageDirs: Map<string, string | null>;
+}
+
+export function createClosureMemo(): ClosureMemo {
+  return {
+    packages: new Map(),
+    owners: new Map(),
+    realpaths: new Map(),
+    packageDirs: new Map(),
+  };
+}
+
+function readPackage(
+  dir: string,
+  memo?: ClosureMemo
+): Record<string, unknown> | null {
+  if (memo?.packages.has(dir)) return memo.packages.get(dir)!;
+  let result: Record<string, unknown> | null;
   try {
     const pj: unknown = JSON.parse(
       readFileSync(join(dir, 'package.json'), 'utf8')
     );
-    return isObj(pj) ? pj : null;
+    result = isObj(pj) ? pj : null;
   } catch {
-    return null;
+    result = null;
   }
+  memo?.packages.set(dir, result);
+  return result;
+}
+
+function realpathCached(path: string, memo?: ClosureMemo): string {
+  const cached = memo?.realpaths.get(path);
+  if (cached !== undefined) return cached;
+  const real = realpathSync(path);
+  memo?.realpaths.set(path, real);
+  return real;
 }
 
 // A conditional export target: the first condition this load matches, in the order the package lists them.
@@ -258,16 +292,16 @@ function mapped(map: unknown, subpath: string, conditions: Set<string>) {
 const EXTENSIONS = ['.js', '.json', '.node', '.mjs', '.cjs'];
 
 // A path as Node and bundlers find it: the file itself, then with an extension, then the directory's index.
-function fileAt(path: string): string | null {
+function fileAt(path: string, memo?: ClosureMemo): string | null {
   const s = statSync(path, { throwIfNoEntry: false });
   if (s?.isFile()) return path;
   for (const ext of EXTENSIONS)
     if (statSync(path + ext, { throwIfNoEntry: false })?.isFile())
       return path + ext;
   if (s?.isDirectory()) {
-    const main = readPackage(path)?.main;
+    const main = readPackage(path, memo)?.main;
     if (typeof main === 'string') {
-      const m = fileAt(resolve(path, main));
+      const m = fileAt(resolve(path, main), memo);
       if (m) return m;
     }
     for (const ext of EXTENSIONS) {
@@ -278,59 +312,86 @@ function fileAt(path: string): string | null {
   return null;
 }
 
-function packageDir(name: string, from: string) {
+function packageDir(name: string, from: string, memo?: ClosureMemo) {
+  const key = memo ? `${name}\0${from}` : '';
+  if (memo?.packageDirs.has(key)) return memo.packageDirs.get(key)!;
+  let found: string | null = null;
   for (let d = from; ; d = dirname(d)) {
     const p = join(d, 'node_modules', name);
-    if (existsSync(join(p, 'package.json'))) return p;
-    if (dirname(d) === d) return null;
+    if (existsSync(join(p, 'package.json'))) {
+      found = p;
+      break;
+    }
+    if (dirname(d) === d) break;
   }
+  memo?.packageDirs.set(key, found);
+  return found;
 }
 
 // A package's file for a subpath (`.` is its entry), as Node resolves it for this kind of load.
-function packageFile(dir: string, subpath: string, kind: LoadKind) {
-  const pj = readPackage(dir) ?? {};
+function packageFile(
+  dir: string,
+  subpath: string,
+  kind: LoadKind,
+  memo?: ClosureMemo
+) {
+  const pj = readPackage(dir, memo) ?? {};
   if (pj.exports !== undefined) {
     const target = mapped(pj.exports, subpath, CONDITIONS[kind]);
-    return target ? fileAt(resolve(dir, target)) : null;
+    return target ? fileAt(resolve(dir, target), memo) : null;
   }
-  if (subpath !== '.') return fileAt(resolve(dir, subpath));
+  if (subpath !== '.') return fileAt(resolve(dir, subpath), memo);
   return fileAt(
-    resolve(dir, typeof pj.main === 'string' ? pj.main : 'index.js')
+    resolve(dir, typeof pj.main === 'string' ? pj.main : 'index.js'),
+    memo
   );
 }
 
-// The package.json that owns a file: the nearest one with a name.
-function ownerOf(file: string) {
-  for (let d = dirname(file); dirname(d) !== d; d = dirname(d)) {
-    const pj = readPackage(d);
-    if (pj && typeof pj.name === 'string') return { dir: d, pj };
+// The package.json that owns a directory: the nearest one with a name, memoized per directory.
+function ownerOfDir(dir: string, memo?: ClosureMemo): PackageOwner | null {
+  if (memo?.owners.has(dir)) return memo.owners.get(dir)!;
+  const parent = dirname(dir);
+  if (parent === dir) {
+    memo?.owners.set(dir, null);
+    return null;
   }
-  return null;
+  const pj = readPackage(dir, memo);
+  const owner =
+    pj && typeof pj.name === 'string' ? { dir, pj } : ownerOfDir(parent, memo);
+  memo?.owners.set(dir, owner);
+  return owner;
+}
+
+// The package.json that owns a file: the nearest one with a name.
+function ownerOf(file: string, memo?: ClosureMemo) {
+  return ownerOfDir(dirname(file), memo);
 }
 
 // Source text without comments, so a commented-out require loads nothing (string and template contents stay).
-function withoutComments(text: string) {
-  let out = '';
+export function withoutComments(text: string) {
+  // Plain stretches are copied as slices: appending one character at a time cost most of a build's JS time.
+  const parts: string[] = [];
+  let from = 0;
   let quote: string | null = null;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (quote) {
-      out += c;
-      if (c === '\\') out += text[++i] ?? '';
+      if (c === '\\') i++;
       else if (c === quote || (c === '\n' && quote !== '`')) quote = null;
     } else if (c === '/' && text[i + 1] === '/') {
-      while (i < text.length && text[i] !== '\n') i++;
-      out += '\n';
+      parts.push(text.slice(from, i), '\n');
+      const end = text.indexOf('\n', i);
+      i = end < 0 ? text.length : end;
+      from = i + 1;
     } else if (c === '/' && text[i + 1] === '*') {
+      parts.push(text.slice(from, i), ' ');
       const end = text.indexOf('*/', i + 2);
       i = end < 0 ? text.length : end + 1;
-      out += ' ';
-    } else {
-      if (c === '"' || c === "'" || c === '`') quote = c;
-      out += c;
-    }
+      from = i + 1;
+    } else if (c === '"' || c === "'" || c === '`') quote = c;
   }
-  return out;
+  parts.push(text.slice(from));
+  return parts.join('');
 }
 
 const SPECIFIERS: [RegExp, LoadKind][] = [
@@ -370,16 +431,20 @@ export function installedClosure(
   name: string,
   fromDir: string,
   kind: LoadKind,
-  { cache = true, home }: { cache?: boolean; home?: string } = {}
+  {
+    cache = true,
+    home,
+    memo = createClosureMemo(),
+  }: { cache?: boolean; home?: string; memo?: ClosureMemo } = {}
 ): Closure | string {
   const [pkg, ...sub] = name.startsWith('@')
     ? [name.split('/').slice(0, 2).join('/'), ...name.split('/').slice(2)]
     : name.split('/');
-  const dir = packageDir(pkg, fromDir);
+  const dir = packageDir(pkg, fromDir, memo);
   if (!dir)
     return `not installed: no node_modules/${pkg} in the importer's directory or above it`;
-  const real = realpathSync(dir);
-  const version = stringOr(readPackage(real)?.version, 'unknown');
+  const real = realpathCached(dir, memo);
+  const version = stringOr(readPackage(real, memo)?.version, 'unknown');
   const parts = { closure: 1, name, version, dir: real, kind };
   const opts = home ? { home } : {};
   if (cache) {
@@ -387,7 +452,7 @@ export function installedClosure(
     if (
       known &&
       Object.entries(known.walked).every(
-        ([d, v]) => stringOr(readPackage(d)?.version) === v
+        ([d, v]) => stringOr(readPackage(d, memo)?.version) === v
       )
     )
       return known;
@@ -395,7 +460,8 @@ export function installedClosure(
   const entry = packageFile(
     real,
     sub.length ? `./${sub.join('/')}` : '.',
-    kind
+    kind,
+    memo
   );
   if (!entry)
     return `${pkg}@${version} has no entry for ${kind} (exports, main and index.js resolve to no file)`;
@@ -403,7 +469,7 @@ export function installedClosure(
   const unresolved: Closure['unresolved'] = [];
   const walked: Record<string, string> = {};
   for (const file of files) {
-    const owner = ownerOf(file);
+    const owner = ownerOf(file, memo);
     if (owner) walked[owner.dir] = stringOr(owner.pj.version);
     if (!SCRIPT.has(extname(file))) continue;
     let text: string;
@@ -416,14 +482,14 @@ export function installedClosure(
       if (isBuiltin(specifier)) continue;
       let target: string | null = null;
       if (specifier.startsWith('.') || specifier.startsWith('/'))
-        target = fileAt(resolve(dirname(file), specifier));
+        target = fileAt(resolve(dirname(file), specifier), memo);
       else if (specifier.startsWith('#')) {
         const t = owner
           ? mapped(owner.pj.imports, specifier, CONDITIONS[how])
           : undefined;
         target = t
           ? t.startsWith('.')
-            ? fileAt(resolve(owner!.dir, t))
+            ? fileAt(resolve(owner!.dir, t), memo)
             : null
           : null;
       } else {
@@ -432,16 +498,17 @@ export function installedClosure(
           ? segs.slice(0, 2).join('/')
           : segs[0];
         const rest = segs.slice(specifier.startsWith('@') ? 2 : 1);
-        const d = packageDir(dep, dirname(file));
+        const d = packageDir(dep, dirname(file), memo);
         target = d
           ? packageFile(
-              realpathSync(d),
+              realpathCached(d, memo),
               rest.length ? `./${rest.join('/')}` : '.',
-              how
+              how,
+              memo
             )
           : null;
       }
-      if (target) files.add(realpathSync(target));
+      if (target) files.add(realpathCached(target, memo));
       else unresolved.push({ specifier, from: file });
     }
   }
@@ -455,7 +522,8 @@ export function installedClosure(
     packages: [
       ...new Set(
         Object.entries(walked).map(
-          ([d, v]) => `${stringOr(readPackage(d)?.name, basename(d))}@${v}`
+          ([d, v]) =>
+            `${stringOr(readPackage(d, memo)?.name, basename(d))}@${v}`
         )
       ),
     ],
@@ -493,8 +561,14 @@ export function measurePackages(
     bundleError = errorMessage(error).split('\n')[0];
   }
   const language = new Map(D.files.map(f => [f.id, f.language]));
+  const memo = createClosureMemo();
   // Closure paths are real paths (a symlinked root, /var and /private/var on macOS, is the same directory).
-  const realRoot = realpathSync(root);
+  let realRoot: string;
+  try {
+    realRoot = realpathCached(root, memo);
+  } catch {
+    realRoot = resolve(root);
+  }
   return (D.externals ?? []).map(x => {
     const size = ((): PackageSize => {
       const name = x.id.startsWith('pkg:') ? x.id.slice(4) : x.id;
@@ -541,6 +615,7 @@ export function measurePackages(
       try {
         c = installedClosure(name, dirname(join(root, js)), kind, {
           cache,
+          memo,
           ...(home && { home }),
         });
       } catch (error) {

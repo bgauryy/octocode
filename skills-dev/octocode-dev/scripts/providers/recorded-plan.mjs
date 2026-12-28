@@ -8,7 +8,7 @@ const NUGET_REG = 'https://api.nuget.org/v3';
 const MAVEN_REPOSITORIES = ['project.url.text', 'project.scm.url.text', 'project.scm.connection.text', 'project.scm.developerConnection.text'];
 const NPM_MAPS = ['versions', 'time', 'versions.*.dependencies', 'versions.*.devDependencies', 'versions.*.scripts', 'versions.*.directories', 'versions.*.bin', 'versions.*.engines', 'dependencies', 'devDependencies', 'scripts', 'users'];
 
-export const EXTRA_HOSTS = ['api.github.com', 'azuresearch-usnc.nuget.org', 'azuresearch-ussc.nuget.org', 'search.maven.org', 'static.crates.io', 'index.crates.io'];
+export const EXTRA_HOSTS = ['api.github.com', 'api.deps.dev', 'azuresearch-usnc.nuget.org', 'azuresearch-ussc.nuget.org', 'search.maven.org', 'static.crates.io', 'index.crates.io'];
 
 export const PLAN = [
   // securityCheck and artifactSearch are read with view:'details', the view that carries every

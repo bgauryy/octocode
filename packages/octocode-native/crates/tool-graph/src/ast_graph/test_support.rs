@@ -88,14 +88,58 @@ pub(super) fn result_ids(out: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// The result row whose `id` is `id`.
-pub(super) fn result_row<'v>(out: &'v Value, id: &str) -> &'v Value {
-    out["rows"]
-        .as_array()
+/// The result row whose `id` is `id`, as stated ([`stated_rows`]).
+pub(super) fn result_row(out: &Value, id: &str) -> Value {
+    stated_rows(out)
         .into_iter()
-        .flatten()
         .find(|row| row["id"] == id)
         .unwrap_or_else(|| panic!("no {id} row: {out}"))
+}
+
+/// An answer's rows whole, as an agent reads them: a value the page states
+/// once for every row (`kind`, `edge`, `depth`, `confidence`, `language`)
+/// on each row that omits it, and a symbol node's `path` and `symbolName`,
+/// which its `id` names, back beside it.
+pub(super) fn stated_rows(answer: &Value) -> Vec<Value> {
+    let rows = answer["rows"].as_array().cloned().unwrap_or_default();
+    // A value moves only when every row shares it: no row states it then.
+    let moved = ["kind", "edge", "depth", "confidence", "language"]
+        .into_iter()
+        .filter(|key| rows.iter().all(|row| row.get(*key).is_none()))
+        .filter_map(|key| Some((key, answer.get(key)?.clone())))
+        .collect::<Vec<_>>();
+    rows.into_iter()
+        .map(|mut row| {
+            if let Some(fields) = row.as_object_mut() {
+                for (key, shared) in &moved {
+                    fields.insert((*key).to_owned(), shared.clone());
+                }
+                stated_names(fields);
+            }
+            row
+        })
+        .collect()
+}
+
+/// A node's `path` and `symbolName` its `id` (`path#name`, a member
+/// `path#Parent.name`) names, back beside it when it leaves them out.
+pub(super) fn stated_names(node: &mut serde_json::Map<String, Value>) {
+    let Some((file, qualified)) = node
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| id.split_once('#'))
+        .map(|(file, qualified)| (file.to_owned(), qualified.to_owned()))
+    else {
+        return;
+    };
+    let last = qualified
+        .rsplit('.')
+        .next()
+        .unwrap_or(&qualified)
+        .to_owned();
+    node.entry("path").or_insert_with(|| Value::String(file));
+    node.entry("symbolName")
+        .or_insert_with(|| Value::String(last));
 }
 
 /// The member lists of a `cycles` answer.

@@ -62,7 +62,7 @@ fn a_known_secret_is_refused_whatever_names_it() {
     // text of no known file.
     for term in [
         "password: \"Tr0ub4dor&3xK9!zQ\"",
-        "token = '9f8Kq2LmZx7Wv3Tn5Rb1Yc6H'",
+        "access_token = '9f8Kq2LmZx7Wv3Tn5Rb1Yc6H'",
     ] {
         assert!(
             refused("matchString", serde_json::json!([term])),

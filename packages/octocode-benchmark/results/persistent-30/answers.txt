@@ -1,0 +1,2395 @@
+# Q1 — Next.js route-regex result
+
+**id:** `gh-route-regex-builder`
+
+## Question
+
+In `vercel/next.js` on `canary`, locate the exported `getRouteRegex()` function.
+Name its file, the internal helper it calls to parameterize the route, and the
+top-level fields returned by `getRouteRegex()`.
+
+## Q1 · gh
+
+- **File:** `packages/next/src/shared/lib/router/utils/route-regex.ts`
+- **Internal helper:** `getParametrizedRoute()`
+- **Top-level return fields:** `re` (a `RegExp`) and `groups` (route parameter metadata).
+
+[Source — canary, lines 149–172](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/shared/lib/router/utils/route-regex.ts#L149-L172)
+
+## Q1 · mcp
+
+- **File:** `packages/next/src/shared/lib/router/utils/route-regex.ts`
+- **Internal helper:** `getParametrizedRoute()`
+- **Returned top-level fields:** `re` (a `RegExp`) and `groups` (the route’s capture-group metadata).
+
+[Source: `canary` at commit `b1679ee`, lines 149–172](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/shared/lib/router/utils/route-regex.ts#L149-L172).
+
+# Q2 — Repository discovery and bounded absence
+
+**id:** `gh-is-repo-absence`
+
+## Question
+
+Discover the GitHub repository owned by `sindresorhus` for the type-checking
+utility package named `is`. Confirm its primary language and default branch,
+then determine with bounded evidence whether its public export surface defines
+or exports `isQuantumSuperposition`. Explain the search and evidence used for
+the YES/NO answer.
+
+## Q2 · gh
+
+**NO** — `isQuantumSuperposition` is neither defined nor exported in the inspected source revision.
+
+- **Repository:** [sindresorhus/is](https://github.com/sindresorhus/is), described as “Type check values.”
+- **Package:** `@sindresorhus/is`
+- **Primary language:** TypeScript
+- **Default branch:** `main` ([repository metadata](https://api.github.com/repos/sindresorhus/is))
+
+**Search and evidence:** I searched GitHub repositories by owner and name, then inspected commit `e9c026c611c1160eaad50da00be4e676b626018f`.
+
+1. The [package manifest](https://github.com/sindresorhus/is/blob/e9c026c611c1160eaad50da00be4e676b626018f/package.json#L14-L17) identifies the JavaScript and TypeScript declaration entry points.
+2. The [complete source tree](https://github.com/sindresorhus/is/tree/e9c026c611c1160eaad50da00be4e676b626018f/source) contains three files: `index.ts`, `types.ts`, and `utilities.ts`.
+3. An exact, case-sensitive search for `isQuantumSuperposition` returned **zero matches in all three files**, including the [public API construction](https://github.com/sindresorhus/is/blob/e9c026c611c1160eaad50da00be4e676b626018f/source/index.ts#L282) and [default export](https://github.com/sindresorhus/is/blob/e9c026c611c1160eaad50da00be4e676b626018f/source/index.ts#L2012).
+
+This absence finding is bounded to the inspected `main` revision, not every historical release or branch.
+
+## Q2 · mcp
+
+- **Repository:** [sindresorhus/is](https://github.com/sindresorhus/is) — “Type check values”
+- **Primary language:** TypeScript
+- **Default branch:** `main`
+- **Defines or exports `isQuantumSuperposition`: NO.**
+
+GitHub repository metadata confirms the language and default branch.
+
+**Bounded evidence** at commit `e9c026c611c1160eaad50da00be4e676b626018f`:
+
+1. [`package.json`, lines 13–25](https://github.com/sindresorhus/is/blob/e9c026c611c1160eaad50da00be4e676b626018f/package.json#L13-L25) identifies the public runtime and type entry points and the TypeScript build.
+2. An exact, full-file search of [`source/index.ts`](https://github.com/sindresorhus/is/blob/e9c026c611c1160eaad50da00be4e676b626018f/source/index.ts) (2,038 lines) returned no match for `isQuantumSuperposition`. A broader `[Qq]uantum` search also returned no matches.
+3. The entry point constructs the [default `is` object](https://github.com/sindresorhus/is/blob/e9c026c611c1160eaad50da00be4e676b626018f/source/index.ts#L282-L385), exposes named predicates such as [`isString`](https://github.com/sindresorhus/is/blob/e9c026c611c1160eaad50da00be4e676b626018f/source/index.ts#L883-L885), and [exports `is` and selected types](https://github.com/sindresorhus/is/blob/e9c026c611c1160eaad50da00be4e676b626018f/source/index.ts#L2012-L2038). The exact identifier was also absent from [`source/types.ts`](https://github.com/sindresorhus/is/blob/e9c026c611c1160eaad50da00be4e676b626018f/source/types.ts).
+
+This establishes absence from the inspected public source export surface at that revision, not from every historical release or branch.
+
+# Q3 — Flask route history
+
+**id:** `gh-flask-route-history`
+
+## Question
+
+In `pallets/flask`, identify the current file and owning base class for the
+`route` decorator. Then explain, from the changed code in commit `705e5268`
+rather than its title alone, what route-registration behavior it introduced.
+
+## Q3 · gh
+
+**Current location:** [`src/flask/sansio/scaffold.py`](https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/src/flask/sansio/scaffold.py#L344-L373), owned by the [`Scaffold` base class](https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/src/flask/sansio/scaffold.py#L52). The `route()` decorator registers the view through `self.add_url_rule()`.
+
+**Behavior introduced by [commit `705e5268`](https://github.com/pallets/flask/commit/705e52684a9063889c16a289695a2e4429df6887):**
+
+- Added five HTTP-method shortcut decorators: `get()`, `post()`, `put()`, `delete()`, and `patch()`.
+- Added `_method_route()`, which delegates to `self.route(rule, methods=[method], **options)`. Thus, `@app.post("/login")` is equivalent to `@app.route("/login", methods=["POST"])`.
+- Explicitly rejects a caller-supplied `methods` argument on these shortcuts with `TypeError`.
+
+The [changed implementation](https://github.com/pallets/flask/blob/705e52684a9063889c16a289695a2e4429df6887/src/flask/scaffold.py#L149-L189) establishes this behavior. The [added tests](https://github.com/pallets/flask/blob/705e52684a9063889c16a289695a2e4429df6887/tests/test_basic.py#L51-L65) assert that all five shortcuts serve the registered view and that supplying `methods` raises `TypeError`.
+
+The commit introduced method-specific registration shortcuts, **not** the original `route()` decorator.
+
+## Q3 · mcp
+
+**Current location:** [`src/flask/sansio/scaffold.py`](https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/src/flask/sansio/scaffold.py#L344-L373), owned by the [`Scaffold` base class](https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/src/flask/sansio/scaffold.py#L52).
+
+**Commit `705e5268`** introduced five HTTP-method-specific route decorators: `get`, `post`, `put`, `delete`, and `patch`.
+
+The [changed implementation](https://github.com/pallets/flask/blob/705e52684a9063889c16a289695a2e4429df6887/src/flask/scaffold.py#L149-L188) added `_method_route()`, which delegates to the existing `route()` decorator using:
+
+```python
+return self.route(rule, methods=[method], **options)
+```
+
+Thus, `@app.post("/login")` is equivalent to `@app.route("/login", methods=["POST"])`. Supplying an explicit `methods` argument to a shortcut raises `TypeError`.
+
+The [added tests](https://github.com/pallets/flask/blob/705e52684a9063889c16a289695a2e4429df6887/tests/test_basic.py#L51-L65) assert successful registration and dispatch for all five methods and rejection of an explicit `methods` argument.
+
+# Q4 — Axios redirect implementation across repositories
+
+**id:** `gh-axios-follow-redirects-trace`
+
+## Question
+
+Across `axios/axios` and `follow-redirects/follow-redirects`, trace how Axios's
+Node adapter delegates redirect-following HTTP(S) requests. Cite the Axios
+dependency field, import and transport-selection branch, then name the upstream
+request type and methods that issue a request and process a redirect response,
+with their files.
+
+## Q4 · gh
+
+### Axios → follow-redirects
+
+1. **Dependency:** Axios declares `"follow-redirects": "^1.16.2"` under `dependencies` in [`package.json`, lines 141–142](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/package.json#L141-L142).
+
+2. **Import:** In [`lib/adapters/http.js`, lines 16–66](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/adapters/http.js#L16-L66), Axios imports and aliases the upstream transports:
+   ```js
+   import followRedirects from 'follow-redirects';
+   const { http: httpFollow, https: httpsFollow } = followRedirects;
+   ```
+
+3. **Transport selection:** For HTTP/1.x without a custom transport, `maxRedirects === 0` selects native `https` or `http`; otherwise Axios selects:
+   ```js
+   transport = isHttpsRequest ? httpsFollow : httpFollow;
+   ```
+   It then calls `transport.request(options, ...)`. [Selection branch](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/adapters/http.js#L1261-L1339) · [Request invocation](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/adapters/http.js#L1409)
+
+### Upstream implementation
+
+In `follow-redirects/follow-redirects`, all three relevant components reside in **`index.js`**:
+
+| Component | Responsibility |
+|---|---|
+| [`RedirectableRequest`](https://github.com/follow-redirects/follow-redirects/blob/0130c9ab9296132408319cf53b5e6bd47c055510/index.js#L88-L123) | Request wrapper instantiated by the [protocol’s `request()` function](https://github.com/follow-redirects/follow-redirects/blob/0130c9ab9296132408319cf53b5e6bd47c055510/index.js#L560-L567). |
+| [`RedirectableRequest.prototype._performRequest()`](https://github.com/follow-redirects/follow-redirects/blob/0130c9ab9296132408319cf53b5e6bd47c055510/index.js#L344-L361) | Issues the underlying request through `nativeProtocol.request(...)`. |
+| [`RedirectableRequest.prototype._processResponse()`](https://github.com/follow-redirects/follow-redirects/blob/0130c9ab9296132408319cf53b5e6bd47c055510/index.js#L409-L518) | Checks the response status, `Location` header and redirect settings, then updates request options and calls `_performRequest()` again when following a redirect. |
+
+**In short:** Axios selects and configures the transport; `follow-redirects` implements the redirect-following loop.
+
+## Q4 · mcp
+
+### Axios → follow-redirects
+
+1. **Dependency:** Axios declares `"follow-redirects": "^1.16.2"` under `dependencies` in [`package.json:141–142`](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/package.json#L141-L142).
+
+2. **Import:** The Node adapter, `lib/adapters/http.js`, [imports the package](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/adapters/http.js#L16) and [aliases its protocol wrappers](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/adapters/http.js#L66):
+
+   ```js
+   import followRedirects from 'follow-redirects';
+   const { http: httpFollow, https: httpsFollow } = followRedirects;
+   ```
+
+3. **Transport selection:** Outside the HTTP/2 and custom-transport paths, `maxRedirects === 0` selects native Node `https` or `http`. Otherwise Axios selects `isHttpsRequest ? httpsFollow : httpFollow`, then calls `transport.request(options, ...)`. [Selection branch](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/adapters/http.js#L1262-L1339) · [Request invocation](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/adapters/http.js#L1409)
+
+### Upstream implementation
+
+In `follow-redirects/follow-redirects`, all three are defined in `index.js`:
+
+| Symbol | Responsibility |
+|---|---|
+| [`RedirectableRequest`](https://github.com/follow-redirects/follow-redirects/blob/0130c9ab9296132408319cf53b5e6bd47c055510/index.js#L88-L124) | Request wrapper [constructed by the exposed `request()` function](https://github.com/follow-redirects/follow-redirects/blob/0130c9ab9296132408319cf53b5e6bd47c055510/index.js#L537-L568). |
+| [`RedirectableRequest.prototype._performRequest()`](https://github.com/follow-redirects/follow-redirects/blob/0130c9ab9296132408319cf53b5e6bd47c055510/index.js#L344-L361) | Issues the underlying `nativeProtocol.request(...)`. |
+| [`RedirectableRequest.prototype._processResponse()`](https://github.com/follow-redirects/follow-redirects/blob/0130c9ab9296132408319cf53b5e6bd47c055510/index.js#L409-L519) | Checks `Location`, redirect enablement and 3xx status; enforces the redirect limit and invokes `_performRequest()` again for the next hop. |
+
+**Call chain:** Axios `transport.request()` → `RedirectableRequest` → `_performRequest()` → `_processResponse()` → `_performRequest()` for subsequent redirects.
+
+# Q5 — Vue hydration diff review
+
+**id:** `gh-vue-pr-diff-review`
+
+## Question
+
+Review the code changes in `vuejs/core` PR `#15035`. Name at least two concrete
+hydration/interoperability scenarios fixed by the patch and explain why changes
+were required in both `runtime-core` and `runtime-vapor`.
+
+## Q5 · gh
+
+[Vue PR #15035](https://github.com/vuejs/core/pull/15035) fixes DOM-anchor preservation and cleanup across VDOM and Vapor hydration.
+
+### Concrete scenarios fixed
+
+1. **Dynamic component hydration with a following sibling.** A hydrated component, including a multi-root fragment, must retain its empty-text VNode anchor before the `<!--dynamic-component-->` marker without disturbing subsequent siblings. The regression test explicitly checks the node order, including `<span>tail</span>`, and asserts no hydration mismatch warning. [Hydration tests](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-vapor/__tests__/hydration.spec.ts#L9741-L9767)
+
+2. **Unmounting a hydrated Suspense branch before async resolution.** An unresolved async component may already own server-rendered DOM even though its render effect or Vapor block does not yet exist. The patch ensures that discarded DOM is removed and late resolution does not restore the discarded branch. [Core regression tests](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-core/__tests__/hydration.spec.ts#L1334-L1470) · [VDOM–Vapor Suspense test](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-vapor/__tests__/hydration.spec.ts#L6815-L6914)
+
+3. **VDOM slot updates while Vapor fallback is active.** Still-invalid slot content must remain outside the live DOM rather than interfering with the displayed fallback. [Slot regression tests](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-vapor/__tests__/componentSlots.spec.ts#L1052-L1175)
+
+### Why both runtimes required changes
+
+- **`runtime-core`** owns VNode hydration and renderer teardown. It now retains a placeholder subtree matching adopted SSR DOM for unresolved async components, including async `setup()` under Suspense, and removes that subtree even when no render effect exists. [hydration.ts](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-core/src/hydration.ts#L388-L419) · [renderer.ts](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-core/src/renderer.ts#L2619-L2630)
+- **`runtime-vapor`** owns block boundaries and the VDOM interoperability bridge. It must preserve interop anchors, track adopted SSR ranges before a block exists, and clean up those ranges and detached slot content correctly. [block.ts](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-vapor/src/block.ts#L355-L368) · [vdomInterop.ts](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-vapor/src/vdomInterop.ts#L337-L375)
+
+**Scope caveat:** The patch does not establish that every standalone Vapor async-hydration case is fixed; a corresponding [test remains marked `todo`](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-vapor/__tests__/hydration.spec.ts#L7305-L7312).
+
+## Q5 · mcp
+
+[Vue PR #15035](https://github.com/vuejs/core/pull/15035) fixes hydration boundary and cleanup problems when VDOM and Vapor components interact.
+
+### Concrete scenarios fixed
+
+1. **Unmounting a hydrated Suspense branch before an async component resolves.** The patch preserves a placeholder VNode matching the server-rendered DOM, allowing removal even before the component's render effect exists. This covers both async wrappers and plain async `setup()`. [Core hydration changes](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-core/src/hydration.ts#L392-L414) · [Regression tests](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-core/__tests__/hydration.spec.ts#L1334-L1469)
+
+2. **Unmounting an unresolved Vapor component inside VDOM Suspense.** Vapor now retains the adopted SSR start node, cleans up the unresolved instance and removes the DOM range up to its anchor. The regression test asserts that fallback content and the trailing sibling remain unchanged even after late resolution. [Interop cleanup](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-vapor/src/vdomInterop.ts#L353-L369) · [Test assertions](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-vapor/__tests__/hydration.spec.ts#L6891-L6911)
+
+3. **Invalid VNode slot content while fallback is active.** Previously detached content must not be removed twice or reinserted into the live DOM while still invalid. [Slot cleanup](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-vapor/src/vdomInterop.ts#L1557-L1574) · [Fallback handling](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-vapor/src/vdomInterop.ts#L1710-L1722)
+
+### Why both runtimes needed changes
+
+- **`runtime-core`** owns VNode hydration and renderer teardown. It must pass the correct [next-node boundary](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-core/src/hydration.ts#L338-L345) and [remove adopted placeholder subtrees](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-core/src/renderer.ts#L2622-L2625).
+- **`runtime-vapor`** owns block lifecycles and VDOM interoperability. It must [preserve SSR nodes and anchors](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-vapor/src/vdomInterop.ts#L507-L524) and [clean up unresolved component scopes](https://github.com/vuejs/core/blob/2c2b92d5f2018959d9c54050119132b21e72d392/packages/runtime-vapor/src/component.ts#L1163-L1193).
+
+The shared requirement is that **both runtimes agree on which DOM range a component owns**, even before its async setup finishes.
+
+# Q6 — Express router cross-repository trace
+
+**id:** `gh-express-router-trace`
+
+## Question
+
+On the current default branch of `expressjs/express`, determine whether the
+layer-matching loop lives in that repository. If not, cite the dependency that
+leads to the implementation repository, then name the function that advances
+layers and the helper that tests one layer against the path, with their files.
+
+## Q6 · gh
+
+**No.** On Express’s current default branch (`master`), the layer-matching loop is delegated to the external [`pillarjs/router`](https://github.com/pillarjs/router) repository.
+
+### Dependency and delegation
+
+- Express declares `"router": "^2.2.0"` in [`package.json`, line 57](https://github.com/expressjs/express/blob/43fca52d28a422c8be48fd489cbd4f2d6152bab6/package.json#L57).
+- [`lib/application.js`](https://github.com/expressjs/express/blob/43fca52d28a422c8be48fd489cbd4f2d6152bab6/lib/application.js#L26) imports `require('router')` and delegates requests through [`this.router.handle(req, res, done)`](https://github.com/expressjs/express/blob/43fca52d28a422c8be48fd489cbd4f2d6152bab6/lib/application.js#L177).
+- The router package identifies [`pillarjs/router` as its repository](https://github.com/pillarjs/router/blob/d4f4d863778a4db895b71c55aa8c26d45f61cf03/package.json#L2-L10).
+
+### Upstream implementation
+
+In **router v2.2.0**:
+
+| Function | File | Responsibility |
+|---|---|---|
+| `next(err)` | [`index.js`, lines 188–237](https://github.com/pillarjs/router/blob/v2.2.0/index.js#L188-L237) | Nested inside `Router.prototype.handle`; advances through layers using `stack[idx++]`. |
+| `matchLayer(layer, path)` | [`index.js`, lines 517–523](https://github.com/pillarjs/router/blob/v2.2.0/index.js#L517-L523) | Tests one layer by calling `layer.match(path)` and catches matching errors. |
+
+**Version distinction:** In [router v2.3.0](https://github.com/pillarjs/router/blob/v2.3.0/index.js#L244-L253), also permitted by Express’s dependency range, `next()` calls `layer.match(path)` directly. The underlying matcher is [`Layer.prototype.match` in `lib/layer.js`](https://github.com/pillarjs/router/blob/d4f4d863778a4db895b71c55aa8c26d45f61cf03/lib/layer.js#L289). The separate `matchLayer()` helper is therefore version-specific.
+
+## Q6 · mcp
+
+**No.** On Express’s current default branch (`master`), the routing layer-matching loop is delegated to [`pillarjs/router`](https://github.com/pillarjs/router).
+
+- **Dependency:** Express declares `"router": "^2.2.0"` in [`package.json:57`](https://github.com/expressjs/express/blob/43fca52d28a422c8be48fd489cbd4f2d6152bab6/package.json#L57).
+- **Delegation:** [`lib/application.js:26`](https://github.com/expressjs/express/blob/43fca52d28a422c8be48fd489cbd4f2d6152bab6/lib/application.js#L26) imports `router`, and [`lib/application.js:177`](https://github.com/expressjs/express/blob/43fca52d28a422c8be48fd489cbd4f2d6152bab6/lib/application.js#L177) calls `this.router.handle(req, res, done)`.
+- **Repository confirmation:** The router package identifies its repository as `pillarjs/router` in [`package.json:2–10`](https://github.com/pillarjs/router/blob/d4f4d863778a4db895b71c55aa8c26d45f61cf03/package.json#L2-L10).
+
+### Upstream implementation
+
+In `pillarjs/router` **v2.2.0**, the dependency’s declared minimum version:
+
+| Function | File | Responsibility |
+|---|---|---|
+| `next(err)` inside `Router.prototype.handle` | [`index.js:188–237`](https://github.com/pillarjs/router/blob/e6d6b609fc355e558174ccd5b1db646f739fe88c/index.js#L188-L237) | Advances through the layer stack. |
+| `matchLayer(layer, path)` | [`index.js:517–523`](https://github.com/pillarjs/router/blob/e6d6b609fc355e558174ccd5b1db646f739fe88c/index.js#L517-L523) | Tests one layer by calling `layer.match(path)` and catches matching errors. |
+
+**Revision distinction:** On `pillarjs/router`’s current `master`, [`next(err)` calls `layer.match(path)` directly](https://github.com/pillarjs/router/blob/d4f4d863778a4db895b71c55aa8c26d45f61cf03/index.js#L244-L250), rather than using the separate `matchLayer` helper. The underlying matcher is [`Layer.prototype.match` in `lib/layer.js`](https://github.com/pillarjs/router/blob/d4f4d863778a4db895b71c55aa8c26d45f61cf03/lib/layer.js#L289-L316).
+
+# Q7 — Zustand's Next.js integration contract
+
+**id:** `gh-zustand-next-contract`
+
+## Question
+
+Across `vercel/next.js` and `pmndrs/zustand`, determine whether
+`examples/with-zustand/src/lib/store.ts` creates a module singleton or a React
+Context-backed per-request store factory. Name the APIs used, then cite the
+field in Zustand's root `package.json` that establishes whether React is a
+required dependency or an optional peer.
+
+## Q7 · gh
+
+**It uses a React Context-backed per-request store factory, not a module-level store singleton.**
+
+### Next.js implementation
+
+In [`examples/with-zustand/src/lib/store.ts`](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/examples/with-zustand/src/lib/store.ts#L1-L40):
+
+- **React APIs:** `createContext`, `useContext`, and `storeContext.Provider`.
+- **Zustand APIs:** `createStore` and `useStore` (aliased as `useZustandStore`).
+- **Factory:** `initializeStore(preloadedState)` calls `createStore()` to construct a fresh store using default and preloaded state.
+
+[`StoreProvider.tsx`, lines 16–22](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/examples/with-zustand/src/lib/StoreProvider.tsx#L16-L22) uses `useRef` to initialize and retain one store per provider instance. The context is module-scoped; the store itself is not.
+
+### Zustand dependency contract
+
+React is an **optional peer dependency**. Zustand’s root [`package.json`, lines 159–174](https://github.com/pmndrs/zustand/blob/e76346b36c1e29e4de747996748fda3b22cda6d9/package.json#L159-L174) declares:
+
+```json
+"peerDependencies": {
+  "react": ">=18.0.0"
+},
+"peerDependenciesMeta": {
+  "react": {
+    "optional": true
+  }
+}
+```
+
+The decisive field is **`peerDependenciesMeta.react.optional: true`**. React is optional for Zustand generally, although this particular Next.js integration uses React directly.
+
+## Q7 · mcp
+
+**It is a React Context-backed, per-request store factory, not a module singleton.**
+
+### Next.js implementation
+
+In [`examples/with-zustand/src/lib/store.ts`](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/examples/with-zustand/src/lib/store.ts#L23-L40):
+
+- **React APIs:** `createContext`, `useContext`, and `storeContext.Provider`.
+- **Zustand APIs:** `createStore` and `useStore` (aliased as `useZustandStore`).
+- **Factory:** `initializeStore(preloadedState)` creates a fresh store by merging default and preloaded state.
+
+Only the context is module-scoped. [`StoreProvider.tsx:16–22`](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/examples/with-zustand/src/lib/StoreProvider.tsx#L16-L22) uses React’s `useRef` to initialize and retain one store per provider instance, enabling request isolation.
+
+### Zustand dependency contract
+
+React is an **optional peer dependency**. Zustand’s root [`package.json:159–174`](https://github.com/pmndrs/zustand/blob/e76346b36c1e29e4de747996748fda3b22cda6d9/package.json#L159-L174) declares:
+
+```json
+"peerDependencies": {
+  "react": ">=18.0.0"
+},
+"peerDependenciesMeta": {
+  "react": {
+    "optional": true
+  }
+}
+```
+
+The decisive field is **`peerDependenciesMeta.react.optional: true`**. React is needed for this example’s React integration, but is not a mandatory dependency of Zustand itself.
+
+# Q8 — VS Code keybinding dispatch
+
+**id:** `gh-vscode-keybinding-dispatch`
+
+## Question
+
+In `microsoft/vscode`, identify the concrete workbench keybinding service class
+and file. Then identify the base class, file, and public method that receives a
+keypress for dispatch.
+
+## Q8 · gh
+
+- **Concrete class:** `WorkbenchKeybindingService` in [`src/vs/workbench/services/keybinding/browser/keybindingService.ts`, line 199](https://github.com/microsoft/vscode/blob/7c72ad73f2ddda8ff3036e6e7ec7d6e1e5e7295e/src/vs/workbench/services/keybinding/browser/keybindingService.ts#L199).
+- **Base class:** `AbstractKeybindingService` in [`src/vs/platform/keybinding/common/abstractKeybindingService.ts`, line 46](https://github.com/microsoft/vscode/blob/7c72ad73f2ddda8ff3036e6e7ec7d6e1e5e7295e/src/vs/platform/keybinding/common/abstractKeybindingService.ts#L46).
+- **Public dispatch method:** [`dispatchEvent(e: IKeyboardEvent, target: IContextKeyServiceTarget): boolean`](https://github.com/microsoft/vscode/blob/7c72ad73f2ddda8ff3036e6e7ec7d6e1e5e7295e/src/vs/platform/keybinding/common/abstractKeybindingService.ts#L150-L152), which delegates to `this._dispatch(e, target)`.
+
+The concrete workbench’s [DOM keydown listener](https://github.com/microsoft/vscode/blob/7c72ad73f2ddda8ff3036e6e7ec7d6e1e5e7295e/src/vs/workbench/services/keybinding/browser/keybindingService.ts#L304-L313) calls the protected `_dispatch()` directly.
+
+## Q8 · mcp
+
+- **Concrete class:** `WorkbenchKeybindingService` in [`src/vs/workbench/services/keybinding/browser/keybindingService.ts:199`](https://github.com/microsoft/vscode/blob/7c72ad73f2ddda8ff3036e6e7ec7d6e1e5e7295e/src/vs/workbench/services/keybinding/browser/keybindingService.ts#L199).
+- **Base class:** `AbstractKeybindingService` in [`src/vs/platform/keybinding/common/abstractKeybindingService.ts:46`](https://github.com/microsoft/vscode/blob/7c72ad73f2ddda8ff3036e6e7ec7d6e1e5e7295e/src/vs/platform/keybinding/common/abstractKeybindingService.ts#L46).
+- **Public dispatch method:** [`dispatchEvent()`](https://github.com/microsoft/vscode/blob/7c72ad73f2ddda8ff3036e6e7ec7d6e1e5e7295e/src/vs/platform/keybinding/common/abstractKeybindingService.ts#L150-L152), which delegates to `_dispatch()`:
+
+```typescript
+public dispatchEvent(e: IKeyboardEvent, target: IContextKeyServiceTarget): boolean {
+    return this._dispatch(e, target);
+}
+```
+
+# Q9 — Fastify lifecycle contract
+
+**id:** `gh-fastify-lifecycle`
+
+## Question
+
+In `fastify/fastify`, report the documented order from Incoming Request through
+User Handler, including `onRequest`, `preParsing`, Parsing, `preValidation`,
+Validation, and `preHandler`. Then identify the per-route context property and
+runner function used by `lib/route.js` to invoke `onRequest` hooks.
+
+## Q9 · gh
+
+**Documented lifecycle order:**
+
+Incoming Request → Routing → Instance Logger → `onRequest` Hook → `preParsing` Hook → Parsing → `preValidation` Hook → Validation → `preHandler` Hook → User Handler.
+
+[Source: `docs/Reference/Lifecycle.md`, lines 13–31](https://github.com/fastify/fastify/blob/780cf49b660e916baa11987846d081b24f49f24f/docs/Reference/Lifecycle.md#L13-L31)
+
+**Implementation in `lib/route.js`:**
+
+- **Per-route context property:** `context.onRequest`
+- **Runner function:** `onRequestHookRunner`
+
+```js
+if (context.onRequest !== null) {
+  onRequestHookRunner(
+    context.onRequest,
+    request,
+    reply,
+    runPreParsing
+  )
+} else {
+  runPreParsing(null, request, reply)
+}
+```
+
+The runner receives `runPreParsing` as its continuation; if no `onRequest` hooks exist, execution proceeds directly to pre-parsing.
+
+[Source: `lib/route.js`, lines 623–632](https://github.com/fastify/fastify/blob/780cf49b660e916baa11987846d081b24f49f24f/lib/route.js#L623-L632)
+
+## Q9 · mcp
+
+**Documented lifecycle order:**
+
+Incoming Request → Routing → Instance Logger → `onRequest` → `preParsing` → Parsing → `preValidation` → Validation → `preHandler` → User Handler.
+
+Source: [`docs/Reference/Lifecycle.md:13–31`](https://github.com/fastify/fastify/blob/780cf49b660e916baa11987846d081b24f49f24f/docs/Reference/Lifecycle.md#L13-L31).
+
+**`onRequest` implementation in `lib/route.js`:**
+
+- Per-route context property: `context.onRequest`
+- Runner function: `onRequestHookRunner`
+
+The route handler checks `context.onRequest !== null` before passing the hooks to `onRequestHookRunner()`.
+
+Source: [`lib/route.js:623–632`](https://github.com/fastify/fastify/blob/780cf49b660e916baa11987846d081b24f49f24f/lib/route.js#L623-L632).
+
+# Q10 — Axios repository and Node entry chain
+
+**id:** `gh-axios-entry-chain`
+
+## Question
+
+Discover the GitHub repository for Axios, report the dominant implementation
+language from the repository language breakdown, and trace Node CommonJS
+resolution from `main` through the relevant `exports` target to the underlying
+source entry under `lib/`.
+
+## Q10 · gh
+
+- **Repository:** [axios/axios](https://github.com/axios/axios), confirmed by `npm view axios repository.url`.
+- **Dominant language:** **JavaScript** — 1,531,148 bytes, compared with TypeScript (115,801) and HTML (14,126). [GitHub language breakdown](https://api.github.com/repos/axios/axios/languages)
+
+### Node CommonJS entry chain
+
+| Stage | Value | Evidence |
+|---|---|---|
+| `package.json` → `main` | `./dist/node/axios.cjs` | [Line 5](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/package.json#L5) |
+| `exports["."].default.require` | `./dist/node/axios.cjs` | [Lines 12–33](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/package.json#L12-L33) |
+| Rollup CommonJS build input | `defaultInput = './lib/axios.js'` | [Input definition](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/rollup.config.js#L14-L16) · [Node bundle configuration](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/rollup.config.js#L118-L126) |
+| Underlying source | `lib/axios.js` | [Creates and exports the Axios instance](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/axios.js#L47-L89) |
+
+**Resolution summary:** `require('axios')` → `dist/node/axios.cjs` → built from `lib/axios.js`.
+
+Modern Node uses `exports` preferentially over `main`; both identify the same CommonJS bundle.
+
+## Q10 · mcp
+
+- **Repository:** [axios/axios](https://github.com/axios/axios), default branch `v1.x`.
+- **Dominant language:** **JavaScript** — 1,531,148 bytes (~92.2%), compared with TypeScript (115,801 bytes) and HTML (14,126 bytes), according to the [repository language breakdown](https://api.github.com/repos/axios/axios/languages).
+
+### Node CommonJS entry chain
+
+| Step | Resolution | Evidence |
+|---|---|---|
+| `main` | `./dist/node/axios.cjs` | [`package.json:5`](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/package.json#L5) |
+| `exports["."].default.require` | `./dist/node/axios.cjs` | [`package.json:12–32`](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/package.json#L12-L32) |
+| CommonJS build input | `./lib/axios.js` | [`rollup.config.js:16`](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/rollup.config.js#L16), [lines 118–125](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/rollup.config.js#L118-L125) |
+| Source entry | Creates and default-exports the Axios instance | [`lib/axios.js:47–89`](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/axios.js#L47-L89) |
+
+Modern Node uses `exports` in preference to `main`; both point to the same CommonJS bundle, built from **`lib/axios.js`**.
+
+# Q11 — Esbuild JavaScript-to-Go service boundary
+
+**id:** `gh-esbuild-process-boundary`
+
+## Question
+
+In `evanw/esbuild`, trace the exported asynchronous Node `build()` API from its
+JavaScript/TypeScript entry to the Go service. Name the entry file and service
+setup/channel functions, the process-launch API and IPC streams, and the Go
+service entry function and file. State whether the core build runs in the Node
+process or in the separate executable.
+
+## Q11 · gh
+
+**The core build runs in a separate Go executable, not inside the Node.js process.** Node acts as the API wrapper and communicates with the executable over IPC.
+
+### Execution trace
+
+1. **Node API entry — `lib/npm/node.ts`**
+   The exported asynchronous `build()` delegates to `ensureServiceIsRunning().build(options)`.
+   [Source, lines 135–136](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/lib/npm/node.ts#L135-L136)
+
+2. **Service setup and process launch — `lib/npm/node.ts`**
+   `ensureServiceIsRunning()` resolves the executable using `esbuildCommandAndArgs()` and launches it with:
+   ```js
+   child_process.spawn(command, args.concat(`--service=${ESBUILD_VERSION}`, '--ping'), {
+     // ...
+     stdio: ['pipe', 'pipe', 'inherit'],
+   })
+   ```
+   It initializes `common.createChannel()`, writes request bytes to `child.stdin`, and receives responses from `child.stdout` through `readFromStdout`. Stderr is inherited.
+   [Source, lines 255–287](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/lib/npm/node.ts#L255-L287)
+
+3. **Build request — `lib/shared/common.ts`**
+   The Node wrapper calls `service.buildOrContext()` with `callName: 'build'`. The shared channel constructs a `command: 'build'` request and encodes IPC packets using `protocol.encodePacket()`.
+   [Wrapper](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/lib/npm/node.ts#L323-L334) · [Channel](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/lib/shared/common.ts#L505-L565) · [Build command](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/lib/shared/common.ts#L930-L940)
+
+4. **Go service entry — `cmd/esbuild/service.go`**
+   [`cmd/esbuild/main.go`](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/cmd/esbuild/main.go#L202-L253) recognizes `--service=` and invokes [`runService(sendPings bool)`](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/cmd/esbuild/service.go#L84-L134). The service reads stdin, writes stdout, and [dispatches build requests](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/cmd/esbuild/service.go#L233-L236) to `handleBuildRequest()`, which calls [`api.Build(options)`](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/cmd/esbuild/service.go#L789).
+
+**Boundary:** Node `build()` → binary IPC over stdin/stdout → Go `runService()` → `handleBuildRequest()` → `api.Build()`.
+
+## Q11 · mcp
+
+**The core build runs in a separate Go executable, not inside the Node.js process.**
+
+### Asynchronous `build()` call chain
+
+1. **Node entry — `lib/npm/node.ts`:** The exported `build(options)` calls `ensureServiceIsRunning().build(options)`. [Lines 135–136](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/lib/npm/node.ts#L135-L136)
+
+2. **Service setup:** `ensureServiceIsRunning()` reuses a long-lived service or resolves the executable through `esbuildCommandAndArgs()` and launches it using **`child_process.spawn()`**, with `--service=${ESBUILD_VERSION}` and `--ping`. [Lines 252–264](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/lib/npm/node.ts#L252-L264)
+
+3. **IPC channel:** `common.createChannel()` connects Node to the child process:
+   - `child.stdin` — writes encoded requests.
+   - `child.stdout` — receives responses through `readFromStdout`.
+   - `stderr` — inherited, not used for protocol messages.
+
+   [Node stream wiring](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/lib/npm/node.ts#L258-L287) · [`lib/shared/common.ts` channel implementation](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/lib/shared/common.ts#L505-L566)
+
+4. **Build request:** The Node service calls [`service.buildOrContext()`](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/lib/npm/node.ts#L322-L335). The shared implementation constructs a `command: 'build'` request and sends it via `sendRequest()`. [Source](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/lib/shared/common.ts#L929-L991)
+
+5. **Go service:** [`cmd/esbuild/main.go`](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/cmd/esbuild/main.go#L202-L252) recognizes service mode and calls **`runService(sendPings)`** in [`cmd/esbuild/service.go`](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/cmd/esbuild/service.go#L84-L160). It reads stdin, writes stdout, dispatches the [`"build"` command to `handleBuildRequest()`](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/cmd/esbuild/service.go#L231-L235), and ultimately calls [`api.Build(options)`](https://github.com/evanw/esbuild/blob/f6058f8364fe7ab91ca57a83e02577ed74c9cae4/cmd/esbuild/service.go#L789).
+
+**Process boundary:** Node API → binary IPC over stdin/stdout → separate esbuild Go process → `api.Build()`.
+
+# Q12 — Stream and EventEmitter wiring
+
+**id:** `gh-node-stream-event-wiring`
+
+## Question
+
+In `nodejs/node`, identify where the base `Stream` constructor is implemented
+and quote the prototype-wiring pattern that connects it to `EventEmitter`.
+Then explain how `EventEmitter.prototype.once()` delegates listener
+bookkeeping, naming the internal helpers and delegated methods.
+
+## Q12 · gh
+
+### Base `Stream` constructor
+
+Implemented in [`lib/internal/streams/legacy.js`, lines 9–15](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/internal/streams/legacy.js#L9-L15):
+
+```js
+const EE = require('events');
+
+function Stream(opts) {
+  EE.call(this, opts);
+}
+ObjectSetPrototypeOf(Stream.prototype, EE.prototype);
+ObjectSetPrototypeOf(Stream, EE);
+```
+
+This initializes `EventEmitter` and establishes both instance-prototype and constructor-level inheritance.
+
+### `EventEmitter.prototype.once()` bookkeeping
+
+Implemented in [`lib/events.js`, lines 661–666](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/events.js#L661-L666):
+
+```js
+EventEmitter.prototype.once = function once(type, listener) {
+  checkListener(listener);
+
+  this.on(type, _onceWrap(this, type, listener));
+  return this;
+};
+```
+
+- **Validation:** `checkListener()` validates the listener.
+- **Registration:** `this.on()` aliases `addListener()`, which delegates to `_addListener(this, type, listener, false)` for listener storage. [Source](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/events.js#L625-L629)
+- **One-time execution:** `_onceWrap()` creates a wrapper with a `fired` guard, removes itself using `target.removeListener(type, wrapper)` before invoking the original listener via `ReflectApply()`, and retains the original reference as `wrapper.listener`. [Source](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/events.js#L643-L653)
+
+Thus, `once()` reuses ordinary listener registration and removal rather than maintaining separate one-time listener storage.
+
+## Q12 · mcp
+
+### Base `Stream` constructor
+
+Implemented in [`lib/internal/streams/legacy.js:9–15`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/internal/streams/legacy.js#L9-L15):
+
+```js
+const EE = require('events');
+
+function Stream(opts) {
+  EE.call(this, opts);
+}
+ObjectSetPrototypeOf(Stream.prototype, EE.prototype);
+ObjectSetPrototypeOf(Stream, EE);
+```
+
+This initializes the `EventEmitter` base and establishes both instance-level and constructor-level inheritance.
+
+### `EventEmitter.prototype.once()` bookkeeping
+
+Implemented in [`lib/events.js:661–666`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/events.js#L661-L666):
+
+```js
+EventEmitter.prototype.once = function once(type, listener) {
+  checkListener(listener);
+
+  this.on(type, _onceWrap(this, type, listener));
+  return this;
+};
+```
+
+- **`checkListener()`** validates the listener.
+- **`_onceWrap()`** creates a wrapper with a `fired` guard and stores the original callback in `wrapper.listener`. On first invocation, it calls `target.removeListener(type, wrapper)` before invoking the original listener via `ReflectApply`. [Lines 643–653](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/events.js#L643-L653)
+- **`this.on()`** is an alias for `addListener()`, which delegates registration to `_addListener(this, type, listener, false)`. [Lines 625–629](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/events.js#L625-L629)
+
+Thus, `once()` reuses ordinary listener registration and removal bookkeeping rather than maintaining a separate one-time listener registry.
+
+# Q13 — Redis security issue and fix PR
+
+**id:** `gh-redis-bitfield-security`
+
+## Question
+
+In `redis/redis`, identify the issue describing signed overflow in BITFIELD
+`#<offset>` parsing and the merged PR that fixes it. State the vulnerable
+operation and function, the approximate first overflowing `i64` offset, the
+files changed by the PR, and its additions/deletions.
+
+## Q13 · gh
+
+- **Issue:** [#15389 — Redis BITFIELD `#offset` Signed Overflow DoS](https://github.com/redis/redis/issues/15389).
+- **Fix:** [PR #15433 — Fix signed overflow in BITFIELD #offset parsing](https://github.com/redis/redis/pull/15433), merged July 10, 2026.
+- **Vulnerable function:** `getBitOffsetFromArgument()` in `src/bitops.c`.
+- **Vulnerable operation:** `loffset *= bits;` performed signed multiplication before validating overflow.
+- **First overflowing `i64` offset:** `144115188075855872` (2⁵⁷, approximately 1.44 × 10¹⁷).
+
+The [fix diff](https://github.com/redis/redis/pull/15433/files) rejects negative offsets and checks `loffset > LLONG_MAX / bits` before multiplication.
+
+| Changed file | Additions | Deletions |
+|---|---:|---:|
+| `src/bitops.c` | 9 | 3 |
+| `tests/unit/bitfield.tcl` | 9 | 0 |
+| **Total** | **18** | **3** |
+
+[Source: PR file-change metadata](https://api.github.com/repos/redis/redis/pulls/15433/files).
+
+## Q13 · mcp
+
+- **Issue:** [#15389 — Redis BITFIELD `#offset` Signed Overflow DoS](https://github.com/redis/redis/issues/15389).
+- **Fix PR:** [#15433 — Fix signed overflow in BITFIELD #offset parsing](https://github.com/redis/redis/pull/15433), merged July 10, 2026, as [`c5ac971`](https://github.com/redis/redis/commit/c5ac971438eeae2d14c11fbe856046adc967f3ed).
+- **Vulnerable operation:** `loffset *= bits` in `getBitOffsetFromArgument()` in `src/bitops.c`. Signed `long long` multiplication occurred before range validation.
+- **First overflowing positive `i64` offset:** Approximately **1.44 × 10¹⁷** (`2⁵⁷`, or `144115188075855872`).
+- **Fix:** Reject offsets exceeding `LLONG_MAX / bits` before multiplication.
+
+### Files changed
+
+| File | Additions | Deletions |
+|---|---:|---:|
+| `src/bitops.c` | 9 | 3 |
+| `tests/unit/bitfield.tcl` | 9 | 0 |
+| **Total** | **18** | **3** |
+
+Source: [PR #15433 file diff](https://github.com/redis/redis/pull/15433/files).
+
+# Q14 — Vitest’s dependency on Vite
+
+**id:** `gh-vitest-vite-dependency`
+
+## Question
+
+In `vitest-dev/vitest`, inspect `packages/vitest/package.json` and determine how it
+declares its relationship to `vite`: as a regular dependency, a peer dependency, or
+both — and whether that peer is optional. Cite the exact fields that establish your
+answer.
+
+## Q14 · gh
+
+Vitest declares `vite` as a **required peer dependency**, not a regular dependency.
+
+In [`packages/vitest/package.json`](https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/packages/vitest/package.json):
+
+- [`peerDependencies.vite`](https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/packages/vitest/package.json#L121-L134): `"^6.4.0 || ^7.0.0 || ^8.0.0"`
+- [`peerDependenciesMeta.vite.optional`](https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/packages/vitest/package.json#L169-L171): `false`
+- [`dependencies`](https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/packages/vitest/package.json#L173-L187): no `vite` entry.
+- [`devDependencies.vite`](https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/packages/vitest/package.json#L221): also declared for development.
+
+**Conclusion:** Required peer dependency plus development dependency, not a regular dependency.
+
+## Q14 · mcp
+
+Vite is a **required peer dependency**, not a regular runtime dependency, in `packages/vitest/package.json`.
+
+- [`peerDependencies.vite`](https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/packages/vitest/package.json#L121-L134): `"^6.4.0 || ^7.0.0 || ^8.0.0"`
+- [`peerDependenciesMeta.vite.optional`](https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/packages/vitest/package.json#L169-L171): `false`
+- [`dependencies`](https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/packages/vitest/package.json#L173-L187): No `vite` entry.
+- [`devDependencies.vite`](https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/packages/vitest/package.json#L221): Also declared for development with the same version range.
+
+**Conclusion:** Required peer plus development dependency; not a regular dependency and not optional.
+
+# Q15 — Hono JSX array component PR
+
+**id:** `gh-hono-jsx-array-pr`
+
+## Question
+
+In `honojs/hono`, review pull request `#5179`. Report its state at verification time,
+the behavior it enables, the source file that implements that change, the issue number it
+references, and the alternative pull request that is meant to be closed rather than merged
+alongside it.
+
+## Q15 · gh
+
+- **PR:** [honojs/hono #5179](https://github.com/honojs/hono/pull/5179) — `fix(jsx): allow a function component to return an array`.
+- **State at verification:** **MERGED**, on August 3, 2026.
+- **Behavior enabled:** JSX function components can return arrays of children, including arrays resolved asynchronously from promises, with corresponding TypeScript support.
+- **Primary implementation:** [`src/jsx/base.ts`](https://github.com/honojs/hono/blob/dfc54e84989fb320c7729d815f0eeafcb0ae6436/src/jsx/base.ts#L297-L311), where `JSXFunctionNode.toStringToBuffer()` handles array results using `childrenToStringToBuffer()`.
+- **Referenced issue:** [#5177](https://github.com/honojs/hono/issues/5177).
+- **Alternative PR:** [#5178](https://github.com/honojs/hono/pull/5178), which proposed explicitly rejecting array returns. It was **closed without merging**.
+
+The [PR description](https://github.com/honojs/hono/pull/5179) explicitly states that the two proposals are alternatives, not a pair, and only one should be merged.
+
+## Q15 · mcp
+
+- **PR:** [honojs/hono#5179 — fix(jsx): allow a function component to return an array](https://github.com/honojs/hono/pull/5179).
+- **State:** **Merged** on August 3, 2026, as commit [`3feb355`](https://github.com/honojs/hono/commit/3feb3551d46de1f633e82253f12cf1117316be93).
+- **Behavior:** Enables JSX function components to return arrays of children, matching `hono/jsx/dom`, including support for asynchronous array returns.
+- **Implementation:** [`src/jsx/base.ts:284–319`](https://github.com/honojs/hono/blob/3feb3551d46de1f633e82253f12cf1117316be93/src/jsx/base.ts#L284-L319), in `JSXFunctionNode.toStringToBuffer()`:
+  ```ts
+  } else if (Array.isArray(res)) {
+    childrenToStringToBuffer(res, buffer)
+  }
+  ```
+- **Referenced issue:** [#5177](https://github.com/honojs/hono/issues/5177).
+- **Alternative PR:** [#5178](https://github.com/honojs/hono/pull/5178), which would explicitly reject array returns instead.
+
+The [PR description](https://github.com/honojs/hono/pull/5179) explicitly states that the two proposals are alternatives, not a pair: only one should be merged and the other closed.
+
+# Q16 — ESLint parser dependency chain
+
+**id:** `gh-eslint-parser-chain`
+
+## Question
+
+Starting from `eslint/eslint` on the default branch, trace the parser dependency chain:
+name the parser package ESLint depends on to produce its AST, then the lower-level
+JavaScript parser library that package is itself built on. Cite the dependency field for
+each hop.
+
+## Q16 · gh
+
+**Dependency chain: ESLint → Espree → Acorn.**
+
+| Hop | Dependency field | Source |
+|---|---|---|
+| ESLint → Espree | `dependencies.espree: "^11.2.0"` | [`eslint/eslint/package.json`, lines 134–151](https://github.com/eslint/eslint/blob/91a2dff9e5aaa0b860028b0db136a2016d1e478b/package.json#L134-L151) |
+| Espree → Acorn | `dependencies.acorn: "^8.16.0"` | [`eslint/js/packages/espree/package.json`, lines 40–41](https://github.com/eslint/js/blob/9ac11410496e3ef91778c034e71bc2e7602543f9/packages/espree/package.json#L40-L41) |
+
+ESLint’s default JavaScript language configuration explicitly sets [`parser: espree`](https://github.com/eslint/eslint/blob/91a2dff9e5aaa0b860028b0db136a2016d1e478b/lib/languages/js/index.js#L119). Espree is the default AST-producing parser, built on the lower-level **Acorn** JavaScript parser.
+
+## Q16 · mcp
+
+**Dependency chain: ESLint → Espree → Acorn**
+
+| Hop | Dependency field | Source |
+|---|---|---|
+| ESLint → Espree | `dependencies.espree: "^11.2.0"` | [`eslint/eslint/package.json:134–151`](https://github.com/eslint/eslint/blob/91a2dff9e5aaa0b860028b0db136a2016d1e478b/package.json#L134-L151) |
+| Espree → Acorn | `dependencies.acorn: "^8.16.0"` | [`eslint/js/packages/espree/package.json:40–41`](https://github.com/eslint/js/blob/9ac11410496e3ef91778c034e71bc2e7602543f9/packages/espree/package.json#L40-L41) |
+
+ESLint explicitly selects [Espree as its default JavaScript parser](https://github.com/eslint/eslint/blob/91a2dff9e5aaa0b860028b0db136a2016d1e478b/lib/languages/js/index.js#L119). Espree, in turn, builds its parser using [`acorn.Parser.extend()`](https://github.com/eslint/js/blob/9ac11410496e3ef91778c034e71bc2e7602543f9/packages/espree/espree.js#L159-L186).
+
+# Q17 — Next.js fetch request memoization
+
+**id:** `gh-nextjs-fetch-memoization`
+
+## Question
+
+In `vercel/next.js`, explain how the App Router implements per-render fetch **request
+memoization** — i.e. how identical `fetch()` calls made during a single render are
+deduplicated. Identify: the function that installs the wrapped fetch onto the global
+`fetch`; the two layers it composes and the file each is defined in; the API used to scope
+the memoization to one render; what the deduplication cache key is derived from; and **all**
+conditions in the deduplication layer that bypass memoization and call the original fetch.
+
+## Q17 · gh
+
+## 1. Installation and wrapper composition
+
+Next.js installs its wrapped fetch through **`patchFetch()`** in [`packages/next/src/server/lib/patch-fetch.ts`, lines 1407–1416](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/patch-fetch.ts#L1407-L1416):
+
+```ts
+const original = createDedupeFetch(globalThis.fetch)
+globalThis.fetch = createPatchedFetcher(original, options)
+```
+
+It composes two layers:
+
+| Layer | Function | File |
+|---|---|---|
+| Outer — Next.js fetch caching and revalidation logic | `createPatchedFetcher()` | [`patch-fetch.ts`](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/patch-fetch.ts#L371) |
+| Inner — request memoization | `createDedupeFetch()` | [`dedupe-fetch.ts`](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/dedupe-fetch.ts#L40-L47) |
+
+## 2. Per-render memoization
+
+The deduplication layer uses **`React.cache()`** to scope cache entries to the React render:
+
+```ts
+const getCacheEntries = React.cache(
+  (url: string): CacheEntry[] => []
+)
+```
+
+Each URL receives an array of entries containing a cache key, request promise, and cached response. A matching request reuses the existing promise and returns a cloned response, avoiding another network request.
+
+[Source: `dedupe-fetch.ts`, lines 34–47](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/dedupe-fetch.ts#L34-L47) · [Lookup, storage and cloning, lines 93–126](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/dedupe-fetch.ts#L93-L126)
+
+## 3. Deduplication cache key
+
+The effective identity consists of the **URL** plus a JSON-serialized array generated by `generateCacheKey()` from:
+
+- `method`
+- Filtered header entries
+- `mode`
+- `redirect`
+- `credentials`
+- `referrer`
+- `referrerPolicy`
+- `integrity`
+
+The `cache` field is deliberately excluded, as are the `traceparent` and `tracestate` headers. A string URL without options uses a precomputed `simpleCacheKey` fast path.
+
+[Key generation](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/dedupe-fetch.ts#L8-L32) · [Excluded headers](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/lib/constants.ts#L25-L28) · [Fast path and normalization](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/dedupe-fetch.ts#L63-L91)
+
+## 4. All explicit memoization bypasses
+
+There are **three conditions** that immediately delegate to `originalFetch(resource, options)` without memoization:
+
+| Condition | Reason |
+|---|---|
+| `options && options.signal` | An explicitly supplied signal opts out of memoization. |
+| `request.method !== 'GET' && request.method !== 'HEAD'` | Potentially side-effecting methods are not deduplicated. |
+| `request.keepalive` | Keepalive requests are treated as an opt-out. |
+
+[Source: `dedupe-fetch.ts`, lines 53–88](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/dedupe-fetch.ts#L53-L88)
+
+Importantly, `cache: 'no-store'` is **not** itself a bypass in this deduplication layer. Per-render request memoization is distinct from Next.js’s persistent Data Cache.
+
+## Q17 · mcp
+
+Next.js App Router implements **per-render fetch request memoization using `React.cache()`**, independently of its persistent Data Cache.
+
+### 1. Installation and wrapper layers
+
+[`patchFetch()`](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/patch-fetch.ts#L1407-L1417) installs the wrapped global fetch:
+
+```ts
+const original = createDedupeFetch(globalThis.fetch)
+globalThis.fetch = createPatchedFetcher(original, options)
+```
+
+The two layers are:
+
+| Layer | Function | File |
+|---|---|---|
+| Outer — Next.js caching and revalidation | `createPatchedFetcher()` | [`packages/next/src/server/lib/patch-fetch.ts`](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/patch-fetch.ts#L371) |
+| Inner — request memoization | `createDedupeFetch()` | [`packages/next/src/server/lib/dedupe-fetch.ts`](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/dedupe-fetch.ts#L40-L49) |
+
+### 2. Per-render memoization
+
+`createDedupeFetch()` uses [`React.cache()`](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/dedupe-fetch.ts#L43-L47) to memoize a URL-indexed collection of cache entries within React’s render scope.
+
+On a miss, it stores the original fetch promise immediately. Matching subsequent calls reuse that promise and receive cloned responses, allowing independent body consumption. [Lookup and storage implementation](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/dedupe-fetch.ts#L93-L126)
+
+### 3. Deduplication cache key
+
+The effective key combines the **URL** with a JSON-serialized array derived from:
+
+- `method`
+- Filtered headers
+- `mode`
+- `redirect`
+- `credentials`
+- `referrer`
+- `referrerPolicy`
+- `integrity`
+
+The `cache` option is deliberately excluded, as are the `traceparent` and `tracestate` headers. String URLs without options use a precomputed default GET key.
+
+Sources: [`generateCacheKey()`](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/dedupe-fetch.ts#L8-L32), [excluded headers](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/lib/constants.ts#L25-L28), [fast path](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/dedupe-fetch.ts#L63-L90).
+
+### 4. All explicit memoization bypasses
+
+The deduplication layer directly returns `originalFetch(resource, options)` under three conditions:
+
+| Condition | Reason |
+|---|---|
+| `options && options.signal` | Explicit abort signal opts out of memoization. |
+| `request.method !== 'GET' && request.method !== 'HEAD'` | Potentially side-effecting request. |
+| `request.keepalive` | Independently controlled request lifetime. |
+
+Source: [`dedupe-fetch.ts:53–88`](https://github.com/vercel/next.js/blob/b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d/packages/next/src/server/lib/dedupe-fetch.ts#L53-L88).
+
+Notably, **`cache: 'no-store'` is not itself a memoization bypass** in this layer. Also, the signal check specifically examines `options.signal`, not an existing `Request` object's automatically initialized signal.
+
+Verified against `canary` commit `b1679ee0ad739f501a3624fdbfa9fe0a5a7c7b9d`.
+
+# Q18 — Vite dependency-section membership
+
+**id:** `gh-vite-dependency-membership`
+
+## Question
+
+In `vitejs/vite`, inspect `packages/vite/package.json`. For `lightningcss`, `sass`,
+and `fsevents`, report every occurrence across `dependencies`, `devDependencies`,
+`peerDependencies`, `peerDependenciesMeta`, and `optionalDependencies`, including
+exact ranges. For each package, classify the consumer-install implications and
+distinguish development-only presence from peer or optional-dependency status.
+
+## Q18 · gh
+
+Verified against [`vitejs/vite/packages/vite/package.json`](https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/package.json#L71-L192) at commit `e89f6490`.
+
+| Section | `lightningcss` | `sass` | `fsevents` |
+|---|---|---|---|
+| [`dependencies`](https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/package.json#L71-L77) | `^1.33.0` | — | — |
+| [`devDependencies`](https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/package.json#L78-L136) | — | `^1.109.0` | — |
+| [`peerDependencies`](https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/package.json#L137-L150) | — | `^1.70.0` | — |
+| [`peerDependenciesMeta`](https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/package.json#L151-L188) | — | `optional: true` | — |
+| [`optionalDependencies`](https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/package.json#L189-L192) | — | — | `~2.3.3` |
+
+`—` means absent from that section.
+
+### Consumer-install implications
+
+- **`lightningcss` — regular dependency.** Installed as part of a normal Vite installation.
+- **`sass` — development dependency and optional peer.** Vite uses `^1.109.0` for its own development. Consumers are not required to install Sass, but when supplying it, the declared compatible peer range is `^1.70.0`. It is not an `optionalDependencies` entry.
+- **`fsevents` — optional dependency.** Package managers may install it automatically on supported platforms, but its omission or installation failure does not prevent Vite installation. It is neither a peer nor a development dependency.
+
+## Q18 · mcp
+
+Verified against [`vitejs/vite/packages/vite/package.json`](https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/package.json#L71-L192) at commit `e89f649`.
+
+### Dependency-section membership
+
+| Package | `dependencies` | `devDependencies` | `peerDependencies` | `peerDependenciesMeta` | `optionalDependencies` |
+|---|---|---|---|---|---|
+| `lightningcss` | `^1.33.0` | — | — | — | — |
+| `sass` | — | `^1.109.0` | `^1.70.0` | `optional: true` | — |
+| `fsevents` | — | — | — | — | `~2.3.3` |
+
+A dash means no entry in that section at the inspected revision.
+
+### Consumer-install implications
+
+- **`lightningcss` — Required regular dependency.** Installed transitively with Vite under normal installation. [Lines 71–72](https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/package.json#L71-L72)
+- **`sass` — Development dependency and optional peer.** Vite uses `^1.109.0` for its own development. Consumers are not required to install Sass, but can supply a compatible `^1.70.0` version when using Sass support. [Development entry](https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/package.json#L126) · [Peer entry](https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/package.json#L143) · [Optional metadata](https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/package.json#L164-L166)
+- **`fsevents` — Optional dependency.** Package managers may install it automatically where supported, but it can be omitted or fail installation without making Vite installation fail. It is not a peer dependency. [Lines 189–192](https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/package.json#L189-L192)
+
+**Key distinction:** An optional peer (`sass`) is consumer-provided when needed; an optional dependency (`fsevents`) is eligible for automatic installation. A development dependency alone does not impose a consumer installation requirement.
+
+# Q19 — Node child-process async and sync paths
+
+**id:** `gh-node-child-process-dual-path`
+
+## Question
+
+In `nodejs/node`, compare the implementation paths of `child_process.execFile()`
+and `child_process.execFileSync()`. Name the lower-level spawn function each uses,
+the implementation files and symbols that perform the process dispatch, and how a
+non-zero child exit is surfaced to the caller in each path.
+
+## Q19 · gh
+
+Verified against `nodejs/node` commit `c0a259d3`.
+
+| Stage | `execFile()` — asynchronous | `execFileSync()` — synchronous |
+|---|---|---|
+| Lower-level spawn function | [`spawn()`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/child_process.js#L333-L368) | [`spawnSync()`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/child_process.js#L1086-L1090) |
+| Public dispatch (`lib/child_process.js`) | Creates a `ChildProcess` and calls [`child.spawn(options)`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/child_process.js#L920-L928). | Calls internal [`child_process.spawnSync(options)`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/child_process.js#L1047). |
+| Internal dispatch (`lib/internal/child_process.js`) | [`ChildProcess.prototype.spawn()`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/internal/child_process.js#L385-L445) calls `this._handle.spawn()`. | [`spawnSync()`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/internal/child_process.js#L1161-L1162) calls `spawn_sync.spawn(options)`. |
+| Native implementation | [`src/process_wrap.cc` — `ProcessWrap::Spawn()`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/src/process_wrap.cc#L196-L329) calls `uv_spawn()`. | [`src/spawn_sync.cc` — `SyncProcessRunner::Spawn()`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/src/spawn_sync.cc#L380-L517) dispatches through `Run()` and `TryInitializeAndRunLoop()` to `uv_spawn()`. |
+
+### Non-zero exit handling
+
+- **`execFile()`** constructs an error containing the exit `code`, signal and other metadata, then invokes `callback(ex, stdout, stderr)`. The failure is delivered asynchronously through the callback. [Source, lines 416–432](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/child_process.js#L416-L432)
+- **`execFileSync()`** calls `checkExecSyncError()`, which checks `ret.status !== 0` and constructs an error containing the spawn result, including `status`, `stdout` and `stderr`. The caller **receives a synchronous exception** via `throw err`. [Error construction](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/child_process.js#L1051-L1064) · [Throw site](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/child_process.js#L1095-L1102)
+
+Both paths ultimately use libuv’s `uv_spawn()`, but through distinct native dispatch implementations and error-delivery mechanisms.
+
+## Q19 · mcp
+
+In `nodejs/node`, both paths ultimately invoke libuv’s `uv_spawn()`, but through different JavaScript and native implementations.
+
+| | `execFile()` — asynchronous | `execFileSync()` — synchronous |
+|---|---|---|
+| Lower-level function | [`spawn()`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/child_process.js#L333-L356) | [`spawnSync()`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/child_process.js#L1086-L1090) |
+| JavaScript dispatch | [`lib/child_process.js`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/child_process.js#L920-L928) → `child.spawn(options)` | [`lib/child_process.js`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/child_process.js#L1002-L1048) → `child_process.spawnSync(options)` |
+| Internal implementation | [`lib/internal/child_process.js`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/internal/child_process.js#L385-L438): `ChildProcess.prototype.spawn()` → `this._handle.spawn()` | [`lib/internal/child_process.js`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/internal/child_process.js#L1161-L1182): `spawnSync()` → `spawn_sync.spawn(options)` |
+| Native implementation | [`src/process_wrap.cc`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/src/process_wrap.cc#L196-L329): `ProcessWrap::Spawn()` → `uv_spawn()` | [`src/spawn_sync.cc`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/src/spawn_sync.cc#L380-L517): `SyncProcessRunner::Spawn()` → `Run()` → `TryInitializeAndRunLoop()` → `uv_spawn()` |
+
+### Non-zero exit handling
+
+- **`execFile()`**: Its `exithandler()` constructs an error containing the exit `code`, `signal`, and other metadata, then invokes **`callback(ex, stdout, stderr)`**. [Source](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/child_process.js#L416-L432)
+- **`execFileSync()`**: [`checkExecSyncError()`](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/child_process.js#L1051-L1064) checks `ret.status !== 0` and constructs an error containing the spawn result, including `status`, `stdout`, and `stderr`. The caller then [throws that error synchronously](https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/lib/child_process.js#L1097-L1103).
+
+**Key distinction:** asynchronous callback error versus synchronous thrown exception.
+
+# Q20 — Actions toolkit exec output path
+
+**id:** `gh-actions-toolkit-exec-output-path`
+
+## Question
+
+In `actions/toolkit`, trace the exported `getExecOutput()` function to process
+creation. Name the implementation files, intervening class and methods, and the
+Node process API used. Explain how stdout and stderr are both accumulated and
+forwarded to supplied listeners, and list the fields returned to the caller.
+
+## Q20 · gh
+
+### Execution path
+
+In `actions/toolkit`, the call chain is:
+
+`getExecOutput()` → `exec()` → `new ToolRunner()` → `ToolRunner.exec()` → `child_process.spawn()`.
+
+1. [`packages/exec/src/exec.ts`](https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/exec/src/exec.ts#L44-L89): `getExecOutput()` installs output listeners and awaits `exec(commandLine, args, {...options, listeners})`.
+2. [Same file, lines 17–30](https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/exec/src/exec.ts#L17-L30): `exec()` constructs `tr.ToolRunner` and calls `runner.exec()`.
+3. [`packages/exec/src/toolrunner.ts`, lines 394–441](https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/exec/src/toolrunner.ts#L394-L441): `ToolRunner.exec()` creates the process using Node’s `child_process.spawn()`:
+
+   ```ts
+   const fileName = this._getSpawnFileName()
+   const cp = child.spawn(
+     fileName,
+     this._getSpawnArgs(optionsNonNull),
+     this._getSpawnOptions(this.options, fileName)
+   )
+   ```
+
+### Output accumulation and forwarding
+
+- `ToolRunner` listens for `data` events on both `cp.stdout` and `cp.stderr`, passing each `Buffer` to its corresponding listener. [Source](https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/exec/src/toolrunner.ts#L445-L472)
+- `getExecOutput()` preserves the caller’s original listeners and installs wrappers. Each wrapper appends decoded text using a separate UTF-8 `StringDecoder` and forwards the original buffer to the supplied listener, if present.
+- After execution completes, both decoders are flushed with `.end()`. [Source](https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/exec/src/exec.ts#L49-L83)
+
+### Return value
+
+The returned `Promise<ExecOutput>` resolves to:
+
+```ts
+{
+  exitCode: number,
+  stdout: string,
+  stderr: string
+}
+```
+
+[Source: `exec.ts`, lines 85–89](https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/exec/src/exec.ts#L85-L89).
+
+## Q20 · mcp
+
+### Process creation path
+
+`getExecOutput()` → `exec()` → `new ToolRunner(...)` → `ToolRunner.exec()` → `child_process.spawn()`.
+
+1. [`packages/exec/src/exec.ts:44–79`](https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/exec/src/exec.ts#L44-L79): `getExecOutput()` installs output-capturing listeners and awaits `exec()`.
+2. [`packages/exec/src/exec.ts:17–31`](https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/exec/src/exec.ts#L17-L31): `exec()` parses the command using `argStringToArray()`, constructs a `ToolRunner`, and calls `runner.exec()`.
+3. [`packages/exec/src/toolrunner.ts:394–441`](https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/exec/src/toolrunner.ts#L394-L441): `ToolRunner.exec()` creates the process using Node’s **`child_process.spawn()`**:
+
+```ts
+const cp = child.spawn(
+  fileName,
+  this._getSpawnArgs(optionsNonNull),
+  this._getSpawnOptions(this.options, fileName)
+)
+```
+
+### Output accumulation and forwarding
+
+- `ToolRunner` subscribes to `cp.stdout` and `cp.stderr` data events and invokes the corresponding configured listeners with each `Buffer`. [Source](https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/exec/src/toolrunner.ts#L444-L472)
+- `getExecOutput()` wraps the original listeners, accumulating decoded text using separate UTF-8 `StringDecoder` instances while forwarding each original `Buffer` to the caller’s respective listener. Other supplied listeners are preserved.
+- After execution, both decoders are flushed using `.end()`. [Source](https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/exec/src/exec.ts#L49-L83)
+
+### Returned fields
+
+The resolved `ExecOutput` object contains exactly:
+
+```ts
+{
+  exitCode, // number
+  stdout,   // string
+  stderr    // string
+}
+```
+
+[Return statement — `exec.ts:85–89`](https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/exec/src/exec.ts#L85-L89).
+
+# Q21 — LangChain createAgent flow and graph
+
+**id:** `gh-langchain-createagent-flow-graph`
+
+## Question
+
+In `langchain-ai/langchainjs`, the `createAgent()` function is exported from
+`libs/langchain/src/agents/index.ts`. Report how many public overloads it
+declares and the single runtime class its implementation constructs and returns.
+Then trace the flow from `createAgent` into that class and the underlying
+LangGraph state graph: name the state factory it invokes (in `annotation.ts`)
+and enumerate the graph the agent builds — its nodes (including the
+model-request and tools nodes) and the conditional edge targets used to route
+between them. Present the result as an explicit node→edge graph.
+
+## Q21 · gh
+
+## 1. `createAgent()` overloads and runtime implementation
+
+At commit `a0e1669c`, `createAgent()` declares **13 public TypeScript overloads** and **one implementation signature**. All overloads converge on a single runtime class: **`ReactAgent`**.
+
+```ts
+return new ReactAgent(params);
+```
+
+[Source: `libs/langchain/src/agents/index.ts`, lines 176–701](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/index.ts#L176-L701)
+
+## 2. State and graph construction
+
+The `ReactAgent` constructor:
+
+1. Invokes [`createAgentState()` in `annotation.ts`](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/annotation.ts#L24), obtaining `state`, `input`, and `output`.
+2. Constructs a LangGraph `new StateGraph(state, ...)`. [Source](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/ReactAgent.ts#L248-L263)
+3. Registers nodes and edges, then compiles the workflow into `this.#graph`. [Source](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/ReactAgent.ts#L703-L714)
+
+## 3. Nodes and explicit edge graph
+
+The two principal executable nodes are:
+
+- **`model_request`** — [`AgentNode`](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/nodes/AgentNode.ts#L95), responsible for model invocation.
+- **`tools`** — [`ToolNode`](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/nodes/ToolNode.ts#L51), registered when client tools or `wrapToolCall` middleware are available.
+
+The graph also supports optional `BeforeAgentNode`, `BeforeModelNode`, `AfterModelNode`, and `AfterAgentNode` middleware nodes. [Node registration](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/ReactAgent.ts#L291-L415)
+
+**Core graph without middleware:**
+
+```text
+START → model_request
+           ├─ regular tool calls ──→ tools
+           │                          ├─ normal result ──→ model_request
+           │                          └─ returnDirect ───→ END*
+           └─ no regular tool calls → END
+```
+
+**Expanded graph with middleware:**
+
+```text
+START → beforeAgent* → beforeModel* → model_request
+                           ↑                │
+                           │                ↓
+                           │           afterModel*
+                           │                ├─→ tools
+                           │                ├─→ model_request (jump)
+                           │                └─→ afterAgent* → END
+                           │
+                           └── tools
+                                 └─→ afterAgent* → END (direct return)
+```
+
+`*` denotes optional middleware chains; before-hooks execute in registration order and after-hooks in reverse order. The loop re-enters `beforeModel` when present, not `beforeAgent`.
+
+[Entry and loop selection](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/ReactAgent.ts#L417-L441) · [Middleware and conditional edges](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/ReactAgent.ts#L443-L684)
+
+## 4. Conditional routing targets
+
+The base graph destinations are explicitly **`model_request`, `tools`, and `END`**. [Destination type](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/ReactAgent.ts#L87-L97)
+
+| Router | Conditional targets |
+|---|---|
+| `#createModelRouter()` | `tools` for regular tool calls; exit for no tool calls or exclusively structured-response calls. Version `v2` dispatches individual calls through `Send`. |
+| `#createToolsRouter()` | Loop entry normally; exit for a successful `returnDirect` tool unless a structured response format still requires model execution. |
+| `#createAfterModelRouter()` | `model_request`, `tools`, or exit, including permitted middleware jumps. |
+
+[Model and tools routers](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/ReactAgent.ts#L794-L897) · [After-model router](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/ReactAgent.ts#L914-L1035)
+
+The exit destination is the first executing `afterAgent` hook when configured, otherwise LangGraph’s `END` sentinel.
+
+## Q21 · mcp
+
+## 1. `createAgent()` overloads and runtime implementation
+
+`createAgent()` declares **13 public overloads** followed by **one runtime implementation**, which constructs and returns a `ReactAgent`:
+
+```ts
+return new ReactAgent(params);
+```
+
+Source: [`libs/langchain/src/agents/index.ts:176–702`](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/index.ts#L176-L702). The overloads occupy lines 176–669; the implementation occupies lines 672–702.
+
+## 2. State graph construction
+
+The [`ReactAgent` constructor](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/ReactAgent.ts#L189-L266) invokes **`createAgentState()`**, defined in [`annotation.ts:24–169`](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/annotation.ts#L24-L169).
+
+It obtains `state`, `input`, and `output`, then constructs the LangGraph workflow:
+
+```ts
+const workflow = new StateGraph(state, {
+  input,
+  output,
+  context: this.options.contextSchema,
+});
+```
+
+The assembled workflow is subsequently [compiled into `this.#graph`](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/ReactAgent.ts#L690-L714).
+
+## 3. Graph nodes
+
+| Node | Implementation | Condition |
+|---|---|---|
+| `START` | LangGraph entry sentinel | Always |
+| `<middleware>.before_agent` | `BeforeAgentNode` | Optional |
+| `<middleware>.before_model` | `BeforeModelNode` | Optional |
+| `model_request` | `AgentNode` | Always |
+| `tools` | `ToolNode` | Client tools or `wrapToolCall` middleware available |
+| `<middleware>.after_model` | `AfterModelNode` | Optional |
+| `<middleware>.after_agent` | `AfterAgentNode` | Optional |
+| `END` | LangGraph termination sentinel | Always |
+
+Sources: [Node registration](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/ReactAgent.ts#L291-L415), [`AGENT_NODE_NAME`](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/nodes/AgentNode.ts#L95), [`TOOLS_NODE_NAME`](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/nodes/ToolNode.ts#L51).
+
+## 4. Explicit node → edge graph
+
+**Core graph without middleware:**
+
+```text
+START
+  └──→ model_request
+         ├──→ tools           [regular tool calls]
+         │      ├──→ model_request  [continue reasoning]
+         │      └──→ END            [eligible returnDirect]
+         └──→ END             [no calls or extraction-only calls]
+```
+
+**Expanded graph with optional middleware:**
+
+```text
+START
+  → before_agent*        (forward order, once)
+  → before_model*        (forward order, loop entry)
+  → model_request
+  → after_model*         (reverse order)
+      ├──→ tools
+      │      ├──→ before_model* → model_request
+      │      └──→ after_agent* → END
+      ├──→ model_request
+      └──→ after_agent* → END
+```
+
+`*` denotes optional middleware chains. Absent chains are skipped.
+
+### Conditional routing
+
+- **Model router:** `#getModelPaths()` supplies `tools` when available, optionally `model_request` for after-model routing, and always `END`. `#createModelRouter()` exits when there are no tool calls or only structured-response extraction calls; otherwise it dispatches tools. Version 2 uses individual LangGraph `Send` operations. [Source](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/ReactAgent.ts#L793-L897)
+- **Tools router:** Normally returns to the loop entry (`before_model` or `model_request`). A successful `returnDirect` tool can route to the exit, unless a response format requires further model processing. [Source](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/ReactAgent.ts#L815-L840)
+- **Middleware routers:** Support configured `jumpTo` destinations targeting `model_request`, `tools`, or termination, alongside normal sequential execution. After-model routing can also send execution back to the model. [Edge construction](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/ReactAgent.ts#L441-L685) · [Router implementations](https://github.com/langchain-ai/langchainjs/blob/a0e1669cada3558eb9946d11ddc05eca07252a1a/libs/langchain/src/agents/ReactAgent.ts#L914-L1137)
+
+Verified at commit `a0e1669cada3558eb9946d11ddc05eca07252a1a`.
+
+# Q22 — Axios release-range compare
+
+**id:** `gh-axios-tag-compare-range`
+
+## Question
+
+In `axios/axios`, use commit comparison between the release tags
+`v1.18.0` and `v1.19.0` (base `v1.18.0`, head `v1.19.0`). Report the ahead/behind
+commit counts for that range, then identify one commit in the range that changed
+a file under `lib/` and cite its SHA together with the diff hunk that proves the
+change — not the commit title. Explain how the range-comparison result differs
+from reading that single commit's diff on its own.
+
+## Q22 · gh
+
+### Release comparison
+
+[GitHub comparison: `v1.18.0...v1.19.0`](https://github.com/axios/axios/compare/v1.18.0...v1.19.0)
+
+| Metric | Result |
+|---|---:|
+| Ahead by | 61 commits |
+| Behind by | 0 commits |
+| Total commits | 61 |
+| Status | `ahead` |
+
+[Comparison API record](https://api.github.com/repos/axios/axios/compare/v1.18.0...v1.19.0)
+
+### Verified commit within the range
+
+**SHA:** [`227c788eb702ee88791451eb53e76ef3dca67f8a`](https://github.com/axios/axios/commit/227c788eb702ee88791451eb53e76ef3dca67f8a)
+**File:** `lib/adapters/http.js`
+
+The [commit diff](https://api.github.com/repos/axios/axios/commits/227c788eb702ee88791451eb53e76ef3dca67f8a) contains this hunk:
+
+```diff
+@@ -1205,7 +1205,11 @@ export default isHttpAdapterSupported &&
+-        socket.setKeepAlive(true, 1000 * 60);
++        // proxy agents (e.g. agent-base) may return a generic Duplex stream
++        // that doesn't have setKeepAlive, so guard before calling
++        if (typeof socket.setKeepAlive === 'function') {
++          socket.setKeepAlive(true, 1000 * 60);
++        }
+```
+
+This proves that the HTTP adapter changed from an unconditional `setKeepAlive()` call to a guarded call.
+
+### Range comparison versus individual commit
+
+The **range comparison** establishes the relationship between the two release tags, the 61-commit membership, and their cumulative changes. The **individual commit diff** isolates changes introduced by that commit relative to its parent. It proves the specific code modification but cannot independently establish release-range membership or ahead/behind counts.
+
+## Q22 · mcp
+
+### Release comparison
+
+[Axios `v1.18.0...v1.19.0`](https://github.com/axios/axios/compare/v1.18.0...v1.19.0) reports:
+
+- **Ahead:** 61 commits
+- **Behind:** 0 commits
+- **Changed files:** 119
+
+### Verified commit within the range
+
+**SHA:** [`4918457aad892a32b2b0cd585c40d22870d48c4a`](https://github.com/axios/axios/commit/4918457aad892a32b2b0cd585c40d22870d48c4a)
+
+**File:** [`lib/core/AxiosError.js`](https://github.com/axios/axios/blob/4918457aad892a32b2b0cd585c40d22870d48c4a/lib/core/AxiosError.js#L75-L93)
+
+The commit's diff hunk `@@ -75,7 +75,19 @@` contains the following change (comments omitted):
+
+```diff
+-    axiosError.cause = error;
++    Object.defineProperty(axiosError, 'cause', {
++      __proto__: null,
++      value: error,
++      writable: true,
++      enumerable: false,
++      configurable: true,
++    });
+```
+
+This proves the implementation changed `cause` from an ordinary assignment to an explicitly non-enumerable property.
+
+### Range comparison versus single-commit diff
+
+The **range comparison** establishes release-to-release divergence, commit membership and aggregate file changes. The **single-commit diff** compares that commit against its parent, `e24659d33a600f8e5e610d4074e46b1319e28440`, isolating its five changed files and individual patch hunks.
+
+The comparison proves the commit belongs to the requested range; the individual diff proves what it changed.
+
+# Q23 — Linux write() syscall to VFS dispatch flow
+
+**id:** `gh-linux-write-syscall-vfs-flow`
+
+## Question
+
+In `torvalds/linux`, trace the kernel path taken by a userspace `write(2)` call
+from its syscall entry down to the filesystem/driver method that receives the
+data, and explain **each step** in order. Specifically:
+
+1. Name the macro and file that define the `write` syscall entry point.
+2. Name the intermediate helper it calls that resolves the file descriptor, and
+   the core VFS function that helper invokes.
+3. In that core VFS function, explain how it decides which file-operation to
+   call — i.e. the `file_operations` member(s) it dispatches to and the wrapper
+   used when only the older-style callback is available.
+4. State what permission/position checks the VFS function performs before
+   dispatching.
+
+Cite the file for each step and quote the specific line that proves the call
+from one step to the next.
+
+## Q23 · gh
+
+Verified against `torvalds/linux` commit `4d1b0bfb`. The relevant implementation is in **`fs/read_write.c`**.
+
+### 1. Syscall entry — `SYSCALL_DEFINE3(write, ...)`
+
+The kernel defines the three-argument `write(2)` syscall using:
+
+```c
+SYSCALL_DEFINE3(write, unsigned int, fd, const char __user *, buf,
+                size_t, count)
+{
+    return ksys_write(fd, buf, count);
+}
+```
+
+[Source: `fs/read_write.c`, lines 727–731](https://github.com/torvalds/linux/blob/4d1b0bfbc07e76df05cafc0b4b6480a8051a0024/fs/read_write.c#L727-L731)
+
+### 2. File descriptor resolution — `ksys_write()`
+
+`ksys_write()` acquires the file descriptor using:
+
+```c
+CLASS(fd_pos, f)(fd);
+```
+
+It checks that the descriptor is valid, obtains the file position through `file_ppos()`, and invokes the core VFS function:
+
+```c
+ret = vfs_write(fd_file(f), buf, count, ppos);
+```
+
+An invalid descriptor returns `-EBADF`. On successful completion, the updated position is written back to `f_pos` where applicable.
+
+[Source: `fs/read_write.c`, lines 708–725](https://github.com/torvalds/linux/blob/4d1b0bfbc07e76df05cafc0b4b6480a8051a0024/fs/read_write.c#L708-L725)
+
+### 3. Pre-dispatch checks — `vfs_write()`
+
+Before invoking the filesystem or driver, `vfs_write()` performs these checks:
+
+| Check | Failure or behavior |
+|---|---|
+| `file->f_mode & FMODE_WRITE` | `-EBADF` if not opened for writing |
+| `file->f_mode & FMODE_CAN_WRITE` | `-EINVAL` if writing is unsupported |
+| `access_ok(buf, count)` | `-EFAULT` for an invalid userspace address range |
+| `rw_verify_area(WRITE, file, pos, count)` | Validates count, position and permissions |
+| `count > MAX_RW_COUNT` | Clamps the requested length |
+
+It then calls `file_start_write(file)` before dispatch.
+
+[Source: `fs/read_write.c`, lines 647–663](https://github.com/torvalds/linux/blob/4d1b0bfbc07e76df05cafc0b4b6480a8051a0024/fs/read_write.c#L647-L663)
+
+`rw_verify_area()` checks for invalid signed counts, negative positions and offset overflow, accounting for files supporting unsigned offsets. It also performs permission checks through:
+
+```c
+ret = security_file_permission(file, mask);
+```
+
+```c
+return fsnotify_file_area_perm(file, mask, ppos, count);
+```
+
+For writes, `mask` is `MAY_WRITE`.
+
+[Source: `fs/read_write.c`, lines 433–460](https://github.com/torvalds/linux/blob/4d1b0bfbc07e76df05cafc0b4b6480a8051a0024/fs/read_write.c#L433-L460)
+
+### 4. Filesystem/driver dispatch
+
+`vfs_write()` selects the callback from the file’s `file_operations` table:
+
+```c
+if (file->f_op->write)
+    ret = file->f_op->write(file, buf, count, pos);
+else if (file->f_op->write_iter)
+    ret = new_sync_write(file, buf, count, pos);
+else
+    ret = -EINVAL;
+```
+
+[Source: `fs/read_write.c`, lines 664–669](https://github.com/torvalds/linux/blob/4d1b0bfbc07e76df05cafc0b4b6480a8051a0024/fs/read_write.c#L664-L669)
+
+**Important distinction:** The older-style `->write` callback is invoked directly. It is the newer iterator-based `->write_iter` callback that requires the `new_sync_write()` wrapper.
+
+That wrapper initializes a synchronous `kiocb`, constructs an `iov_iter` over the userspace buffer, and invokes:
+
+```c
+ret = filp->f_op->write_iter(&kiocb, &iter);
+```
+
+[Source: `fs/read_write.c`, lines 565–580](https://github.com/torvalds/linux/blob/4d1b0bfbc07e76df05cafc0b4b6480a8051a0024/fs/read_write.c#L565-L580)
+
+### Complete call graph
+
+```text
+userspace write(2)
+  → SYSCALL_DEFINE3(write, ...)
+    → ksys_write()
+      → vfs_write()
+        → permission, buffer and position checks
+        → file_start_write()
+        ├─ f_op->write()                         [legacy]
+        ├─ new_sync_write() → f_op->write_iter() [iterator]
+        └─ -EINVAL                               [neither]
+```
+
+The final callback is supplied by the particular filesystem or driver associated with the open file.
+
+## Q23 · mcp
+
+At Linux commit [`4d1b0bf`](https://github.com/torvalds/linux/commit/4d1b0bfbc07e76df05cafc0b4b6480a8051a0024), the `write(2)` dispatch path is:
+
+```text
+write(2)
+  → SYSCALL_DEFINE3(write, ...)
+  → ksys_write()
+  → vfs_write()
+      ├──→ file->f_op->write()
+      └──→ new_sync_write()
+              → filp->f_op->write_iter()
+```
+
+### 1. Syscall entry
+
+**File:** [`fs/read_write.c:727–731`](https://github.com/torvalds/linux/blob/4d1b0bfbc07e76df05cafc0b4b6480a8051a0024/fs/read_write.c#L727-L731)
+
+The three-argument syscall is defined using `SYSCALL_DEFINE3`:
+
+```c
+SYSCALL_DEFINE3(write, unsigned int, fd, const char __user *, buf,
+                size_t, count)
+{
+    return ksys_write(fd, buf, count);
+}
+```
+
+### 2. File descriptor resolution — `ksys_write()`
+
+**File:** [`fs/read_write.c:708–725`](https://github.com/torvalds/linux/blob/4d1b0bfbc07e76df05cafc0b4b6480a8051a0024/fs/read_write.c#L708-L725)
+
+The helper obtains the file descriptor using:
+
+```c
+CLASS(fd_pos, f)(fd);
+```
+
+This uses `fdget_pos(fd)` with automatic `fdput_pos()` cleanup, as defined in [`include/linux/file.h:87`](https://github.com/torvalds/linux/blob/4d1b0bfbc07e76df05cafc0b4b6480a8051a0024/include/linux/file.h#L87).
+
+An invalid descriptor returns `-EBADF`. Otherwise, `ksys_write()` obtains the file position, using `NULL` for streams, and invokes:
+
+```c
+ret = vfs_write(fd_file(f), buf, count, ppos);
+```
+
+On a nonnegative result, it writes the updated position back to `file->f_pos` when applicable.
+
+### 3. VFS permission and position checks
+
+**File:** [`fs/read_write.c:647–663`](https://github.com/torvalds/linux/blob/4d1b0bfbc07e76df05cafc0b4b6480a8051a0024/fs/read_write.c#L647-L663)
+
+Before dispatching, `vfs_write()` performs these checks in order:
+
+| Check | Failure or action |
+|---|---|
+| `file->f_mode & FMODE_WRITE` | `-EBADF` if not opened for writing |
+| `file->f_mode & FMODE_CAN_WRITE` | `-EINVAL` if writing is unsupported |
+| `access_ok(buf, count)` | `-EFAULT` for an invalid userspace buffer range |
+| `rw_verify_area(WRITE, file, pos, count)` | Propagates validation or permission errors |
+| `count > MAX_RW_COUNT` | Caps the transfer size |
+| `file_start_write(file)` | Begins filesystem write protection/accounting |
+
+[`rw_verify_area()`](https://github.com/torvalds/linux/blob/4d1b0bfbc07e76df05cafc0b4b6480a8051a0024/fs/read_write.c#L433-L460) additionally checks:
+
+- Whether `count` becomes negative when interpreted as `ssize_t`.
+- Invalid negative positions and position-plus-count overflow, accounting for files supporting unsigned offsets.
+- Security permissions through `security_file_permission(file, mask)`, with `mask = MAY_WRITE`.
+- Filesystem notification permissions through `fsnotify_file_area_perm(file, mask, ppos, count)`.
+
+### 4. Filesystem or driver dispatch
+
+**File:** [`fs/read_write.c:664–669`](https://github.com/torvalds/linux/blob/4d1b0bfbc07e76df05cafc0b4b6480a8051a0024/fs/read_write.c#L664-L669)
+
+The decisive dispatch branch is:
+
+```c
+if (file->f_op->write)
+    ret = file->f_op->write(file, buf, count, pos);
+else if (file->f_op->write_iter)
+    ret = new_sync_write(file, buf, count, pos);
+else
+    ret = -EINVAL;
+```
+
+Both callbacks are members of [`struct file_operations` in `include/linux/fs.h`](https://github.com/torvalds/linux/blob/4d1b0bfbc07e76df05cafc0b4b6480a8051a0024/include/linux/fs.h#L1930-L1932).
+
+**Important distinction:** The older-style `->write()` callback is called directly. It is the iterator-based `->write_iter()` callback that requires the `new_sync_write()` wrapper, not the reverse.
+
+[`new_sync_write()` in fs/read_write.c:565–580](https://github.com/torvalds/linux/blob/4d1b0bfbc07e76df05cafc0b4b6480a8051a0024/fs/read_write.c#L565-L580) initializes a synchronous `kiocb`, wraps the userspace buffer in an `iov_iter`, and invokes the filesystem or driver implementation:
+
+```c
+init_sync_kiocb(&kiocb, filp);
+kiocb.ki_pos = (ppos ? *ppos : 0);
+iov_iter_ubuf(&iter, ITER_SOURCE, (void __user *)buf, len);
+
+ret = filp->f_op->write_iter(&kiocb, &iter);
+```
+
+The concrete filesystem or driver method ultimately selected depends on the opened file's `f_op` table.
+
+# Q24 — Axios buildFullPath blast radius
+
+**id:** `gh-axios-buildfullpath-blast-radius`
+
+## Question
+
+In `axios/axios`, locate the exported `buildFullPath` helper and name its file
+and current signature. Then enumerate every in-repo call site that consumes it
+(under `lib/`), citing `file:line` for each. For each call site, state which
+arguments it passes and whether a change to `buildFullPath`'s signature would be
+a breaking change or backward-compatible at that site. Distinguish call sites
+that would break from those that would not.
+
+## Q24 · gh
+
+### Helper and current signature
+
+In [`lib/core/buildFullPath.js:68`](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/core/buildFullPath.js#L68-L76), Axios exports:
+
+```js
+export default function buildFullPath(baseURL, requestedURL, allowAbsoluteUrls, config)
+```
+
+### All call sites under `lib/`
+
+At commit `ff6f6289`, there are **three executable call sites**.
+
+| File and line | Arguments passed | Compatibility |
+|---|---|---|
+| [`lib/core/Axios.js:326`](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/core/Axios.js#L326) | `config.baseURL, config.url, config.allowAbsoluteUrls, config` | Breaking if existing positional arguments change; compatible with an optional trailing parameter. |
+| [`lib/adapters/http.js:933`](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/adapters/http.js#L933) | `own('baseURL'), own('url'), own('allowAbsoluteUrls'), config` | Same — all four positions are supplied. |
+| [`lib/helpers/resolveConfig.js:47`](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/helpers/resolveConfig.js#L47) | `baseURL, url, allowAbsoluteUrls, newConfig` | Same — all four positions are supplied. |
+
+### Breaking versus backward-compatible changes
+
+- **Breaking for all three:** Reordering existing parameters, changing their expected types or semantics, or introducing a required parameter without a compatible default.
+- **Backward-compatible for all three:** Adding an optional trailing parameter while preserving existing behavior.
+- **No distinct unaffected caller:** All three currently supply four positional arguments. Without a specific proposed signature change, there is no basis for classifying one caller as breaking and another as unaffected.
+
+The fourth argument is used for URL-validation error context, while the third controls absolute URL handling. [Implementation evidence](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/core/buildFullPath.js#L45-L75)
+
+**Search scope:** A repository code search for `buildFullPath` under `lib/` also returned [`lib/core/assertValidRequestUrl.js:23`](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/core/assertValidRequestUrl.js#L19-L24), but that is a comment, not a call site.
+
+## Q24 · mcp
+
+## Exported helper
+
+In `axios/axios` at commit `ff6f62894640782779f6aeefdc752f02acbed3b4`, the helper is defined in [`lib/core/buildFullPath.js:68–76`](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/core/buildFullPath.js#L68-L76):
+
+```js
+export default function buildFullPath(baseURL, requestedURL, allowAbsoluteUrls, config)
+```
+
+## All call sites under `lib/`
+
+A repository-wide search scoped to `lib/` found **three executable call sites**.
+
+| Call site | Arguments passed, in order | Incompatible positional change | New optional trailing parameter |
+|---|---|---|---|
+| [`lib/core/Axios.js:326`](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/core/Axios.js#L326) | `config.baseURL`, `config.url`, `config.allowAbsoluteUrls`, `config` | Breaking | Compatible |
+| [`lib/adapters/http.js:933`](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/adapters/http.js#L933) | `own('baseURL')`, `own('url')`, `own('allowAbsoluteUrls')`, `config` | Breaking | Compatible |
+| [`lib/helpers/resolveConfig.js:47`](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/helpers/resolveConfig.js#L47) | `baseURL`, `url`, `allowAbsoluteUrls`, `newConfig` | Breaking | Compatible |
+
+The additional reference in [`lib/core/assertValidRequestUrl.js:23`](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/core/assertValidRequestUrl.js#L23) is a comment, not a call.
+
+## Breaking-change assessment
+
+All three callers supply **all four positional arguments**. Consequently:
+
+- **Breaking for all three:** Reordering meaningful parameters, inserting a required positional argument, or replacing the positional interface with an options object without compatibility handling.
+- **Backward-compatible for all three:** Appending an optional parameter with behavior-preserving defaults.
+- **Removing the fourth parameter:** JavaScript tolerates extra arguments, but discarding `config` could change error reporting because it is passed into `AxiosError` during URL validation. [Source](https://github.com/axios/axios/blob/ff6f62894640782779f6aeefdc752f02acbed3b4/lib/core/buildFullPath.js#L45-L56)
+
+**There is no shorter-arity caller among these three.** Without a specific proposed signature change, there is no evidence-based reason to classify one caller as breaking and another as unaffected.
+
+# Q25 — Axios PR selected-patch and review thread
+
+**id:** `gh-axios-pr-selected-patch-review`
+
+## Question
+
+In `axios/axios`, review merged pull request `#10644`. Without dumping the whole
+PR, fetch only the patch hunks for a single changed file (selected ranges) and
+that file's inline review thread. State the concrete change a reviewer requested,
+the reply that resolved it, and the final wording or code that landed for that
+file. Name the changed file and cite the specific hunk that reflects the
+resolved feedback.
+
+## Q25 · gh
+
+**PR:** [axios/axios #10644](https://github.com/axios/axios/pull/10644) — merged.
+**Changed file:** `README.md`.
+
+### Review feedback and resolution
+
+- **Reviewer `DigitalBrainJS`:** [“This is conflicting information.”](https://github.com/axios/axios/pull/10644#discussion_r3035890042) The reviewer flagged wording incorrectly stating that Axios does not natively support HTTP/2 and that `httpVersion` is ignored.
+- **Author `ashstrc`:** [Replied](https://github.com/axios/axios/pull/10644#discussion_r3036574346) that the documentation had been updated to describe HTTP/2 support through the Node.js HTTP adapter, its runtime dependency, and redirect limitations.
+
+### Final merged wording
+
+The selected `README.md` patch hunk **`@@ -681,6 +686,15 @@`** contains:
+
+```diff
++## 🔥 HTTP/2 Support
++
++Axios has experimental HTTP/2 support available via the Node.js HTTP adapter.
++
++Support depends on the runtime environment and Node.js version. Features like redirects and some behaviors may not be fully supported with HTTP/2.
+```
+
+The later hunk **`@@ -1902,12 +1916,15 @@`** explicitly adds:
+
+```diff
++Note: HTTP/2 redirects are currently not supported by the HTTP/2 adapter.
+```
+
+[PR patch](https://github.com/axios/axios/pull/10644/files) · [Merged README, HTTP/2 guidance](https://github.com/axios/axios/blob/36bebd1c887a27c91d9dcaad5ec9fa82c5e3ba37/README.md#L686-L700) · [Redirect limitation](https://github.com/axios/axios/blob/36bebd1c887a27c91d9dcaad5ec9fa82c5e3ba37/README.md#L1916-L1930)
+
+The final patch replaces the unsupported-HTTP/2 claim with qualified support and explicit adapter limitations.
+
+## Q25 · mcp
+
+**PR [#10644](https://github.com/axios/axios/pull/10644)** was merged on April 6, 2026, as commit [`36bebd1`](https://github.com/axios/axios/commit/36bebd1c887a27c91d9dcaad5ec9fa82c5e3ba37). The changed file was **`README.md`**.
+
+### Inline review and resolution
+
+- **Reviewer:** [DigitalBrainJS](https://github.com/axios/axios/pull/10644#discussion_r3035890042) flagged conflicting HTTP/2 documentation: “This is conflicting information.” The correction needed was to remove the unsupported-HTTP/2 claim because Axios already supports it experimentally.
+- **Author’s reply:** [ashstrc](https://github.com/axios/axios/pull/10644#discussion_r3036574346) responded:
+
+  > I've updated the documentation to reflect that HTTP/2 support is available via the Node.js http adapter and depends on the runtime environment, instead of stating it's unsupported. I've also added a note about redirect limitations.
+
+### Final landed wording
+
+The selected [`README.md` hunk](https://github.com/axios/axios/pull/10644/files), `@@ -681,6 +686,15 @@`, contains:
+
+```diff
++## 🔥 HTTP/2 Support
++
++Axios has experimental HTTP/2 support available via the Node.js HTTP adapter.
++
++Support depends on the runtime environment and Node.js version. Features like redirects and some behaviors may not be fully supported with HTTP/2.
++
++Options like `httpVersion` and `http2Options` are adapter-specific and may not work consistently across all environments.
+```
+
+[Final README, lines 689–697](https://github.com/axios/axios/blob/b3aa67d0b6ff22ad2506016bd2093f0daeebcbd3/README.md#L689-L697).
+
+The landed text replaces the blanket unsupported claim with **experimental, adapter-specific support and explicit runtime and redirect limitations**.
+
+# Q26 — Zustand documentation surface
+
+**id:** `gh-zustand-docs-surface`
+
+## Question
+
+In `pmndrs/zustand`, locate the documentation directory and enumerate its
+top-level sections. Name the file that documents the core `create` API, and from
+that file list the middleware documented by Zustand (e.g. `persist`, `immer`,
+`devtools`, etc.). Cite each file path you rely on.
+
+## Q26 · gh
+
+### Documentation location
+
+At the verified `pmndrs/zustand` HEAD (`e76346b3`), the [`docs/` directory](https://github.com/pmndrs/zustand/tree/e76346b36c1e29e4de747996748fda3b22cda6d9/docs) contains only `README.md` and `bear.jpg`. Its [`docs/README.md`](https://github.com/pmndrs/zustand/blob/e76346b36c1e29e4de747996748fda3b22cda6d9/docs/README.md) explicitly states that documentation moved to `zustandjs/zustand-website`.
+
+### Top-level documentation sections
+
+The [current navigation file, `docs/en/_nav.json`](https://github.com/zustandjs/zustand-website/blob/cb539cf8a8414eb6b328a85c71f6bb346c71f0eb/docs/en/_nav.json), defines two sections:
+
+- **Learn** — Getting Started and Guides.
+- **Reference** — APIs, Hooks, Integrations, Middlewares, Migrations, and Previous Versions.
+
+These correspond to the [original repository’s pre-migration documentation tree](https://github.com/pmndrs/zustand/tree/5d66d53be80363b94491868b41325ea058fd16bb/docs).
+
+### Core `create` API
+
+- Original path: [`docs/reference/apis/create.md`](https://github.com/pmndrs/zustand/blob/5d66d53be80363b94491868b41325ea058fd16bb/docs/reference/apis/create.md)
+- Current path: [`docs/en/reference/apis/create.md`](https://github.com/zustandjs/zustand-website/blob/cb539cf8a8414eb6b328a85c71f6bb346c71f0eb/docs/en/reference/apis/create.md)
+
+### Documented middleware
+
+The `create.md` page itself does not enumerate middleware. The authoritative [middleware index, `docs/en/reference/middlewares/_meta.json`](https://github.com/zustandjs/zustand-website/blob/cb539cf8a8414eb6b328a85c71f6bb346c71f0eb/docs/en/reference/middlewares/_meta.json#L1-L8), lists six:
+
+| Middleware | Documentation file |
+|---|---|
+| `persist` | [`persist.md`](https://github.com/zustandjs/zustand-website/blob/cb539cf8a8414eb6b328a85c71f6bb346c71f0eb/docs/en/reference/middlewares/persist.md) |
+| `devtools` | [`devtools.md`](https://github.com/zustandjs/zustand-website/blob/cb539cf8a8414eb6b328a85c71f6bb346c71f0eb/docs/en/reference/middlewares/devtools.md) |
+| `redux` | [`redux.md`](https://github.com/zustandjs/zustand-website/blob/cb539cf8a8414eb6b328a85c71f6bb346c71f0eb/docs/en/reference/middlewares/redux.md) |
+| `immer` | [`immer.md`](https://github.com/zustandjs/zustand-website/blob/cb539cf8a8414eb6b328a85c71f6bb346c71f0eb/docs/en/reference/middlewares/immer.md) |
+| `combine` | [`combine.md`](https://github.com/zustandjs/zustand-website/blob/cb539cf8a8414eb6b328a85c71f6bb346c71f0eb/docs/en/reference/middlewares/combine.md) |
+| `subscribeWithSelector` | [`subscribe-with-selector.md`](https://github.com/zustandjs/zustand-website/blob/cb539cf8a8414eb6b328a85c71f6bb346c71f0eb/docs/en/reference/middlewares/subscribe-with-selector.md) |
+
+## Q26 · mcp
+
+## Documentation location
+
+In `pmndrs/zustand`, the documentation directory is [`docs/`](https://github.com/pmndrs/zustand/tree/main/docs). However, on current `main`, [`docs/README.md`](https://github.com/pmndrs/zustand/blob/e76346b36c1e29e4de747996748fda3b22cda6d9/docs/README.md#L1-L3) explicitly states that documentation has moved to [`zustandjs/zustand-website`](https://github.com/zustandjs/zustand-website).
+
+The original in-repository documentation, verified at [tag `v5.0.8`](https://github.com/pmndrs/zustand/tree/v5.0.8/docs), contains eight top-level sections:
+
+- `docs/apis/`
+- `docs/getting-started/`
+- `docs/guides/`
+- `docs/hooks/`
+- `docs/integrations/`
+- `docs/middlewares/`
+- `docs/migrations/`
+- `docs/previous-versions/`
+
+The current website organizes these under [Learn and Reference](https://github.com/zustandjs/zustand-website/blob/cb539cf8a8414eb6b328a85c71f6bb346c71f0eb/docs/en/_nav.json).
+
+## Core `create` API
+
+- Original: [`docs/apis/create.md`](https://github.com/pmndrs/zustand/blob/v5.0.8/docs/apis/create.md)
+- Current: [`docs/en/reference/apis/create.md`](https://github.com/zustandjs/zustand-website/blob/cb539cf8a8414eb6b328a85c71f6bb346c71f0eb/docs/en/reference/apis/create.md)
+
+## Documented middleware
+
+The six documented middleware are:
+
+| Middleware | Original documentation file |
+|---|---|
+| `persist` | [`docs/middlewares/persist.md`](https://github.com/pmndrs/zustand/blob/v5.0.8/docs/middlewares/persist.md) |
+| `immer` | [`docs/middlewares/immer.md`](https://github.com/pmndrs/zustand/blob/v5.0.8/docs/middlewares/immer.md) |
+| `devtools` | [`docs/middlewares/devtools.md`](https://github.com/pmndrs/zustand/blob/v5.0.8/docs/middlewares/devtools.md) |
+| `redux` | [`docs/middlewares/redux.md`](https://github.com/pmndrs/zustand/blob/v5.0.8/docs/middlewares/redux.md) |
+| `combine` | [`docs/middlewares/combine.md`](https://github.com/pmndrs/zustand/blob/v5.0.8/docs/middlewares/combine.md) |
+| `subscribeWithSelector` | [`docs/middlewares/subscribe-with-selector.md`](https://github.com/pmndrs/zustand/blob/v5.0.8/docs/middlewares/subscribe-with-selector.md) |
+
+**Evidence distinction:** The current `create.md` does not itself enumerate middleware. The authoritative list comes from the dedicated [middleware documentation index, `_meta.json:1–8`](https://github.com/zustandjs/zustand-website/blob/cb539cf8a8414eb6b328a85c71f6bb346c71f0eb/docs/en/reference/middlewares/_meta.json#L1-L8), which confirms all six names.
+
+# Q27 — React Query public API surface
+
+**id:** `gh-react-query-public-api`
+
+## Question
+
+In `TanStack/query`, inspect the `@tanstack/react-query` package and enumerate
+**all** public exports (hooks, components, and classes) from its main entry
+point. Name the entry file that defines these re-exports and cite it. Group the
+exports by category (query hooks, mutation hooks, provider/context components,
+and utility/core classes).
+
+## Q27 · gh
+
+The main source entry point for `@tanstack/react-query` is **[`packages/react-query/src/index.ts`](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/react-query/src/index.ts#L1-L83)**, verified at commit `40991b16`.
+
+It explicitly exports the React APIs and re-exports the entire core package through:
+
+```ts
+export * from '@tanstack/query-core'
+```
+
+The following enumerates its public runtime exports, excluding TypeScript-only declarations.
+
+## 1. Query hooks
+
+| Category | Exports |
+|---|---|
+| Standard queries | `useQuery`, `useQueries`, `useInfiniteQuery` |
+| Suspense queries | `useSuspenseQuery`, `useSuspenseQueries`, `useSuspenseInfiniteQuery` |
+| Prefetching | `usePrefetchQuery`, `usePrefetchInfiniteQuery` |
+| Fetching status | `useIsFetching` |
+
+[Source: React Query entry, lines 35–46](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/react-query/src/index.ts#L35-L46) · [Lines 78–82](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/react-query/src/index.ts#L78-L82)
+
+## 2. Mutation hooks
+
+- `useMutation`
+- `useMutationState`
+- `useIsMutating`
+
+[Source: lines 79–80](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/react-query/src/index.ts#L79-L80)
+
+## 3. Provider, context and boundary APIs
+
+| Category | Exports |
+|---|---|
+| Providers | `QueryClientProvider`, `IsRestoringProvider` |
+| Context | `QueryClientContext` |
+| Boundaries | `HydrationBoundary`, `QueryErrorResetBoundary` |
+| Associated hooks | `useQueryClient`, `useQueryErrorResetBoundary`, `useIsRestoring` |
+
+[Source: lines 59–83](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/react-query/src/index.ts#L59-L83)
+
+## 4. React option utilities
+
+- `queryOptions`
+- `infiniteQueryOptions`
+- `mutationOptions`
+
+[Source: lines 47–58](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/react-query/src/index.ts#L47-L58) · [Line 81](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/react-query/src/index.ts#L81)
+
+## 5. Core classes
+
+Re-exported through [`packages/query-core/src/index.ts`](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/query-core/src/index.ts#L1-L66):
+
+| Category | Exports |
+|---|---|
+| Client | `QueryClient` |
+| Caches | `QueryCache`, `MutationCache` |
+| Query and mutation objects | `Query`, `Mutation` |
+| Observers | `QueryObserver`, `QueriesObserver`, `InfiniteQueryObserver`, `MutationObserver` |
+| Error class | `CancelledError` |
+
+## 6. Other core runtime exports
+
+| Category | Exports |
+|---|---|
+| Managers | `focusManager`, `onlineManager`, `notifyManager`, `timeoutManager`, `environmentManager` |
+| Hydration | `hydrate`, `dehydrate`, `dehydrateQuery`, `defaultShouldDehydrateMutation`, `defaultShouldDehydrateQuery` |
+| Scheduling and subscriptions | `defaultScheduler`, `subscribeToSnapshot` |
+| Matching and hashing | `hashKey`, `matchQuery`, `matchMutation`, `partialMatchKey` |
+| General utilities | `isCancelledError`, `isServer`, `keepPreviousData`, `noop`, `replaceEqualDeep`, `shouldThrowError` |
+| Tokens and symbols | `skipToken`, `dataTagSymbol`, `dataTagErrorSymbol`, `unsetMarker` |
+| Experimental | `experimental_streamedQuery` |
+
+[Source: core entry, lines 3–66](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/query-core/src/index.ts#L3-L66)
+
+**TypeScript exports:** The package additionally exposes type-only options, results, props, state definitions and other declarations through the [React Query entry](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/react-query/src/index.ts#L8-L77) and [core entry](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/query-core/src/index.ts#L53-L163). These are not runtime hooks, components, functions or classes.
+
+## Q27 · mcp
+
+## Main entry point
+
+The `@tanstack/react-query` public API is defined in [`packages/react-query/src/index.ts`](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/react-query/src/index.ts#L1-L83).
+
+Importantly, it also re-exports the entire public surface of `@tanstack/query-core`:
+
+```ts
+export * from '@tanstack/query-core'
+```
+
+The following is the complete **runtime export surface** at commit `40991b1`, excluding TypeScript-only types and interfaces.
+
+### 1. Query hooks
+
+| Category | Exports |
+|---|---|
+| Standard queries | `useQuery`, `useQueries`, `useInfiniteQuery` |
+| Suspense queries | `useSuspenseQuery`, `useSuspenseQueries`, `useSuspenseInfiniteQuery` |
+| Prefetching | `usePrefetchQuery`, `usePrefetchInfiniteQuery` |
+| Fetch status | `useIsFetching` |
+
+Source: [`react-query/src/index.ts:35–46, 78–82`](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/react-query/src/index.ts#L35-L82).
+
+### 2. Mutation hooks
+
+- `useMutation`
+- `useMutationState`
+- `useIsMutating`
+
+Source: [`react-query/src/index.ts:79–80`](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/react-query/src/index.ts#L79-L80).
+
+### 3. Providers, contexts, boundaries and related hooks
+
+| Category | Exports |
+|---|---|
+| Query client | `QueryClientProvider`, `QueryClientContext`, `useQueryClient` |
+| Error handling | `QueryErrorResetBoundary`, `useQueryErrorResetBoundary` |
+| Hydration | `HydrationBoundary` |
+| Restoration | `IsRestoringProvider`, `useIsRestoring` |
+
+Source: [`react-query/src/index.ts:59–83`](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/react-query/src/index.ts#L59-L83).
+
+### 4. React Query utility functions
+
+- `queryOptions`
+- `infiniteQueryOptions`
+- `mutationOptions`
+
+Source: [`react-query/src/index.ts:47–58, 81`](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/react-query/src/index.ts#L47-L81).
+
+### 5. Core classes
+
+These are publicly available through the wildcard re-export of `@tanstack/query-core`.
+
+| Category | Exports |
+|---|---|
+| Client | `QueryClient` |
+| Caches | `QueryCache`, `MutationCache` |
+| Query and mutation objects | `Query`, `Mutation` |
+| Observers | `QueryObserver`, `QueriesObserver`, `InfiniteQueryObserver`, `MutationObserver` |
+| Errors | `CancelledError` |
+
+Source: [`packages/query-core/src/index.ts:13–29, 59–64`](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/query-core/src/index.ts#L13-L64).
+
+### 6. Other re-exported core utilities
+
+| Category | Exports |
+|---|---|
+| Managers | `focusManager`, `environmentManager`, `onlineManager`, `notifyManager`, `timeoutManager` |
+| Scheduling and subscriptions | `defaultScheduler`, `subscribeToSnapshot` |
+| Hydration | `hydrate`, `dehydrate`, `dehydrateQuery`, `defaultShouldDehydrateQuery`, `defaultShouldDehydrateMutation` |
+| Cancellation | `isCancelledError` |
+| Query and mutation utilities | `hashKey`, `keepPreviousData`, `matchMutation`, `matchQuery`, `partialMatchKey`, `replaceEqualDeep`, `shouldThrowError` |
+| Other utilities and constants | `isServer`, `noop`, `skipToken` |
+| Experimental API | `experimental_streamedQuery` |
+| Runtime symbols | `dataTagSymbol`, `dataTagErrorSymbol`, `unsetMarker` |
+
+Source: [`packages/query-core/src/index.ts:3–66`](https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/query-core/src/index.ts#L3-L66).
+
+**Summary:** 23 React-specific runtime exports plus 37 runtime exports inherited from Query Core, for **60 public runtime exports**. Both entry files additionally expose TypeScript-only declarations, which are not runtime hooks, components, functions or classes.
+
+# Q28 — Hermes agent memory management
+
+**id:** `gh-hermes-agent-memory`
+
+## Question
+
+In `NousResearch/hermes-agent`, explain how the agent manages conversation/context
+**memory**. Identify the module(s) responsible for storing and retrieving memory,
+the data structure used to hold messages/history, and any mechanism that bounds
+or truncates memory (e.g. token limits, windowing, or summarization). Cite the
+file and the specific lines that implement the memory store and its size bound.
+
+## Q28 · gh
+
+Hermes Agent manages memory in three distinct layers: **conversation history, context compression, and persistent curated memory**.
+
+Verified against `NousResearch/hermes-agent` commit `53720f7b`.
+
+### 1. Conversation history storage and retrieval
+
+[`hermes_state.py`, lines 420–470](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/hermes_state.py#L420-L470) implements the session database interface:
+
+- `append_message()` stores a message using `self._store.messages.append(...)`.
+- `get_messages()` retrieves transcript records, supporting `limit`, `offset`, and `latest`.
+- `get_messages_as_conversation()` reconstructs the conversation in OpenAI-compatible message format.
+
+The in-memory history is an ordered **`list[dict[str, Any]]`**, with messages containing fields such as `role` and `content`. [Message representation](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/persistence/conversation/messages.py#L251-L265)
+
+### 2. Context size bounds and summarization
+
+[`agent/context_compressor.py`](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/agent/context_compressor.py#L2522-L2565) implements token-aware context compression.
+
+- **Default threshold:** `threshold_percent = 0.50`.
+- **Protection settings:** `protect_first_n = 3` and `protect_last_n = 20`.
+- **Token budget:** Derived from `(context_length - max_tokens) × threshold_percent`, with additional floor and small-window adjustments.
+- **Trigger:** [`should_compress()`](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/agent/context_compressor.py#L2744-L2765) evaluates whether compression is warranted.
+
+The [`compress()` method, lines 4817–4835](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/agent/context_compressor.py#L4817-L4835), prunes tool-result bodies, preserves the conversation head and a token-budgeted recent tail, summarizes intermediate turns, and cleans up orphaned tool-call pairs.
+
+### 3. Persistent curated memory
+
+[`tools/memory_tool_store.py`, lines 197–212](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/tools/memory_tool_store.py#L197-L212) defines `MemoryStore`, maintaining two lists of strings:
+
+| Store | Data structure | Default limit |
+|---|---|---:|
+| `MEMORY.md` | `self.memory_entries: list[str]` | 2,200 characters |
+| `USER.md` | `self.user_entries: list[str]` | 1,375 characters |
+
+[`load_from_disk()`](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/tools/memory_tool_store.py#L243-L277) loads these files. The [`add()` method](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/tools/memory_tool_store.py#L432-L450) enforces the character limit before accepting a new entry:
+
+```python
+if len(ENTRY_DELIMITER.join(entries + [content])) > limit:
+```
+
+**In summary:** Conversation history is session-backed, active model context is bounded through token-aware summarization, and curated long-term memory is independently bounded by configurable character limits. The compression threshold is not a fixed maximum number of stored messages.
+
+## Q28 · mcp
+
+Hermes Agent manages memory through **three distinct layers: active conversation history, persistent session storage, and curated long-term memory**. These are bounded differently.
+
+Verified against `NousResearch/hermes-agent` commit `53720f7b72ac521dec0d24e3320e955a7ef800cc`.
+
+## 1. Active conversation history
+
+The agent represents conversation history as a Python **list of message dictionaries**, rather than a fixed-size queue:
+
+```python
+conversation_history: list[dict[str, Any]] | None = None
+```
+
+Each dictionary represents a message with fields such as `role` and `content`.
+
+- [`agent/conversation_loop.py:1659`](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/agent/conversation_loop.py#L1659) — conversation history input.
+- [`agent/context_compressor.py:4817–4822`](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/agent/context_compressor.py#L4817-L4822) — compression accepts and returns this message-list structure.
+
+## 2. Persistent conversation storage
+
+Session history is persisted through the conversation storage interface, with a SQLite implementation.
+
+| Operation | Implementation |
+|---|---|
+| Save message batches | [`agent/session_persistence.py:435`](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/agent/session_persistence.py#L435) — `store.messages.append_batch()` |
+| Retrieve transcript | [`persistence/conversation/messages.py:1299–1303`](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/persistence/conversation/messages.py#L1299-L1303) — `read_transcript()` |
+| Retrieve model-ready conversation | [`persistence/conversation/messages.py:1327`](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/persistence/conversation/messages.py#L1327) — `read_conversation()` |
+
+The compatibility methods `get_messages()` and `get_messages_as_conversation()` also expose history as lists of dictionaries. [`hermes_state.py:449–470`](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/hermes_state.py#L449-L470)
+
+## 3. Context-size bounds and summarization
+
+The main bounding mechanism is **token-based context compression**, implemented by `ContextCompressor` in `agent/context_compressor.py`.
+
+- **Threshold:** The constructor defaults to `threshold_percent=0.50`. The trigger is calculated from the effective model input budget, accounting for reserved output tokens, minimum thresholds and small-window safeguards. [Lines 2522–2557](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/agent/context_compressor.py#L2522-L2557)
+- **Trigger:** `should_compress_info()` compares prompt-token usage against `self.threshold_tokens`, subject to cooldown and other safeguards. [Lines 2752–2762](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/agent/context_compressor.py#L2752-L2762)
+- **Compression:** `compress()` prunes tool-result bodies, protects initial messages and a token-budgeted recent tail, and summarizes the intervening conversation. [Lines 4817–4845](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/agent/context_compressor.py#L4817-L4845)
+- **Summary replacement:** The implementation selects the middle window, obtains or generates a summary, and assembles the compressed history. [Lines 4880–4935](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/agent/context_compressor.py#L4880-L4935)
+
+Conceptually:
+
+```text
+Initial messages + older conversation + recent messages
+                          ↓
+Initial messages + compressed summary + recent messages
+```
+
+## 4. Curated long-term memory
+
+Separate from conversation history, [`tools/memory_tool_store.py`](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/tools/memory_tool_store.py#L197-L212) defines `MemoryStore` with two bounded lists:
+
+| Store | Data structure | Default limit |
+|---|---|---:|
+| `MEMORY.md` — agent notes | `memory_entries: list[str]` | 2,200 characters |
+| `USER.md` — user profile | `user_entries: list[str]` | 1,375 characters |
+
+The store [loads entries from disk](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/tools/memory_tool_store.py#L243-L274) and explicitly checks the combined character count before accepting additions:
+
+```python
+if len(ENTRY_DELIMITER.join(entries + [content])) > limit:
+    return self._add_overflow(target, content, limit)
+```
+
+[Size enforcement — lines 440–448](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/tools/memory_tool_store.py#L440-L448).
+
+These persistent notes enter the system prompt as a frozen snapshot at session start. [`tools/memory_tool.py:2–5`](https://github.com/NousResearch/hermes-agent/blob/53720f7b72ac521dec0d24e3320e955a7ef800cc/tools/memory_tool.py#L2-L5)
+
+**Bottom line:** Hermes bounds active conversation memory primarily through adaptive token-budgeted summarization, while separately enforcing configurable character limits on persistent curated memory. The context threshold is not a fixed maximum number of stored conversation messages.
+
+# Q29 — MCP HTTP transport authorization flow
+
+**id:** `gh-mcp-http-auth-flow`
+
+## Question
+
+In `modelcontextprotocol/modelcontextprotocol`, explain how the Model Context
+Protocol handles **authorization** for the streamable HTTP transport. Identify
+the authorization framework it builds on (e.g. OAuth 2.x), the specification file
+that defines the flow, and describe the steps: how the client discovers the
+authorization server, how it obtains a token, and how that token is presented on
+subsequent HTTP requests. Cite the spec file and quote the lines that define the
+token-presentation header and the discovery mechanism.
+
+## Q29 · gh
+
+MCP authorization for **Streamable HTTP** builds on **OAuth 2.1**. A protected MCP server acts as an OAuth resource server, the MCP client acts as an OAuth client, and an authorization server issues access tokens.
+
+The specification is defined in [`docs/specification/2026-07-28/basic/authorization/index.mdx`](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/4f01812225e7f3862d9ebf19de6b8e173e253102/docs/specification/2026-07-28/basic/authorization/index.mdx#L29-L78).
+
+### 1. Authorization server discovery
+
+When an unauthenticated request receives `401 Unauthorized`, the client discovers the protected resource metadata through the `WWW-Authenticate` header’s `resource_metadata` parameter, or falls back to the RFC 9728 well-known metadata endpoint.
+
+The specification states:
+
+> MCP clients **MUST** support both discovery mechanisms and use the resource metadata URL from the parsed `WWW-Authenticate` headers when present; otherwise, they **MUST** fall back to constructing and requesting the well-known URIs in the order listed above.
+
+[Source: `authorization-server-discovery.mdx`, lines 39–47](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/4f01812225e7f3862d9ebf19de6b8e173e253102/docs/specification/2026-07-28/basic/authorization/authorization-server-discovery.mdx#L39-L47)
+
+The protected resource metadata must contain an `authorization_servers` field listing at least one authorization server. The client then retrieves and validates authorization server metadata using OAuth 2.0 Authorization Server Metadata (RFC 8414) or OpenID Connect Discovery.
+
+[Source: resource metadata requirements](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/4f01812225e7f3862d9ebf19de6b8e173e253102/docs/specification/2026-07-28/basic/authorization/authorization-server-discovery.mdx#L12-L27) · [Authorization server metadata discovery](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/4f01812225e7f3862d9ebf19de6b8e173e253102/docs/specification/2026-07-28/basic/authorization/authorization-server-discovery.mdx#L63-L94)
+
+### 2. Obtaining an access token
+
+The client follows the OAuth authorization-code flow with PKCE:
+
+1. Generates PKCE parameters and identifies the target MCP resource.
+2. Redirects the user to the authorization server for authorization.
+3. Receives an authorization code through the callback and validates the issuer.
+4. Exchanges the code, `code_verifier`, and `resource` parameter at the token endpoint.
+5. Receives an access token and potentially a refresh token.
+
+[Source: authorization flow diagram, lines 176–187](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/4f01812225e7f3862d9ebf19de6b8e173e253102/docs/specification/2026-07-28/basic/authorization/index.mdx#L176-L187)
+
+### 3. Presenting the token on subsequent requests
+
+The client sends the access token using the HTTP `Authorization` header:
+
+```http
+Authorization: Bearer <access-token>
+```
+
+The specification explicitly requires:
+
+> Note that authorization **MUST** be included in every HTTP request from client to server.
+
+> Access tokens **MUST NOT** be included in the URI query string.
+
+[Source: `authorization/index.mdx`, lines 259–271](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/4f01812225e7f3862d9ebf19de6b8e173e253102/docs/specification/2026-07-28/basic/authorization/index.mdx#L259-L271)
+
+**In short:** Discover the authorization server → complete OAuth 2.1 authorization with PKCE → obtain an access token → present it as a Bearer token on every protected MCP HTTP request.
+
+## Q29 · mcp
+
+## Authorization framework
+
+MCP builds authorization for **Streamable HTTP on OAuth 2.1**. Authorization is optional for MCP implementations, but HTTP-based transports supporting authorization should follow this specification.
+
+The MCP server acts as an OAuth resource server, while the MCP client acts as an OAuth client.
+
+**Specification:** [`docs/specification/2026-07-28/basic/authorization/index.mdx:18–80`](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/4f01812225e7f3862d9ebf19de6b8e173e253102/docs/specification/2026-07-28/basic/authorization/index.mdx#L18-L80).
+
+## 1. Authorization server discovery
+
+The client uses **OAuth 2.0 Protected Resource Metadata (RFC 9728)** to discover the authorization server.
+
+An unauthenticated request can receive `401 Unauthorized` with a challenge such as:
+
+```http
+WWW-Authenticate: Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"
+```
+
+The discovery specification explicitly states:
+
+> MCP clients **MUST** support both discovery mechanisms and use the resource metadata URL from the parsed `WWW-Authenticate` headers when present; otherwise, they **MUST** fall back to constructing and requesting the well-known URIs in the order listed above.
+
+Source: [`authorization/authorization-server-discovery.mdx:39–49`](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/4f01812225e7f3862d9ebf19de6b8e173e253102/docs/specification/2026-07-28/basic/authorization/authorization-server-discovery.mdx#L39-L49).
+
+The client reads the metadata's `authorization_servers` field, selects an authorization server, and discovers its endpoints through OAuth Authorization Server Metadata or OpenID Connect Discovery.
+
+Sources: [Authorization server selection](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/4f01812225e7f3862d9ebf19de6b8e173e253102/docs/specification/2026-07-28/basic/authorization/authorization-server-discovery.mdx#L12-L34) · [Endpoint discovery](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/4f01812225e7f3862d9ebf19de6b8e173e253102/docs/specification/2026-07-28/basic/authorization/authorization-server-discovery.mdx#L55-L94).
+
+## 2. Obtaining an access token
+
+The interactive authorization flow uses the **OAuth authorization-code flow with PKCE**:
+
+1. Establish the client's registration or identity.
+2. Generate PKCE parameters and open the authorization URL with the code challenge and resource identifier.
+3. The user authenticates and authorizes access.
+4. The authorization server redirects back with an authorization code.
+5. The client validates the issuer and exchanges the code, PKCE verifier, and resource identifier for an access token and potentially a refresh token.
+
+Source: [Authorization flow diagram, `index.mdx:145–186`](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/4f01812225e7f3862d9ebf19de6b8e173e253102/docs/specification/2026-07-28/basic/authorization/index.mdx#L145-L186).
+
+## 3. Presenting the token
+
+The client sends the access token using the HTTP `Authorization` header, following OAuth Bearer Token Usage (RFC 6750):
+
+```http
+Authorization: Bearer <access-token>
+```
+
+The specification explicitly requires:
+
+> Note that authorization **MUST** be included in every HTTP request from client to server.
+
+And:
+
+> Access tokens **MUST NOT** be included in the URI query string
+
+Source: [`authorization/index.mdx:262–271`](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/4f01812225e7f3862d9ebf19de6b8e173e253102/docs/specification/2026-07-28/basic/authorization/index.mdx#L262-L271).
+
+**In short:** HTTP 401 challenge → protected resource metadata → authorization server discovery → OAuth 2.1 authorization code with PKCE → Bearer token on every subsequent HTTP request.
+
+# Q30 — Chromium inter-process communication
+
+**id:** `gh-chromium-ipc-mojo`
+
+## Question
+
+In `chromium/chromium`, explain the inter-process communication (IPC) mechanism
+used between the browser process and its child (renderer/utility) processes.
+Name the current IPC system, locate its top-level documentation, and describe its
+core concepts — the interface definition language used, how a message pipe is
+established, and the distinction between the message-passing layer and the
+interface-binding layer. Cite the documentation file(s) and the specific lines
+that name the IDL and describe message pipes.
+
+## Q30 · gh
+
+Chromium’s current inter-process communication (IPC) system is **Mojo**. It supports communication between the browser process and child processes, including renderers and utility processes.
+
+The top-level documentation is [`mojo/README.md`](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/mojo/README.md), supplemented by [`docs/mojo_and_services.md`](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/docs/mojo_and_services.md).
+
+## 1. Interface definition language — Mojom
+
+Mojo uses **Mojom**, an interface definition language (IDL), with `.mojom` files describing strongly typed interfaces and methods.
+
+The [top-level Mojo README, lines 98–101](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/mojo/README.md#L98-L101), states:
+
+> The **mojom Interface Definition Language (IDL)** is used to generate interface bindings for various languages to send and receive mojom interface messages using Mojo message pipes.
+
+The build system generates language-specific bindings from these interface definitions. [Example interface and build rule](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/docs/mojo_and_services.md#L58-L81)
+
+## 2. Message pipes
+
+Chromium’s [Mojo and Services documentation, lines 17–20](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/docs/mojo_and_services.md#L17-L20), defines a message pipe:
+
+> A **message pipe** is a pair of **endpoints**. Each endpoint has a queue of messages.
+
+Writing to one endpoint queues the message at its peer. Message pipes are bidirectional.
+
+A typical C++ connection is established using:
+
+```cpp
+mojo::Remote<example::mojom::Pingable> pingable;
+mojo::PendingReceiver<example::mojom::Pingable> receiver =
+    pingable.BindNewPipeAndPassReceiver();
+```
+
+- `mojo::Remote<T>` retains the calling endpoint.
+- `mojo::PendingReceiver<T>` represents the transferable receiving endpoint.
+- A `mojo::Receiver<T>` binds that endpoint to the implementation that handles incoming calls.
+
+[Source: message-pipe creation](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/docs/mojo_and_services.md#L84-L110) · [Endpoint transfer to the browser](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/docs/mojo_and_services.md#L158-L171)
+
+## 3. Browser-to-child process bootstrapping
+
+Mojo uses **invitations** to establish initial communication between processes:
+
+1. The browser creates an `OutgoingInvitation` and attaches named message pipes.
+2. It sends the invitation through a platform-specific IPC channel.
+3. The child accepts an `IncomingInvitation` and extracts the attached message-pipe endpoints.
+
+[Invitation documentation](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/mojo/public/cpp/system/README.md#L395-L405)
+
+Actual Chromium implementation:
+
+- Browser: [`content/browser/child_process_launcher_helper.cc:452–462`](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/content/browser/child_process_launcher_helper.cc#L452-L462) — `mojo::OutgoingInvitation::Send()`.
+- Child: [`content/child/child_thread_impl.cc:292`](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/content/child/child_thread_impl.cc#L292) — `mojo::IncomingInvitation::Accept()`.
+- Child: [`content/child/child_thread_impl.cc:640–645`](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/content/child/child_thread_impl.cc#L640-L645) — `ExtractMessagePipe()`.
+
+## 4. Message-passing versus interface-binding layers
+
+| Layer | Responsibility |
+|---|---|
+| **Mojo Core / System APIs** | Low-level IPC primitives, handles, message pipes, data pipes, shared buffers and cross-process communication. |
+| **Mojo Bindings APIs** | Higher-level, strongly typed interfaces generated from Mojom definitions, handling message serialization, dispatch and method invocation. |
+
+[System APIs documentation](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/mojo/README.md#L65-L94) · [Bindings APIs documentation](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/mojo/README.md#L96-L109)
+
+**In short:** Mojo Core transports messages between endpoints; Mojom-generated bindings turn those messages into typed interface calls across process boundaries.
+
+## Q30 · mcp
+
+## 1. IPC system: Mojo
+
+Chromium uses **Mojo** as its modern inter-process communication (IPC) system between the browser and child processes, including renderers and utility processes.
+
+The top-level documentation is [`mojo/README.md`](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/mojo/README.md#L23-L34), supplemented by [`docs/mojo_and_services.md`](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/docs/mojo_and_services.md).
+
+## 2. Interface definition language: Mojom
+
+Mojo uses **Mojom**, an interface definition language with `.mojom` files describing strongly typed interfaces, methods and message structures.
+
+The [top-level documentation, lines 98–101](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/mojo/README.md#L98-L101), states:
+
+> The mojom Interface Definition Language (IDL) is used to generate interface bindings for various languages to send and receive mojom interface messages using Mojo message pipes.
+
+The generated bindings support C++, JavaScript, Java and Rust.
+
+## 3. Message pipes and connection establishment
+
+The [Mojo terminology guide, lines 17–20](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/docs/mojo_and_services.md#L17-L20), defines the fundamental communication primitive:
+
+> A **message pipe** is a pair of **endpoints**. Each endpoint has a queue of incoming messages, and writing a message at one endpoint effectively enqueues that message on the other (**peer**) endpoint. Message pipes are thus bidirectional.
+
+Establishing communication involves:
+
+1. **Process bootstrap:** One process sends a `mojo::OutgoingInvitation`, and the other accepts a `mojo::IncomingInvitation`. Initial message-pipe handles are exchanged through a platform-specific IPC primitive, such as a Unix domain socket or Windows named pipe. [C++ System API, lines 395–405](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/mojo/public/cpp/system/README.md#L395-L405)
+2. **Pipe creation:** `Remote<T>::BindNewPipeAndPassReceiver()` creates a message pipe, binds one endpoint to the remote, and returns the other as a `PendingReceiver<T>`. [Lines 82–107](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/docs/mojo_and_services.md#L82-L107)
+3. **Endpoint transfer:** The renderer can transfer the pending receiver to the browser through `BrowserInterfaceBroker`:
+   ```cpp
+   my_frame->GetBrowserInterfaceBroker().GetInterface(std::move(receiver));
+   ```
+   The browser receives and binds that endpoint to the interface implementation. [Lines 139–170](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/docs/mojo_and_services.md#L139-L170)
+
+## 4. Message-passing versus interface-binding layers
+
+| Layer | Responsibility |
+|---|---|
+| **Mojo Core / System API** | Provides low-level, platform-independent IPC primitives: message pipes, handles, data pipes and shared buffers. |
+| **Mojom / Bindings API** | Provides generated, strongly typed interfaces that serialize method calls into messages and dispatch received messages to implementations. |
+
+Sources: [`mojo/README.md:58–75`](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/mojo/README.md#L58-L75) and [`mojo/README.md:96–106`](https://github.com/chromium/chromium/blob/d38f5bf2fd28653ab8d1ed3eaa890532578cf890/mojo/README.md#L96-L106).
+
+Conceptually:
+
+```text
+Renderer process                         Browser process
+────────────────                         ───────────────
+mojo::Remote<T>                          mojo::Receiver<T>
+       │                                        │
+ Generated bindings                      Generated bindings
+       │                                        │
+ Message-pipe endpoint ◄────────────────► Message-pipe endpoint
+                    Mojo Core / IPC
+```
+
+**In short:** Mojo supplies the communication infrastructure; Mojom defines the communication contract; generated bindings turn that contract into typed method calls across process boundaries.

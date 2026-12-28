@@ -23,6 +23,9 @@ fn syntax_tree_of_an_unsupported_file_is_an_error_row() {
     assert!(out.get("isPartial").is_none(), "{out}");
 }
 
+/// A document format no grammar reads offers its outline; a file whose name
+/// selects no grammar (`notes.txt`, `README`) is the caller's to correct with
+/// `parser` and offers the read of its text beside it.
 #[test]
 fn unsupported_syntax_trees_offer_document_outlines_or_text_reads() {
     let root = Fixture::new();
@@ -30,12 +33,33 @@ fn unsupported_syntax_trees_offer_document_outlines_or_text_reads() {
     for (name, view) in [
         ("instructions.md", ReadView::Symbols),
         ("data.json", ReadView::Symbols),
-        ("notes.txt", ReadView::Content),
-        ("README", ReadView::Content),
+        // A text read leaves `view` out: the default minify setting's.
+        (
+            "notes.txt",
+            octocode_tools_shared::test_support::default_read_view(),
+        ),
+        (
+            "README",
+            octocode_tools_shared::test_support::default_read_view(),
+        ),
     ] {
         let file = root.write(name, "# Instructions\nRead this text.\n");
-        let out = run(&root.0, json!({"operation":"syntaxTree","path":file})).expect("row");
-        assert_eq!(out["errorCode"], "languageUnsupported", "{out}");
+        let out = match run(&root.0, json!({"operation":"syntaxTree","path":file})) {
+            Ok(out) => {
+                assert_eq!(out["errorCode"], "languageUnsupported", "{out}");
+                out
+            }
+            Err(error) => {
+                assert_eq!(error.code, ErrorCode::LanguageRequired, "{name}: {error:?}");
+                json!({"related": [error.calls.as_deref().expect("a read")["read"]]})
+            }
+        };
+        let unsupported = serde_json::to_value(ErrorCode::LanguageUnsupported).expect("code");
+        assert_eq!(
+            out["errorCode"] == unsupported,
+            octocode_runtime_base::content::DocumentFormat::of(name).is_some(),
+            "{name}: {out}"
+        );
         let read = &out["related"][0];
         assert_eq!(read["kind"], "related", "{out}");
         assert_eq!(read["tool"], "localFetch", "{out}");
@@ -91,7 +115,7 @@ fn syntax_tree_line_past_the_end_is_invalid_input_with_a_repair() {
     let row = &repair["input"]["queries"][0];
     assert_eq!(row["operation"], "syntaxTree", "{repair}");
     assert!(row.get("line").is_none(), "{repair}");
-    octocode_runtime_base::contracts::validate_query("astSearch", row.clone())
+    octocode_runtime_base::contracts::validate_query("structureSearch", row.clone())
         .expect("a valid repair row");
 }
 
@@ -178,22 +202,21 @@ fn a_recovered_syntax_tree_is_partial_without_a_terminal_limit() {
     assert_eq!(out.get("diagnostics"), None, "{out}");
 }
 
-/// D1, D4 (bin16 retest): a tree's coordinates and byte ranges count the
-/// text a read shows, as every view's do: a node after a hidden value sits
-/// where the read shows it, and no range or length tells the value's.
+/// D1, D4: a tree's coordinates and byte ranges count the source as written,
+/// a secret-shaped value included (structureSearch withholds no text of a
+/// file it reads), and node rows state grammar labels and coordinates, never
+/// source text. The token is fake.
 #[test]
-fn syntax_tree_coordinates_count_the_shown_text_without_exposing_text() {
+fn syntax_tree_coordinates_count_the_source_as_written() {
     let root = Fixture::new();
     let token = format!("ghp_{}", "a".repeat(36));
     let function = "function after() { return 7; }";
     let source = format!("const value = \"{token}\"; {function}\n");
     let file = root.write("coordinates.ts", &source);
-    let security = octocode_runtime_base::security::ContentSecurity::new();
-    assert_ne!(security.sanitize_text(&source, Some(&file)).content, source);
     let plain = run(&root.0, json!({"operation":"syntaxTree","path":file})).expect("plain tree");
     assert!(
         !plain.to_string().contains(&token),
-        "source text must not enter node rows"
+        "node rows carry no source text: {plain}"
     );
     let out = run(
         &root.0,
@@ -210,34 +233,24 @@ fn syntax_tree_coordinates_count_the_shown_text_without_exposing_text() {
                 .is_some_and(|node| node.contains("function_declaration "))
         })
         .expect("function node");
-    let shown = security
-        .sanitize_text(&source, Some(&file))
-        .content
-        .into_owned();
-    assert!(shown.contains("[REDACTED-"), "{shown}");
-    let start = shown.find(function).expect("shown function");
-    assert_ne!(start, source.find(function).expect("source function"));
+    let start = source.find(function).expect("source function");
     assert_eq!(
         node["sourceRange"],
         json!({"startByte":start,"endByte":start+function.len()})
     );
     assert_eq!(
         out["nodes"][0]["sourceRange"],
-        json!({"startByte":0,"endByte":shown.len()})
+        json!({"startByte":0,"endByte":source.len()})
     );
-    // The node's columns are the read's too.
+    // The node's columns are the source's too.
     let column = start + 1;
     let node_text = node["node"].as_str().expect("node row");
     assert!(node_text.contains(&format!("1:{column}-")), "{node_text}");
-    assert!(
-        !out.to_string().contains(&token),
-        "source text must not enter node rows"
-    );
     assert_eq!(out["isPartial"], false);
 }
 
 #[test]
-fn syntax_tree_snapshot_detects_edits_hidden_by_redaction() {
+fn syntax_tree_snapshot_detects_an_edit_inside_a_value() {
     let root = Fixture::new();
     let source = |letter: &str| {
         format!(
@@ -267,11 +280,9 @@ fn syntax_tree_of_a_directory_says_one_file_and_lists_it() {
     let root = Fixture::new();
     root.write("src/a.ts", "const a = 1;\n");
     let paths = octocode_runtime_base::test_support::workspace_policy(&root.0);
-    let security = octocode_runtime_base::security::ContentSecurity::new();
     let error = execute_row(
         json_fixture(r#"{"operation": "syntaxTree", "path": "src"}"#),
         &paths,
-        &security,
         &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .expect_err("a directory");

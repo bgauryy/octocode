@@ -265,8 +265,17 @@ export async function* rowRanges(
   const fd = openSync(file, 'r');
   let selected: JsonEvent | undefined,
     found = false;
+  // The document's top level, named in a miss so the next pointer is not a guess.
+  let rootType: string | undefined,
+    members = 0;
+  const names: string[] = [];
   try {
     for (const event of jsonEvents(fd)) {
+      if (event.kind === 'start' && event.depth === 0) rootType = event.type;
+      if (event.kind === 'start' && event.depth === 1) {
+        members++;
+        if (names.length < 10) names.push(event.path);
+      }
       if (event.kind === 'start' && event.path === pointer) {
         if (found)
           throw new Error(
@@ -290,7 +299,16 @@ export async function* rowRanges(
           yield { offset: event.offset, length: event.length, index: null };
       }
     }
-    if (!found) throw new Error('JSON pointer not found');
+    if (!found)
+      throw new Error(
+        `JSON pointer not found; the top level is ${
+          rootType === 'array'
+            ? `an array of ${members} rows: use pointer ""`
+            : rootType === 'object'
+              ? `an object with ${members} members: ${names.join(', ')}${members > names.length ? ', …' : ''}`
+              : `a ${rootType ?? 'empty'} value: use pointer ""`
+        }`
+      );
   } finally {
     closeSync(fd);
   }

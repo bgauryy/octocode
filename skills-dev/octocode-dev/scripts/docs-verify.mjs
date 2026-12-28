@@ -6,8 +6,8 @@ import path from 'node:path';
 import {
   DIRECT_TOOL_DEFINITIONS,
   TOOL_NAMES,
-  TOOL_POLICIES,
   toolPackage,
+  toolPolicy,
   isBetaTool,
 } from '@octocodeai/config/schema';
 import { DEFAULT_CONFIG } from '@octocodeai/config';
@@ -30,7 +30,7 @@ const SECTION_ON_BY_DEFAULT = {
   security: DEFAULT_CONFIG.tools.enableSecurity,
   clasify: false,
 };
-const sectionOf = name => TOOL_POLICIES[name].section;
+const sectionOf = name => toolPolicy(name).section;
 const CATALOG_TOOL_COUNT = PUBLIC_TOOL_NAMES.length;
 // CLI discovery lists every section but the one that needs a key.
 const CLI_DEFAULT_TOOL_NAMES = PUBLIC_TOOL_NAMES.filter(

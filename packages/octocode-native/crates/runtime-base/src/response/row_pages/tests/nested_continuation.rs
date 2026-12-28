@@ -176,12 +176,12 @@ pub(super) fn merge(joined: &mut Value, part: Value, at: &str, join: &Join<'_>) 
 #[test]
 fn parts_split_several_levels_deep_join_back_exactly_once() {
     let data = symbols_row();
-    let collections = declared_collections(ToolId::AstSearch, &data);
+    let collections = declared_collections(ToolId::StructureSearch, &data);
     let mut nested = false;
     for budget in (60..=400).step_by(5) {
         let plan = PreparedRows::new(
             vec![json!({"index":0,"data":data.clone()})],
-            ToolId::AstSearch,
+            ToolId::StructureSearch,
         )
         .plan(budget, &Cancellation::new())
         .expect("valid plan");

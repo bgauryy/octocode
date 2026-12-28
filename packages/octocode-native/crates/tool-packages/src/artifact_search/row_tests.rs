@@ -128,7 +128,7 @@ fn rows_carry_no_type_and_start_with_the_name() {
 async fn a_package_with_only_prereleases_warns() {
     use crate::artifact::test_http::{RouteHttp, test_budget};
     use crate::artifact::{ArtifactProviderContext, execute_artifact};
-    use octocode_runtime_base::providers::saved_answers::ReusedSince;
+    use octocode_providers::saved_answers::ReusedSince;
     let row_for = |version: &'static str| async move {
         let http = RouteHttp::always(json!({"minified": "composer/2.0", "packages": {
             "o/r": [{"name": "o/r", "version": version}]

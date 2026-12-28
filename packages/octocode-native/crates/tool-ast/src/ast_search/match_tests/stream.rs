@@ -36,23 +36,26 @@ fn query(root: &Fixture, limit: usize) -> Value {
     json!({"operation":"match","path":root.0,"parser":"rust","rule":{"pattern":"hit($A)"},"limit":limit})
 }
 
-/// `limit` matches per page whichever files hold them: the walk takes
-/// `ceil(matches / limit)` calls, every page states the matches as its
-/// items (all of them, or a floor its `countScope` marks while windows
-/// remain), and no match repeats.
+/// `limit` matches on page 1 whichever files hold them; later pages fill
+/// the window: the walk takes fewer calls than `ceil(matches / limit)`,
+/// every page states the matches as its items (all of them, or a floor its
+/// `countScope` marks while windows remain), and no match repeats.
 #[test]
 fn a_match_walk_takes_one_call_per_limit_of_matches() {
     let (root, total) = streamed_fixture();
     for limit in [1, 3, 7] {
         let pages = ast_chain(&root.0, query(&root, limit));
-        let calls = total.div_ceil(limit);
-        assert_eq!(pages.len(), calls, "limit {limit}: {pages:#?}");
-        for page in &pages {
+        assert!(
+            pages.len() < total.div_ceil(limit),
+            "limit {limit} sizes page 1 only: {pages:#?}"
+        );
+        for (at, page) in pages.iter().enumerate() {
             let pagination = &page["pagination"];
             assert!(
-                pagination["length"]
-                    .as_u64()
-                    .is_some_and(|length| length as usize <= limit),
+                at > 0
+                    || pagination["length"]
+                        .as_u64()
+                        .is_some_and(|length| length as usize <= limit),
                 "limit {limit}: {page}"
             );
             assert_total(pagination, total);
@@ -63,7 +66,7 @@ fn a_match_walk_takes_one_call_per_limit_of_matches() {
                 .flatten()
                 .map(|file| file["matches"].as_array().map_or(0, Vec::len))
                 .sum::<usize>();
-            assert!(shown <= limit, "limit {limit}: {page}");
+            assert!(at > 0 || shown <= limit, "limit {limit}: {page}");
             assert!(
                 page["files"]
                     .as_array()

@@ -7,6 +7,7 @@
 use octocode_engine::error::Error;
 use octocode_engine::search::walk::{GlobalIgnore, Prune, walk_builder_under};
 use octocode_engine::types::IgnorePolicy;
+use octocode_runtime_base::id::ToolId;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -30,18 +31,25 @@ impl Cause {
         }
     }
 
-    /// The query field that lifts this cause, and its value.
-    pub fn flag(self) -> (&'static str, Value) {
+    /// The field of `tool`'s query that lifts this cause, and its value. A
+    /// tool without `defaultExcludes` keeps its default prune while it
+    /// keeps ignore rules, so `includeIgnored` lifts both, as ripgrep's
+    /// `--no-ignore` does.
+    pub fn flag(self, tool: ToolId) -> (&'static str, Value) {
         match self {
-            Self::Ignored => ("includeIgnored", json!(true)),
+            Self::DefaultExcluded
+                if octocode_runtime_base::contracts::query_declares(tool, "defaultExcludes") =>
+            {
+                ("defaultExcludes", json!(false))
+            }
+            Self::Ignored | Self::DefaultExcluded => ("includeIgnored", json!(true)),
             Self::Hidden => ("includeHidden", json!(true)),
-            Self::DefaultExcluded => ("defaultExcludes", json!(false)),
         }
     }
 }
 
 /// Which paths a walk takes: the request's flags, or a relaxed copy of them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Walk {
     /// `includeIgnored`: `.gitignore`d paths are walked.
     pub ignored: bool,
@@ -60,7 +68,7 @@ impl Walk {
     }
 
     /// The causes this walk skips by.
-    pub fn skipping(self) -> Vec<Cause> {
+    pub fn skipping(&self) -> Vec<Cause> {
         [
             (!self.ignored, Cause::Ignored),
             (!self.hidden, Cause::Hidden),
@@ -72,7 +80,7 @@ impl Walk {
     }
 
     /// The engine ignore policy of this walk.
-    pub fn policy(self) -> IgnorePolicy {
+    pub fn policy(&self) -> IgnorePolicy {
         IgnorePolicy {
             include_ignored: self.ignored,
             include_hidden: self.hidden,
@@ -87,13 +95,14 @@ impl Walk {
     /// to the entries the flags admit, never as walker overrides, which
     /// would admit a hidden or ignored file an include glob matches.
     pub fn walker(
-        self,
+        &self,
         root: &Path,
         prune: &[String],
         globs: Globs<'_>,
     ) -> Result<ignore::Walk, Error> {
-        let (mut builder, global) = walk_builder_under(root, self.policy(), self.global, None);
-        let prune = Prune::new(prune).at_with(root, self.global);
+        let (mut builder, global) =
+            walk_builder_under(root, self.policy(), self.global.clone(), None);
+        let prune = Prune::new(prune).at_with(root, self.global.clone());
         let globs = globs.overrides(root)?;
         builder.filter_entry(move |entry| {
             let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
@@ -121,13 +130,12 @@ impl Globs<'_> {
     }
 }
 
-/// Sets the lifting flag of each of `causes` on a lead query that spells walk
-/// flags like the contract does (`includeIgnored`, `includeHidden`,
-/// `defaultExcludes`), and nothing else.
-pub(crate) fn lift(query: &mut Value, causes: &[Cause]) {
+/// Sets the lifting flag of each of `causes` on a lead query of `tool`
+/// ([`Cause::flag`]), and nothing else.
+pub fn lift(tool: ToolId, query: &mut Value, causes: &[Cause]) {
     if let Some(fields) = query.as_object_mut() {
         for cause in causes {
-            let (field, value) = cause.flag();
+            let (field, value) = cause.flag(tool);
             fields.insert(field.to_owned(), value);
         }
     }

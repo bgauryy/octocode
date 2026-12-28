@@ -6,7 +6,7 @@ import { discoverSitemap, fetchDirect, fetchRobotsPolicy } from '../lib/client.m
 import { spawn } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { scripts, withDir } from './helpers.mjs';
+import { outIn, scripts, withDir } from './helpers.mjs';
 
 // Fixtures run on plain-HTTP 127.0.0.1; the network guard allows exactly that under this test flag.
 process.env.OCTOCODE_NET_GUARD_TEST_LOOPBACK = '1';
@@ -117,7 +117,7 @@ test('a crawl refuses private hosts it is linked to or redirected to, and the st
   });
   // The fixture servers live in this process, so the child must run without blocking the event loop.
   const nodeAsync = (args) => new Promise((resolve) => {
-    const child = spawn(process.execPath, [join(scripts, 'fetch.mjs'), ...args], { cwd: dir, env: { PATH: process.env.PATH } });
+    const child = spawn(process.execPath, [join(scripts, 'fetch.mjs'), ...args, ...outIn(dir)], { cwd: dir, env: { PATH: process.env.PATH } });
     let stdout = '';
     child.stdout.on('data', (d) => { stdout += d; });
     child.on('close', (status) => resolve({ status, stdout }));

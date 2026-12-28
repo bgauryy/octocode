@@ -65,7 +65,7 @@ function sha256(file) {
 
 const VERSION_LINE = new RegExp(`^${NATIVE_BINARY} (\\S+)\\s*$`);
 
-/** `octocode-mcp 20.2.0+54a1f44b` → `20.2.0+54a1f44b`; the copy must run on this machine. */
+/** `octocode-mcp 20.0.0+54a1f44b` → `20.0.0+54a1f44b`; the copy must run on this machine. */
 function versionOf(binary) {
   const ran = spawnSync(binary, ['--version'], { encoding: 'utf8', timeout: SMOKE_TIMEOUT_MS });
   const version = VERSION_LINE.exec(ran.stdout ?? '')?.[1];

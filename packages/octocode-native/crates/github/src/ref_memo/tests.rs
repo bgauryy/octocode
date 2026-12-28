@@ -27,3 +27,31 @@ async fn a_reader_waits_for_the_refs_and_a_settled_memo_without_one_answers_none
     drop(SettleOnDrop(memo));
     assert!(reader.await.expect("reader").is_none());
 }
+
+#[tokio::test]
+async fn repository_page_memo_serves_ok_case_insensitively_and_error_by_exact_spelling() {
+    let ok_memo = RefMemo::new();
+    ok_memo.record_repository_page(
+        "Octo",
+        "Repo",
+        Ok(ResponsePage {
+            status: 200,
+            headers: reqwest::header::HeaderMap::new(),
+            body: bytes::Bytes::from_static(br#"{"default_branch":"main"}"#),
+            next: None,
+            redirected: false,
+        }),
+    );
+    ok_memo.refs_known();
+    assert!(ok_memo.repository_page("octo", "repo").await.is_some());
+
+    let err_memo = RefMemo::new();
+    let error = ProviderError::new(
+        ProviderErrorKind::NotFound,
+        "Repository Octo/Repo not found",
+    );
+    err_memo.record_repository_page("Octo", "Repo", Err(error));
+    err_memo.refs_known();
+    assert!(err_memo.repository_page("Octo", "Repo").await.is_some());
+    assert!(err_memo.repository_page("octo", "repo").await.is_none());
+}

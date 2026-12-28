@@ -1,6 +1,6 @@
 // Execution replay is separate from delivery: only an issued continuation reads a previous computation.
 // A fresh question always computes. The current graph content is checked even for an in-memory hit.
-import { sha256 } from './paging/hash.ts';
+import { memoizedGraphDigest, sha256 } from './paging/hash.ts';
 import {
   estimatedTokens,
   PageError,
@@ -11,13 +11,13 @@ import type { QueryData, QueryResult } from './query-api.ts';
 
 export interface QueryReplayStore {
   read(key: string): unknown;
-  write(key: string, value: unknown): void;
+  write(key: string, value: Kept<unknown>): void;
   /** Inputs outside data.json (for example a search sidecar), checked before every replay. */
   dependency?(tokens: string[]): string;
 }
-interface Kept {
+interface Kept<T = QueryResult> {
   key: string;
-  full: QueryResult;
+  full: T;
   digest: string;
 }
 const stores = new WeakMap<QueryData, QueryReplayStore>();
@@ -40,6 +40,8 @@ export function freezeReplay<T>(value: T): T {
   return value;
 }
 const digest = (value: unknown) => sha256(JSON.stringify(value));
+const graphSha = (graph: QueryData) =>
+  memoizedGraphDigest(graph, () => JSON.stringify(graph));
 
 export function replayQuery(
   D: QueryData,
@@ -49,7 +51,7 @@ export function replayQuery(
 ): QueryResult {
   const store = stores.get(D);
   let graphIdentity: string | undefined;
-  const graphId = () => (graphIdentity ??= digest(D));
+  const graphId = () => (graphIdentity ??= graphSha(D));
   const key = () =>
     digest([
       graphId(),
@@ -82,7 +84,13 @@ export function replayQuery(
   if (!full) {
     const computed = compute();
     if (!request.cursor && estimatedTokens(computed) <= request.tokens) {
-      const small = deliver(computed, { graph: D, request, tokens });
+      const small = deliver(computed, {
+        graph: D,
+        request: request.explicit
+          ? { ...request, graphIdentity: graphId() }
+          : request,
+        tokens,
+      });
       if (!(small.next as { query?: string } | undefined)?.query) return small;
     }
     full = freezeReplay(structuredClone(computed));

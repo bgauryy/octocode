@@ -146,7 +146,7 @@ pub(super) fn manifest_diff(
 /// A manifest's values by compared key: JSON top-level keys; TOML
 /// top-level keys, with the [`NESTED_TABLES`] split one level further.
 fn flatten(name: &str, bytes: &[u8]) -> Option<Map<String, Value>> {
-    let text = std::str::from_utf8(bytes).ok()?;
+    let text = simdutf8::basic::from_utf8(bytes).ok()?;
     if name.ends_with(".json") {
         return match serde_json::from_str::<Value>(text).ok()? {
             Value::Object(map) => Some(map),

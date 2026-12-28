@@ -1,7 +1,8 @@
 //! The snapshot manifest written beside `graph.bin`.
 use super::super::ANALYSIS_VERSION;
 use super::*;
-use octocode_engine::signatures::GRAPH_FACTS_SCHEMA_VERSION;
+use octocode_contract_types::GraphLanguageStat;
+use octocode_syntax::signatures::GRAPH_FACTS_SCHEMA_VERSION;
 
 /// The snapshot was extracted, bound and projected by this binary's
 /// representations: same fact schema, analysis and package version.
@@ -48,10 +49,15 @@ pub(super) fn scan_named(scan: &Value) -> Value {
 /// what the build read (its coverage, 0 when nothing in the scope is
 /// graphable), and of the rest only those that carry information (a cut, an
 /// exclude, a parser glob): zero counts, empty lists and false flags, older
-/// snapshots' included, are left out.
+/// snapshots' included, are left out. The files the fallback lane read are
+/// counted per producer ([`fallback_counts`]): each is a `parser-fallback`
+/// `diagnostics` row, which pages.
 pub(super) fn scan_disclosure(scan: &Value) -> Value {
     let mut scan = scan_named(scan);
     if let Some(facts) = scan.as_object_mut() {
+        if let Some(files) = facts.get_mut("parserFallback") {
+            *files = fallback_counts(files);
+        }
         facts.retain(|key, value| {
             key == "filesScanned"
                 || !(value == &json!(0)
@@ -61,6 +67,19 @@ pub(super) fn scan_disclosure(scan: &Value) -> Value {
         });
     }
     scan
+}
+
+/// The manifest's `parserFallback` list (`{file, producer}` per file) as the
+/// number of files each producer read: a scope with thousands of files the
+/// owning parser could not read lists none of them in an answer.
+fn fallback_counts(files: &Value) -> Value {
+    let mut counts = serde_json::Map::new();
+    for file in files.as_array().into_iter().flatten() {
+        let producer = file["producer"].as_str().unwrap_or("unknown").to_owned();
+        let count = counts.entry(producer).or_insert(json!(0));
+        *count = json!(count.as_u64().unwrap_or(0) + 1);
+    }
+    Value::Object(counts)
 }
 
 /// The name a call spells: the last segment of a qualified callee or symbol
@@ -198,8 +217,9 @@ pub(super) struct ManifestInput<'a> {
     pub(super) inputs: &'a BTreeMap<String, String>,
     pub(super) input_proof: Option<&'a str>,
     pub(super) scope_proof: Option<&'a Value>,
+    pub(super) skipped_disclosure: Option<&'a Value>,
     pub(super) build_ms: u64,
-    pub(super) registry: octocode_engine::signatures::languages::RegistryView<'a>,
+    pub(super) registry: octocode_syntax::signatures::languages::RegistryView<'a>,
     pub(super) registry_identity: &'a str,
     /// The build's options, parsers and versions as one digest: equal over
     /// an unchanged tree means the same snapshot.
@@ -209,6 +229,17 @@ pub(super) struct ManifestInput<'a> {
     pub(super) unreadable_dirs: &'a [String],
     /// What the SCIP tier did, and why it failed when it did.
     pub(super) scip: (super::ScipStatus, Option<&'a str>),
+}
+
+/// Cheap candidate filter for immutable payload sharing. Never a freshness proof.
+fn source_set(tables: &format::GraphTables) -> String {
+    let mut hash = octocode_engine::digest::HashWriter::default();
+    for &(node, digest) in &tables.digests {
+        hash.update(tables.str(tables.nodes[node as usize].key).as_bytes());
+        hash.update([0]);
+        hash.update(tables.str(digest).as_bytes());
+    }
+    hex::encode(hash.finalize())
 }
 
 pub(super) fn manifest(input: &ManifestInput) -> Value {
@@ -251,6 +282,7 @@ pub(super) fn manifest(input: &ManifestInput) -> Value {
         "factsSchemaVersion": GRAPH_FACTS_SCHEMA_VERSION,
         "registryIdentity": input.registry_identity,
         "buildIdentity": input.build_identity,
+        "sourceSet": source_set(tables),
         "registryExtensions": input.registry.extensions(octocode_engine::text::analysis::AnalysisOperation::GraphFacts),
         "id": input.id,
         "scope": input.scope,
@@ -302,7 +334,11 @@ pub(super) fn manifest(input: &ManifestInput) -> Value {
         "linkageByLanguage": input.projection.calls.linkage_by_language(),
         "callExtractionByLanguage": call_extraction,
         "languages": input.built.languages.iter().map(|(language, files, linking)| {
-            json!({"language": language, "files": files, "linking": linking})
+            GraphLanguageStat {
+                language: language.clone(),
+                files: i64::from(*files),
+                linking: Some(linking.clone()),
+            }
         }).collect::<Vec<_>>(),
         "diagnostics": {"total": tables.diagnostics.len(), "byCode": by_code},
         "inputs": input.inputs,
@@ -323,6 +359,9 @@ pub(super) fn manifest(input: &ManifestInput) -> Value {
     }
     if let Some(proof) = input.scope_proof {
         manifest["scopeProof"] = proof.clone();
+    }
+    if let Some(disclosure) = input.skipped_disclosure {
+        manifest["skippedDisclosure"] = disclosure.clone();
     }
     if !tables.redacted.unresolved.is_empty() || !tables.redacted.witnesses.is_empty() {
         manifest["redactedRows"] = json!({

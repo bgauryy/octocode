@@ -47,7 +47,14 @@ impl Manifest {
             ..self.clone()
         };
         let bytes = serde_json::to_vec(&manifest).map_err(|error| failure(error.to_string()))?;
-        durable_write(&dir.join("job.json"), &bytes)
+        let path = dir.join("job.json");
+        if stage == Stage::Settled {
+            return durable_write(&path, &bytes);
+        }
+        // A lost record leaves an older one: its job resumes or is pruned,
+        // and every artifact is verified when read.
+        octocode_io::atomic::write_atomic(&path, &bytes, octocode_io::atomic::Durability::Cached)
+            .map_err(|error| write_failure(format!("cannot commit graph checkpoint: {error}")))
     }
 }
 
@@ -63,8 +70,13 @@ pub(super) fn checked_path(paths: &PathPolicy, target: &Path) -> Result<(), Tool
     Ok(())
 }
 
+/// The folder of every extraction job and its lock file under `base`.
+pub(super) fn jobs_dir(base: &Path) -> PathBuf {
+    base.join("jobs")
+}
+
 pub(in crate::ast_graph) fn job_path(base: &Path, root: &Path) -> PathBuf {
-    base.join("jobs").join(octocode_engine::digest::sha256(
+    jobs_dir(base).join(octocode_engine::digest::sha256(
         root.to_string_lossy().as_bytes(),
     ))
 }
@@ -163,9 +175,6 @@ impl<'a> Job<'a> {
         }
         octocode_io::atomic::create_private_dir_all(&dir)
             .map_err(|error| write_failure(error.to_string()))?;
-        for parent in dir.ancestors().skip(1).take(3) {
-            sync_dir(parent)?;
-        }
         let expected = names
             .iter()
             .map(|name| {
@@ -227,15 +236,11 @@ impl<'a> Job<'a> {
     }
 }
 
-/// One durable stage record: the file and then its directory are synced,
-/// which also persists the entries of the artifacts renamed into it before;
-/// their unsynced contents are verified on every read.
+/// The settled stage record: the file and then its directory are synced
+/// ([`crate::ast_graph::durable`]), which also orders the entries of the
+/// artifacts renamed into it before; their unsynced contents are verified on
+/// every read.
 pub(super) fn durable_write(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
-    octocode_io::atomic::write_atomic(path, bytes, true)
+    crate::ast_graph::durable::write(path, bytes)
         .map_err(|error| write_failure(format!("cannot commit graph checkpoint: {error}")))
-}
-
-pub(super) fn sync_dir(path: &Path) -> Result<(), ToolError> {
-    octocode_io::atomic::sync_dir(path)
-        .map_err(|error| write_failure(format!("cannot sync graph checkpoint directory: {error}")))
 }

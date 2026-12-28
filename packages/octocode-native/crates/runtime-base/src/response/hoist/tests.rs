@@ -19,8 +19,7 @@ fn plan(omit: Vec<Omit>, holders: Vec<Holder>, batch: Batch) -> Plan {
         omit,
         holders,
         batch,
-        refs: Vec::new(),
-        outline: Vec::new(),
+        ..Plan::default()
     }
 }
 
@@ -47,6 +46,17 @@ fn recovered(plan: &Plan, envelope: &Value, row: usize, path: &[String]) -> Opti
     let data = &envelope["results"][row]["data"];
     if let Some(value) = data.pointer(&crate::json_pointer::of(path)) {
         return Some(value.clone());
+    }
+    // A hit the stage wrote as a hit string reads back from it.
+    if let Some(at) = path.iter().position(|step| step == "matches")
+        && path.len() > at + 2
+        && let Some(Value::String(text)) = data.pointer(&crate::json_pointer::of(&path[..at + 2]))
+        && let Some(value) = crate::response::symbol_outline::hit_row(text).and_then(|hit| {
+            hit.pointer(&crate::json_pointer::of(&path[at + 2..]))
+                .cloned()
+        })
+    {
+        return Some(value);
     }
     for entry in &plan.omit {
         let Some(bound) = bound_by(&entry.at, path) else {
@@ -247,14 +257,14 @@ fn keyed_group(by: &str, fields: &[&str]) -> Keyed {
 /// as text, the one stating every row on its own.
 #[test]
 fn repeated_rows_are_stated_as_each_alone() {
-    let tool = ToolId::AstSearch;
+    let tool = ToolId::StructureSearch;
     let row = |path: &str, handle: &str| {
         json!({"index": 0, "data": {"files": [{"path": path, "symbols": [
             {"line": 3, "kind": "function", "symbolName": "run", "end": 9},
             {"line": 12, "kind": "struct", "symbolName": "Plan", "end": 20, "members": [
                 {"line": 13, "kind": "field", "symbolName": "omit"}
             ]}
-        ]}], "next": {"nextPage": {"kind": "continue", "tool": "astSearch", "input": {"cursor": handle}}}}})
+        ]}], "next": {"nextPage": {"kind": "continue", "tool": "structureSearch", "input": {"cursor": handle}}}}})
     };
     let mut rows = vec![
         row("a.rs", "h0"),
@@ -306,5 +316,293 @@ fn rows_are_compared_as_executed_text() {
     assert_eq!(
         same_data(&rows, false),
         vec![None, None, None, None, Some(1), None, None, None]
+    );
+}
+
+/// A hit on its declaration's own line names nothing a reader lacks: the
+/// declaration row states that line, so the hit leaves its `declares` tag
+/// out; a hit inside a declaration keeps `in`, and one that declares a
+/// declaration on another line keeps `declares`.
+#[test]
+fn a_hit_on_its_declarations_line_leaves_declares_out() {
+    let mut data = json!({"files": [{
+        "path": "src/key_order.rs",
+        "declarations": [
+            {"symbolName": "reorder", "kind": "function", "line": 254, "endLine": 274},
+            {"symbolName": "Pass", "kind": "struct", "line": 160, "endLine": 164}
+        ],
+        "matches": [
+            {"line": 254, "value": "fn reorder() {", "declaration": 0},
+            {"line": 260, "value": "x", "enclosing": 0},
+            {"line": 158, "value": "#[derive(Debug)]", "declaration": 1}
+        ]
+    }]});
+    let data = data.as_object_mut().expect("data");
+    apply_on(crate::id::ToolId::LocalSearch, data);
+    assert_eq!(
+        data["files"][0]["matches"],
+        json!([
+            "254:fn reorder() {",
+            "260:x (in 0)",
+            "158:#[derive(Debug)] (declares 1)"
+        ]),
+        "{data:?}"
+    );
+    assert_eq!(
+        data["files"][0]["declarations"],
+        json!(["254-274:function reorder", "160-164:struct Pass"]),
+        "a declaration another hit names by index keeps its name"
+    );
+}
+
+/// `in N` answers "which declaration is this hit in" in one step: only an
+/// entry no hit names by index leaves its name to the hit that opens it.
+/// A window several hits share says which declaration holds each by index or
+/// not at all, so a declaration it opens keeps its name; a match over
+/// several lines is one hit.
+#[test]
+fn only_an_entry_no_hit_refers_to_leaves_its_name_out() {
+    let entries = |matches: serde_json::Value| {
+        let mut data = json!({"files": [{
+            "path": "src/a.rs",
+            "declarations": [
+                {"symbolName": "outer", "kind": "function", "line": 1, "endLine": 9},
+                {"symbolName": "inner", "kind": "function", "line": 3, "endLine": 5}
+            ],
+            "matches": matches
+        }]});
+        let data = data.as_object_mut().expect("data");
+        apply_on(crate::id::ToolId::LocalSearch, data);
+        data["files"][0]["declarations"].clone()
+    };
+    let outer = json!({"line": 1, "value": "fn outer() {", "declaration": 0});
+    let inner = json!({"line": 3, "value": "fn inner() {", "declaration": 1});
+    assert_eq!(
+        entries(json!([outer, inner])),
+        json!(["1-9:function", "3-5:function"])
+    );
+    let mut held = inner.clone();
+    held["enclosing"] = json!(0);
+    assert_eq!(
+        entries(json!([outer, held])),
+        json!(["1-9:function outer", "3-5:function"]),
+        "`in 0`"
+    );
+    assert_eq!(
+        entries(
+            json!([outer, {"line": 4, "value": "x", "enclosing": [0, 1], "matchedLines": [4, 7]}, inner])
+        ),
+        json!(["1-9:function outer", "3-5:function inner"]),
+        "an index per hit line"
+    );
+    assert_eq!(
+        entries(json!([{
+            "line": 1, "value": "1:fn outer() {\n2:    x();", "declaration": 0, "matchedLines": [1, 2]
+        }])),
+        json!(["1-9:function outer", "3-5:function inner"]),
+        "a window two hits share"
+    );
+    assert_eq!(
+        entries(json!([{
+            "line": 1, "endLine": 2, "value": "1:fn outer() {\n2:    x();", "declaration": 0
+        }])),
+        json!(["1-9:function", "3-5:function inner"]),
+        "one match over two lines"
+    );
+}
+
+/// An entry leaves its name to its hit only where the line itself says which
+/// of its words is the declared one: the word its declaration head
+/// introduces, or the only one it holds. A line that spells another
+/// identifier the declaration could be keeps the entry's name.
+#[test]
+fn a_line_that_does_not_single_out_the_name_keeps_it() {
+    let entry = |kind: &str, name: &str, line: &str| {
+        let mut data = json!({"files": [{
+            "path": "a",
+            "declarations": [{"symbolName": name, "kind": kind, "line": 1, "endLine": 3}],
+            "matches": [{"line": 1, "value": line, "declaration": 0}]
+        }]});
+        let data = data.as_object_mut().expect("data");
+        apply_on(crate::id::ToolId::LocalSearch, data);
+        assert_eq!(
+            data["files"][0]["matches"],
+            json!([format!("1:{line}")]),
+            "{line}"
+        );
+        data["files"][0]["declarations"][0].clone()
+    };
+    for (kind, name, line) in [
+        ("impl", "Config", "impl Display for Config {"),
+        ("variable", "bar", "export { foo as bar };"),
+        ("type", "Bar", "typedef struct Foo Bar;"),
+        ("method", "other", "  other(inner: string) {}"),
+        ("function", "main", "int main(void) {"),
+    ] {
+        assert_eq!(
+            entry(kind, name, line),
+            format!("1-3:{kind} {name}"),
+            "{line}"
+        );
+    }
+    for (kind, name, line) in [
+        ("function", "merge", "pub(crate) fn merge<T>(a: T) -> T {"),
+        (
+            "class",
+            "Merge",
+            "export default class Merge extends Base {",
+        ),
+        ("method", "Merge", "func (r *T) Merge(x int) {"),
+        ("impl", "Config", "impl Config {"),
+        ("method", "inner", "  inner() {"),
+        ("enumMember", "Red", "  Red,"),
+        ("section", "Design notes", "## Design notes"),
+        ("function", "größe_λ", "fn größe_λ() {"),
+    ] {
+        assert_eq!(entry(kind, name, line), format!("1-3:{kind}"), "{line}");
+    }
+}
+
+/// A line that opens several declarations says by no kind which of them a hit
+/// declares: the hit keeps `declares N` and the entry its name. The file
+/// entry shows it by two entries on the line or two rows of it; a tool whose
+/// line opens one the entry does not list says so with a one-item array,
+/// published as the index.
+#[test]
+fn a_line_that_opens_several_declarations_keeps_the_index_and_the_name() {
+    let stated = |tool, declarations: Value, matches: Value| {
+        let mut data = json!({"files": [{
+            "path": "a.ts", "declarations": declarations, "matches": matches
+        }]});
+        let data = data.as_object_mut().expect("data");
+        apply_on(tool, data);
+        data["files"][0].clone()
+    };
+    let alpha = json!({"symbolName": "alpha", "kind": "constant", "line": 1, "endLine": 1});
+    let beta = json!({"symbolName": "beta", "kind": "constant", "line": 1, "endLine": 1});
+    let line = "const alpha = 1, beta = 2;";
+    for tool in [crate::id::ToolId::LocalSearch, crate::id::ToolId::LspSearch] {
+        assert_eq!(
+            stated(
+                tool,
+                json!([beta]),
+                json!([{"line": 1, "value": line, "declaration": [0]}])
+            ),
+            json!({
+                "path": "a.ts",
+                "declarations": ["1:constant beta"],
+                "matches": ["1:const alpha = 1, beta = 2; (declares 0)"]
+            }),
+            "{tool:?}: the line opens one the entry does not list"
+        );
+        assert_eq!(
+            stated(
+                tool,
+                json!([alpha, beta]),
+                json!([{"line": 1, "value": line, "enclosing": 0, "declaration": 1}])
+            ),
+            json!({
+                "path": "a.ts",
+                "declarations": ["1:constant alpha", "1:constant beta"],
+                "matches": ["1:const alpha = 1, beta = 2; (in 0, declares 1)"]
+            }),
+            "{tool:?}: two entries on the line"
+        );
+        assert_eq!(
+            stated(
+                tool,
+                json!([alpha]),
+                json!([
+                    {"line": 1, "column": 7, "value": "const alpha", "declaration": 0},
+                    {"line": 1, "column": 900, "value": "needle()"}
+                ])
+            ),
+            json!({
+                "path": "a.ts",
+                "declarations": ["1:constant alpha"],
+                "matches": ["1:const alpha (declares 0, col 7)", "1:needle() (col 900)"]
+            }),
+            "{tool:?}: two rows of the line"
+        );
+    }
+}
+
+/// The rule is localSearch's alone: a lspSearch or structureSearch reader
+/// is told no entry without a name, so each of theirs keeps it.
+#[test]
+fn the_other_hit_tools_keep_every_declaration_name() {
+    for tool in [
+        crate::id::ToolId::LspSearch,
+        crate::id::ToolId::StructureSearch,
+    ] {
+        let mut data = json!({"files": [{
+            "path": "src/a.rs",
+            "declarations": [{"symbolName": "outer", "kind": "function", "line": 1, "endLine": 9}],
+            "matches": [{"line": 1, "value": "fn outer() {", "declaration": 0}]
+        }]});
+        let data = data.as_object_mut().expect("data");
+        apply_on(tool, data);
+        assert_eq!(
+            data["files"][0]["declarations"],
+            json!(["1-9:function outer"]),
+            "{tool:?}: {data:?}"
+        );
+        assert_eq!(
+            data["files"][0]["matches"],
+            json!(["1:fn outer() {"]),
+            "{tool:?}: {data:?}"
+        );
+    }
+}
+
+/// A declaration a hit opens on its own line states only what that line
+/// does not: its span and kind, and its name only when the hit's own line
+/// does not spell it as a word (identifier characters, `_` and `$`
+/// included, end a word). A hit declaring from another line (an attribute,
+/// a decorator) keeps `declares` and the whole entry; so does a name only a
+/// context row of the hit's window spells, and a hit whose text is not shown.
+#[test]
+fn a_self_declared_entry_leaves_out_the_name_its_line_spells() {
+    let declaration = |name: &str, kind: &str, line: u64, end: u64| json!({"symbolName": name, "kind": kind, "line": line, "endLine": end});
+    let mut data = json!({"files": [{
+        "path": "src/a.ts",
+        "declarations": [
+            declaration("reorder", "function", 254, 274),
+            declaration("Pass", "struct", 160, 164),
+            declaration("get", "function", 300, 302),
+            declaration("$get", "constant", 310, 310),
+            declaration("helper", "function", 320, 330),
+            declaration("anonymous", "function", 340, 344),
+            declaration("term", "function", 350, 352)
+        ],
+        "matches": [
+            {"line": 254, "value": "fn reorder() {", "declaration": 0},
+            {"line": 158, "value": "#[derive(Debug)]", "declaration": 1},
+            {"line": 300, "value": "function get_x() { return $get }", "declaration": 2},
+            {"line": 310, "value": "const $get = 1;", "declaration": 3},
+            {"line": 320, "value": "319-// helper below\n320:function other() {", "declaration": 4},
+            {"line": 340, "value": "export default () => {", "declaration": 5},
+            {"line": 350, "declaration": 6}
+        ]
+    }]});
+    let data = data.as_object_mut().expect("data");
+    apply_on(crate::id::ToolId::LocalSearch, data);
+    assert_eq!(
+        data["files"][0]["declarations"],
+        json!([
+            "254-274:function",
+            "160-164:struct Pass",
+            "300-302:function get",
+            "310:constant",
+            "320-330:function helper",
+            "340-344:function anonymous",
+            "350-352:function term"
+        ]),
+        "{data:?}"
+    );
+    assert_eq!(
+        data["files"][0]["matches"][1],
+        json!("158:#[derive(Debug)] (declares 1)"),
+        "{data:?}"
     );
 }

@@ -35,10 +35,11 @@ pub(super) fn convention_rule(
         return Some("executable script");
     }
     // C-family and assembly sources are linker inputs, never `#include`d:
-    // each translation unit is a root, so only headers can be unreachable.
+    // each translation unit (a C++ module interface unit too) is a root, so
+    // only headers and included bodies can be unreachable.
     if matches!(
         ext,
-        "c" | "cc" | "cpp" | "cxx" | "cu" | "m" | "mm" | "s" | "asm" | "S"
+        "c" | "cc" | "cpp" | "cxx" | "cppm" | "ixx" | "cu" | "m" | "mm" | "s" | "asm" | "S"
     ) {
         return Some("compilation unit");
     }
@@ -140,9 +141,10 @@ impl Workspace {
         for out in BUILD_OUTPUT_DIRS.iter().map(|dir| format!("{dir}/")) {
             if let Some(pos) = stem.find(&out)
                 && (pos == 0 || stem.as_bytes()[pos - 1] == b'/')
+                && let (Some(head), Some(tail)) = (stem.get(..pos), stem.get(pos + out.len()..))
             {
-                stems.push(format!("{}src/{}", &stem[..pos], &stem[pos + out.len()..]));
-                stems.push(format!("{}{}", &stem[..pos], &stem[pos + out.len()..]));
+                stems.push(format!("{head}src/{tail}"));
+                stems.push(format!("{head}{tail}"));
             }
         }
         for candidate in &stems {

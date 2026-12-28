@@ -6,6 +6,7 @@ import { DIE_WITH_PARENT } from '../fixtures/die-with-parent.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import {
   existsSync,
   mkdirSync,
@@ -20,14 +21,15 @@ import {
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { performance } from 'node:perf_hooks';
 import { promisify } from 'node:util';
-import { chrome, closeChrome, connectStdio } from '../../dist/runtime.js';
+import { chrome, closeChrome } from '../../dist/runtime.js';
+import { connectStdio } from '../fixtures/mcp-client.mjs';
 import {
   RUN_DIR_MAX_AGE_DAYS,
   pruneOldRunDirs,
 } from '../../dist/engine/sandbox-staging.mjs';
 import { withPortLock } from '../../dist/engine/port-lock.mjs';
+import { updateSessionMeta } from '../../dist/engine/session-meta.mjs';
 import { freePortText as freePort } from '../fixtures/free-port.mjs';
 
 const runExec = promisify(execFile);
@@ -196,6 +198,12 @@ await withPortLock(port, async () => {
   const stubCwd = realpathSync(
     mkdtempSync(join(tmpdir(), 'octo-debugger-stub-'))
   );
+  // The stub stands for a browser the user let this workspace attach to (open with attach and acknowledge).
+  updateSessionMeta(
+    stubPort,
+    { browserEndpoint: '/devtools/browser/fake' },
+    stubCwd
+  );
   const prevCwd = process.cwd();
   process.chdir(stubCwd);
   try {
@@ -222,7 +230,7 @@ await withPortLock(port, async () => {
 });
 
 test(
-  'warm sandboxed runner executes fast under --permission and closeChrome/MCP/deleted-cwd clean up Chrome processes',
+  'warm sandboxed runner reuses one worker under --permission and closeChrome/MCP/deleted-cwd clean up Chrome processes',
   { skip: skipChrome, timeout: 240000 },
   async () => {
     const web = spawn(
@@ -308,30 +316,42 @@ test(
         proxyPidA = proxyState.pid;
         assert.ok(proxyPidA > 0 && alive(proxyPidA));
 
-        // First call warms the sandboxed worker; subsequent calls run over IPC with zero spawns.
-        const tCold0 = performance.now();
-        const firstTargets = await chrome.tabs({
-          port: portA,
-        });
-        const coldMs = performance.now() - tCold0;
-        assert.equal(firstTargets.ok, true);
-
-        const warmLatencies = [];
-        for (let i = 0; i < 4; i++) {
-          const t0 = performance.now();
-          const tReply = await chrome.tabs({ port: portA });
-          warmLatencies.push(performance.now() - t0);
-          assert.equal(tReply.ok, true);
+        // First call warms the sandboxed worker; subsequent calls run over IPC with zero spawns. Every process this
+        // test process starts is published on node:child_process's diagnostics channel, so the counts are exact.
+        const started = [];
+        const onStart = ({ process: child }) => started.push(child);
+        subscribe('child_process', onStart);
+        try {
+          const firstTargets = await chrome.tabs({
+            port: portA,
+          });
+          assert.equal(firstTargets.ok, true);
+          const warmWorkers = started.filter(child =>
+            child.spawnargs?.some(arg => arg.endsWith('warm-runner.mjs'))
+          );
+          assert.equal(
+            warmWorkers.length,
+            1,
+            'the first call starts one warm worker'
+          );
+          const startedBeforeWarm = started.length;
+          for (let i = 0; i < 4; i++) {
+            const tReply = await chrome.tabs({ port: portA });
+            assert.equal(tReply.ok, true);
+          }
+          assert.deepEqual(
+            started.slice(startedBeforeWarm).map(child => child.spawnargs),
+            [],
+            'later calls start no process: they run on the warm worker'
+          );
+          assert.equal(
+            warmWorkers[0].exitCode ?? warmWorkers[0].signalCode,
+            null,
+            'the warm worker the first call started is still running'
+          );
+        } finally {
+          unsubscribe('child_process', onStart);
         }
-        const warmMedianMs = warmLatencies.toSorted((a, b) => a - b)[1];
-        assert.ok(
-          warmMedianMs < coldMs,
-          `expected warm median (${warmMedianMs.toFixed(1)}ms) < cold start (${coldMs.toFixed(1)}ms)`
-        );
-        assert.ok(
-          warmMedianMs < 60,
-          `expected warm targets call under 60ms, got ${warmMedianMs.toFixed(1)}ms`
-        );
 
         // Exercise run (including same-origin inline frame.url + SPA relative after.url), cdp, snapshot, and screenshot through the warm worker.
         const runReply = await chrome.run({

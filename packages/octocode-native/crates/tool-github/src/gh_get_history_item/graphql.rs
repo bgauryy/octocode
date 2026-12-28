@@ -15,6 +15,8 @@ use octocode_github::{GraphQlError, ProviderError, RequestContext};
 use serde_json::{Value, json};
 
 mod document;
+#[cfg(test)]
+pub(super) use document::MAX_NODES_IDS;
 mod errors;
 mod projection;
 #[cfg(test)]
@@ -23,7 +25,8 @@ mod tests;
 use document::{
     COMMITS, CONNECTION_PAGE, Connection, DISCUSSION, FILES, REVIEWS, pull_request_document,
 };
-use errors::error_field;
+pub(in crate::gh_get_history_item) use errors::error_field;
+pub(super) use projection::actor_login;
 pub(super) use projection::{
     GraphqlCollection, map_graphql_comments, map_graphql_commits, map_graphql_files,
     map_graphql_reviews,
@@ -48,7 +51,8 @@ pub(super) struct GraphqlPr {
 /// cursor at a time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct GraphqlWants {
-    pub(super) body: bool,
+    /// The requested header counts include filtered sections loaded by REST.
+    sections: super::Sections,
     pub(super) files: bool,
     pub(super) discussion: bool,
     pub(super) reviews: bool,
@@ -63,8 +67,10 @@ impl GraphqlWants {
         let unmatched = super::text::needle(query).is_none();
         let everyone = gh_get_history_item_query::bots(query);
         Self {
-            body: wants.has(Section::Body),
+            sections: wants,
+            // GraphQL file nodes carry no patch, which hunk headers are read from.
             files: wants.lists_files()
+                && !wants.has(Section::Hunks)
                 && unmatched
                 && !gh_get_history_item_query::has_file_filter(&query.query),
             discussion: wants.has(Section::Comments) && unmatched && everyone,
@@ -88,7 +94,10 @@ pub(super) fn graphql_complete_collection_eligible(query: &HistoryItemRequest) -
     if gh_get_history_item_query::operation(query) != ItemOperation::PullRequest {
         return false;
     }
+    // A path-scoped review must check the raw inline count before filtering.
+    // Only the REST header counts individual comments rather than threads.
     if gh_get_history_item_query::page(query).unwrap_or(1) > 1
+        || gh_get_history_item_query::review_path(query).is_some()
         || query.sections().has(Section::Patches)
     {
         return false;
@@ -99,9 +108,9 @@ pub(super) fn graphql_complete_collection_eligible(query: &HistoryItemRequest) -
 /// The GraphQL document and variables of `query`'s first-page read: what
 /// [`graphql_pull_request`] sends, and what a batch's warm-up answers for it
 /// ([`warm_pull_requests`]). `None` without a pull-request number.
-fn first_page_read(query: &HistoryItemRequest) -> Option<(String, Value)> {
+fn first_page_read(query: &HistoryItemRequest, wants: GraphqlWants) -> Option<(String, Value)> {
     let number = gh_get_history_item_query::number(query)?;
-    let (document, bound) = pull_request_document(&GraphqlWants::of(query));
+    let (document, bound) = pull_request_document(&wants);
     let mut variables = json!({
         "owner": gh_get_history_item_query::owner(query),
         "repo": gh_get_history_item_query::repo(query),
@@ -128,13 +137,108 @@ pub(super) fn summary_read(query: &HistoryItemRequest) -> Option<(String, Value)
     ))
 }
 
+/// Result of counting bot-written entries across a summary read's discussion
+/// sections ([`bot_entries`]).
+pub(super) struct BotEntriesOutcome {
+    /// The summary row's `botEntries`, or `None` when no counted section holds
+    /// bot entries.
+    pub(super) entries: Option<Value>,
+    /// `true` when inline review threads held bot comments whose bodies could
+    /// not all be read by node id (`botEntries.reviewComments` was dropped
+    /// rather than stating an uncounted `chars`).
+    pub(super) inline_unread: bool,
+}
+
+/// Reads the bodies of `bots` (bot-written inline review comments from a
+/// summary's `reviewThreads`) by GraphQL node id in chunks of
+/// [`document::MAX_NODES_IDS`], returning the total characters of their shown
+/// bodies ([`crate::gh_shared::shown_body::body`]). `None` when any entry lacks a valid
+/// id, a request fails or reports GraphQL `errors`, or any requested node comes
+/// back null or without a string `body`. A cancelled or timed-out request fails
+/// the read.
+async fn read_bot_review_comment_bodies(
+    source: &Source<'_>,
+    bots: &[&Value],
+    context: &RequestContext,
+) -> Result<Option<usize>, ProviderError> {
+    let Some(ids) = bots
+        .iter()
+        .map(|entry| super::util::str_at(entry, "/id").filter(|id| !id.is_empty()))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    let unique = ids
+        .iter()
+        .copied()
+        .filter(|id| seen.insert(*id))
+        .collect::<Vec<_>>();
+    let mut bodies = std::collections::HashMap::with_capacity(unique.len());
+    for chunk in unique.chunks(document::MAX_NODES_IDS) {
+        // `execute_pull_request_graphql` gives `nodes(ids:)` the same in-flight
+        // deduplication and pull-request reuse window (`PULL_REQUEST_REUSE_WINDOW`
+        // or REST `max-age`) as the summary read itself: GraphQL POST responses
+        // carry no HTTP `max-age`, so bare `execute_graphql` would re-fetch on
+        // every repeated summary read inside the window, while permanent object
+        // pinning would miss a bot editing its comment after the window expires.
+        let page = match source
+            .execute_pull_request_graphql(
+                document::BOT_REVIEW_COMMENT_BODIES_DOCUMENT,
+                json!({ "ids": chunk }),
+                context,
+            )
+            .await
+        {
+            Ok(page) if page.errors.is_empty() => page,
+            Ok(_) => return Ok(None),
+            Err(error) if error.is_cancelled_or_timed_out() => return Err(error),
+            Err(_) => return Ok(None),
+        };
+        for node in page
+            .data
+            .as_ref()
+            .and_then(|data| data.get("nodes"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let (Some(id), Some(body)) = (
+                super::util::str_at(node, "/id"),
+                super::util::str_at(node, "/body"),
+            ) {
+                bodies.insert(id.to_owned(), body.to_owned());
+            }
+        }
+        if chunk.iter().any(|id| !bodies.contains_key(*id)) {
+            return Ok(None);
+        }
+    }
+    Ok(ids
+        .iter()
+        .map(|id| {
+            bodies
+                .get(*id)
+                .map(|body| crate::gh_shared::shown_body::body(body).chars().count())
+        })
+        .sum())
+}
+
 /// What bots and apps wrote in each discussion section of the pull request
 /// `pr` (a summary read's GraphQL answer), as the summary row's `botEntries`:
-/// per section with any, `count` entries and the `chars` of their bodies. A
-/// section GraphQL listed in part (past its first page) also states the
-/// entries `counted`, so the count never reads as the whole section's.
-/// `None` when no bot wrote an entry among those counted.
-pub(super) fn bot_entries(pr: &Value) -> Option<Value> {
+/// per section with any, `count` entries and the `chars` of their bodies as
+/// a section read shows them ([`crate::gh_shared::shown_body::body`]). Inline review
+/// comments select only `id` and `author` in the summary document, so bot
+/// inline bodies are fetched by node id ([`read_bot_review_comment_bodies`]);
+/// when that read fails or a node is missing, `reviewComments` is omitted and
+/// [`BotEntriesOutcome::inline_unread`] flags the gap. A section GraphQL listed
+/// in part (past its first page) also states the entries `counted`, so the
+/// count never reads as the whole section's.
+pub(super) async fn bot_entries(
+    source: &Source<'_>,
+    pr: &Value,
+    context: &RequestContext,
+) -> Result<BotEntriesOutcome, ProviderError> {
     fn entries(connection: &Value) -> &[Value] {
         connection
             .get("nodes")
@@ -161,12 +265,13 @@ pub(super) fn bot_entries(pr: &Value) -> Option<Value> {
         .sum::<Option<u64>>()
         .filter(|_| total(&pr["reviewThreads"]) == Some(threads.len() as u64));
     let mut sections = serde_json::Map::new();
+    let mut inline_unread = false;
     for (section, key) in [
         (Section::Comments, "comments"),
         (Section::ReviewComments, ""),
         (Section::Reviews, "reviews"),
     ] {
-        let (listed, total) = match section {
+        let (listed, section_total) = match section {
             Section::ReviewComments => (inline.clone(), inline_total),
             _ => (entries(&pr[key]).iter().collect(), total(&pr[key])),
         };
@@ -174,18 +279,32 @@ pub(super) fn bot_entries(pr: &Value) -> Option<Value> {
         if bots.is_empty() {
             continue;
         }
-        let chars = bots
-            .iter()
-            .map(|entry| super::util::str_at(entry, "/body").map_or(0, |body| body.chars().count()))
-            .sum::<usize>();
+        let chars = if section == Section::ReviewComments {
+            let Some(chars) = read_bot_review_comment_bodies(source, &bots, context).await? else {
+                inline_unread = true;
+                continue;
+            };
+            chars
+        } else {
+            bots.iter()
+                .map(|entry| {
+                    super::util::str_at(entry, "/body").map_or(0, |body| {
+                        crate::gh_shared::shown_body::body(body).chars().count()
+                    })
+                })
+                .sum::<usize>()
+        };
         let mut counts = json!({"count": bots.len(), "chars": chars});
         // Listed in part: the counts cover only the entries examined.
-        if total != Some(listed.len() as u64) {
+        if section_total != Some(listed.len() as u64) {
             counts["counted"] = json!(listed.len());
         }
         sections.insert(section.to_string(), counts);
     }
-    (!sections.is_empty()).then_some(Value::Object(sections))
+    Ok(BotEntriesOutcome {
+        entries: (!sections.is_empty()).then_some(Value::Object(sections)),
+        inline_unread,
+    })
 }
 
 /// A batch row GraphQL can serve: what its own read would send, and what
@@ -206,9 +325,10 @@ impl PullRequestWarm {
     pub fn of(query: &Value) -> Option<Self> {
         let query = HistoryItemRequest::from_row(query).ok()?;
         let summary = gh_get_history_item_query::operation(&query) == ItemOperation::PullRequest
-            && query.sections().is_empty();
+            && query.sections().has(Section::Stats);
         let (wants, (document, variables)) = if graphql_complete_collection_eligible(&query) {
-            (Some(GraphqlWants::of(&query)), first_page_read(&query)?)
+            let wants = GraphqlWants::of(&query);
+            (Some(wants), first_page_read(&query, wants)?)
         } else if summary {
             (None, summary_read(&query)?)
         } else {
@@ -242,10 +362,23 @@ pub async fn warm_pull_requests(
     memo: &octocode_github::RefMemo,
     context: &RequestContext,
 ) {
+    // Not gated on quota coverage: the rows read GraphQL on their own when it
+    // is available, so one aliased request is never more than they would send.
     if rows.len() < 2
         || context.resolved_credential().is_none()
         || !transport.graphql_available(context)
     {
+        return;
+    }
+    // A row with a fresh answer should read it through the usual path,
+    // which records its age and evidence. A single miss asks for itself.
+    let rows = rows
+        .iter()
+        .filter(|row| {
+            !transport.answers_pull_request_unasked(&row.document, &row.variables, context)
+        })
+        .collect::<Vec<_>>();
+    if rows.len() < 2 {
         return;
     }
     let wants = rows.iter().map(|row| row.wants).collect::<Vec<_>>();
@@ -267,6 +400,9 @@ pub async fn warm_pull_requests(
     else {
         return;
     };
+    if page.restricted {
+        return;
+    }
     let alias_of = |error: &GraphQlError| {
         error
             .path
@@ -331,10 +467,25 @@ pub(super) async fn graphql_pull_request(
     if !source.graphql_available(context) {
         return Ok(None);
     }
-    let Some((document, variables)) = first_page_read(query) else {
+    // A complete inventory is enough to filter or page locally. On a cold
+    // scoped read keep REST's parallel plan. A text search needs patches.
+    let reuse_inventory = !graphql_complete_collection_eligible(query);
+    let mut wants = GraphqlWants::of(query);
+    if reuse_inventory {
+        if wants.sections != super::Sections::of([Section::Files])
+            || gh_get_history_item_query::review_path(query).is_some()
+            || super::text::needle(query).is_some()
+        {
+            return Ok(None);
+        }
+        wants.files = true;
+    }
+    let Some((document, variables)) = first_page_read(query, wants) else {
         return Ok(None);
     };
-    let wants = GraphqlWants::of(query);
+    if reuse_inventory && !source.answers_pull_request_unasked(&document, &variables, context) {
+        return Ok(None);
+    }
     let mut page = source
         .execute_pull_request_graphql(&document, variables.clone(), context)
         .await?;
@@ -345,6 +496,18 @@ pub(super) async fn graphql_pull_request(
         .map(Value::take)
         .unwrap_or(Value::Null);
     if pr.is_null() {
+        return Ok(None);
+    }
+    // A prefix cannot prove a filtered count or an absence. Require an
+    // explicit end and matching total before considering a saved inventory.
+    if reuse_inventory
+        && (!page.errors.is_empty()
+            || pr.pointer("/files/pageInfo/hasNextPage") != Some(&Value::Bool(false))
+            || !pr
+                .pointer("/files/nodes")
+                .and_then(Value::as_array)
+                .is_some_and(|nodes| pr["changedFiles"].as_u64() == Some(nodes.len() as u64)))
+    {
         return Ok(None);
     }
     let collection_page = gh_get_history_item_query::collection_page_size(query);
@@ -427,9 +590,12 @@ pub(super) async fn graphql_pull_request(
             *slot = GraphqlCollection::Incomplete;
         }
     }
+    let [files, discussion, reviews, commits] = states;
+    if reuse_inventory && files != GraphqlCollection::Complete {
+        return Ok(None);
+    }
     // Redacted whole, before any row is mapped, filtered or windowed.
     source.redact_bodies(&mut pr)?;
-    let [files, discussion, reviews, commits] = states;
     Ok(Some(GraphqlPr {
         files,
         discussion,

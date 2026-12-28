@@ -72,6 +72,15 @@ test(
       assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
       assert.match(accepted.stdout, /JS_DIALOG alert "x" accepted/);
       assert.doesNotMatch(accepted.stdout, /JS_DIALOG[^\n]*dismissed/);
+      const objectForm = plan({ dialog: { accept: true } });
+      assert.equal(objectForm.status, 0, objectForm.stdout + objectForm.stderr);
+      assert.match(objectForm.stdout, /JS_DIALOG alert "x" accepted/);
+      const badObject = plan({ dialog: { accept: 'yes' } });
+      assert.notEqual(badObject.status, 0);
+      assert.match(
+        badObject.stdout + badObject.stderr,
+        /dialog must be accept/
+      );
       const bad = plan({ dialog: 'ignore' });
       assert.notEqual(bad.status, 0);
       assert.match(bad.stdout + bad.stderr, /dialog must be accept or dismiss/);

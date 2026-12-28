@@ -1,0 +1,284 @@
+[
+  {
+    "id": "p1",
+    "task": "compare",
+    "clean": true,
+    "bytes": 3732,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true,
+    "rejectsBothFailed": false
+  },
+  {
+    "id": "p2",
+    "task": "compare",
+    "clean": true,
+    "bytes": 3830,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": false,
+    "rejectsBothFailed": true
+  },
+  {
+    "id": "p3",
+    "task": "compare",
+    "clean": true,
+    "bytes": 3469,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": false,
+    "rejectsBothFailed": false
+  },
+  {
+    "id": "r1",
+    "task": "graph",
+    "clean": true,
+    "bytes": 7366,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "r2",
+    "task": "graph",
+    "clean": true,
+    "bytes": 7053,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "r3",
+    "task": "graph",
+    "clean": true,
+    "bytes": 7796,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "r4",
+    "task": "graph",
+    "clean": true,
+    "bytes": 7683,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "r5",
+    "task": "graph",
+    "clean": true,
+    "bytes": 8517,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "r6",
+    "task": "graph",
+    "clean": true,
+    "bytes": 8005,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "f1",
+    "task": "graph",
+    "clean": true,
+    "bytes": 8097,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "f2",
+    "task": "graph",
+    "clean": true,
+    "bytes": 7819,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "f3",
+    "task": "graph",
+    "clean": true,
+    "bytes": 8498,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "r1",
+    "task": "logic",
+    "clean": true,
+    "bytes": 4576,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "r2",
+    "task": "logic",
+    "clean": true,
+    "bytes": 3904,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "r3",
+    "task": "logic",
+    "clean": true,
+    "bytes": 3628,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "r4",
+    "task": "logic",
+    "clean": true,
+    "bytes": 4008,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "r5",
+    "task": "logic",
+    "clean": true,
+    "bytes": 4528,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "r6",
+    "task": "logic",
+    "clean": true,
+    "bytes": 4542,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "f1",
+    "task": "logic",
+    "clean": true,
+    "bytes": 4367,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "f2",
+    "task": "logic",
+    "clean": true,
+    "bytes": 3811,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "f3",
+    "task": "logic",
+    "clean": true,
+    "bytes": 4150,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true
+  },
+  {
+    "id": "r1",
+    "task": "rows",
+    "clean": true,
+    "bytes": 4502,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": false,
+    "detectsLostPath": true
+  },
+  {
+    "id": "r2",
+    "task": "rows",
+    "clean": true,
+    "bytes": 4469,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": false,
+    "detectsLostPath": true
+  },
+  {
+    "id": "r3",
+    "task": "rows",
+    "clean": true,
+    "bytes": 4631,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": false,
+    "detectsLostPath": true
+  },
+  {
+    "id": "r4",
+    "task": "rows",
+    "clean": true,
+    "bytes": 4755,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": false,
+    "detectsLostPath": true
+  },
+  {
+    "id": "r5",
+    "task": "rows",
+    "clean": true,
+    "bytes": 4937,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": false,
+    "detectsLostPath": true
+  },
+  {
+    "id": "r6",
+    "task": "rows",
+    "clean": true,
+    "bytes": 4545,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": false,
+    "detectsLostPath": true
+  },
+  {
+    "id": "f1",
+    "task": "rows",
+    "clean": true,
+    "bytes": 5668,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true,
+    "detectsLostPath": true
+  },
+  {
+    "id": "f2",
+    "task": "rows",
+    "clean": true,
+    "bytes": 4875,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true,
+    "detectsLostPath": true
+  },
+  {
+    "id": "f3",
+    "task": "rows",
+    "clean": true,
+    "bytes": 5057,
+    "detected": 10,
+    "missed": [],
+    "toleratesMetadata": true,
+    "detectsLostPath": true
+  }
+]

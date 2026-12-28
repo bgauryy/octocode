@@ -39,7 +39,7 @@ test('health stays read-only under a writer, omits bodies, and treats passive wa
 test('health reports uncertain, stalled and expired action work without replay or missing fanout pages',t=>{
   const f=fixture(t),c=f.call('join',{name:'third',vendor:'raw'}).id;
   const notice=f.call("send_message",{to: '*', parts: [{ text: 'Shared work' }], wake:'action',reasoning:'Validate operational visibility'},f.a);
-  for(const [recipient,state] of [[f.b,'uncertain'],[c,'staged']])f.db.prepare('INSERT INTO dispatches(message,recipient,token,transport,state,attemptedAt) VALUES(?,?,?,\'raw\',?,?)').run(notice.id,recipient,recipient,state,Date.now()-10000);
+  for(const [recipient,state] of [[f.b,'uncertain'],[c,'staged']])f.db.prepare('INSERT INTO dispatches(message,recipient,token,transport,state,attemptedAt,error) VALUES(?,?,?,\'raw\',?,?,?)').run(notice.id,recipient,recipient,state,Date.now()-10000,state==='uncertain'?'Submission outcome is unknown':null);
   const first=f.call('health',{limit:1,staleAfterMs:1000});
   assert.equal(first.status,'attention');assert.equal(first.counts.attention,2);assert.equal(first.issues.length,1);
   const second=f.call(first.next.command,first.next.input);

@@ -1,6 +1,8 @@
+use super::commands::Command;
+use super::dispatch::dispatch;
 use super::output::Printed;
-use super::parse::{Terminals, parse_args_from, parse_args_on};
-use super::{Command, OutputMode, dispatch, lsp_provision, start_failed};
+use super::parse::{Args, ROOT_HELP_HEAD, Terminals, parse_args_from, parse_args_on};
+use super::{OutputMode, lsp_provision, start_failed};
 use octocode_contract_types::ErrorCode;
 use octocode_native::runtime::RuntimeError;
 use octocode_native::runtime::{HostOptions, ToolRuntime};
@@ -36,7 +38,7 @@ fn json_is_indented_for_a_terminal_and_compact_for_a_pipe() {
 #[test]
 fn clap_errors_keep_every_line_in_json() {
     use clap::CommandFactory;
-    let error = super::Args::command()
+    let error = Args::command()
         .try_get_matches_from([
             "octocode-mcp",
             "schema",
@@ -92,7 +94,7 @@ fn printed_calls_round_trip_through_the_reply_line() {
 /// for work that ignores cancellation; without one, the drain completes.
 #[tokio::test]
 async fn second_interrupt_stops_waiting_for_uncooperative_work() {
-    use super::tool_call::{Interrupted, drain_after_interrupt};
+    use super::interrupt::{Interrupted, drain_after_interrupt};
     let forced = drain_after_interrupt(std::future::pending::<()>(), std::future::ready(())).await;
     assert_eq!(forced, Interrupted::Forced);
     let drained = drain_after_interrupt(std::future::ready(()), std::future::pending::<()>()).await;
@@ -178,7 +180,7 @@ fn a_continuation_prints_in_the_line_format_of_the_request_it_continued() {
                         "files": [
                             {
                                 "path": "a.rs",
-                                "matches": [{"line": 26, "value": "25\tuse a;\n26\tuse b;"}]
+                                "matches": [{"line": 26, "value": "25-\tuse a;\n26\tuse b;"}]
                             }
                         ]
                     }
@@ -186,6 +188,12 @@ fn a_continuation_prints_in_the_line_format_of_the_request_it_continued() {
             ]
         }"#,
     );
+    // The value as the tool publishes it: its hit `N:`, its context `N-`.
+    let mut page = page;
+    let value = &mut page["results"][0]["data"]["files"][0]["matches"][0]["value"];
+    *value =
+        octocode_runtime_base::response::numbered::fixture_rows(value.as_str().expect("value"))
+            .into();
     let printed = |continued: Option<serde_json::Value>| {
         Printed::finish(
             "localSearch",
@@ -254,7 +262,7 @@ fn a_continuation_prints_in_the_line_format_of_the_request_it_continued() {
 #[test]
 fn every_contract_tool_parses_as_a_tool_command() {
     use clap::CommandFactory;
-    super::Args::command().debug_assert();
+    Args::command().debug_assert();
     let contract = octocode_runtime_base::contracts::parsed_contract().expect("contract");
     for tool in contract["tools"].as_array().expect("tools") {
         let name = tool["name"].as_str().expect("name");
@@ -267,7 +275,7 @@ fn every_contract_tool_parses_as_a_tool_command() {
         let args = parse_args_from(argv).expect(name);
         assert!(args.json, "{name}");
         match args.command {
-            super::Command::Tool(command) => {
+            Command::Tool(command) => {
                 assert_eq!(command.name, name);
                 assert_eq!(command.args.json_arg(), Some("{}"));
             }
@@ -311,7 +319,7 @@ fn a_bare_call_serves_mcp_on_a_pipe_and_prints_help_in_a_terminal() {
         };
         let served = parse_args_on([program], piped).expect("bare on a pipe parses");
         assert!(
-            matches!(served.command, Command::Mcp),
+            matches!(served.command, Command::Mcp { signatures: false }),
             "stdout terminal: {stdout}"
         );
         assert_eq!(
@@ -321,7 +329,10 @@ fn a_bare_call_serves_mcp_on_a_pipe_and_prints_help_in_a_terminal() {
         );
         for stdin in [piped, terminal] {
             let explicit = parse_args_on([program, "mcp"], stdin).expect("mcp parses");
-            assert!(matches!(explicit.command, Command::Mcp));
+            assert!(matches!(
+                explicit.command,
+                Command::Mcp { signatures: false }
+            ));
         }
     }
 }
@@ -406,6 +417,8 @@ fn tool_input_reads_a_file_and_rejects_bad_json() {
         input: Some(path),
         content_stdin: false,
         all_pages: false,
+        lean: false,
+        stats: false,
     };
     assert_eq!(
         super::tool_call::tool_input("localSearch", &args),
@@ -416,6 +429,8 @@ fn tool_input_reads_a_file_and_rejects_bad_json() {
         input: None,
         content_stdin: false,
         all_pages: false,
+        lean: false,
+        stats: false,
     };
     assert!(
         super::tool_call::tool_input("localSearch", &bad)
@@ -426,11 +441,43 @@ fn tool_input_reads_a_file_and_rejects_bad_json() {
         input: None,
         content_stdin: false,
         all_pages: false,
+        lean: false,
+        stats: false,
     };
     assert!(
         super::tool_call::tool_input("localSearch", &missing)
             .is_err_and(|e| e.starts_with("Missing query"))
     );
+}
+
+/// A tool whose query is one command line (core's `textQuery`) takes that
+/// line as the query: `localSearch 'rg -c -F name src'` is the one row
+/// holding it. A JSON envelope still reads as JSON, and every other tool
+/// takes only JSON.
+#[test]
+fn a_text_query_tool_takes_its_command_line_as_the_query() {
+    let field = octocode_runtime_base::contracts::text_field(
+        octocode_runtime_base::id::ToolId::LocalSearch,
+    )
+    .expect("localSearch reads a command line");
+    let call = |tool: &str, query: &str| {
+        let args = super::commands::ToolArgs {
+            args: vec![query.to_owned()],
+            input: None,
+            content_stdin: false,
+            all_pages: false,
+            lean: false,
+            stats: false,
+        };
+        super::tool_call::tool_input(tool, &args)
+    };
+    assert_eq!(
+        call("localSearch", "rg -c -F NewRegistry src"),
+        Ok(json!({"queries": [{field: "rg -c -F NewRegistry src"}]}))
+    );
+    let envelope = json!({"queries": [{field: "rg -l needle"}]});
+    assert_eq!(call("localSearch", &envelope.to_string()), Ok(envelope));
+    assert!(call("structureSearch", "rg needle").is_err_and(|e| e.starts_with("Invalid JSON")));
 }
 
 /// A usage line names the command that serves the tool: `octocode-mcp` for
@@ -442,6 +489,8 @@ fn a_missing_query_names_the_cli_that_serves_the_tool() {
         input: None,
         content_stdin: false,
         all_pages: false,
+        lean: false,
+        stats: false,
     };
     for (tool, cli) in [
         ("localSearch", "octocode-mcp"),
@@ -449,7 +498,7 @@ fn a_missing_query_names_the_cli_that_serves_the_tool() {
     ] {
         let error = super::tool_call::tool_input(tool, &missing).expect_err("no query");
         assert!(
-            error.contains(&format!("Usage: {cli} {tool} '<json>'")),
+            error.contains(&format!("Usage: {cli} {tool} '<")),
             "{error}"
         );
     }
@@ -494,6 +543,8 @@ fn content_from_stdin_fills_exactly_one_row_that_names_no_input() {
         input: Some("-".into()),
         content_stdin: true,
         all_pages: false,
+        lean: false,
+        stats: false,
     };
     assert!(tool_input("clasify", &both).is_err_and(|e| e.contains("both read stdin")));
 }
@@ -518,7 +569,7 @@ fn content_from_stdin_keeps_the_query_size_bound() {
 #[test]
 fn only_clasify_takes_content_from_stdin() {
     use clap::CommandFactory;
-    let parse = |argv: &[&str]| super::Args::command().try_get_matches_from(argv);
+    let parse = |argv: &[&str]| Args::command().try_get_matches_from(argv);
     let json = r#"{"queries":[{}]}"#;
     assert!(parse(&["octocode-mcp", "clasify", "--content", "-", json]).is_ok());
     assert!(
@@ -534,7 +585,7 @@ fn only_clasify_takes_content_from_stdin() {
     );
     assert!(parse(&["octocode-mcp", "clasify", "--content", "file.txt", json]).is_err());
     assert!(parse(&["octocode-mcp", "localSearch", "--content", "-", json]).is_err());
-    let Ok(super::Args {
+    let Ok(Args {
         command: Command::Tool(tool),
         ..
     }) = parse_args_from(["octocode-mcp", "clasify", "--content", "-", json])
@@ -542,7 +593,7 @@ fn only_clasify_takes_content_from_stdin() {
         panic!("clasify call");
     };
     assert!(tool.args.content_stdin);
-    let Ok(super::Args {
+    let Ok(Args {
         command: Command::Tool(tool),
         ..
     }) = parse_args_from(["octocode-mcp", "clasify", json])
@@ -590,7 +641,13 @@ async fn dispatch_routes_runtime_commands_to_their_owner() {
     for json in [false, true] {
         let mode = OutputMode::from(json);
         assert_eq!(
-            dispatch(Command::Mcp, &runtime, mode, super::ToolPackage::Research).await,
+            dispatch(
+                Command::Mcp { signatures: false },
+                &runtime,
+                mode,
+                super::ToolPackage::Research
+            )
+            .await,
             2
         );
         assert_eq!(
@@ -683,9 +740,45 @@ fn root_help_names_every_request_field_of_the_contract() {
     assert!(fields.contains("queries"), "{fields:?}");
     for field in &fields {
         assert!(
-            super::ROOT_HELP_HEAD.contains(&format!("\"{field}\"")),
+            ROOT_HELP_HEAD.contains(&format!("\"{field}\"")),
             "{field} unnamed in: {}",
-            super::ROOT_HELP_HEAD
+            ROOT_HELP_HEAD
         );
     }
+}
+
+#[test]
+fn missing_subcommand_under_json_produces_structured_invalid_input_envelope() {
+    let err = clap::Command::new("octocode-mcp")
+        .arg(
+            clap::Arg::new("json")
+                .long("json")
+                .action(clap::ArgAction::SetTrue),
+        )
+        .subcommand(clap::Command::new("sub").arg_required_else_help(true))
+        .try_get_matches_from(["octocode-mcp", "--json", "sub"])
+        .expect_err("subcommand with arg_required_else_help and --json");
+    assert_eq!(
+        err.kind(),
+        clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    );
+    let envelope = super::parse::clap_error_envelope(&err);
+    assert_eq!(envelope["errorCode"], "invalidInput", "{envelope}");
+    assert!(
+        envelope["error"]
+            .as_str()
+            .is_some_and(|msg| !msg.is_empty()),
+        "{envelope}"
+    );
+    assert_eq!(
+        super::parse::parse_args_on(
+            ["octocode-mcp", "--json"],
+            super::parse::Terminals {
+                stdin: true,
+                stdout: true,
+            },
+        )
+        .err(),
+        Some(2)
+    );
 }

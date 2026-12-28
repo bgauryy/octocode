@@ -84,6 +84,77 @@ pub(super) fn humans_only(
     kept
 }
 
+/// Select inline threads by the root's recorded path. Resolve roots before
+/// authors or text, including when a reply precedes its root. A reply's own
+/// path cannot establish the thread's scope after a rename.
+pub(super) fn review_threads(
+    mut loaded: Loaded,
+    path: &str,
+    source: &super::Source<'_>,
+    needle: Option<&Matcher>,
+    humans: bool,
+    gaps: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) -> Result<Loaded, octocode_github::ProviderError> {
+    let mut roots = std::collections::HashMap::new();
+    for entry in &loaded.items {
+        if entry.get("in_reply_to_id").is_some_and(|id| !id.is_null()) {
+            continue;
+        }
+        let (Some(id), Some(recorded)) = (thread(entry), entry.get("path").and_then(Value::as_str))
+        else {
+            continue;
+        };
+        let mut shown = recorded.to_owned();
+        source.redact(&mut shown, super::SCAN_PATH)?;
+        if !shown.is_empty()
+            && recorded == shown
+            && octocode_runtime_base::security::placeholders(&shown) == 0
+        {
+            roots.insert(id, shown == path);
+        }
+    }
+    let mut unresolved = 0;
+    loaded
+        .items
+        .retain(|entry| match thread(entry).and_then(|id| roots.get(&id)) {
+            Some(keep) => *keep,
+            None => {
+                unresolved += 1;
+                false
+            }
+        });
+    if unresolved > 0 {
+        gaps.push(format!(
+            "reviewPath could not place {unresolved} inline comment(s) without a readable thread root and path. Read reviewComments without reviewPath to inspect them."
+        ));
+    }
+    loaded.items = humans_only(
+        loaded.items,
+        humans,
+        loaded.state.exhausted,
+        "review comments",
+        warnings,
+    );
+    if let Some(needle) = needle {
+        let hits = loaded
+            .items
+            .iter()
+            .filter(|entry| holds(Some(needle), entry))
+            .filter_map(thread)
+            .collect::<std::collections::HashSet<_>>();
+        let listed = loaded.items.len();
+        loaded
+            .items
+            .retain(|entry| thread(entry).is_some_and(|id| hits.contains(&id)));
+        let dropped = listed - loaded.items.len();
+        if dropped > 0 {
+            warnings.push(format!("matchString left out {dropped} of {listed} review comments in threads with no matching body."));
+        }
+    }
+    Ok(loaded)
+}
+
 /// What a `matchString` left of the entries one load listed.
 pub(super) struct Kept {
     pub(super) entries: Vec<Value>,
@@ -178,19 +249,24 @@ pub(super) fn matched_view<'a>(
 }
 
 /// The lines of `body` holding a hit, with `context` lines before and after
-/// each, every line opening `N\t` (its 1-based line in the body) and a `--`
-/// line between runs that do not touch: the view a patch's `matchString`
-/// read gives its hunks. `None` when no line holds a hit, or when the view
-/// would hold every line: nothing is left out, so the body stays as it is.
+/// each, every line a numbered row (`N:` a hit line, `N-` a context line, N
+/// its 1-based line in the body; [`push_row`]) and a `--` line between runs
+/// that do not touch: the view a patch's `matchString` read gives its hunks.
+/// `None` when no line holds a hit, or when the view would hold every line:
+/// nothing is left out, so the body stays as it is.
+///
+/// [`push_row`]: octocode_runtime_base::response::numbered::push_row
 pub(super) fn hit_view(body: &str, needle: &Matcher, context: (usize, usize)) -> Option<String> {
     let lines = body.lines().collect::<Vec<_>>();
     let last = lines.len().saturating_sub(1);
     let mut runs: Vec<(usize, usize)> = Vec::new();
-    for (hit, _) in lines
+    let hits = lines
         .iter()
         .enumerate()
         .filter(|(_, line)| needle.matches(line))
-    {
+        .map(|(hit, _)| hit)
+        .collect::<Vec<_>>();
+    for &hit in &hits {
         let (from, to) = (
             hit.saturating_sub(context.0),
             hit.saturating_add(context.1).min(last),
@@ -204,6 +280,7 @@ pub(super) fn hit_view(body: &str, needle: &Matcher, context: (usize, usize)) ->
         return None;
     }
     let mut view = String::new();
+    let mut selected = hits.into_iter().peekable();
     for (index, &(from, to)) in runs.iter().enumerate() {
         if index > 0 {
             view.push_str("--\n");
@@ -214,9 +291,13 @@ pub(super) fn hit_view(body: &str, needle: &Matcher, context: (usize, usize)) ->
             .take(to.saturating_add(1))
             .skip(from)
         {
-            view.push_str(&at.saturating_add(1).to_string());
-            view.push('\t');
-            view.push_str(line);
+            use octocode_runtime_base::response::numbered::{Mark, push_row};
+            let mark = if selected.next_if_eq(&at).is_some() {
+                Mark::Selected
+            } else {
+                Mark::Context
+            };
+            push_row(&mut view, at.saturating_add(1), mark, line);
             view.push('\n');
         }
     }

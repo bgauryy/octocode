@@ -139,7 +139,7 @@ impl<'a> Cursor<'a> {
 
     fn text(&mut self) -> Result<&'a str, ScipError> {
         let at = self.at;
-        std::str::from_utf8(self.payload()?).map_err(|_| ScipError::Utf8 { at })
+        simdutf8::basic::from_utf8(self.payload()?).map_err(|_| ScipError::Utf8 { at })
     }
 
     fn skip(&mut self, wire: u64) -> Result<(), ScipError> {
@@ -150,10 +150,11 @@ impl<'a> Cursor<'a> {
             5 => 4,
             wire => return Err(ScipError::WireType { wire, at: self.at }),
         };
-        let end = self.at + width;
-        if end > self.bytes.len() {
-            return Err(ScipError::Truncated { at: self.at });
-        }
+        let end = self
+            .at
+            .checked_add(width)
+            .filter(|end| *end <= self.bytes.len())
+            .ok_or(ScipError::Truncated { at: self.at })?;
         self.at = end;
         Ok(())
     }
@@ -199,7 +200,7 @@ fn document(bytes: &[u8], base: usize) -> Result<RawDocument<'_>, ScipError> {
                 found.encoding = PositionEncoding::of(cursor.varint().map_err(fail)?);
             }
             (DOCUMENT_OCCURRENCES, 2) => {
-                let at = base + cursor.at;
+                let at = base.saturating_add(cursor.at);
                 let payload = cursor.payload().map_err(fail)?;
                 found.occurrences.push(occurrence(payload, at)?);
             }
@@ -260,14 +261,22 @@ fn occurrence(bytes: &[u8], base: usize) -> Result<RawOccurrence<'_>, ScipError>
 /// An error positioned inside a message, positioned in the whole input.
 fn shift(error: ScipError, base: usize) -> ScipError {
     match error {
-        ScipError::Truncated { at } => ScipError::Truncated { at: base + at },
-        ScipError::VarintOverflow { at } => ScipError::VarintOverflow { at: base + at },
+        ScipError::Truncated { at } => ScipError::Truncated {
+            at: base.saturating_add(at),
+        },
+        ScipError::VarintOverflow { at } => ScipError::VarintOverflow {
+            at: base.saturating_add(at),
+        },
         ScipError::WireType { wire, at } => ScipError::WireType {
             wire,
-            at: base + at,
+            at: base.saturating_add(at),
         },
-        ScipError::Length { at } => ScipError::Length { at: base + at },
-        ScipError::Utf8 { at } => ScipError::Utf8 { at: base + at },
+        ScipError::Length { at } => ScipError::Length {
+            at: base.saturating_add(at),
+        },
+        ScipError::Utf8 { at } => ScipError::Utf8 {
+            at: base.saturating_add(at),
+        },
         ScipError::Range { at } => ScipError::Range { at },
     }
 }

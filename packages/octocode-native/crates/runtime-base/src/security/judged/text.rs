@@ -15,7 +15,7 @@
 use crate::security::ContentSecurity;
 use crate::security::cut::{REDACTED, rendered};
 use octocode_engine::digest::sha256_digest;
-use octocode_engine::security::Edits;
+use octocode_security::Edits;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -27,6 +27,35 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// redacted value from (shorter ones are too generic to be the same secret
 /// wherever their letters recur).
 const SCRUBBED_ANYWHERE: usize = 8;
+
+/// `clean`, what a line-keeping pass made of `raw`, with every other place
+/// that shows a value the pass replaced hidden too; `None` when there is none.
+/// For text about to be shown: a kept judgment does not hold it.
+pub fn hide_repeats(raw: &str, clean: &str) -> Option<String> {
+    repeats_hidden(raw, clean).map(|(shown, _)| shown)
+}
+
+/// [`hide_repeats`], with its edits of `clean`.
+fn repeats_hidden(raw: &str, clean: &str) -> Option<(String, Edits)> {
+    let mut values = Vec::new();
+    crate::security::walk::redacted_values(raw, clean, &mut values);
+    values.sort_by(|a, b| a.0.cmp(&b.0));
+    values.dedup_by(|a, b| a.0 == b.0);
+    let places = octocode_security::repeats(clean, &values);
+    if places.is_empty() {
+        return None;
+    }
+    let mut shown = String::with_capacity(clean.len());
+    let mut from = 0;
+    for (at, placeholder) in &places {
+        shown.push_str(clean.get(from..at.start)?);
+        shown.push_str(placeholder);
+        from = at.end;
+    }
+    shown.push_str(clean.get(from..)?);
+    let edits = Edits::of_pass(places.into_iter().map(|(at, text)| (at, text.len())));
+    Some((shown, edits))
+}
 
 /// Byte offsets each line of a text starts at, and the text's length.
 struct LineStarts(Vec<usize>, usize);
@@ -66,35 +95,9 @@ fn aligned_lines(raw: &str, clean: &str) -> Option<LineStarts> {
     (lines(clean) == lines(raw)).then(|| LineStarts::of(clean))
 }
 
-/// The byte of `line` its 0-based `column` names, counted in bytes, in
-/// characters and in UTF-16 units; `None` for a unit whose count does not end
-/// on a character of the line (its end included).
-fn column_starts(line: &str, column: usize) -> [Option<usize>; 3] {
-    let (mut by_chars, mut by_units) = (None, None);
-    let (mut chars, mut units) = (0, 0);
-    for (at, c) in line
-        .char_indices()
-        .map(|(at, c)| (at, Some(c)))
-        .chain([(line.len(), None)])
-    {
-        if chars == column {
-            by_chars = Some(at);
-        }
-        if units == column {
-            by_units = Some(at);
-        }
-        chars += 1;
-        units += c.map_or(1, char::len_utf16);
-    }
-    [
-        line.is_char_boundary(column).then_some(column),
-        by_chars,
-        by_units,
-    ]
-}
-
 /// A source's decoded text judged whole at its path: what the pass replaced,
-/// by position. The only source of fragments a tool shows of that source.
+/// by position. The only source of fragments a redacting tool shows of that
+/// source.
 pub struct JudgedText {
     path: PathBuf,
     raw: String,
@@ -188,25 +191,17 @@ impl JudgedText {
         }
     }
 
-    /// This source as a read shows it, judged as itself: its text is the text
-    /// the pass made (each replaced run its placeholder, line breaks kept),
-    /// positions count that text, and each placeholder is a run the pass
-    /// replaced, shown as itself. What a tool whose positions count the shown
-    /// text (astSearch, which matches it) cuts its rows from.
-    pub fn as_shown(&self) -> Self {
-        let Some((clean, edits, _)) = &self.redacted else {
-            return Self::judged_as(&self.raw, &self.path, None);
-        };
-        let placeholders = Edits::of_pass(edits.outputs().map(|at| {
-            let len = at.len();
-            (at, len)
-        }));
-        Self {
-            path: self.path.clone(),
-            raw_lines: LineStarts::of(clean),
-            raw: clean.clone(),
-            redacted: Some((clean.clone(), placeholders, Some(LineStarts::of(clean)))),
-        }
+    /// This judgment with the repeats of what it replaced hidden too
+    /// ([`hide_repeats`]), for the rows about to be shown; `None` when the
+    /// source repeats none.
+    pub fn with_repeats(&self) -> Option<Self> {
+        let (clean, edits, _) = self.redacted.as_ref()?;
+        let (shown, repeats) = repeats_hidden(&self.raw, clean)?;
+        Some(Self::judged_as(
+            &self.raw,
+            &self.path,
+            Some((&shown, &edits.then(&repeats))),
+        ))
     }
 
     /// Bytes this judgment holds, for a store that keeps it.
@@ -338,7 +333,7 @@ impl JudgedText {
             if run.end <= range.start || range.end <= run.start {
                 continue;
             }
-            let mut found = octocode_engine::security::placeholder_regex()
+            let mut found = octocode_security::placeholder_regex()
                 .find_iter(replacement)
                 .map(|placeholder| placeholder.as_str())
                 .peekable();
@@ -386,150 +381,437 @@ impl JudgedText {
     /// `text`, a fact a tool derived from this source with no place of its
     /// own (a name stored at build time, a string a server computed), with
     /// every value the pass replaced shown as its placeholder; `None` when
-    /// it holds none. A value of [`SCRUBBED_ANYWHERE`] characters or more is
-    /// replaced wherever it occurs; a shorter one only where it stands as a
-    /// whole token, so a short secret does not blank the identifiers that
-    /// contain its letters.
+    /// it holds none. A value that spans lines is also replaced line by line,
+    /// so a fact holding some lines of a key block shows none of them. A
+    /// value of [`SCRUBBED_ANYWHERE`] characters or more is replaced wherever
+    /// it occurs; a shorter one only where it stands as a whole token, so a
+    /// short secret does not blank the identifiers that contain its letters.
     pub fn scrubbed(&self, text: &str) -> Option<String> {
+        scrubbed_by(&self.scrubbed_values()?, text)
+    }
+
+    /// The values [`Self::scrubbed`] replaces, each with its placeholder,
+    /// longest first so a value never leaves the tail of a longer one;
+    /// `None` when the pass replaced nothing.
+    fn scrubbed_values(&self) -> Option<Vec<(&str, &str)>> {
         let (clean, edits, _) = self.redacted.as_ref()?;
         let mut values = edits
             .runs(clean)
             .filter_map(|(at, placeholder)| {
-                let value = self.raw.get(at)?.trim();
+                let value = self.raw.get(at)?;
                 let placeholder = if placeholder.trim().is_empty() {
                     REDACTED
                 } else {
                     placeholder
                 };
-                value
-                    .chars()
-                    .any(char::is_alphanumeric)
-                    .then_some((value, placeholder))
+                Some(
+                    std::iter::once(value)
+                        .chain(value.lines().filter(|_| value.contains('\n')))
+                        .map(str::trim)
+                        .filter(|value| value.chars().any(char::is_alphanumeric))
+                        .map(move |value| (value, placeholder)),
+                )
             })
+            .flatten()
             .collect::<Vec<_>>();
-        // Longest first, so a value never leaves the tail of a longer one.
         values.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(b.0)));
         values.dedup_by(|a, b| a.0 == b.0);
-        let mut out: Option<String> = None;
-        for (value, placeholder) in values {
-            let current = out.as_deref().unwrap_or(text);
-            if !current.contains(value) {
-                continue;
-            }
-            let anywhere = value.chars().count() >= SCRUBBED_ANYWHERE;
-            let mut next = String::with_capacity(current.len());
-            let mut rest = current;
-            let mut changed = false;
-            while let Some(at) = rest.find(value) {
-                let (before, found) = rest.split_at(at);
-                let after = found.get(value.len()..).unwrap_or_default();
-                let word = |c: char| c.is_alphanumeric() || c == '_';
-                let token = !before.chars().next_back().is_some_and(word)
-                    && !after.chars().next().is_some_and(word);
-                next.push_str(before);
-                if anywhere || token {
-                    next.push_str(placeholder);
-                    changed = true;
-                } else {
-                    next.push_str(value);
-                }
-                rest = after;
-            }
-            next.push_str(rest);
-            if changed {
-                out = Some(next);
-            }
-        }
-        out
+        Some(values)
     }
 
-    /// Where `text`, a fragment whose first byte is on the 1-based `line`,
-    /// sits in the source. `column` is its 0-based column there in the
-    /// tool's own unit: the place is the bytes at that column, counted in
-    /// bytes, characters or UTF-16 units (whichever holds the text there),
-    /// and never another occurrence of the text, so a name is not mistaken
-    /// for the same letters inside a value. Only a fragment that states no
-    /// column (a value a tool shows without its place) is searched for on
-    /// the line: an occurrence the pass replaced part of decides before one
-    /// it left whole, so the fragment never shows a value the pass hid.
-    pub fn place(&self, line: usize, column: Option<usize>, text: &str) -> Option<Range<usize>> {
-        let on_line = self.line_span(line, 1)?;
-        let head = self.raw.get(on_line.clone())?;
-        if let Some(column) = column {
-            // The bytes there are the fragment, or differ from it only in
-            // bytes the pass replaced (a name matched as a placeholder's
-            // letters): the cut shows those as the placeholder.
-            let held = |start: usize| {
-                let at = on_line.start + start..on_line.start + start + text.len();
-                let own = self.raw.get(at.clone())?;
-                let hidden_only = || {
-                    own.bytes()
-                        .zip(text.bytes())
-                        .enumerate()
-                        .filter(|(_, (own, shown))| own != shown)
-                        .all(|(index, _)| self.exposes(&(at.start + index..at.start + index + 1)))
-                };
-                (own == text || hidden_only()).then_some(at)
-            };
-            return column_starts(head, column)
-                .into_iter()
-                .flatten()
-                .find_map(held);
-        }
-        let reach = (on_line.end + text.len()).min(self.raw.len());
-        let body = self.raw.as_bytes().get(on_line.start..reach)?;
-        let mut found = memchr::memmem::find_iter(body, text.as_bytes())
-            .filter(|at| *at <= on_line.len())
-            .map(|at| on_line.start + at..on_line.start + at + text.len())
-            .filter(|at| self.raw.get(at.clone()).is_some())
-            .collect::<Vec<_>>();
-        let exposed = found.iter().position(|at| self.exposes(at)).unwrap_or(0);
-        (!found.is_empty()).then(|| found.swap_remove(exposed))
-    }
-
-    /// What a tool shows of `text`, a fragment it holds of this source that
-    /// starts on the 1-based `line` (see [`Self::place`]): the [`Self::cut`]
-    /// of its bytes, and `true`. A fragment that is not the source's bytes
-    /// there (the file changed, or the text is a view of it) is judged by
-    /// every line it would reach: those lines as a read serves them where the
-    /// pass replaced anything on them, else the text as it is and `false`,
-    /// for the output gate to judge.
-    pub fn fragment<'a>(
-        &'a self,
-        line: usize,
-        column: Option<usize>,
-        text: &'a str,
-    ) -> (Cow<'a, str>, bool) {
-        if let Some(at) = self.place(line, column, text) {
-            return (self.cut(at), true);
-        }
-        let reached = text.split('\n').count();
-        match self.line_span(line, reached) {
-            Some(lines) if !self.exposes(&lines) => (Cow::Borrowed(text), false),
-            _ => (
-                self.lines(line, reached).unwrap_or(Cow::Borrowed(REDACTED)),
-                true,
-            ),
-        }
-    }
-
-    /// What a tool shows of `text`, a fragment it holds from somewhere in
-    /// source bytes `within` with no place of its own (an unranged capture):
-    /// the cut of an occurrence there, one the pass replaced part of first.
-    /// `None` when `within` does not hold it.
-    pub fn fragment_within(&self, within: &Range<usize>, text: &str) -> Option<Cow<'_, str>> {
-        let body = self.raw.as_bytes().get(within.clone())?;
-        let mut found = memchr::memmem::find_iter(body, text.as_bytes())
-            .map(|at| within.start + at..within.start + at + text.len())
-            .filter(|at| self.raw.get(at.clone()).is_some());
-        let first = found.next()?;
-        let at = if self.exposes(&first) {
-            first
-        } else {
-            found.find(|at| self.exposes(at)).unwrap_or(first)
+    /// [`Self::scrubbed`] of the text a row shows of this source, in place:
+    /// the row was matched on the source as written, and shows what this
+    /// judgment hides as its placeholder. Whether any text changed. A value
+    /// is hidden wherever the row shows it, except where the row names a
+    /// place or a call ([`PLACES`]): replacing a word there would break the
+    /// path, and the output gate judges it as any row's.
+    pub fn mask_row(&self, row: &mut serde_json::Value) -> bool {
+        let Some(values) = self.scrubbed_values() else {
+            return false;
         };
-        Some(self.cut(at))
+        each_text(row, Shown::default(), &mut |text, _| {
+            scrubbed_by(&values, text)
+                .map(|shown| *text = shown)
+                .is_some()
+        })
     }
+
+    /// Mask a single string `text` originating from 1-based lines
+    /// `first_line..=last_line` of this judged source using span-overlap
+    /// detection in addition to whole-value scrubbing.
+    ///
+    /// Closes secret substring leaks caused by clipped long lines
+    /// (`head_of_long`, trailing `...`/`…`) or AST sub-node captures that hold
+    /// only a prefix/fragment of a redacted value. Returns `Some(masked)` when
+    /// `text` was changed.
+    pub fn mask_text_for_lines(
+        &self,
+        text: &str,
+        first_line: usize,
+        last_line: usize,
+    ) -> Option<String> {
+        let values = self.scrubbed_values()?;
+        let count = last_line.saturating_sub(first_line).saturating_add(1);
+        let span = self.line_span(first_line, count)?;
+        if !self.exposes(&span) {
+            return scrubbed_by(&values, text);
+        }
+        let prefix_len = line_label(text);
+        let (prefix, rest) = text.split_at(prefix_len);
+        let (body, clip_suffix) = if let Some(stripped) = rest.strip_suffix("...") {
+            (stripped, "...")
+        } else if let Some(stripped) = rest.strip_suffix('…') {
+            (stripped, "…")
+        } else {
+            (rest, "")
+        };
+        if body.is_empty() {
+            return None;
+        }
+        // If the exact body already appears inside the redacted served lines,
+        // it contains zero secret bytes (e.g. an innocent identifier captured
+        // on the same line as a secret).
+        if let Some(served_lines) = self.lines(first_line, count)
+            && served_lines.contains(body)
+        {
+            return scrubbed_by(&values, text);
+        }
+        // Locate `body` in the raw source lines: if its byte range overlaps
+        // any redacted edit run, render that exact range through `self.cut`
+        // so clipped prefixes and sub-node captures get exact placeholders.
+        if let Some(raw_slice) = self.raw.get(span.clone())
+            && let Some(rel) = raw_slice.find(body)
+        {
+            let abs = (span.start + rel)..(span.start + rel + body.len());
+            if self.exposes(&abs) {
+                let masked = self.cut(abs);
+                let mut out =
+                    String::with_capacity(prefix.len() + masked.len() + clip_suffix.len());
+                out.push_str(prefix);
+                out.push_str(&masked);
+                out.push_str(clip_suffix);
+                if out != text {
+                    return Some(out);
+                }
+            }
+        }
+        // Whole-value scrubbing as second pass.
+        if let Some(scrubbed) = scrubbed_by(&values, text) {
+            return Some(scrubbed);
+        }
+        // Fail-closed check for fragments of secrets on exposed lines (e.g.
+        // whitespace-normalized or multi-line clipped fragments that no longer
+        // match `raw_slice` verbatim).
+        if let Some((clean, edits, _)) = &self.redacted {
+            for (run, _) in edits.runs(clean) {
+                if run.end <= span.start || span.end <= run.start {
+                    continue;
+                }
+                let Some(secret) = self.raw.get(run) else {
+                    continue;
+                };
+                if has_secret_fragment_overlap(body, secret) {
+                    let placeholder = self.one_placeholder(&span).unwrap_or(REDACTED);
+                    let mut out =
+                        String::with_capacity(prefix.len() + placeholder.len() + clip_suffix.len());
+                    out.push_str(prefix);
+                    out.push_str(placeholder);
+                    out.push_str(clip_suffix);
+                    return Some(out);
+                }
+            }
+        }
+        None
+    }
+
+    /// Span-aware version of [`Self::mask_row`]: tracks enclosing `(line,
+    /// endLine)` or listed `line:` labels as it walks `row` so clipped long
+    /// lines and sub-node captures overlapping a redacted span are masked
+    /// even when the full secret string is not present verbatim.
+    pub fn mask_row_spans(&self, row: &mut serde_json::Value) -> bool {
+        let Some(values) = self.scrubbed_values() else {
+            return false;
+        };
+        mask_value_with_spans(self, &values, row, Shown::default(), None)
+    }
+}
+
+/// Whether `body` contains a non-trivial prefix/suffix/substring (`>= 4` chars)
+/// of `secret` (used as a fail-closed fallback on lines known to contain a
+/// redacted span when `body` did not match `served_lines` or `raw_slice`).
+fn has_secret_fragment_overlap(body: &str, secret: &str) -> bool {
+    let secret_trimmed = secret.trim();
+    if secret_trimmed.len() < 4 || body.len() < 4 {
+        return false;
+    }
+    if body.contains(secret_trimmed) || secret_trimmed.contains(body.trim()) {
+        return true;
+    }
+    // Check if `body` ends with a prefix of `secret` (clipped tail) or starts
+    // with a suffix of `secret` (clipped head).
+    let min_overlap = 4usize;
+    let max_overlap = body.len().min(secret_trimmed.len());
+    for len in (min_overlap..=max_overlap).rev() {
+        if let Some(prefix) = secret_trimmed.get(..len)
+            && body.ends_with(prefix)
+        {
+            return true;
+        }
+        if let Some(suffix) = secret_trimmed.get(secret_trimmed.len().saturating_sub(len)..)
+            && body.starts_with(suffix)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Parse the 1-based `(first_line, last_line)` from a listed hit's leading
+/// `12:` or `12-14:` label, if present.
+fn line_range_of_label(hit: &str) -> Option<(usize, usize)> {
+    let prefix = line_label(hit);
+    if prefix == 0 {
+        return None;
+    }
+    let label = hit.get(..prefix - 1)?;
+    match label.split_once('-') {
+        Some((first, last)) => Some((first.parse().ok()?, last.parse().ok()?)),
+        None => {
+            let line = label.parse().ok()?;
+            Some((line, line))
+        }
+    }
+}
+
+fn object_line_range(
+    fields: &serde_json::Map<String, serde_json::Value>,
+) -> Option<(usize, usize)> {
+    let line = fields
+        .get("line")
+        .or_else(|| fields.get("startLine"))
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .filter(|&v| v > 0)?;
+    let end = fields
+        .get("endLine")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .map_or(line, |end| end.max(line));
+    Some((line, end))
+}
+
+fn mask_value_with_spans(
+    judged: &JudgedText,
+    values: &[(&str, &str)],
+    value: &mut serde_json::Value,
+    at: Shown<'_>,
+    inherited_lines: Option<(usize, usize)>,
+) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => {
+            if CLOSED.contains(&at.key) {
+                return false;
+            }
+            let lines = if at.listed {
+                line_range_of_label(text).or(inherited_lines)
+            } else {
+                inherited_lines
+            };
+            let masked = match lines {
+                Some((first, last)) => judged.mask_text_for_lines(text, first, last),
+                None => scrubbed_by(values, text),
+            };
+            if let Some(shown) = masked {
+                *text = shown;
+                true
+            } else {
+                false
+            }
+        }
+        Value::Array(items) => {
+            let at = Shown { listed: true, ..at };
+            items
+                .iter_mut()
+                .filter(|item| at.key != "files" || !item.is_string())
+                .fold(false, |changed, item| {
+                    mask_value_with_spans(judged, values, item, at, inherited_lines) | changed
+                })
+        }
+        Value::Object(fields) => {
+            if is_call(fields) {
+                return false;
+            }
+            let lines = object_line_range(fields).or(inherited_lines);
+            fields
+                .iter_mut()
+                .filter(|(key, _)| !PLACES.contains(&key.as_str()) && !key.ends_with('/'))
+                .fold(false, |changed, (key, field)| {
+                    let at = Shown { key, listed: false };
+                    mask_value_with_spans(judged, values, field, at, lines) | changed
+                })
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+/// Where a row shows a text: the key it is under, and whether it is an entry
+/// of a list there.
+#[derive(Clone, Copy, Default)]
+struct Shown<'a> {
+    key: &'a str,
+    listed: bool,
+}
+
+/// Whether an object of a row is a call an agent can run, not evidence.
+pub fn is_call(fields: &serde_json::Map<String, serde_json::Value>) -> bool {
+    fields.get("tool").is_some_and(serde_json::Value::is_string)
+        && fields
+            .get("input")
+            .is_some_and(serde_json::Value::is_object)
+}
+
+/// Hands `change` every text `value` shows, except where it names a place or
+/// a call ([`PLACES`]). Whether `change` changed any.
+fn each_text(
+    value: &mut serde_json::Value,
+    at: Shown<'_>,
+    change: &mut dyn FnMut(&mut String, Shown<'_>) -> bool,
+) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => change(text, at),
+        Value::Array(items) => {
+            let at = Shown { listed: true, ..at };
+            items
+                .iter_mut()
+                // A bare string among `files` is a path.
+                .filter(|item| at.key != "files" || !item.is_string())
+                .fold(false, |changed, item| each_text(item, at, change) | changed)
+        }
+        Value::Object(fields) => {
+            if is_call(fields) {
+                return false;
+            }
+            fields
+                .iter_mut()
+                // A folder group's entries are file names.
+                .filter(|(key, _)| !PLACES.contains(&key.as_str()) && !key.ends_with('/'))
+                .fold(false, |changed, (key, field)| {
+                    let at = Shown { key, listed: false };
+                    each_text(field, at, change) | changed
+                })
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+/// Keys of a row that name a place or a call, never a source's text.
+const PLACES: [&str; 8] = [
+    "path",
+    "root",
+    "dir",
+    "workspaceRoot",
+    "repoPath",
+    "next",
+    "related",
+    "resume",
+];
+
+/// Keys of a row whose value comes from a closed set or is a digest, never a
+/// source's text: they stay when the row's text is withheld.
+const CLOSED: [&str; 24] = [
+    "kind",
+    "role",
+    "importRole",
+    "level",
+    "severity",
+    "status",
+    "source",
+    "configuration",
+    "importerScan",
+    "importerScanRoot",
+    "diagnostics",
+    "command",
+    "parser",
+    "language",
+    "inferredLanguage",
+    "operation",
+    "partialReasons",
+    "reason",
+    "sourceDigest",
+    "digest",
+    "sourceId",
+    "sourceIds",
+    "occurrenceId",
+    "representationId",
+];
+
+/// Hides every text `row` shows, for a row about a source that could not be
+/// judged: what a read of it hides is unknown, so all of it is. Its places
+/// and calls ([`PLACES`]), its closed values ([`CLOSED`]), its numbers and
+/// the line a listed hit starts with stay. Whether any text was hidden.
+pub fn withhold_text(row: &mut serde_json::Value) -> bool {
+    each_text(row, Shown::default(), &mut |text, at| {
+        let kept = if at.listed { line_label(text) } else { 0 };
+        if CLOSED.contains(&at.key) || text.len() == kept {
+            return false;
+        }
+        *text = text.get(..kept).unwrap_or_default().to_owned() + REDACTED;
+        true
+    })
+}
+
+/// The length of the line (`12:`) or line range (`12-14:`) a listed hit
+/// starts with; 0 when it starts with none.
+fn line_label(hit: &str) -> usize {
+    let number = |text: &str| {
+        (1..=9).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    hit.split_once(':')
+        .filter(|(label, _)| match label.split_once('-') {
+            Some((first, last)) => number(first) && number(last),
+            None => number(label),
+        })
+        .map_or(0, |(label, _)| label.len() + 1)
+}
+
+/// `text` with each of `values` (longest first) shown as its placeholder:
+/// one of [`SCRUBBED_ANYWHERE`] characters or more wherever it occurs, a
+/// shorter one only where it stands as a whole token; `None` when none
+/// occurs.
+fn scrubbed_by(values: &[(&str, &str)], text: &str) -> Option<String> {
+    let mut out: Option<String> = None;
+    for &(value, placeholder) in values {
+        let current = out.as_deref().unwrap_or(text);
+        if !current.contains(value) {
+            continue;
+        }
+        let anywhere = value.chars().count() >= SCRUBBED_ANYWHERE;
+        let mut next = String::with_capacity(current.len());
+        let mut rest = current;
+        let mut changed = false;
+        while let Some(at) = rest.find(value) {
+            let (before, found) = rest.split_at(at);
+            let after = found.get(value.len()..).unwrap_or_default();
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            let token = !before.chars().next_back().is_some_and(word)
+                && !after.chars().next().is_some_and(word);
+            next.push_str(before);
+            if anywhere || token {
+                next.push_str(placeholder);
+                changed = true;
+            } else {
+                next.push_str(value);
+            }
+            rest = after;
+        }
+        next.push_str(rest);
+        if changed {
+            out = Some(next);
+        }
+    }
+    out
 }
 
 /// What a text search matches of a file whose bytes are `bytes`, with the
@@ -557,35 +839,60 @@ pub fn searched_text(
 ) -> Option<octocode_engine::types::ServedText> {
     let end = memchr::memchr(0, bytes).unwrap_or(bytes.len());
     let (head, tail) = bytes.split_at(end);
-    // Each source line's own bytes, and its text: a UTF-16 source's lines are
-    // its decoded text's.
+    // Fast path for ordinary LF-delimited UTF-8 files (99.9% of source files):
+    // judge the borrowed slice directly without allocating per-line vectors
+    // unless the pass actually redacted something.
     let decoded = octocode_engine::text::has_utf16_bom(head)
         .then(|| octocode_engine::text::decode(head).text.into_owned());
-    let own: Vec<&[u8]> = match &decoded {
-        Some(text) => text
-            .as_bytes()
-            .split_inclusive(|byte| *byte == b'\n')
-            .collect(),
-        None => head.split_inclusive(|byte| *byte == b'\n').collect(),
+    let (own, lines, judged) = if decoded.is_none()
+        && memchr::memchr2(b'\r', 0, head).is_none()
+        && let Ok(raw) = std::str::from_utf8(head)
+    {
+        let joined = raw.strip_suffix('\n').unwrap_or(raw);
+        let judged = judge(joined)?;
+        if !judged.is_redacted() {
+            return None;
+        }
+        let own: Vec<&[u8]> = head.split_inclusive(|byte| *byte == b'\n').collect();
+        let lines: Vec<std::borrow::Cow<'_, str>> = own
+            .iter()
+            .map(|line| {
+                // SAFETY: `head` was validated UTF-8 above and split on ASCII `\n`.
+                let text = unsafe { std::str::from_utf8_unchecked(line) };
+                std::borrow::Cow::Borrowed(text.strip_suffix('\n').unwrap_or(text))
+            })
+            .collect();
+        (own, lines, judged)
+    } else {
+        // Each source line's own bytes, and its text: a UTF-16 source's lines are
+        // its decoded text's.
+        let own: Vec<&[u8]> = match &decoded {
+            Some(text) => text
+                .as_bytes()
+                .split_inclusive(|byte| *byte == b'\n')
+                .collect(),
+            None => head.split_inclusive(|byte| *byte == b'\n').collect(),
+        };
+        let lines: Vec<std::borrow::Cow<'_, str>> = own
+            .iter()
+            .map(
+                |line| match octocode_engine::text::Decoded::interior(line).text {
+                    std::borrow::Cow::Borrowed(text) => {
+                        std::borrow::Cow::Borrowed(text.trim_end_matches(['\n', '\r']))
+                    }
+                    std::borrow::Cow::Owned(text) => {
+                        std::borrow::Cow::Owned(text.trim_end_matches(['\n', '\r']).to_owned())
+                    }
+                },
+            )
+            .collect();
+        let source = decoded.as_ref().map_or(head, |text| text.as_bytes());
+        let judged = judge(&joined_lines(source, &lines))?;
+        if !judged.is_redacted() {
+            return None;
+        }
+        (own, lines, judged)
     };
-    let lines: Vec<std::borrow::Cow<'_, str>> = own
-        .iter()
-        .map(
-            |line| match octocode_engine::text::Decoded::interior(line).text {
-                std::borrow::Cow::Borrowed(text) => {
-                    std::borrow::Cow::Borrowed(text.trim_end_matches(['\n', '\r']))
-                }
-                std::borrow::Cow::Owned(text) => {
-                    std::borrow::Cow::Owned(text.trim_end_matches(['\n', '\r']).to_owned())
-                }
-            },
-        )
-        .collect();
-    let source = decoded.as_ref().map_or(head, |text| text.as_bytes());
-    let judged = judge(&joined_lines(source, &lines))?;
-    if !judged.is_redacted() {
-        return None;
-    }
     let mut out = Vec::with_capacity(head.len() + tail.len());
     let mut written: Vec<std::ops::Range<usize>> = Vec::new();
     let mut at = 0;
@@ -671,9 +978,9 @@ fn joined_lines<'a>(
 /// it serves a text without it.
 pub fn meets_written(literal: &str, fold: bool) -> bool {
     static WRITTEN: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
-        let mut written = octocode_engine::security::pattern_placeholders().to_vec();
+        let mut written = octocode_security::pattern_placeholders().to_vec();
         written.push(crate::security::key_fragment_placeholder());
-        written.push(octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER.to_owned());
+        written.push(octocode_security::SANITIZER_FAILURE_PLACEHOLDER.to_owned());
         written.push(REDACTED.to_owned());
         written
     });
@@ -802,6 +1109,12 @@ thread_local! {
 #[cfg(any(test, feature = "test-support"))]
 pub fn scanned_on_this_thread() -> usize {
     JUDGED_BYTES.with(std::cell::Cell::get)
+}
+
+/// Accumulate `bytes` scanned on a worker thread back into the caller thread's counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn add_scanned_on_this_thread(bytes: usize) {
+    JUDGED_BYTES.with(|cell| cell.set(cell.get().saturating_add(bytes)));
 }
 
 #[cfg(test)]

@@ -84,24 +84,3 @@ async fn a_rename_from_a_credential_name_is_withheld_too() {
     assert!(!text.contains("hunter2"), "{text}");
     assert!(text.contains("config.sample"), "{text}");
 }
-
-#[tokio::test]
-async fn the_opt_in_shows_a_credential_files_patch_redacted() {
-    let token = format!("ghp_{}", "a1B2c3D4e5F6".repeat(3));
-    let (served, _) = read(
-        vec![file(".pgpass", &format!("h:5432:d:u:hunter2 {token}"))],
-        &[("OCTOCODE_CREDENTIAL_FILES", "allow")],
-    )
-    .await;
-    let patch = row_data_files(&served);
-    assert!(patch.contains("5432"), "the patch is shown: {served}");
-    assert!(
-        !patch.contains(&token),
-        "known secrets stay redacted: {served}"
-    );
-}
-
-fn row_data_files(served: &Value) -> String {
-    let data = &served["results"][0]["data"];
-    data["files"].to_string()
-}

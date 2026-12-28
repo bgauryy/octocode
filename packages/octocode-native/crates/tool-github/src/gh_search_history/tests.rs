@@ -5,12 +5,12 @@ use super::query::resolve_commit_window;
 use super::rows::{map_commit_list, map_issue, map_pr};
 use super::shape::mark_empty;
 use super::*;
+use crate::gh_shared::history::history_failure;
+use crate::gh_shared::pick_fields;
+use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use octocode_github::ProviderError;
 use octocode_runtime_base::security::scan::Passthrough;
 use octocode_test_support::mock_http::mount_json;
-use octocode_tools_shared::gh_shared::history::history_failure;
-use octocode_tools_shared::gh_shared::pick_fields;
-use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
 use serde_json::{Value, json};
 
 fn search(q: &GhSearchHistoryQuery) -> Result<HistorySearch, ProviderError> {
@@ -18,7 +18,7 @@ fn search(q: &GhSearchHistoryQuery) -> Result<HistorySearch, ProviderError> {
 }
 
 fn build_query(q: &GhSearchHistoryQuery) -> Result<String, ProviderError> {
-    query::build_query(&search(q)?)
+    query::build_query(&search(q)?, octocode_github::Deployment::Cloud).map(|search| search.terms)
 }
 
 fn should_use_search_for_prs(q: &GhSearchHistoryQuery) -> bool {
@@ -85,6 +85,18 @@ fn a_qualifier_keyword_points_to_its_filter() {
     let hints = super::shape::qualifier_keyword_hints(&["author:sharkdp", "parser", "url:x"]);
     assert_eq!(hints.len(), 1, "{hints:?}");
     assert!(hints[0].contains("filters.author"), "{hints:?}");
+    let counts = super::shape::qualifier_keyword_hints(&["comments:>50", "reactions:3..9"]);
+    let [comments, reactions] = counts.as_slice() else {
+        panic!("{counts:?}");
+    };
+    assert!(
+        comments.contains(r#"`filters.commentsCount` to `{"min":51}`"#),
+        "{comments}"
+    );
+    assert!(
+        reactions.contains(r#"`filters.reactionCount` to `{"min":3,"max":9}`"#),
+        "{reactions}"
+    );
 }
 
 /// Every filter a qualifier hint names is one the contract declares: a hint
@@ -105,6 +117,8 @@ fn every_qualifier_hint_names_a_declared_filter() {
                 .unwrap_or_else(|| panic!("{name}: {hint}"));
             let value = if hint.contains("a list") {
                 json!(["x"])
+            } else if hint.contains("{min, max}") {
+                json!({"min": 1})
             } else {
                 json!("x")
             };

@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 540" width="1600" height="540" role="img" aria-labelledby="t2 d2">
+  <title id="t2">Cumulative Token &amp; Context Trajectory Across 30 Persistent Turns (Q1 to Q30)</title>
+  <desc id="d2">Exact cumulative uncached input tokens and total context sent from Q1 to Q30 for gh CLI, Octocode v19.1.0, and Octocode v20.4.0, marking context compactions at Q20, Q26, and Q28.</desc>
+  <defs>
+    <linearGradient id="bg2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090d16" />
+      <stop offset="50%" stop-color="#0d1422" />
+      <stop offset="100%" stop-color="#090d16" />
+    </linearGradient>
+    <linearGradient id="v20Fill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0.02" />
+    </linearGradient>
+    <pattern id="g2" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1e293b" stroke-width="0.6" stroke-opacity="0.35" />
+    </pattern>
+  </defs>
+
+  <rect width="1600" height="540" rx="16" fill="url(#bg2)" />
+  <rect width="1600" height="540" rx="16" fill="url(#g2)" />
+  <rect x="1" y="1" width="1598" height="538" rx="15" fill="none" stroke="#1e293b" stroke-width="1.5" />
+
+  <!-- Header & Legend -->
+  <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <text x="48" y="42" font-size="22" font-weight="800" fill="#a5f3fc">30-Turn Persistent Context &amp; Token Trajectory (Q1 → Q30)</text>
+    <text x="48" y="64" font-size="13.5" fill="#94a3b8">Exact cumulative curves from octo-carbon-3way-questions.csv · Diamonds mark 300k-window context compactions</text>
+
+    <g transform="translate(1050, 32)" font-size="13" font-weight="600">
+      <line x1="0" y1="6" x2="22" y2="6" stroke="#6c92c4" stroke-width="3" />
+      <text x="29" y="10" fill="#e2e8f0">gh CLI</text>
+      <line x1="94" y1="6" x2="116" y2="6" stroke="#e39638" stroke-width="3" />
+      <text x="123" y="10" fill="#e2e8f0">v19.1.0</text>
+      <line x1="194" y1="6" x2="216" y2="6" stroke="#57e389" stroke-width="3.5" />
+      <text x="223" y="10" fill="#f8fafc">v20.4.0</text>
+      <polygon points="300,1 305,6 300,11 295,6" fill="#f43f5e" />
+      <text x="313" y="10" fill="#fda4af">Compaction</text>
+    </g>
+  </g>
+
+  <!-- Left Card: Cumulative Uncached Input -->
+  <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <rect x="36" y="84" width="746" height="418" rx="12" fill="#0f1724" fill-opacity="0.92" stroke="#243247" stroke-width="1.2" />
+    <text x="58" y="114" font-size="14" font-weight="700" fill="#7dd3fc" letter-spacing="0.5">CUMULATIVE UNCACHED INPUT TOKENS (LOWER IS BETTER)</text>
+    <line x1="86" y1="434" x2="732" y2="434" stroke="#1e293b" stroke-width="1" />
+      <text x="76" y="438" text-anchor="end" font-size="11.5" fill="#64748b">0</text>
+    <line x1="86" y1="359" x2="732" y2="359" stroke="#1e293b" stroke-width="1" />
+      <text x="76" y="363" text-anchor="end" font-size="11.5" fill="#64748b">250k</text>
+    <line x1="86" y1="284" x2="732" y2="284" stroke="#1e293b" stroke-width="1" />
+      <text x="76" y="288" text-anchor="end" font-size="11.5" fill="#64748b">500k</text>
+    <line x1="86" y1="209" x2="732" y2="209" stroke="#1e293b" stroke-width="1" />
+      <text x="76" y="213" text-anchor="end" font-size="11.5" fill="#64748b">750k</text>
+    <line x1="86" y1="134" x2="732" y2="134" stroke="#1e293b" stroke-width="1" />
+      <text x="76" y="138" text-anchor="end" font-size="11.5" fill="#64748b">1000k</text>
+    <line x1="86" y1="134" x2="86" y2="434" stroke="#1e293b" stroke-width="0.7" stroke-dasharray="3,4" />
+      <text x="86" y="454" text-anchor="middle" font-size="11.5" fill="#94a3b8">Q1</text>
+    <line x1="175.1" y1="134" x2="175.1" y2="434" stroke="#1e293b" stroke-width="0.7" stroke-dasharray="3,4" />
+      <text x="175.1" y="454" text-anchor="middle" font-size="11.5" fill="#94a3b8">Q5</text>
+    <line x1="286.5" y1="134" x2="286.5" y2="434" stroke="#1e293b" stroke-width="0.7" stroke-dasharray="3,4" />
+      <text x="286.5" y="454" text-anchor="middle" font-size="11.5" fill="#94a3b8">Q10</text>
+    <line x1="397.9" y1="134" x2="397.9" y2="434" stroke="#1e293b" stroke-width="0.7" stroke-dasharray="3,4" />
+      <text x="397.9" y="454" text-anchor="middle" font-size="11.5" fill="#94a3b8">Q15</text>
+    <line x1="509.2" y1="134" x2="509.2" y2="434" stroke="#1e293b" stroke-width="0.7" stroke-dasharray="3,4" />
+      <text x="509.2" y="454" text-anchor="middle" font-size="11.5" fill="#94a3b8">Q20</text>
+    <line x1="620.6" y1="134" x2="620.6" y2="434" stroke="#1e293b" stroke-width="0.7" stroke-dasharray="3,4" />
+      <text x="620.6" y="454" text-anchor="middle" font-size="11.5" fill="#94a3b8">Q25</text>
+    <line x1="732" y1="134" x2="732" y2="434" stroke="#1e293b" stroke-width="0.7" stroke-dasharray="3,4" />
+      <text x="732" y="454" text-anchor="middle" font-size="11.5" fill="#94a3b8">Q30</text>
+
+    <polygon points="86,434 86,430.4 108.3,425.1 130.6,422.9 152.8,417.5 175.1,411.6 197.4,402.2 219.7,399.3 241.9,395.9 264.2,393.8 286.5,390 308.8,385.6 331,382.4 353.3,378.7 375.6,376.8 397.9,372.9 420.1,370.1 442.4,365.3 464.7,363.7 487,355.8 509.2,351.3 531.5,341.5 553.8,338.1 576.1,307.8 598.3,303.6 620.6,299.1 642.9,290.9 665.2,276.4 687.4,258.2 709.7,252 732,246.3 732,434" fill="url(#v20Fill)" />
+    <polyline points="86,429.9 108.3,425.7 130.6,423.5 152.8,417.6 175.1,410.8 197.4,382.4 219.7,379.5 241.9,376.5 264.2,374.4 286.5,371.7 308.8,364.9 331,361.5 353.3,358.4 375.6,356.5 397.9,351.9 420.1,348.3 442.4,324.5 464.7,322.3 487,308.1 509.2,304.1 531.5,293.9 553.8,288.9 576.1,285 598.3,279.7 620.6,276 642.9,245.3 665.2,242.2 687.4,224.1 709.7,216.5 732,209.8" fill="none" stroke="#6c92c4" stroke-width="2.6" stroke-linejoin="round" />
+    <polyline points="86,426.8 108.3,421.3 130.6,418.5 152.8,409.7 175.1,401.1 197.4,394.3 219.7,391 241.9,387.2 264.2,384.5 286.5,379.9 308.8,374.5 331,371.9 353.3,368.5 375.6,365.7 397.9,362.8 420.1,359.7 442.4,356.2 464.7,353.5 487,345.7 509.2,316.5 531.5,295.1 553.8,289.8 576.1,286.6 598.3,280.6 620.6,276.2 642.9,267.4 665.2,263 687.4,206.1 709.7,187.5 732,154.6" fill="none" stroke="#e39638" stroke-width="2.6" stroke-linejoin="round" />
+    <polyline points="86,430.4 108.3,425.1 130.6,422.9 152.8,417.5 175.1,411.6 197.4,402.2 219.7,399.3 241.9,395.9 264.2,393.8 286.5,390 308.8,385.6 331,382.4 353.3,378.7 375.6,376.8 397.9,372.9 420.1,370.1 442.4,365.3 464.7,363.7 487,355.8 509.2,351.3 531.5,341.5 553.8,338.1 576.1,307.8 598.3,303.6 620.6,299.1 642.9,290.9 665.2,276.4 687.4,258.2 709.7,252 732,246.3" fill="none" stroke="#57e389" stroke-width="3.2" stroke-linejoin="round" />
+
+    <!-- Compaction markers on Left -->
+    <polygon points="509.2,310.5 515.2,316.5 509.2,322.5 503.2,316.5" fill="#f43f5e" stroke="#0f1724" stroke-width="1.2" />
+      <text x="465.2" y="304.5" font-size="11" font-weight="600" fill="#fda4af">v19 C1 (Q20)</text>
+    <polygon points="687.4,200.1 693.4,206.1 687.4,212.1 681.4,206.1" fill="#f43f5e" stroke="#0f1724" stroke-width="1.2" />
+      <text x="631.4" y="194.1" font-size="11" font-weight="600" fill="#fda4af">v19 C2 (Q28)</text>
+    <polygon points="642.9,239.3 648.9,245.3 642.9,251.3 636.9,245.3" fill="#f43f5e" stroke="#0f1724" stroke-width="1.2" />
+      <text x="626.9" y="234.3" font-size="11" font-weight="600" fill="#fda4af">gh C1</text>
+    <polygon points="642.9,284.9 648.9,290.9 642.9,296.9 636.9,290.9" fill="#f43f5e" stroke="#0f1724" stroke-width="1.2" />
+      <text x="648.9" y="306.9" font-size="11" font-weight="600" fill="#fda4af">v20 C1</text>
+
+    <!-- End callouts Left -->
+    <circle cx="732" cy="154.6" r="4.5" fill="#e39638" />
+    <text x="724" y="145.6" text-anchor="end" font-size="12" font-weight="700" fill="#fbbf24">v19: 931.2k</text>
+    <circle cx="732" cy="209.8" r="4.5" fill="#6c92c4" />
+    <text x="724" y="200.8" text-anchor="end" font-size="12" font-weight="700" fill="#93c5fd">gh: 747.4k</text>
+    <circle cx="732" cy="246.3" r="5" fill="#57e389" />
+    <text x="724" y="264.3" text-anchor="end" font-size="12.5" font-weight="800" fill="#57e389">v20: 625.8k (-32.8% v19 | -16.3% gh)</text>
+    <text x="58" y="484" font-size="12" fill="#94a3b8">v20 avoids v19's second compaction and saves 305.4k uncached tokens vs v19 (121.6k vs gh).</text>
+  </g>
+
+  <!-- Right Card: Cumulative Total Context Sent -->
+  <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <rect x="814" y="84" width="746" height="418" rx="12" fill="#0f1724" fill-opacity="0.92" stroke="#243247" stroke-width="1.2" />
+    <text x="836" y="114" font-size="14" font-weight="700" fill="#7dd3fc" letter-spacing="0.5">CUMULATIVE TOTAL CONTEXT SENT (CACHED + FRESH · LOWER IS BETTER)</text>
+    <line x1="864" y1="434" x2="1510" y2="434" stroke="#1e293b" stroke-width="1" />
+      <text x="854" y="438" text-anchor="end" font-size="11.5" fill="#64748b">0</text>
+    <line x1="864" y1="359" x2="1510" y2="359" stroke="#1e293b" stroke-width="1" />
+      <text x="854" y="363" text-anchor="end" font-size="11.5" fill="#64748b">5M</text>
+    <line x1="864" y1="284" x2="1510" y2="284" stroke="#1e293b" stroke-width="1" />
+      <text x="854" y="288" text-anchor="end" font-size="11.5" fill="#64748b">10M</text>
+    <line x1="864" y1="209" x2="1510" y2="209" stroke="#1e293b" stroke-width="1" />
+      <text x="854" y="213" text-anchor="end" font-size="11.5" fill="#64748b">15M</text>
+    <line x1="864" y1="134" x2="1510" y2="134" stroke="#1e293b" stroke-width="1" />
+      <text x="854" y="138" text-anchor="end" font-size="11.5" fill="#64748b">20M</text>
+    <line x1="864" y1="134" x2="864" y2="434" stroke="#1e293b" stroke-width="0.7" stroke-dasharray="3,4" />
+      <text x="864" y="454" text-anchor="middle" font-size="11.5" fill="#94a3b8">Q1</text>
+    <line x1="953.1" y1="134" x2="953.1" y2="434" stroke="#1e293b" stroke-width="0.7" stroke-dasharray="3,4" />
+      <text x="953.1" y="454" text-anchor="middle" font-size="11.5" fill="#94a3b8">Q5</text>
+    <line x1="1064.5" y1="134" x2="1064.5" y2="434" stroke="#1e293b" stroke-width="0.7" stroke-dasharray="3,4" />
+      <text x="1064.5" y="454" text-anchor="middle" font-size="11.5" fill="#94a3b8">Q10</text>
+    <line x1="1175.9" y1="134" x2="1175.9" y2="434" stroke="#1e293b" stroke-width="0.7" stroke-dasharray="3,4" />
+      <text x="1175.9" y="454" text-anchor="middle" font-size="11.5" fill="#94a3b8">Q15</text>
+    <line x1="1287.2" y1="134" x2="1287.2" y2="434" stroke="#1e293b" stroke-width="0.7" stroke-dasharray="3,4" />
+      <text x="1287.2" y="454" text-anchor="middle" font-size="11.5" fill="#94a3b8">Q20</text>
+    <line x1="1398.6" y1="134" x2="1398.6" y2="434" stroke="#1e293b" stroke-width="0.7" stroke-dasharray="3,4" />
+      <text x="1398.6" y="454" text-anchor="middle" font-size="11.5" fill="#94a3b8">Q25</text>
+    <line x1="1510" y1="134" x2="1510" y2="434" stroke="#1e293b" stroke-width="0.7" stroke-dasharray="3,4" />
+      <text x="1510" y="454" text-anchor="middle" font-size="11.5" fill="#94a3b8">Q30</text>
+
+    <polygon points="864,434 864,433.6 886.3,432.4 908.6,431.4 930.8,428.9 953.1,423.8 975.4,413.2 997.7,409.4 1019.9,404.2 1042.2,400 1064.5,395.5 1086.8,387.4 1109,380.4 1131.3,372.9 1153.6,369 1175.9,360.9 1198.1,352.4 1220.4,339 1242.7,334.3 1265,311.9 1287.2,298.5 1309.5,268.4 1331.8,255.2 1354.1,243.6 1376.3,237.3 1398.6,228.6 1420.9,211.1 1443.2,207.9 1465.4,185.4 1487.7,174.8 1510,160.6 1510,434" fill="url(#v20Fill)" />
+    <polyline points="864,433.7 886.3,432.7 908.6,431.9 930.8,430 953.1,425.5 975.4,417.9 997.7,414.6 1019.9,409.9 1042.2,406.3 1064.5,402.4 1086.8,393.6 1109,388.7 1131.3,383.5 1153.6,379.8 1175.9,372 1198.1,363.9 1220.4,355.3 1242.7,350.8 1265,338.6 1287.2,328 1309.5,304.1 1331.8,287.6 1354.1,273.9 1376.3,256.1 1398.6,241.2 1420.9,214.5 1443.2,210.7 1465.4,183.1 1487.7,166.6 1510,150.4" fill="none" stroke="#6c92c4" stroke-width="2.6" stroke-linejoin="round" />
+    <polyline points="864,432.9 886.3,430.8 908.6,429 930.8,423.1 953.1,415.1 975.4,407.6 997.7,402.6 1019.9,395.4 1042.2,389.7 1064.5,383.6 1086.8,372.5 1109,365.4 1131.3,357.9 1153.6,350.1 1175.9,342 1198.1,333.5 1220.4,321.8 1242.7,312.7 1265,289.8 1287.2,279.9 1309.5,273.3 1331.8,269.6 1354.1,265.4 1376.3,255.6 1398.6,248.2 1420.9,231.3 1443.2,221.9 1465.4,173.3 1487.7,168.2 1510,160.3" fill="none" stroke="#e39638" stroke-width="2.6" stroke-linejoin="round" />
+    <polyline points="864,433.6 886.3,432.4 908.6,431.4 930.8,428.9 953.1,423.8 975.4,413.2 997.7,409.4 1019.9,404.2 1042.2,400 1064.5,395.5 1086.8,387.4 1109,380.4 1131.3,372.9 1153.6,369 1175.9,360.9 1198.1,352.4 1220.4,339 1242.7,334.3 1265,311.9 1287.2,298.5 1309.5,268.4 1331.8,255.2 1354.1,243.6 1376.3,237.3 1398.6,228.6 1420.9,211.1 1443.2,207.9 1465.4,185.4 1487.7,174.8 1510,160.6" fill="none" stroke="#57e389" stroke-width="3.2" stroke-linejoin="round" />
+
+    <!-- Compaction markers on Right -->
+    <polygon points="1287.2,273.9 1293.2,279.9 1287.2,285.9 1281.2,279.9" fill="#f43f5e" stroke="#0f1724" stroke-width="1.2" />
+      <text x="1235.2" y="267.9" font-size="11" font-weight="600" fill="#fda4af">v19 C1 (Q20)</text>
+    <polygon points="1465.4,167.3 1471.4,173.3 1465.4,179.3 1459.4,173.3" fill="#f43f5e" stroke="#0f1724" stroke-width="1.2" />
+      <text x="1421.4" y="189.3" font-size="11" font-weight="600" fill="#fda4af">v19 C2</text>
+    <polygon points="1420.9,208.5 1426.9,214.5 1420.9,220.5 1414.9,214.5" fill="#f43f5e" stroke="#0f1724" stroke-width="1.2" />
+      <text x="1352.9" y="202.5" font-size="11" font-weight="600" fill="#fda4af">gh C1 (Q26)</text>
+    <polygon points="1420.9,205.1 1426.9,211.1 1420.9,217.1 1414.9,211.1" fill="#f43f5e" stroke="#0f1724" stroke-width="1.2" />
+      <text x="1428.9" y="226.1" font-size="11" font-weight="600" fill="#fda4af">v20 C1</text>
+
+    <!-- End callouts Right -->
+    <circle cx="1510" cy="150.4" r="4.5" fill="#6c92c4" />
+    <text x="1502" y="141.4" text-anchor="end" font-size="12" font-weight="700" fill="#93c5fd">gh: 18.91M</text>
+    <circle cx="1510" cy="160.3" r="4.5" fill="#e39638" />
+    <text x="1502" y="177.3" text-anchor="end" font-size="12" font-weight="700" fill="#fbbf24">v19: 18.25M</text>
+    <circle cx="1510" cy="160.6" r="5" fill="#57e389" />
+    <text x="1502" y="196.6" text-anchor="end" font-size="12.5" font-weight="800" fill="#57e389">v20: 18.22M (-13.0% ctx/req vs gh)</text>
+    <text x="836" y="484" font-size="12" fill="#94a3b8">Lower per-turn payloads keep avg context at 110.4k/req vs 120.1k (v19) and 126.9k (gh).</text>
+  </g>
+</svg>

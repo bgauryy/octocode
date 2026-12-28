@@ -4,8 +4,10 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::*;
-use octocode_contract_types::{AstSearchQuery, LocalSearchQuery, StructureSearchQuery};
+use octocode_contract_types::LocalSearchQuery;
 use octocode_test_support::json_fixture;
+use octocode_tools_shared::structure_rows::CodeShape;
+use octocode_tools_shared::structure_rows::ListingRow;
 
 /// Each local walking tool's error code for a looping root, by its public
 /// entry.
@@ -25,7 +27,7 @@ fn loop_codes(root: &Path) -> Vec<(&'static str, octocode_contract_types::ErrorC
         None,
     )
     .expect_err("loop");
-    let structure: StructureSearchQuery =
+    let structure: ListingRow =
         serde_json::from_value(row(&looping, json_fixture(r#"{"operation": "tree"}"#)))
             .expect("query");
     let structure = octocode_tool_local::structure_search::execute_structure(
@@ -36,14 +38,13 @@ fn loop_codes(root: &Path) -> Vec<(&'static str, octocode_contract_types::ErrorC
         None,
     )
     .expect_err("loop");
-    let ast: AstSearchQuery =
+    let ast: CodeShape =
         serde_json::from_value(row(&looping, json_fixture(r#"{"operation": "symbols"}"#)))
             .expect("query");
     let ast = octocode_tool_ast::ast_search::execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &ast,
         &paths,
-        &security,
         &NeverCancel,
         None,
     )
@@ -51,7 +52,7 @@ fn loop_codes(root: &Path) -> Vec<(&'static str, octocode_contract_types::ErrorC
     vec![
         ("localSearch", local.code),
         ("structureSearch", structure.code),
-        ("astSearch", ast.code),
+        ("structureSearch", ast.code),
     ]
 }
 
@@ -72,23 +73,22 @@ fn a_symlink_loop_root_has_one_code_in_every_local_tool() {
     }
 }
 
-/// A binary file named as astSearch's path is refused as binary, the code
+/// A binary file named as structureSearch's path is refused as binary, the code
 /// localFetch gives the same file.
 #[test]
 fn a_binary_file_is_binary_file_unsupported_in_ast_search() {
     let root = Fixture::new();
     std::fs::write(root.0.join("blob.rs"), b"fn a() {}\0\x01\x02").expect("blob");
-    let query: AstSearchQuery = serde_json::from_value(row(
+    let query: CodeShape = serde_json::from_value(row(
         &root.0.join("blob.rs"),
         json_fixture(r#"{"operation": "match", "rule": {"pattern": "fn a() {}"}}"#),
     ))
     .expect("query");
-    let (paths, security) = simple_policy(&root.0);
+    let (paths, _) = simple_policy(&root.0);
     let error = octocode_tool_ast::ast_search::execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         &paths,
-        &security,
         &NeverCancel,
         None,
     )
@@ -101,7 +101,7 @@ fn a_binary_file_is_binary_file_unsupported_in_ast_search() {
 }
 
 /// A directory the walk cannot read is disclosed by every walking tool, and
-/// leaves absence unproven: astSearch (match and symbols) marks the result
+/// leaves absence unproven: structureSearch (match and symbols) marks the result
 /// partial instead of answering complete, as structureSearch warns of it.
 #[cfg(unix)]
 #[test]
@@ -145,7 +145,7 @@ fn an_unreadable_directory_leaves_every_walking_tool_partial() {
             unreadable[0]["reason"], "permission denied",
             "{name}: {out}"
         );
-        if name.starts_with("astSearch") {
+        if super::code_shape(name) {
             assert_eq!(out["isPartial"], json!(true), "{name}: {out}");
             assert_ne!(out["coverage"]["state"], json!("complete"), "{name}: {out}");
         }
@@ -183,7 +183,7 @@ fn a_missing_path_has_one_recovery_and_no_absolute_root_in_every_tool() {
         )
         .expect_err("missing"),
     ));
-    let structure: StructureSearchQuery =
+    let structure: ListingRow =
         serde_json::from_value(fields(json_fixture(r#"{"operation": "tree"}"#))).expect("query");
     errors.push((
         "structureSearch",
@@ -200,14 +200,13 @@ fn a_missing_path_has_one_recovery_and_no_absolute_root_in_every_tool() {
         json_fixture(r#"{"operation": "symbols"}"#),
         json_fixture(r#"{"operation": "match", "rule": {"pattern": "x"}}"#),
     ] {
-        let ast: AstSearchQuery = serde_json::from_value(fields(operation)).expect("query");
+        let ast: CodeShape = serde_json::from_value(fields(operation)).expect("query");
         errors.push((
-            "astSearch",
+            "structureSearch",
             octocode_tool_ast::ast_search::execute_ast(
                 octocode_runtime_base::test_support::BUILD_IDENTITY,
                 &ast,
                 &paths,
-                &security,
                 &NeverCancel,
                 None,
             )
@@ -231,7 +230,7 @@ fn a_missing_path_has_one_recovery_and_no_absolute_root_in_every_tool() {
         assert_eq!(related["kind"], "related", "{tool}: {calls}");
         octocode_runtime_base::contracts::validate("structureSearch", related["input"].clone())
             .expect("public recovery input");
-        let query: StructureSearchQuery =
+        let query: ListingRow =
             serde_json::from_value(related["input"]["queries"][0].clone()).expect("tree query");
         let out = octocode_tool_local::structure_search::execute_structure(
             &query,

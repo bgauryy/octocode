@@ -30,7 +30,7 @@ async fn catalog_availability_matches_execution_gates() {
         assert!(default.is_available(name), "{name}");
         let available = restricted.is_available(name);
         assert_eq!(available, name == "localSearch", "{name}");
-        let catalog = restricted.catalog();
+        let catalog = restricted.catalog().expect("machine catalog");
         let entry = tool(&catalog, name);
         assert_eq!(entry["available"], available, "{entry}");
         if !available {

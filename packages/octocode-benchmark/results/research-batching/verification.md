@@ -1,0 +1,44 @@
+# Implementation and verification
+
+The [original study](../research-recovery/pagination-minify/README.md) proposed sharing repository fields while retaining batches, expanding fitting PR patches, and pricing compact reads across pages. The run used the host build `20.4.0+31f1e5e3` with SHA-256 `b8514b24bb5ec220e6c982175009897c4f7b30b0aed48360b45033502f8d938f`. The shared working tree also included changes by other sessions. This comparison measures the whole pinned server against gh. It cannot assign an observed difference to one code change.
+
+## Changes and review
+
+| Area | Implementation | Independent check |
+| --- | --- | --- |
+| File scope | Core defines shared and row-specific repository forms. Rust expands a valid shared scope before validation, caching and cursor storage. The CLI preserves standalone required fields. | The reader reviewer checked admission and repeated-source accounting. Direct probes compared shared and expanded results over one and 15 pages. Conflicting ref rejected. |
+| Patch paging | A single automatic history request can return a complete, bounded patch within two ordinary pages using data already loaded. Cursor and explicit budgets retain their original sizes. | The schema reviewer checked 20 Vue walks against GitHub, with 5 selection shapes and 4 budgets. A mixed batch originally grew from 3 calls to 4, so the final version keeps ordinary multi-row shares. |
+| Minification | Auto uses five nonblank selected lines, counts escaped output and per-page markers, skips dense CSS, and rejects extra estimated pages. Keep exact default and protect significant comments and uncertain literals. | The pagination reviewer found uppercase Python directives and Rust doc paragraph breaks. Regression tests and live local probes cover directives, documentation, unclosed JS literals, SQL and shell here-docs. |
+| Transport | The GitHub client keeps the response encoding with the body reader. A compressed GitHub response was reaching JSON parsing as wire bytes. | The schema reviewer reproduced the problem on two repositories. The fix passed four compressed-response tests and live header, file and patch calls on Vue and sindresorhus/is. |
+| Observer | The coordinate counter resolves shared scope before comparing file identity. The request itself and provider counters are unchanged. | A native reviewer verified overlapping coordinates across both spellings and distinct owners and revisions. |
+
+No research prompt prescribed a particular tool, selector, response size or view. The earlier pilot found that removing batching could more than double call count. The final seven-tool MCP list measured 18,384 UTF-8 bytes and 4,580 estimated o200k_base tokens in compact JSON. The earlier frozen list was 18,397 bytes and 4,579 tokens. The provider's actual session input is what counts in the score.
+
+## Evidence preservation
+
+* [Vue PR 15035](https://github.com/vuejs/core/pull/15035/files) at head `2c2b92d`. The medium vdomInterop patch took one call and 11,045 reply bytes, down from two calls and 11,615 bytes. The mixed batch stayed at three calls and 29,297 bytes. The complete PR remained eight calls. Explicit 8k, 16k and 60k walks did not change.
+* [Bootstrap](https://github.com/twbs/bootstrap/blob/6e1f75f420f68e1d52733b8e407fc7c3766c9dba/dist/css/bootstrap.min.css) and [Font Awesome](https://github.com/FortAwesome/Font-Awesome/blob/c0f460dca7f7688761120415ff3c9cf7f73119be/css/all.min.css). Auto matched content at 247,008 bytes over 41 pages and 115,785 over 21 respectively. Previously auto added 1,187 and 475 bytes.
+* [Final local walks](local.csv) repeat the content and auto conditions on [the original 20 files](../research-recovery/pagination-minify/local.csv). All 60 whole-file content walks matched the source hashes after restoring encoded empty lines. Measured 160 walks across the two views, including the first 20 lines. Local tools were enabled for this separate check only.
+* On the twelve code files, default-budget auto took 24 calls and 50,190 estimated reply tokens versus 30 and 56,958 for content. On the short code selections both took 12 calls and used 3,734 versus 4,238 estimated reply tokens. JSON and Markdown totals matched across views. Significant comments now retained cost more than the less protective transformation in the original study. Compact output can still remove ordinary commentary, so use content for quotations.
+* The [end-to-end ledger](checks.csv) covers 52 cases, 475 calls and 926 checks with zero failures and zero unverified checks. It includes CLI/MCP parity and every listed operation and view. This suite replayed 324 provider answers from disk. The live probes and agent sessions were separate. The TypeScript cases ran with the already installed typescript-language-server 5.3.0 and TypeScript 6.0.3 on the verification path.
+
+## Benchmark protocol
+
+Four isolated Codex 0.174.0 app servers used the [same 30 questions](https://github.com/bgauryy/octocode/tree/684c17db9cf8479e36c4b26095fb8b74ac34ac1e/packages/octocode-benchmark/questions/github) from main, in numeric order. Each [research session](../../HARNESS.md#run-two-persistent-agents) started in the same empty directory (`/var/empty`) with a private home and tool cache, low reasoning effort and one persistent conversation. The common [instructions](../../instructions/system.md) were followed by either [gh](../../instructions/cli.md) with shell access or the [bare MCP server](../../instructions/mcp.md) with shell disabled. No artificial delay or prefill. New conversations can still hit provider prefix caches. Tests, reviews and research overlapped on this host.
+
+Two earlier attempts were stopped after probe failures, first the compressed GitHub responses and then the mixed batch regression. [Interrupted counters](interrupted.csv) include the last reported usage, even where a turn had not finished. They are separate from the final comparison. Each attempt also produced eight preliminary blind reviews. No answers carried into the new sessions.
+
+Astra and Sol each judged every pair in fresh tool-free conversations using the [blind rubric](../../instructions/judge.md) with a JSON output format. Each researcher model's 30 pairs were randomly balanced with 15 per answer order. The other judge received the reverse. Researchers never saw the keys. Judges saw only the question, anonymous answers, and the matching checks. The same clarifications applied on both sides for newer LangChain routing, 46 eligible file patches across 29 Axios commits, and the Zustand documentation move. Quality and depth average both scores. Joint support counts only two affirmative votes. A split records disagreement.
+
+Count startup once in the session time. Median and nearest-rank p95 use question times. Each action duration can overlap another. A gh command can contain several operations and an MCP call can contain multiple rows. Counts of failed actions, failed rows, warnings, empty results and CLI error text must be interpreted separately. A partial response or a missed search term is not necessarily a failed action.
+
+
+The [payload estimates](payloads.csv) use js-tiktoken o200k_base over emitted JSON arguments and reply text or shell commands and captured output. Shared savings estimate the extra arguments that repeating owner, repository and revision in each row would require. These estimates exclude tool framing and provider caching and are never added to, or subtracted from, provider counters. Provider cache partitioning is not exposed. Separate sessions and homes do not guarantee zero shared prefix hits.
+
+The [question differences](deltas.csv) are MCP minus gh for the same question on the same model. A negative time or token number favors MCP. Positive quality and depth differences favor MCP. Timings are milliseconds unless marked otherwise.
+
+## Engineering gates
+
+The second full gate run passed the host build, core typecheck and 2,195 core tests, dependency policy checks, 131 native and 252 development script tests, tool-contract verification, 277 config tests, 73 MCP tests, 578 graph tests, documentation and skill verification, the local end-to-end tier, and the Rust suite (11,512 main tests plus 600 process-isolated tests). The local observer and canonical admission tests are included. No coverage floors changed.
+
+Four repository checks remained red in the shared checkout. Dependency analysis found unused `html5ever` in tool-clasify. Rustdoc could not resolve four links in the graph and Oxc signature modules. The Linux check passed but Windows denied an unused mutable binding in CLI scratch directory creation. The lint rerun cleared the misplaced HTTP client annotation and then found an additional disallowed timeout in the concurrent CLI MCP server rewrite. The HTTP lint annotation moved after pinning, with no execution change. No fixes to unrelated concurrent rewrites were included in these results.

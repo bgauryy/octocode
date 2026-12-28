@@ -1,7 +1,7 @@
 //! One stored copy of a body, held alive by whichever store still needs it.
 use super::*;
 use octocode_github::{ProviderAnswer, ProviderEvidence, SavedAnswer, SavedAnswers as _};
-use octocode_runtime_base::providers::saved_answers::{KeptAnswers, body_digest};
+use octocode_providers::saved_answers::{KeptAnswers, body_digest};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::SystemTime;
@@ -92,7 +92,10 @@ fn holding(dir: &Path, text: &str) -> Vec<PathBuf> {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| {
-            std::fs::read(path).is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains(text))
+            std::fs::read(path).is_ok_and(|bytes| {
+                String::from_utf8_lossy(&octocode_runtime_base::test_support::stored_bytes(bytes))
+                    .contains(text)
+            })
         })
         .collect()
 }
@@ -195,11 +198,14 @@ fn a_changed_body_file_is_never_served() {
         observed(vec![answer("the real bytes\n")]),
     );
     let file = holding(&home.answers_dir(), "the real bytes\n").remove(0);
-    let bytes = std::fs::read(&file).expect("file");
-    let changed = String::from_utf8(bytes)
-        .expect("text")
-        .replace("the real bytes", "the fake bytes");
-    std::fs::write(&file, changed).expect("in place");
+    let mut bytes = std::fs::read(&file).expect("file");
+    // A body this short is kept raw in its frame, so its text is in place.
+    let at = bytes
+        .windows("the real bytes".len())
+        .position(|window| window == b"the real bytes")
+        .expect("the body's text");
+    bytes[at..at + "the real bytes".len()].copy_from_slice(b"the fake bytes");
+    std::fs::write(&file, bytes).expect("in place");
     assert!(replay(&registry, 1, &token).is_none());
     assert!(answers.load("scope", REQUEST).is_none());
 }
@@ -295,11 +301,27 @@ fn credentials_stay_apart_on_the_same_bytes() {
         Err(Refusal::OtherAccess)
     ));
     let under_b = evidence::key("policy", Some("identity-b"), &digest);
-    assert!(evidence::open(&registry.evidence, &registry.held_evidence, &under_b).is_none());
+    assert!(
+        evidence::open(
+            &registry.evidence,
+            &registry.held_evidence,
+            &registry.opened_evidence,
+            &under_b,
+        )
+        .is_none()
+    );
 
     let token_b = issue(&registry, 2, "identity-b", evidence.clone());
     answers.forget("scope-a", REQUEST);
-    assert!(evidence::open(&registry.evidence, &registry.held_evidence, &under_b).is_some());
+    assert!(
+        evidence::open(
+            &registry.evidence,
+            &registry.held_evidence,
+            &registry.opened_evidence,
+            &under_b,
+        )
+        .is_some()
+    );
     assert_eq!(replay(&registry, 2, &token_b), Some(evidence.clone()));
     assert_eq!(replay(&registry, 1, &token_a), Some(evidence));
 }
@@ -350,4 +372,33 @@ fn in_memory_one_allocation_outlives_the_saved_answer() {
     answers.forget("scope", REQUEST);
     let kept = replay(&registry, 1, &token).expect("evidence");
     assert_eq!(kept.answers[0].body.as_bytes().as_ptr(), at);
+}
+
+/// Evidence is named by its digest: once a process read its linked bodies
+/// back and checked them, a later page restarts the links' lifetimes and
+/// reads none of them again. A link that is gone still ends the evidence.
+#[test]
+fn linked_bodies_are_read_back_once_per_process() {
+    let home = Home::new();
+    let answers = home.answers();
+    answers.save("scope", REQUEST, saved("read once\n", 1));
+    let registry = home.registry();
+    let evidence = observed(vec![answer("read once\n")]);
+    let token = issue(&registry, 1, "one", evidence.clone());
+    assert_eq!(replay(&registry, 1, &token), Some(evidence.clone()));
+    // Bytes no reader may serve: a page that read the file again would
+    // answer nothing.
+    let link = holding(&home.continuations_dir(), "read once\n").remove(0);
+    let mut bytes = std::fs::read(&link).expect("link");
+    let at = bytes
+        .windows("read once".len())
+        .position(|window| window == b"read once")
+        .expect("the body's text");
+    bytes[at..at + "read once".len()].copy_from_slice(b"READ ONCE");
+    std::fs::write(&link, bytes).expect("in place");
+    assert_eq!(replay(&registry, 1, &token), Some(evidence.clone()));
+    // Another process checks what it reads.
+    assert!(replay(&home.registry(), 1, &token).is_none());
+    std::fs::remove_file(&link).expect("removed");
+    assert!(replay(&registry, 1, &token).is_none());
 }

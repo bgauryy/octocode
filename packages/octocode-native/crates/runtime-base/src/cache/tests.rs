@@ -2,6 +2,7 @@ use super::*;
 use crate::cache::disk::DiskHeader;
 use crate::cache::disk::ENTRY_EXTENSION;
 use std::path::Path;
+mod batch;
 mod capacity;
 mod disk;
 mod entry_locks;
@@ -51,7 +52,7 @@ pub(crate) fn age_disk_entries(dir: &Path, seconds: u64) {
 /// Saved language-server symbol answers outlive the session that read them:
 /// their store is in the inventory maintenance prunes and `cache clear`
 /// removes, under the home but not under `tmp`, and shares its directory
-/// with no other store, live or retired.
+/// with no other store.
 #[test]
 fn saved_lsp_symbols_are_a_lasting_store_of_the_inventory() {
     let home = Path::new("/home");
@@ -67,5 +68,45 @@ fn saved_lsp_symbols_are_a_lasting_store_of_the_inventory() {
         .map(|directory| directory.path(home))
         .collect();
     assert_eq!(distinct.len(), Directory::ALL.len());
-    assert!(Directory::retired(home).all(|retired| retired != symbols));
+}
+
+/// Store directories a store opens by path take their inventory entry's
+/// tier and retention floor: a renamed layout keeps both.
+#[test]
+fn a_store_opened_on_an_inventory_directory_takes_its_defaults() {
+    let home = Path::new("/home");
+    for directory in Directory::ALL {
+        let (tier, min_ttl) = Directory::defaults_for_path(&directory.path(home));
+        match directory {
+            Directory::SectionAssessments => assert_eq!(tier, TierPolicy::AuthoritativeDisk),
+            _ => assert_eq!(tier, TierPolicy::StampValidated),
+        }
+        match directory {
+            Directory::ProviderAnswers | Directory::LocalIndex => assert_eq!(min_ttl, None),
+            _ => assert_eq!(min_ttl, directory.min_ttl()),
+        }
+    }
+    assert_eq!(
+        Directory::defaults_for_path(Path::new("/elsewhere/store")),
+        (TierPolicy::StampValidated, None)
+    );
+}
+
+#[test]
+fn persistent_store_budgets_sum_to_the_one_total_disk_budget() {
+    let directories_sum: u64 = Directory::ALL
+        .into_iter()
+        .map(|directory| {
+            let bytes = directory.budget().disk_bytes;
+            assert!(bytes > 0, "{directory:?}");
+            bytes
+        })
+        .sum();
+    let captures = CacheConfig::url_captures().disk_bytes;
+    assert!(captures > 0);
+    assert_eq!(directories_sum + captures, super::TOTAL_DISK_BYTES);
+    assert_eq!(
+        super::LocalIndexStore::default_max_bytes(),
+        Directory::LocalIndex.budget().disk_bytes
+    );
 }

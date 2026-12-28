@@ -228,3 +228,7 @@ test('decision labels read the same in every emphasis, and long runs of emphasis
     assert.deepEqual(JSON.parse(result.stdout).undefinedIds.map(({ id }) => id), ['D2', 'D6']);
   });
 });
+
+test('file names are not validation IDs, while a sentence can end with an ID', () => {
+  assert.deepEqual(idsIn('Read `docs/V20.md` and [V3.md](V3.md) for F4. Verify V2.'), ['F4', 'V2']);
+});

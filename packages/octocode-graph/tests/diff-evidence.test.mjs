@@ -220,7 +220,7 @@ test('text carries full call evidence and limitations', () => {
     graph({ calls: [edge({ count: 2, lines: [3, 77], via: 'both' })] })
   );
   const text = formatDiff(d);
-  assert.match(text, /"lines":\[3,77\]/);
+  assert.match(text, /lines: 3,77/);
   assert.match(text, /body-only/);
   assert.match(text, /contentSha256/);
 });

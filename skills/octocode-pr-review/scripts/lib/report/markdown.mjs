@@ -83,6 +83,13 @@ export function mdKit() {
       const l = lines[i];
       const toggled = fenceToggle(fence, l);
       if (toggled !== undefined || fence) { if (toggled !== undefined) fence = toggled; body.push(l); continue; }
+      // Omit standalone comments, including template prompts containing example headings.
+      if (/^ {0,3}<!--/.test(l)) {
+        while (i + 1 < lines.length && !lines[i].includes('-->')) i++;
+        const end = lines[i].indexOf('-->');
+        body.push(end < 0 ? '' : lines[i].slice(end + 3));
+        continue;
+      }
       let m;
       if ((m = l.match(/^ {0,3}\[\^([^\]]+)\]:\s*(.*)$/))) {
         let t = m[2];
@@ -310,21 +317,22 @@ export function mdKit() {
   }
 
   const BLOCKS = [fencedBlock, lineBlock, tableBlock, quoteBlock, listBlock];
-  function blocks(ls, tight, inline) {
+  function blocks(ls, tight, inline, visit) {
     const st = { ls, i: 0, out: [], inline, tight };
     while (st.i < ls.length) {
       if (blank(ls[st.i])) { st.i++; continue; }
       if (!BLOCKS.some((read) => read(st))) paragraph(st);
     }
+    if (visit) st.out.forEach(visit);
     return st.out.join('\n');
   }
 
-  function parse(src) {
+  function parse(src, visit) {
     const lines = String(src).replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n');
     const { refs, notes, body } = definitions(lines);
     const noteOrder = [];
     const inline = inlineRenderer(refs, notes, noteOrder);
-    let html = blocks(body, undefined, inline);
+    let html = blocks(body, undefined, inline, visit);
     if (noteOrder.length) {
       html += `<section class="footnotes"><ol>${noteOrder.map((id) => `<li id="fn-${esc(slugify(id))}">${inline(notes[id])} <a class="fnback" href="#fnref-${esc(slugify(id))}" aria-label="Back to reference">↩</a></li>`).join('')}</ol></section>`;
     }
@@ -388,9 +396,9 @@ export function mdKit() {
     return kind === 'graph' ? graphWidget(d) : chartWidget(d);
   }
 
-  function widgetBlocks(body) {
+  function widgetBlocks(body, html = parse(body)) {
     const entities = { '&amp;':'&', '&quot;':'"', '&#39;':"'", '&lt;':'<', '&gt;':'>' };
-    return [...parse(body).matchAll(/<pre class="widget-src" data-widget="(graph|chart)"><code>([\s\S]*?)<\/code><\/pre>/g)].map(m => ({kind:m[1],source:m[2].replace(/&(?:amp|quot|lt|gt|#39);/g,e=>entities[e])}));
+    return [...html.matchAll(/<pre class="widget-src" data-widget="(graph|chart)"><code>([\s\S]*?)<\/code><\/pre>/g)].map(m => ({kind:m[1],source:m[2].replace(/&(?:amp|quot|lt|gt|#39);/g,e=>entities[e])}));
   }
   return { widgetBlocks, widget, esc, slugify, safeUrl, frontmatter, highlight, parse, toneOf, GOOD_SCALE, routeHref, routeParse, encodePath };
 }

@@ -1,6 +1,10 @@
 // Native functions: the same typed commands MCP and `/cli` serve, called in-process with no
 // protocol in between. Input is validated by the command's own schema before the engine runs.
-import { chromeCommands, chromeSchemaFor } from './contract/chrome.js';
+import {
+  chromeCommands,
+  chromeSchemaFor,
+  resolveGuideTopic,
+} from './contract/chrome.js';
 import { closeOwnedChromeSync, invoke } from './invocation.js';
 
 export type ChromeCommandName = keyof typeof chromeCommands;
@@ -12,7 +16,21 @@ export async function call(
   input: unknown,
   options: CallOptions = {}
 ) {
-  return invoke(name, chromeSchemaFor(name).parse(input), options.signal);
+  const normalized =
+    name === 'schema' &&
+    input !== null &&
+    typeof input === 'object' &&
+    'topic' in input &&
+    typeof (input as Record<string, unknown>).topic === 'string'
+      ? {
+          ...(input as Record<string, unknown>),
+          topic:
+            resolveGuideTopic(
+              (input as Record<string, unknown>).topic as string
+            ) ?? (input as Record<string, unknown>).topic,
+        }
+      : input;
+  return invoke(name, chromeSchemaFor(name).parse(normalized), options.signal);
 }
 
 /** One function per command: `chrome.open({...})`, `chrome.snapshot({...})`, `chrome.helper({ name: 'prune', args: [...] })`. */

@@ -36,7 +36,7 @@ super::listing::listing_fields!(StructureSearchQueryTree {
             root,
             &self.include,
             &self.extensions.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            None,
+            None, None,
         )
     }
     fn engine_options(&self, root: &std::path::Path) -> FileSystemQueryOptions {
@@ -58,6 +58,9 @@ super::listing::listing_fields!(StructureSearchQueryTree {
     /// the broadened listing keeps the depth this one walked.
     fn broadening(&self) -> Self {
         self.clone()
+    }
+    fn depth_limit(&self) -> Option<usize> {
+        Some(octocode_engine::num::saturating_usize(self.max_depth.get()))
     }
     /// A file names no outline: the call leads to its read instead.
     fn check_root(

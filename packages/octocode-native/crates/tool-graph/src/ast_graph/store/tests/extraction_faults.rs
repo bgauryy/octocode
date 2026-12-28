@@ -3,8 +3,8 @@
 //! snapshot; the rest of the build publishes.
 use super::*;
 use octocode_engine::graph::GraphFactsDocument;
-use octocode_engine::signatures::languages::{FactProvider, RegistryView, all_entries};
 use octocode_engine::text::analysis::{AnalysisOperation, SourceError};
+use octocode_syntax::signatures::languages::{FactProvider, RegistryView, all_entries};
 use octocode_test_support::json_fixture;
 
 /// A facts provider that panics on one marker and fails on another.
@@ -103,12 +103,34 @@ fn panicking_and_failing_extraction_is_named_by_file_and_phase() {
     );
     assert_eq!(found(&dir.0, "healthy"), 1);
     let summary = ask(&dir.0, "stats", None, |_| {});
+    // A skipped file leaves answers partial: the snapshot's reason says so.
     assert_eq!(
-        summary.value["graph"]["isPartial"], true,
+        summary.value["graph"]["partialReasons"][0], "filesSkipped",
         "a skipped file leaves answers partial: {}",
         summary.value
     );
-    assert_eq!(summary.value["graph"]["partialReasons"][0], "filesSkipped");
+}
+
+/// A snapshot that skipped files discloses it by its reason alone: the
+/// snapshot's `partialReasons` names the cut, and no boolean restates it.
+#[test]
+fn a_skipping_snapshot_states_its_partial_reason_alone() {
+    let dir = git_app(&[
+        ("good.ts", "export function healthy() { return 1; }\n"),
+        ("err.faulty", "fail-here\n"),
+    ]);
+    let built = build(&dir.0, faulty_registry());
+    assert_eq!(built.value["scan"]["filesSkipped"], 1, "{}", built.value);
+    let summary = ask(&dir.0, "stats", None, |_| {});
+    let graph = &summary.value["graph"];
+    assert!(
+        graph["partialReasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.iter().any(|reason| reason == "filesSkipped")),
+        "{}",
+        summary.value
+    );
+    assert!(graph.get("isPartial").is_none(), "{}", summary.value);
 }
 
 #[test]
@@ -135,11 +157,10 @@ fn a_failed_secret_scan_keeps_the_file_out_of_the_snapshot() {
 fn assert_partial(dir: &Path) {
     let summary = ask(dir, "stats", None, |_| {});
     assert_eq!(
-        summary.value["graph"]["isPartial"], true,
+        summary.value["graph"]["partialReasons"][0], "filesSkipped",
         "{}",
         summary.value
     );
-    assert_eq!(summary.value["graph"]["partialReasons"][0], "filesSkipped");
 }
 
 /// A panic the sanitizer's own guard recovered from replaces that string

@@ -10,9 +10,9 @@ use super::tests::{FAKE_SERVER_CLIENT, fake_server_pool};
 use crate::lsp_search::lsp_search_query;
 use octocode_contract_types::{ErrorCode, LspSearchQuery};
 use octocode_engine::error::ErrorKind;
-use octocode_engine::lsp::client::NativeLspClient;
-use octocode_engine::lsp::pool::{LspClientPool, LspPoolOptions};
-use octocode_engine::lsp::types::LspLanguageServerConfig;
+use octocode_lsp::client::NativeLspClient;
+use octocode_lsp::pool::{LspClientPool, LspPoolOptions};
+use octocode_lsp::types::LspLanguageServerConfig;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::test_support::checks::{
     Page, Walker, assert_absent, location_rows, paths_in,
@@ -23,6 +23,7 @@ use octocode_runtime_base::test_support::{
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod alias_uses;
 mod aliases;
 mod cold_start;
 mod definition_hops;
@@ -32,13 +33,21 @@ mod fallback_graph;
 mod first_diagnostics;
 mod heritage_fallback;
 mod importers;
+mod kept_walks;
 mod legacy_text;
 mod lifecycle;
+mod other_builds;
+mod override_family;
+mod python_dispatch;
+mod quoted_values;
 mod receipts;
+mod rust_dispatch;
 mod saved_symbols;
 mod server_text;
+mod through;
 mod warm_repeat;
 mod workspace_symbols;
+mod zz_live;
 
 /// Answers `initialize`; exits without replying to `textDocument/hover`
 /// (crash mid-request). Records its own pid and a grandchild's pid.
@@ -174,6 +183,31 @@ fn match_rows(row: &serde_json::Value) -> Vec<String> {
     grouped.chain(listed).collect()
 }
 
+/// Each site of `row` as `(file name, line, through)`: a references row's
+/// location, or a call row's call site.
+fn listed_sites(row: &serde_json::Value) -> Vec<(String, u64, Option<serde_json::Value>)> {
+    let mut found = Vec::new();
+    for hit in location_rows(row) {
+        let name = Path::new(hit["path"].as_str().expect("path"))
+            .file_name()
+            .expect("file name")
+            .to_string_lossy()
+            .into_owned();
+        let mut site = |site: &serde_json::Value| {
+            found.push((
+                name.clone(),
+                site["line"].as_u64().expect("line"),
+                site.get("through").cloned(),
+            ));
+        };
+        match hit["sites"].as_array() {
+            Some(calls) => calls.iter().for_each(&mut site),
+            None => site(&hit),
+        }
+    }
+    found
+}
+
 /// A stand-in server for a repository fixture at `root`: `answers` is the
 /// body of `function result(msg)` (with `p = msg.params`, `at(line,
 /// character, length)` and `file(name)`, the URI of `root/name`), and every
@@ -273,6 +307,39 @@ fn run_once(
     execution: &crate::lsp_search::LspExecutionConfig,
     query: serde_json::Value,
 ) -> serde_json::Value {
+    run_under(
+        &octocode_runtime_base::execution::cancel::NeverCancel,
+        root,
+        execution,
+        query,
+    )
+}
+
+/// [`run_once`] for a call whose deadline has come though nothing stops it:
+/// a step given a part of the time has none.
+fn run_spent(
+    root: &Path,
+    execution: &crate::lsp_search::LspExecutionConfig,
+    query: serde_json::Value,
+) -> serde_json::Value {
+    struct Spent(Instant);
+    impl octocode_runtime_base::execution::cancel::CancellationCheck for Spent {
+        fn check(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn deadline(&self) -> Option<Instant> {
+            Some(self.0)
+        }
+    }
+    run_under(&Spent(Instant::now()), root, execution, query)
+}
+
+fn run_under(
+    cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
+    root: &Path,
+    execution: &crate::lsp_search::LspExecutionConfig,
+    query: serde_json::Value,
+) -> serde_json::Value {
     let query = serde_json::from_value(query).expect("query");
     let pool = fake_server_pool();
     let paths = octocode_runtime_base::test_support::workspace_policy(root);
@@ -280,7 +347,7 @@ fn run_once(
     let row = runtime
         .block_on(crate::lsp_search::execute(
             query,
-            &octocode_runtime_base::execution::cancel::NeverCancel,
+            cancel,
             &pool,
             &paths,
             execution,

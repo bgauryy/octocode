@@ -16,6 +16,7 @@ async fn equal_counts_do_not_prove_a_language_alias_was_ignored() {
             })
             .collect();
         mount_json(&server, "/api/v3/search/repositories", 200, page(items)).await;
+        mount_counts(&server, |_| 2).await;
         let out = run(
             &server,
             json_fixture(

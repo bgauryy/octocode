@@ -115,12 +115,12 @@ fn generated_rule_types_execute_all_ordinal_spellings_and_exact_range() {
     }
 }
 
-/// Rows count columns in the shown text, after redaction, and `scope` takes
-/// those same positions: a scope copied from a row selects its match, and a
-/// position counted in the file on disk past the shown line is refused with
-/// a message that names the shown text.
+/// Rows count columns in the source as written (a secret-shaped value,
+/// fake, included), and `scope` takes those same positions: a scope copied
+/// from a row selects its match, and a position past the line's text is
+/// refused with a message that names the file's text.
 #[test]
-fn scope_takes_the_shown_columns_rows_report() {
+fn scope_takes_the_columns_rows_report() {
     let root = Fixture::new();
     let file = root.0.join("mv.js");
     std::fs::write(
@@ -140,21 +140,23 @@ fn scope_takes_the_shown_columns_rows_report() {
         &root.0,
         json!({"path":file,"operation":"match","rule":{"pattern":"foo($A)"},"scope":{"start":{"line":1,"column":column},"end":{"line":1,"column":end}}}),
     )
-    .expect("a scope in shown columns");
+    .expect("a scope in the rows' columns");
     assert_eq!(scoped["matchCount"], 1, "{scoped}");
     let on_disk = std::fs::read_to_string(&file).expect("source");
     let disk_column = on_disk.find("foo(").expect("call") + 1;
-    assert!(
-        disk_column > column.as_u64().unwrap_or(0) as usize,
-        "the line is redacted"
+    assert_eq!(
+        Some(disk_column as u64),
+        column.as_u64(),
+        "the row counts the line as written"
     );
+    let past = on_disk.trim_end().len() + 2;
     let error = run(
         &root.0,
-        json!({"path":file,"operation":"match","rule":{"pattern":"foo($A)"},"scope":{"start":{"line":1,"column":disk_column},"end":{"line":1,"column":disk_column + 13}}}),
+        json!({"path":file,"operation":"match","rule":{"pattern":"foo($A)"},"scope":{"start":{"line":1,"column":past},"end":{"line":1,"column":past + 13}}}),
     )
-    .expect_err("a position past the shown line");
+    .expect_err("a position past the line");
     assert_eq!(error.code, ErrorCode::InvalidInput);
-    assert!(error.message.contains("shown text"), "{}", error.message);
+    assert!(error.message.contains("file's text"), "{}", error.message);
     assert!(
         !error.message.contains("source boundaries"),
         "{}",

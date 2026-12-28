@@ -84,3 +84,21 @@ fn redaction_is_whole_line_or_explicitly_unavailable_never_a_partial_secret() {
     assert!(!complete.contains("original"));
     assert!(complete.contains("עברית"));
 }
+
+/// A URL's capture is its page rendered as Markdown: its plan is outlined
+/// by headings, whatever name the capture is saved under; a file keeps its
+/// own path.
+#[test]
+fn a_url_capture_is_outlined_as_a_page() {
+    let saved = std::path::Path::new("capture.txt");
+    let page = outline_path(&json!({"url":"https://example.com/book/deps.html"}), saved);
+    assert_eq!(page, std::path::Path::new(source_sections::PAGE_OUTLINE));
+    assert!(octocode_tools_shared::source_view::sections::sectioned(
+        &page.to_string_lossy()
+    ));
+    let file = outline_path(
+        &json!({"tool":"localFetch","query":{"path":"src/lib.rs"}}),
+        std::path::Path::new("src/lib.rs"),
+    );
+    assert_eq!(file, std::path::Path::new("src/lib.rs"));
+}

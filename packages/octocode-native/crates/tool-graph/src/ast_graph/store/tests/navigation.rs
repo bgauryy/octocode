@@ -163,9 +163,9 @@ fn a_scoped_answer_names_files_and_symbols_from_the_workspace() {
     let scoped = ask(root, "callers", Some("src/util/parse.ts#helper"), calls);
     let target = scoped.value["target"]["id"].as_str().expect("target id");
     assert_eq!(target, "app/src/util/parse.ts#helper", "{}", scoped.value);
-    let rows = scoped.value["rows"].as_array().expect("rows");
+    let rows = crate::ast_graph::test_support::stated_rows(&scoped.value);
     assert!(!rows.is_empty(), "{}", scoped.value);
-    for row in rows {
+    for row in &rows {
         let id = row["id"].as_str().expect("row id");
         let path = row["path"].as_str().expect("row path");
         assert!(id.starts_with(&format!("{path}#")), "{row}");

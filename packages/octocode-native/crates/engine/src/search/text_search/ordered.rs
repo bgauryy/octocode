@@ -16,7 +16,7 @@ use grep_matcher::Matcher;
 use ignore::WalkState;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -29,6 +29,13 @@ pub(super) struct Run {
     /// The bound on what every window of the search keeps, the earlier
     /// windows' kept files included.
     pub(super) held: Arc<Held>,
+    /// True once this window has committed at least one file past `floor` and
+    /// more candidates remain, allowing the PCRE2 callout to pause mid-file
+    /// when a monotonic window deadline expires.
+    pub(super) can_pause: AtomicBool,
+    /// Set lock-free by the PCRE2 callout when the monotonic window deadline
+    /// expires while `can_pause` is true.
+    pub(super) deadline_hit: AtomicBool,
     commit: Mutex<Commit>,
 }
 
@@ -84,6 +91,8 @@ impl Run {
         Self {
             walk: CollectState::new(),
             held: Arc::new(Held::new(held)),
+            can_pause: AtomicBool::new(false),
+            deadline_hit: AtomicBool::new(false),
             commit: Mutex::new(Commit::default()),
         }
     }
@@ -111,12 +120,14 @@ impl Run {
             let done = std::mem::take(&mut commit.done);
             commit.done = done.merge(finished.result);
             commit.next += 1;
-            if commit.next > commit.floor
-                && commit.total.is_some_and(|total| commit.next < total)
-                && ends.is_some_and(|ends| clock() >= ends)
-            {
-                self.pause(commit);
-                return;
+            if commit.next > commit.floor && commit.total.is_some_and(|total| commit.next < total) {
+                self.can_pause.store(true, Ordering::Release);
+                if ends.is_some_and(|ends| clock() >= ends) {
+                    self.pause(commit);
+                    return;
+                }
+            } else {
+                self.can_pause.store(false, Ordering::Release);
             }
         }
     }
@@ -176,27 +187,20 @@ fn listed_now(files: &[ignore::DirEntry]) -> ListedFiles {
 
 /// Walk the candidates of `opts`, put them in walk order, and search them,
 /// committing each in that order into `run`.
-pub(super) fn collect_ordered<M: Matcher + Sync>(
+pub(super) fn collect_ordered<M: Matcher + Clone + Sync>(
     opts: &TextSearchOptions,
     matchers: (&M, &[M]),
     mode: Mode,
     path_filter: Arc<dyn TextSearchPathFilter>,
     run: &Run,
+    cancelled: &(dyn Fn() -> bool + Sync),
     Plan {
         ends,
         clock,
         resume,
     }: Plan,
 ) -> Result<()> {
-    // The driver polls the caller and raises `stop`.
-    let (walk_builder, scope) = walk_scope(
-        opts,
-        mode,
-        &run.walk,
-        WalkControl {
-            cancelled: &|| false,
-        },
-    )?;
+    let (walk_builder, scope) = walk_scope(opts, mode, &run.walk, WalkControl { cancelled })?;
     let found = Mutex::new(Vec::new());
     let keep = |dent| match scope.admit(dent, &*path_filter) {
         Ok(dent) => {
@@ -249,36 +253,90 @@ pub(super) fn collect_ordered<M: Matcher + Sync>(
     }
     let next = AtomicUsize::new(run.lock().next);
     let left = files.len().saturating_sub(next.load(Ordering::Relaxed));
-    let threads = crate::cpu::host().share().min(left).max(1);
-    let (files, scope) = (&files, &scope);
-    std::thread::scope(|threads_scope| {
-        for _ in 0..threads {
-            threads_scope.spawn(|| {
-                let mut searcher =
-                    file_searcher(scope, mode, matchers, (&run.walk.stop, &run.held));
-                while !run.walk.stopped() {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(dent) = files.get(index) else {
-                        return;
-                    };
-                    let stamp = stamp_of(dent.path());
-                    let state = CollectState::new();
-                    {
-                        let mut recs = WorkerRecs {
-                            local: Vec::new(),
-                            state: &state,
-                        };
-                        scope.search_entry(&state, dent.path(), &mut searcher, &mut recs);
-                    }
-                    let finished = Finished {
-                        path: dent.path().to_path_buf(),
-                        stamp,
-                        result: state.snapshot(),
-                    };
-                    run.commit(index, finished, (ends, &clock));
-                }
-            });
+    // The driver thread already holds 1 PCRE2 driver slot; bound any extra
+    // inner workers against the global `ACTIVE_PCRE2_INNER_WORKERS` cap so
+    // concurrent `-P` queries never explode into `8 * (1 + host_cores())` live
+    // threads and never starve other `-P` drivers of admission slots.
+    let desired_extra = crate::cpu::host().share().min(left).saturating_sub(1);
+    let extra_workers = super::pcre2::try_acquire_extra_worker_slots(
+        &super::pcre2::ACTIVE_PCRE2_INNER_WORKERS,
+        desired_extra,
+        super::pcre2::max_active_pcre2_inner_workers(),
+    );
+    struct ExtraSlots(usize);
+    impl Drop for ExtraSlots {
+        fn drop(&mut self) {
+            super::pcre2::release_worker_slots(&super::pcre2::ACTIVE_PCRE2_INNER_WORKERS, self.0);
         }
-    });
+    }
+    let _extra_slots = ExtraSlots(extra_workers);
+    let coord_scope = crate::search::trigram_index::enter_coord_scope();
+    let coord_scope_id = coord_scope.id();
+    let (files, scope) = (&files, &scope);
+    let run_worker = || {
+        crate::search::trigram_index::with_coord_scope(coord_scope_id, || {
+            struct StopOnUnwind<'a> {
+                stop: &'a std::sync::atomic::AtomicBool,
+                completed: bool,
+            }
+            impl Drop for StopOnUnwind<'_> {
+                fn drop(&mut self) {
+                    if !self.completed {
+                        self.stop.store(true, Ordering::Release);
+                    }
+                }
+            }
+            let mut unwind_guard = StopOnUnwind {
+                stop: &run.walk.stop,
+                completed: false,
+            };
+            let mut searcher = file_searcher(scope, mode, matchers, (&run.walk.stop, &run.held));
+            while !run.walk.stopped() && !run.held.exhausted() {
+                if cancelled() {
+                    run.cancel();
+                    break;
+                }
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(dent) = files.get(index) else {
+                    break;
+                };
+                let stamp = stamp_of(dent.path());
+                let state = CollectState::new();
+                {
+                    let mut recs = WorkerRecs {
+                        local: Vec::new(),
+                        state: &state,
+                    };
+                    scope.search_entry(&state, dent.path(), &mut searcher, &mut recs);
+                }
+                if run.deadline_hit.load(Ordering::Acquire)
+                    && !run.walk.cancelled.load(Ordering::Relaxed)
+                {
+                    run.pause_now();
+                    break;
+                }
+                if run.walk.stopped() || run.held.exhausted() {
+                    break;
+                }
+                let finished = Finished {
+                    path: dent.path().to_path_buf(),
+                    stamp,
+                    result: state.snapshot(),
+                };
+                run.commit(index, finished, (ends, &clock));
+            }
+            unwind_guard.completed = true;
+        });
+    };
+    if extra_workers == 0 {
+        run_worker();
+    } else {
+        std::thread::scope(|threads_scope| {
+            for _ in 0..extra_workers {
+                threads_scope.spawn(run_worker);
+            }
+            run_worker();
+        });
+    }
     Ok(())
 }

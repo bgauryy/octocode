@@ -46,6 +46,14 @@ impl<T: Send + Sync + 'static> ScanMemo<T> {
         }
     }
 
+    /// A [`ScanMemo`] for reusable fresh-request caches bypassed when
+    /// `storage.cache = false` ([`PageMemo::reusable`]).
+    pub(super) const fn reusable() -> Self {
+        Self {
+            store: PageMemo::reusable(),
+        }
+    }
+
     /// The scan stored for `snapshot` under `key` while every stamped entry
     /// is unchanged; a changed one is evicted.
     pub(super) fn get(&self, snapshot: &str, key: &str) -> Option<Arc<T>> {

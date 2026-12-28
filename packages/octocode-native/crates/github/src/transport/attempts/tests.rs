@@ -17,7 +17,7 @@ async fn an_extreme_provider_wait_is_refused_without_overflow_or_network() {
     let mut followed = Vec::new();
     let mut attempts = Attempts::new(
         &transport,
-        RequestSpec::get(endpoint.rest(&[]).expect("route")),
+        Cow::Owned(RequestSpec::get(endpoint.rest(&[]).expect("route"))),
         &context,
         &mut failed,
         &mut attempt,

@@ -10,7 +10,10 @@ fn rollback(workspace: &Workspace, backup: &std::path::Path) -> (Value, i32) {
         .arg(backup)
         .output()
         .expect("run install");
-    let code = output.status.code().expect("exit code");
+    let code = output
+        .status
+        .code()
+        .unwrap_or_else(|| panic!("{}", ended(&output)));
     (json_output(&output), code)
 }
 
@@ -61,16 +64,17 @@ fn an_unknown_lsp_server_install_item_states_its_error_code_and_class() {
 }
 
 fn install_exit(workspace: &Workspace, names: &[&str]) -> i32 {
-    workspace
+    let output = workspace
         .cli()
         .env("OCTOCODE_LSP_AUTO_INSTALL", "off")
         .args(["lsp-server", "install", "--json"])
         .args(names)
         .output()
-        .expect("run lsp-server install")
+        .expect("run lsp-server install");
+    output
         .status
         .code()
-        .expect("exit code")
+        .unwrap_or_else(|| panic!("{}", ended(&output)))
 }
 
 /// `lsp-server install` exits by the strictest class of its failed items: an

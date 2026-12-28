@@ -14,8 +14,8 @@ Each example runs after you replace IDs, paths and placeholders. For every optio
 | `leave` | Finish a lifecycle this process owns; release leases/subscriptions/claims. | `agent leave` |
 | `peers` | Find live collaborators and exact recipient IDs. | `agent peers` |
 | `send_message` | Send parts to one peer, every current peer (`to:"*"`), or a subscribed topic. `replyRequired` is explicit; `contextId` groups related messages. | `agent send_message '{"to":"api-reviewer","parts":[{"text":"Review src/api.ts for compatibility risks and return evidence."}],"replyRequired":true,"reasoning":"Resolve compatibility before release"}'` |
-| `inbox` | Read pending unexpired deliveries; optionally one message. | `agent inbox '{"message":17}'` |
-| `inbox wait` | Explicitly wait for pending mail; does not renew presence or acknowledge it. | `agent inbox wait '{"timeoutMs":1000}'` |
+| `inbox` | Read pending mail by optional message ID or [intent](COMMUNICATION_FLOWS.md). Match any part and return the whole message. | `agent inbox '{"intent":"blocker"}'` |
+| `inbox wait` | Wait for pending mail, optionally by intent, without renewing presence or acknowledging it. | `agent inbox wait '{"intent":"alert","timeoutMs":1000}'` |
 | `complete` | Report an explicit request outcome with reply parts, or silently acknowledge handled messages. | `agent complete '{"message":17,"outcome":"completed","reply":[{"text":"No breaking change; the signature is unchanged (src/api.ts:42)."}]}'` |
 | `subscribe` | Replace the topics this identity receives. | `agent subscribe '{"topics":["api"]}'` |
 | `lock` | Reserve one file or subtree before editing; `wait:true` queues on conflict. | `agent lock '{"path":"src/api.ts","kind":"file","reasoning":"Implement reviewed API change"}'` |

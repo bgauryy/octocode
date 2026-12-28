@@ -20,7 +20,12 @@ const { PLATFORMS, platformPackageName } = createRequire(__filename)(
 describe('per-platform binary packages', () => {
   it('the launcher pins every platform package, at its own version', () => {
     const launcher = read('../../package.json');
-    expect(launcher.optionalDependencies).toEqual(
+    const nativeOptionalDependencies = Object.fromEntries(
+      Object.entries(launcher.optionalDependencies ?? {}).filter(([name]) =>
+        name.startsWith('@octocodeai/octocode-native-')
+      )
+    );
+    expect(nativeOptionalDependencies).toEqual(
       Object.fromEntries(
         Object.keys(PLATFORMS).map(suffix => [
           platformPackageName(suffix),

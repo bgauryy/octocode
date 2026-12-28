@@ -31,6 +31,14 @@ pub(super) struct Facts<'a> {
     /// malware) and the advisories whose records list it by name: they do
     /// affect it, whatever the registry says.
     pub unregistered: Option<(&'a str, Vec<String>)>,
+    /// The requested range, when the version was resolved from one: the verdict
+    /// is that version's, and no word on the others the range holds.
+    pub range: Option<&'a str>,
+    /// A requested range or tag that nothing resolved to a version: no registry
+    /// is read for the ecosystem, or it does not list the name.
+    pub unresolved: Option<&'a str>,
+    /// [`Self::unresolved`] is a branch the registry lists among its versions.
+    pub branch: bool,
     /// OSV, asked at the `unregistered` version, lists none of its records at it.
     pub unregistered_clear: bool,
     /// The registry (`artifactSearch` ecosystem) that does not list the name:
@@ -38,6 +46,9 @@ pub(super) struct Facts<'a> {
     pub unregistered_name: Option<&'static str>,
     /// No registry confirmed the name: the name and version went to OSV as given.
     pub registry_unconfirmed: bool,
+    /// OSV lists nothing under the name at any version and no source says the
+    /// name exists, with why: its empty answer is none about the package.
+    pub name_unmatched: Option<&'static str>,
     /// OSV cannot order this ecosystem's versions, so the version was compared here
     /// against each record's ranges.
     pub compared_here: bool,
@@ -123,6 +134,7 @@ impl Facts<'_> {
             matched,
             compared_here: results.iter().any(|result| result.compared_here),
             registry_unconfirmed: false,
+            name_unmatched: None,
             unmatched,
             disputed,
             cves,
@@ -136,6 +148,9 @@ impl Facts<'_> {
             upgrade_note: None,
             pinned_dependencies: 0,
             unregistered: None,
+            range: None,
+            unresolved: None,
+            branch: false,
             unregistered_clear: false,
             unregistered_name: None,
             module: None,
@@ -156,6 +171,7 @@ impl Facts<'_> {
             && !self.all_versions
             && !self.release_unmatched
             && !self.release_missing
+            && self.name_unmatched.is_none()
         {
             return Some(self.matched > 0);
         }
@@ -254,8 +270,9 @@ fn evaluation_clause(facts: &Facts<'_>) -> String {
 /// The warning of a row no registry confirmed: a public registry that does
 /// not list the name (removed, as for malware) says so on any row. Where no
 /// registry reads the ecosystem, it is said only beside a verdict of none
-/// known (`affected:false`), which a misspelt name would fake; a row with
-/// advisories, or with no verdict, claims nothing a misspelling could fake,
+/// known (`affected:false`): that verdict needs a name a source has
+/// ([`Facts::name_unmatched`]), and a version nobody published would fake it.
+/// A row with advisories, or with no verdict, claims nothing it could fake,
 /// and `registryConfirmed:false` says the rest. It names no package, so the
 /// rows of one call that share it state it once.
 pub(super) fn unconfirmed_warning(facts: &Facts<'_>) -> Option<String> {
@@ -264,7 +281,11 @@ pub(super) fn unconfirmed_warning(facts: &Facts<'_>) -> Option<String> {
     }
     if let Some(registry) = facts.unregistered_name {
         return Some(format!(
-            "Not registry-confirmed: the public {registry} registry does not list this name (removed, as for malware, or never published), so the name and version went to OSV as given."
+            "Not registry-confirmed: the public {registry} registry does not list this name (removed, as for malware, or never published), so {}.",
+            match facts.unresolved {
+                Some(_) => "the name went to OSV as given",
+                None => "the name and version went to OSV as given",
+            }
         ));
     }
     if facts.verdict() != Some(false) {
@@ -273,7 +294,7 @@ pub(super) fn unconfirmed_warning(facts: &Facts<'_>) -> Option<String> {
     Some(if facts.release_named {
         "Not registry-confirmed: no registry reads this ecosystem, so the version went to OSV as given; the name is one OSV lists in this release.".to_owned()
     } else {
-        "Not registry-confirmed: no registry reads this ecosystem, so the name and version went to OSV as given, and a misspelt name reads as none known.".to_owned()
+        "Not registry-confirmed: no registry reads this ecosystem, so whether this version was published was not checked; the name is one OSV or GitHub has.".to_owned()
     })
 }
 
@@ -347,6 +368,13 @@ pub(super) fn lead(target: &str, facts: &Facts<'_>) -> (Value, Answer) {
             ),
             None,
         ),
+        (false, false, _) if facts.name_unmatched.is_some() => (
+            format!(
+                "{target}: OSV lists nothing under this name at any version. It answers alike for a package with no advisory and for a name it does not know, and {}, so this is not none known.",
+                facts.name_unmatched.unwrap_or_default()
+            ),
+            None,
+        ),
         (false, false, _) if facts.release_unmatched => (
             format!(
                 "{target}: OSV has no record for this release. It answers alike for a release with no advisory and for one it does not name (forms: 12, 22.04:LTS, v3.18), so this is not none known."
@@ -361,7 +389,12 @@ pub(super) fn lead(target: &str, facts: &Facts<'_>) -> (Value, Answer) {
         ),
         (true, false, _) if facts.all_versions => (
             format!(
-                "{target}: no version was given and no registry confirms this package, so OSV's {} span every version of it; none is a verdict on a version.",
+                "{target}: {}OSV lists {} across all versions, which is no verdict on one.",
+                // What was given is said below.
+                match facts.unresolved {
+                    Some(_) => "",
+                    None => "no version was given and no registry confirms this package. ",
+                },
                 counted(facts.count)
             ),
             None,
@@ -412,6 +445,28 @@ pub(super) fn lead(target: &str, facts: &Facts<'_>) -> (Value, Answer) {
     };
     let mut answer = Answer::default();
     answer.push(opening, verdict);
+    if let Some(asked) = facts.unresolved {
+        answer.push(
+            format!(
+                " \"{asked}\" is {}: send one exact version for a verdict.",
+                if facts.branch {
+                    "a branch, whose code moves, not one release"
+                } else {
+                    "not one exact version, and no registry resolves it for this package"
+                }
+            ),
+            None,
+        );
+    }
+    if let Some(range) = facts.range {
+        // The caller's own text, which its registry's grammar read.
+        answer.push(
+            format!(
+                " Only {target} was checked: the range {range} resolves to it, and no other version in that range was checked."
+            ),
+            None,
+        );
+    }
     // Each advisory row states its CVEs.
     answer.push(cve_clause(&facts.cves), Some("advisories"));
     // The count leaves withdrawn records out; the details name them.
@@ -514,8 +569,10 @@ struct RecordClause {
     /// When it was withdrawn: what it stated follows in the past tense.
     withdrawn: Option<String>,
     /// Each package it names: as the sentence shows it, and its claim as
-    /// both sources make it alike ([`claimed`]).
-    packages: Vec<(String, String)>,
+    /// both sources make it alike ([`claimed`]): one per interval, so a source
+    /// that joins intervals in one entry and one that spreads them over
+    /// several entries make the same claims.
+    packages: Vec<(String, Vec<String>)>,
     /// The repositories its commit ranges are in, when it names no package.
     repositories: Vec<String>,
 }
@@ -544,23 +601,20 @@ impl RecordClause {
                         // the count, never that they are extra.
                         let listed = listed_versions(versions)
                             .map_or_else(String::new, |listed| format!(" ({listed})"));
-                        let claim = claim_of(
-                            &ranges
-                                .iter()
-                                .map(|range| claimed(range))
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                        );
-                        return (format!("{name} {}{listed}", ranges.join(", ")), claim);
+                        let claims = ranges
+                            .iter()
+                            .map(|range| claim_of(&claimed(range)))
+                            .collect();
+                        return (format!("{name} {}{listed}", ranges.join(", ")), claims);
                     }
                     if let Some(written) = written_range(entry) {
                         return (
                             format!("{name} {}", written.stated()),
-                            claim_of(&claimed(&written.claim())),
+                            vec![claim_of(&claimed(&written.claim()))],
                         );
                     }
                     let unranged = format!("{name} ({})", unranged(entry));
-                    (unranged.clone(), unranged)
+                    (unranged.clone(), vec![unranged])
                 })
             })
             .collect::<Vec<_>>();
@@ -582,19 +636,29 @@ impl RecordClause {
             "{}|{:?}|{}",
             self.id,
             self.withdrawn,
-            self.packages
-                .iter()
-                .map(|(_, claim)| claim.as_str())
-                .collect::<Vec<_>>()
-                .join(";")
+            self.claims().join(";")
         )
+    }
+
+    /// Every package claim of the record, one per interval, sorted and
+    /// without repeats: how the source orders or splits its entries does
+    /// not change what the record claims.
+    fn claims(&self) -> Vec<&str> {
+        let mut claims = self
+            .packages
+            .iter()
+            .flat_map(|(_, claims)| claims.iter().map(String::as_str))
+            .collect::<Vec<_>>();
+        claims.sort_unstable();
+        claims.dedup();
+        claims
     }
 
     /// Whether `other` states what this record does, word for word: one
     /// clause can say it of both.
     fn states_as(&self, other: &Self) -> bool {
         self.withdrawn == other.withdrawn
-            && self.packages == other.packages
+            && self.claims() == other.claims()
             && self.repositories == other.repositories
     }
 
@@ -951,11 +1015,7 @@ fn withdrawn_clause(withdrawn: &[(String, String)]) -> String {
 /// dispute warning says to read its ranges, and the row does not hold it. A
 /// listed record needs none: the `details` view states each one whole, and
 /// the summary names the view that does.
-pub(super) fn read_disputing(
-    data: &mut Value,
-    results: &[SourceResult],
-    brief: &Map<String, Value>,
-) {
+pub(super) fn read_disputing(data: &mut Value, results: &[SourceResult]) {
     let listed = results
         .iter()
         .flat_map(|result| &result.advisories)
@@ -971,7 +1031,7 @@ pub(super) fn read_disputing(
             ids.push(id);
         }
     }
-    advisory_calls(data, "readDisputing", &ids, brief, false);
+    advisory_calls(data, "readDisputing", &ids, false);
 }
 
 /// Ready `advisory` calls under `{key}{index}`, one row per id the published
@@ -980,18 +1040,24 @@ pub(super) fn read_disputing(
 /// call could carry it. `needed`: the row names these records and states
 /// nothing else of them, so their reads stay on an answer
 /// ([`Continuation::required`]).
-pub(super) fn advisory_calls(
+pub(super) fn advisory_calls(data: &mut Value, key: &str, ids: &[&str], needed: bool) {
+    // The read of a record whole: the advisory operation's `details`.
+    let whole = super::summary::with_details(Map::new());
+    advisory_reads(data, key, ids, &whole, needed);
+}
+
+/// [`advisory_calls`], each row with `fields` besides its id.
+pub(super) fn advisory_reads(
     data: &mut Value,
     key: &str,
     ids: &[&str],
-    brief: &Map<String, Value>,
+    fields: &Map<String, Value>,
     needed: bool,
 ) {
     let rows = ids
         .iter()
         .map(|id| {
-            // The read of a record whole: the advisory operation's `details`.
-            let mut row = super::summary::with_details(brief.clone());
+            let mut row = fields.clone();
             row.insert("operation".into(), json!("advisory"));
             row.insert("id".into(), json!(id));
             Value::Object(row)

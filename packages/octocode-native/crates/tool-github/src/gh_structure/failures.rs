@@ -55,46 +55,37 @@ pub(super) fn path_failure(
     error: ProviderError,
     at: &RepoPath<'_>,
     asked: Option<&str>,
-    max_depth: Option<std::num::NonZeroU64>,
-    found: Option<PathRecovery>,
+    found: Option<&PathRecovery>,
 ) -> GhFailure {
     let mut failure = search_failure(error);
     let requested = at.path;
-    let (directory, hint) = match &found {
+    failure.message = at.not_found_message(asked, found.is_some());
+    let hint = match found {
         Some(found) => {
-            // As a file read states it: a 404 at one ref says nothing of
-            // another, so the message names the ref it was asked at.
-            failure.message = at.not_found_message(asked);
-            let directory = if found.directory.is_empty() {
-                ".".to_owned()
-            } else {
-                found.directory.clone()
-            };
             // The listing lead targets the deepest existing prefix; only a
             // case-only difference is a fact the lead does not state.
-            let hint = if let Some(file) = found.file.as_deref().filter(|_| found.listing_entry) {
+            if let Some(file) = found.file.as_deref().filter(|_| found.listing_entry) {
                 Some(octocode_tools_shared::root_read::listing_entry_note(file))
             } else if found.file.is_some() {
                 Some("The path names a file (its case differs).".to_owned())
+            } else if found.directory == requested {
+                Some(
+                    "The parent lists this directory but its listing returned not found."
+                        .to_owned(),
+                )
             } else if found.directory.eq_ignore_ascii_case(requested) {
-                Some(octocode_tools_shared::gh_shared::CASE_DIFFERS_HINT.to_owned())
+                Some(crate::gh_shared::CASE_DIFFERS_HINT.to_owned())
             } else if found.truncated {
-                Some(octocode_tools_shared::gh_shared::LISTING_MAY_BE_CUT_HINT.to_owned())
+                Some(crate::gh_shared::LISTING_MAY_BE_CUT_HINT.to_owned())
             } else {
                 None
-            };
-            (directory, hint)
+            }
         }
         // Without a walk answer the parent listing is the whole recovery.
-        None => (parent_dir(requested), None),
-    };
-    let depth = max_depth.map(|depth| i64::try_from(depth.get()).unwrap_or(i64::MAX));
-    let listing = RepoPath {
-        path: &directory,
-        ..*at
+        None => None,
     };
     failure.calls = Some(Box::new(
-        json!({ "viewTree": tree_recovery(&listing, depth) }),
+        at.path_repairs(found.filter(|f| f.directory != requested)),
     ));
     match hint {
         Some(hint) => failure.hint(hint),

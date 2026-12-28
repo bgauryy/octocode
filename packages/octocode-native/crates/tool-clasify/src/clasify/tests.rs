@@ -63,7 +63,7 @@ fn models_mark_the_default_model_only_when_listed() {
 /// its own error beside the others' answers.
 #[test]
 fn each_resource_is_judged_whole_and_a_failure_stays_with_it() {
-    use octocode_tools_shared::judgment::Judged;
+    use crate::judgment::Judged;
     let row = Row {
         context: None,
         goal: None,
@@ -95,7 +95,7 @@ fn each_resource_is_judged_whole_and_a_failure_stays_with_it() {
         query: Value::Null,
     };
     let local = |path: &str| json!({"tool":"localFetch","query":{"path":path}});
-    let missing = octocode_tools_shared::judgment::ClassificationError::new(
+    let missing = crate::judgment::ClassificationError::new(
         ErrorCode::NotFound,
         "No file matches the glob 'gone/*.md'.",
         "Check the glob.",
@@ -127,6 +127,8 @@ fn each_resource_is_judged_whole_and_a_failure_stays_with_it() {
                 provider_calls: 1,
                 known_usage_calls: 1,
                 long_context_retry: None,
+                request_ids: Vec::new(),
+                reused_after: None,
             }),
             captured: None,
             assets: None,
@@ -209,7 +211,7 @@ fn local(path: &str) -> Value {
 
 fn answered_by(model: &str, noul: f64) -> RowOutcome {
     RowOutcome::Judgment {
-        judged: Ok(octocode_tools_shared::judgment::Judged {
+        judged: Ok(crate::judgment::Judged {
             answers: vec![json!({"type":"noul","noul":noul})],
             model: model.into(),
             input_tokens: 40,
@@ -217,6 +219,8 @@ fn answered_by(model: &str, noul: f64) -> RowOutcome {
             provider_calls: 1,
             known_usage_calls: 1,
             long_context_retry: None,
+            request_ids: Vec::new(),
+            reused_after: None,
         }),
         captured: None,
         assets: None,
@@ -225,7 +229,7 @@ fn answered_by(model: &str, noul: f64) -> RowOutcome {
     }
 }
 
-pub fn failed_with(error: octocode_tools_shared::judgment::ClassificationError) -> RowOutcome {
+pub fn failed_with(error: crate::judgment::ClassificationError) -> RowOutcome {
     RowOutcome::Judgment {
         judged: Err(error),
         captured: None,
@@ -249,7 +253,7 @@ fn resource(key: &str, source: Value, outcome: RowOutcome) -> evaluate::Resource
 #[test]
 fn a_failed_resource_keeps_its_spend_leads_and_recovery() {
     let row = resources_row(json!({"big":local("big.md"),"ok":local("ok.md")}));
-    let mut error = octocode_tools_shared::judgment::ClassificationError::new(
+    let mut error = crate::judgment::ClassificationError::new(
         ErrorCode::ClassificationContextTooLarge,
         "The selected source exceeds the window.",
         "Judge it in sections.",
@@ -295,8 +299,8 @@ fn a_failed_resource_keeps_its_spend_leads_and_recovery() {
 fn a_resources_row_whose_every_resource_failed_fails_like_them() {
     let row = resources_row(json!({"a":local("a.md"),"b":local("b.md")}));
     let refused = || {
-        failed_with(octocode_tools_shared::judgment::ClassificationError::new(
-            ErrorCode::ClassificationProviderError,
+        failed_with(crate::judgment::ClassificationError::new(
+            ErrorCode::ClassificationProviderUnavailable,
             "The provider refused.",
             "Retry later.",
         ))
@@ -310,7 +314,10 @@ fn a_resources_row_whose_every_resource_failed_fails_like_them() {
         Vec::new(),
         true,
     );
-    assert_eq!(out["errorCode"], "classificationProviderError", "{out:#}");
+    assert_eq!(
+        out["errorCode"], "classificationProviderUnavailable",
+        "{out:#}"
+    );
     assert!(out["error"].is_string(), "{out:#}");
     let mixed = reply::resources_answered(
         &row,
@@ -374,7 +381,7 @@ fn the_sections_lead_keeps_the_rows_resource_keys() {
 fn an_unexpanded_glob_offers_no_read_of_its_pattern() {
     let glob = local("docs/*.md");
     let row = resources_row(json!({"g":glob}));
-    let stopped = octocode_tools_shared::judgment::ClassificationError::new(
+    let stopped = crate::judgment::ClassificationError::new(
         ErrorCode::Cancelled,
         "The call stopped before its source was captured.",
         "Retry.",
@@ -416,11 +423,10 @@ fn an_unexpanded_glob_offers_no_read_of_its_pattern() {
 /// tool's usage does.
 #[test]
 fn evaluate_usage_spells_tokens_like_selection_usage() {
-    let evaluate = super::reply::evaluation_usage(1, 1, 1, 0);
-    let sections = serde_json::to_value(
-        octocode_tools_shared::judgment::stats::ClassificationUsage::default().output(),
-    )
-    .expect("usage");
+    let evaluate = super::reply::evaluation_usage(1, 1, 1, 0, &[]);
+    let sections =
+        serde_json::to_value(crate::judgment::stats::ClassificationUsage::default().output())
+            .expect("usage");
     for key in evaluate.as_object().expect("object").keys() {
         assert!(
             sections.get(key).is_some(),
@@ -438,7 +444,7 @@ fn evaluate_answers_name_their_type_by_key_only() {
         judged: Ok(judged), ..
     } = answered_by("jev-1.14.0", 0.9)
     else {
-        unreachable!()
+        panic!("unexpected row")
     };
     let out = reply::answered(&row, judged, None, None);
     assert_eq!(
@@ -452,7 +458,7 @@ fn evaluate_answers_name_their_type_by_key_only() {
 fn classification_disclosures_keep_resource_coverage_and_failed_resource_recovery() {
     let row = resources_row(json!({"ok":local("ok.rs"),"bad":local("bad.rs")}));
     let error = ClassificationError::new(
-        ErrorCode::ClassificationProviderError,
+        ErrorCode::ClassificationProviderUnavailable,
         "The provider refused.",
         "Check the provider response.",
     );
@@ -462,7 +468,7 @@ fn classification_disclosures_keep_resource_coverage_and_failed_resource_recover
         judged: Ok(judged), ..
     } = &mut ok
     {
-        judged.long_context_retry = Some(octocode_tools_shared::judgment::LongContextRetry {
+        judged.long_context_retry = Some(crate::judgment::LongContextRetry {
             refused_calls: 1,
             unreported_calls: 0,
         });
@@ -500,12 +506,15 @@ fn classification_disclosures_keep_resource_coverage_and_failed_resource_recover
 /// most) and offers the same row at the ceiling as `next.confirm`.
 #[test]
 fn an_over_budget_row_states_its_price_and_offers_the_confirm_call() {
-    let rows = super::rows::parse_rows(&[json!({
-        "operation": "evaluate",
-        "source": {"tool": "ghSearchCode", "query": {"owner": "o", "repo": "r", "keywords": ["x"]}},
-        "questions": {"q": {"type": "noul", "instructions": "Is it?"}},
-        "maxRequests": 2
-    })]);
+    let rows = super::rows::parse_rows(
+        &[json!({
+            "operation": "evaluate",
+            "source": {"tool": "ghSearchCode", "query": {"owner": "o", "repo": "r", "keywords": ["x"]}},
+            "questions": {"q": {"type": "noul", "instructions": "Is it?"}},
+            "maxRequests": 2
+        })],
+        None,
+    );
     let over = reply::OverBudget {
         units: 63,
         price: reply::Price {
@@ -517,7 +526,7 @@ fn an_over_budget_row_states_its_price_and_offers_the_confirm_call() {
         limit: reply::Limit::Max(2),
         room: 3,
         spent: 0,
-        whole_windows: None,
+        basis: None,
         learned: 0,
     };
     let out = reply::over_budget(&rows[0], &over, true);
@@ -537,7 +546,9 @@ fn an_over_budget_row_states_its_price_and_offers_the_confirm_call() {
     );
     let hint = out["hints"][0].as_str().expect("hint");
     assert!(
-        hint.contains("at its ceiling, 6") && hint.contains("the 3 transient retries it shares"),
+        hint.contains("next.confirm")
+            && hint.contains("billed")
+            && hint.contains("3 shared transient retries"),
         "{hint}"
     );
     let confirm = &out["next"]["confirm"];
@@ -550,6 +561,18 @@ fn an_over_budget_row_states_its_price_and_offers_the_confirm_call() {
     let fresh = reply::over_budget(&rows[0], &over, false);
     assert!(fresh["next"].get("confirm").is_none(), "{fresh:#}");
     assert_eq!(fresh["related"][0]["input"]["queries"][0]["maxRequests"], 6);
+    let hint = fresh["hints"][0].as_str().expect("fresh confirmation");
+    assert!(
+        hint.contains("related") && !hint.contains("next.confirm"),
+        "{hint}"
+    );
+    let measured = reply::over_budget(&rows[0], &reply::OverBudget { learned: 1, ..over }, true);
+    assert_eq!(measured["usage"]["calls"], 1);
+    let message = measured["error"].as_str().expect("measured refusal");
+    assert!(
+        message.contains("no evidence") && !message.contains("nothing was sent"),
+        "{message}"
+    );
 }
 
 /// A price is stated in the usage of a row that sent a request.
@@ -589,8 +612,9 @@ fn a_row_is_admitted_by_its_first_round_within_its_cap_or_what_it_names() {
                 units: 1,
                 tokens: 0,
                 window: None,
+                basis: None,
             };
-            let full = octocode_tools_shared::judgment::RequestCap::ceiling(at_most, retries);
+            let full = crate::judgment::RequestCap::ceiling(at_most, retries);
             for max in 1..=12_u64 {
                 match super::admission::admit(Some(max), plan, 0, retries) {
                     Ok(admitted) => {
@@ -634,9 +658,9 @@ fn every_bound_refusal_is_a_row_the_output_contract_takes() {
     use octocode_runtime_base::test_support::assert_row_contract;
     let questions = json!({"q":{"type":"noul","instructions":"Is it?"}});
     let local = |path: &str| json!({"tool":"localFetch","query":{"path":path}});
-    let row = |query: Value| super::rows::parse_rows(&[query]).remove(0);
+    let row = |query: Value| super::rows::parse_rows(&[query], None).remove(0);
     let search = row(json!({"operation":"evaluate","questions":questions,
-        "source":{"tool":"localSearch","query":{"path":".","matchString":["x"]}}}));
+        "source":{"tool":"localSearch","query":{"rgCommand":"rg x"}}}));
     let whole = row(json!({"operation":"evaluate","questions":questions,"source":local("big.md")}));
     let sections = row(json!({"operation":"sections","questions":questions,
         "resources":{"docs":local("docs/a.md")}}));
@@ -651,7 +675,7 @@ fn every_bound_refusal_is_a_row_the_output_contract_takes() {
         limit,
         room: 3,
         spent,
-        whole_windows: None,
+        basis: None,
         learned: 0,
     };
     for (row, over) in [
@@ -708,6 +732,7 @@ fn an_unset_row_may_spend_what_its_named_requests_could() {
         units: usize::try_from(first).unwrap_or(usize::MAX),
         tokens,
         window,
+        basis: None,
     };
     let admitted = |max, plan, named| super::admission::admit(max, plan, named, 3).is_ok();
     // Thirteen small requests one named source could pay for.
@@ -727,17 +752,26 @@ fn an_unset_row_may_spend_what_its_named_requests_could() {
     assert!(!admitted(Some(2), plan(13, 14_139, Some(window)), 1));
 }
 
-/// A refusal priced at whole windows says so: no request of the model was
-/// taken here yet, which is why its token bound is that high.
+/// A refusal states the basis its plan used (E1, E2 round 7): a cold store
+/// sizes at the stated prior and, with no prompt bounded, prices each request
+/// at its whole window, saying so; a store that learned a body byte's cost
+/// says how many requests taught it and prices at the stated margin, never
+/// claiming the prompt is unknown. Either way `inputTokensAtMost` is said to
+/// cover the first round only, and the requests past it are bounded in
+/// tokens.
 #[test]
-fn a_refusal_priced_at_whole_windows_says_why() {
-    let rows = super::rows::parse_rows(&[json!({
-        "operation": "evaluate",
-        "source": {"tool": "localSearch", "query": {"path": ".", "matchString": ["x"]}},
-        "questions": {"q": {"type": "noul", "instructions": "Is it?"}}
-    })]);
+fn a_refusal_states_the_basis_its_plan_used() {
+    use crate::judgment::{Basis, PlanBasis};
+    let rows = super::rows::parse_rows(
+        &[json!({
+            "operation": "evaluate",
+            "source": {"tool": "localSearch", "query": {"rgCommand": "rg x"}},
+            "questions": {"q": {"type": "noul", "instructions": "Is it?"}}
+        })],
+        None,
+    );
     let window = 64_000;
-    let refused = |tokens| {
+    let refused = |tokens, sizing| {
         let over = super::admission::admit(
             None,
             super::admission::Plan {
@@ -747,20 +781,244 @@ fn a_refusal_priced_at_whole_windows_says_why() {
                 units: 22,
                 tokens,
                 window: Some(window),
+                basis: Some(PlanBasis {
+                    sizing,
+                    window,
+                    retry_window: 262_000,
+                }),
             },
             1,
             3,
         )
         .err()
         .expect("past one named request");
-        reply::over_budget(&rows[0], &over, true)["error"]
-            .as_str()
-            .expect("error")
-            .to_owned()
+        let out = reply::over_budget(&rows[0], &over, true);
+        (
+            out["error"].as_str().expect("error").to_owned(),
+            out["usage"].clone(),
+        )
     };
-    let whole = refused(13 * window);
-    assert!(whole.contains("whole window"), "{whole}");
-    assert!(whole.contains("64000"), "{whole}");
-    let priced = refused(13 * 2_000 + window);
-    assert!(!priced.contains("whole window"), "{priced}");
+    let cold = Basis {
+        takes: 0,
+        tokens_per_byte: crate::judgment::PRIOR_TOKENS_PER_BYTE,
+        prompt_bounded: false,
+    };
+    let (whole, usage) = refused(13 * window, cold);
+    for said in [
+        "whole window",
+        "64000",
+        "stated prior",
+        "0.4 input tokens a body byte",
+    ] {
+        assert!(whole.contains(said), "{said}: {whole}");
+    }
+    // The bound past the first round: the ceiling's extra requests, each at
+    // most the window a refusal is retried in.
+    let more = usage["requestsCeiling"].as_u64().expect("ceiling")
+        - usage["requestsPlanned"].as_u64().expect("planned");
+    assert!(
+        whole.contains("covers the first round's 13 requests only")
+            && whole.contains(&format!("up to {more} more"))
+            && whole.contains(&format!("{} in all", more * 262_000)),
+        "{whole}"
+    );
+    let learned = Basis {
+        takes: 16,
+        tokens_per_byte: 0.28,
+        prompt_bounded: true,
+    };
+    let (priced, _) = refused(13 * 2_000 + window, learned);
+    for said in ["16 requests", "0.28 input tokens a body byte", "1.5x"] {
+        assert!(priced.contains(said), "{said}: {priced}");
+    }
+    for unsaid in ["unknown", "whole window", "prior"] {
+        assert!(!priced.contains(unsaid), "{unsaid}: {priced}");
+    }
+}
+
+#[test]
+fn provider_request_ids_appear_on_failures_and_in_details_usage_only() {
+    let row = resources_row(json!({"one": local("one.md")}));
+    let answered = reply::answered(
+        &row,
+        crate::judgment::Judged {
+            answers: vec![json!({"type": "noul", "noul": 0.9})],
+            model: "jev-1.13.0".into(),
+            input_tokens: 40,
+            output_tokens: 7,
+            provider_calls: 1,
+            known_usage_calls: 1,
+            long_context_retry: None,
+            request_ids: vec!["req_ok_1".into()],
+            reused_after: None,
+        },
+        None,
+        None,
+    );
+    assert_eq!(
+        answered["usage"]["requestIds"],
+        json!(["req_ok_1"]),
+        "{answered}"
+    );
+    let mut summary = answered.clone();
+    super::view::summarize(&mut summary, false, false);
+    assert!(
+        summary["usage"].get("requestIds").is_none(),
+        "summary trims requestIds: {summary}"
+    );
+
+    let mut error = crate::judgment::ClassificationError::new(
+        octocode_contract_types::ErrorCode::InvalidClassificationRequest,
+        "Classification provider returned HTTP 400; response body omitted.",
+        "Check state.",
+    );
+    error.provider_calls = 1;
+    error.reported_usage = Some(Box::new(
+        octocode_providers::classification::transport::ReportedUsage {
+            input_tokens: 0,
+            output_tokens: 0,
+            known_usage_calls: 0,
+            request_id: Some("req_err_42".into()),
+        },
+    ));
+    let failed = reply::failed(&row, &error, None, false);
+    assert_eq!(failed["requestId"], "req_err_42", "{failed}");
+    assert_eq!(
+        failed["usage"]["requestIds"],
+        json!(["req_err_42"]),
+        "{failed}"
+    );
+}
+
+#[test]
+fn summarize_trims_sectioned_and_plain_evaluate_resources() {
+    let mut row = json!({
+        "resources": {
+            "large": {
+                "model": "jev-1.14.0",
+                "answers": {
+                    "builds": {
+                        "noul": 0.88,
+                        "lines": {"startLine": 755, "endLine": 1017}
+                    },
+                    "spawns": {
+                        "noul": 0.03,
+                        "lines": {"startLine": 755, "endLine": 1017}
+                    },
+                    "role": {
+                        "choice": "orchestration",
+                        "confidence": 1.0,
+                        "probabilities": {"orchestration": 1.0, "parsing": 0.0},
+                        "lines": {"startLine": 1, "endLine": 166}
+                    },
+                    "complexity": {
+                        "score": 2.0,
+                        "confidence": 1.0,
+                        "probabilities": {"0": 0.0, "1": 0.0, "2": 1.0},
+                        "legend": {"0": "simple", "1": "moderate", "2": "complex"},
+                        "lines": {"startLine": 167, "endLine": 477}
+                    }
+                },
+                "coverage": {"totalSections": 2, "answered": 8},
+                "sections": [
+                    {
+                        "id": "s0",
+                        "kind": "declarations",
+                        "target": {"bytes": [0, 100], "lines": {"startLine": 1, "endLine": 166}},
+                        "answers": {
+                            "builds": {"status": "answered", "answer": {"noul": 0.05}},
+                            "spawns": {"status": "answered", "answer": {"noul": 0.02}}
+                        }
+                    },
+                    {
+                        "id": "s1",
+                        "kind": "declarations",
+                        "target": {"bytes": [100, 200], "lines": {"startLine": 755, "endLine": 1017}},
+                        "answers": {
+                            "builds": {"status": "answered", "answer": {"noul": 0.88}},
+                            "spawns": {"status": "answered", "answer": {"noul": 0.03}}
+                        }
+                    }
+                ],
+                "usage": {
+                    "calls": 3,
+                    "requestsPlanned": 3,
+                    "requestsCeiling": 13,
+                    "inputTokens": 23430,
+                    "outputTokens": 1536,
+                    "requestIds": ["req_1", "req_2", "req_3"]
+                }
+            },
+            "small": {
+                "model": "jev-1.14.0",
+                "answers": {
+                    "role": {
+                        "choice": "parsing",
+                        "confidence": 0.9,
+                        "probabilities": {"orchestration": 0.1, "parsing": 0.9}
+                    }
+                },
+                "usage": {
+                    "calls": 1,
+                    "requestsPlanned": 1,
+                    "requestIds": ["req_4"]
+                }
+            }
+        }
+    });
+
+    super::view::summarize(&mut row, false, false);
+
+    let large = &row["resources"]["large"];
+    assert!(large.get("model").is_none(), "model trimmed: {large}");
+    assert!(
+        large["answers"]["spawns"].get("lines").is_none(),
+        "negative noul lines trimmed in summary: {large}"
+    );
+    assert_eq!(
+        large["answers"]["builds"]["lines"],
+        json!({"startLine": 755, "endLine": 1017}),
+        "positive noul keeps deciding lines: {large}"
+    );
+    assert!(
+        large["answers"]["role"].get("confidence").is_none(),
+        "choice confidence trimmed: {large}"
+    );
+    assert_eq!(
+        large["answers"]["role"]["probabilities"],
+        json!({"orchestration": 1.0}),
+        "choice keeps only chosen probability: {large}"
+    );
+    assert!(
+        large["answers"]["complexity"].get("legend").is_none()
+            && large["answers"]["complexity"].get("confidence").is_none()
+            && large["answers"]["complexity"]
+                .get("probabilities")
+                .is_none(),
+        "score detail fields trimmed: {large}"
+    );
+    assert!(
+        large["usage"].get("requestIds").is_none()
+            && large["usage"].get("requestsPlanned").is_none(),
+        "summary trims requestIds and redundant requestsPlanned: {large}"
+    );
+    assert_eq!(
+        large["sections"].as_array().map(Vec::len),
+        Some(1),
+        "quiet section trimmed from sectioned evaluate resource: {large}"
+    );
+
+    let small = &row["resources"]["small"];
+    assert!(
+        small.get("model").is_none(),
+        "sibling model trimmed: {small}"
+    );
+    assert!(
+        small["answers"]["role"].get("confidence").is_none(),
+        "sibling choice confidence trimmed: {small}"
+    );
+    assert!(
+        small["usage"].get("requestIds").is_none(),
+        "sibling usage.requestIds trimmed: {small}"
+    );
 }

@@ -16,6 +16,7 @@ use octocode_contract_types::ErrorCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// What a walk asks: a query, and the saved state of an earlier call's walk of it.
 pub(super) struct Start<'a> {
@@ -26,7 +27,7 @@ pub(super) struct Start<'a> {
 /// A walk that read what it could.
 pub(super) struct Walked {
     /// Every record read; empty once stopped, as the saved state holds them.
-    pub read: Vec<Value>,
+    pub read: Vec<Arc<Value>>,
     /// The Go package path the records are narrowed to.
     pub import: Option<String>,
     pub stopped: Option<Stopped>,
@@ -55,7 +56,7 @@ struct SavedWalk {
 struct SavingWalk<'a> {
     pending: &'a [Ref],
     token: Option<&'a str>,
-    read: &'a [Value],
+    read: Vec<&'a Value>,
     seen: &'a BTreeSet<String>,
     import: &'a Option<String>,
 }
@@ -71,7 +72,7 @@ enum Next {
 struct Walk<'a> {
     ask: &'a Ask<'a>,
     target: String,
-    read: Vec<Value>,
+    read: Vec<Arc<Value>>,
     /// Listed and not yet read.
     pending: Vec<Ref>,
     next: Next,
@@ -110,7 +111,7 @@ impl<'a> Walk<'a> {
     }
 
     fn restore(&mut self, saved: SavedWalk) {
-        self.read = saved.read;
+        self.read = saved.read.into_iter().map(Arc::new).collect();
         self.pending = saved.pending;
         self.seen = saved.seen;
         self.import = saved.import;
@@ -149,7 +150,7 @@ impl<'a> Walk<'a> {
         let saving = SavingWalk {
             pending: unread,
             token: self.token(),
-            read: &self.read,
+            read: self.read.iter().map(Arc::as_ref).collect(),
             seen: &self.seen,
             import: &self.import,
         };
@@ -190,19 +191,18 @@ impl<'a> Walk<'a> {
     fn absorb(
         &mut self,
         known: &Hydrated,
-        failures: &std::collections::BTreeMap<hydrate::Key, ArtifactError>,
+        failures: &std::collections::BTreeMap<Ref, ArtifactError>,
     ) {
         let mut unread = Vec::new();
         let mut first_error = None;
         for listed in std::mem::take(&mut self.pending) {
-            let key = hydrate::key(&listed);
-            if let Some(record) = known.get(&key) {
-                self.read.push(record.clone());
+            if let Some(record) = known.get(&listed) {
+                self.read.push(Arc::clone(record));
                 self.advanced = true;
                 continue;
             }
             let error = failures
-                .get(&key)
+                .get(&listed)
                 .cloned()
                 .unwrap_or_else(|| malformed("a record it did not return", &listed.id));
             first_error.get_or_insert(error);
@@ -248,6 +248,7 @@ pub(super) async fn walk_all(
 }
 
 /// One walk of one query, from `resume` when it has the saved state of one.
+#[cfg(test)]
 pub(super) async fn walk_one(
     net: &Net<'_>,
     ask: &Ask<'_>,

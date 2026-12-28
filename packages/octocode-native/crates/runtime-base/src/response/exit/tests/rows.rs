@@ -25,7 +25,7 @@ fn a_row_failed_after_execution_exits_by_its_code() {
             "results": [
                 {
                     "status": "error",
-                    "data": {"errorCode": "classificationProviderError"}
+                    "data": {"errorCode": "classificationProviderUnavailable"}
                 }
             ]
         }"#,

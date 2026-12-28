@@ -2,13 +2,13 @@
 
 use super::*;
 
-/// A hit on a line past [`crate::security::LONG_LINE_BYTES`] shows a window of
+/// A hit on a line past [`octocode_security::LONG_LINE_BYTES`] shows a window of
 /// the line, but its rank and byte offset are the whole line's: a hit deep in
 /// a long comment ranks as prose, at the hit's own byte.
 #[test]
 fn a_windowed_long_line_row_ranks_and_offsets_as_its_whole_line() {
     let t = TmpDir::new();
-    let filler = "x".repeat(crate::security::LONG_LINE_BYTES + 1);
+    let filler = "x".repeat(octocode_security::LONG_LINE_BYTES + 1);
     let line = format!("// {filler} needle\n");
     t.write("min.rs", &line);
     let mut o = opts(t.path(), "needle");

@@ -93,7 +93,7 @@ async fn rubygems_exact_rows_state_the_release_day_dependencies_and_repository()
     .await
     .expect("rails");
     let item = &page.artifacts[0];
-    assert_eq!(item.published_at.as_deref(), Some("2026-09-24"));
+    assert_eq!(item.published_at.as_deref(), Some("2026-09-24T14:22:14Z"));
     assert_eq!(
         item.dependencies,
         Some(vec![

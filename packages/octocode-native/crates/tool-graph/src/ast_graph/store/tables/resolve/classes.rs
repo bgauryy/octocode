@@ -283,7 +283,7 @@ impl Linker<'_> {
     /// Member lookup from `owners` (the parts of one class): the superclass
     /// chain, then (Java) the interfaces of every class on it.
     fn class_walk(&self, site: &Site, lang: ClassLang, owners: &[u32], skip_owner: bool) -> Walk {
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         let mut classes = Vec::new();
         let start = owners
             .iter()

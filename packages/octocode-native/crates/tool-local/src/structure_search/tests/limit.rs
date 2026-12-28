@@ -1,6 +1,7 @@
-//! `limit` is rows per page: a page ends at `limit` entries or at the
-//! response budget, whichever comes first; omitted, the budget alone cuts
-//! pages (today's pages); a walk lists every entry exactly once.
+//! `limit` sizes the first page: it ends at `limit` entries or at the
+//! response budget, whichever comes first; every later page fills the budget
+//! (omitted, the budget alone cuts every page); a walk lists every entry
+//! exactly once.
 use super::*;
 
 fn fixture(files: usize) -> Fixture {
@@ -20,24 +21,21 @@ fn query(root: &Fixture, limit: Option<u64>) -> Value {
 }
 
 #[test]
-fn a_limit_bounds_each_page_and_the_walk_lists_every_entry_once() {
-    let root = fixture(7);
-    for limit in [1, 3, 7, 50] {
+fn a_limit_sizes_the_first_page_and_later_pages_fill() {
+    let root = fixture(46);
+    for limit in [1, 5, 46, 50] {
         // `walk_pages` fails on an entry listed twice or a repeated call.
         let pages = walk_pages(&root.0, query(&root, Some(limit)));
         let counts = pages.iter().map(|out| paths(out).len()).collect::<Vec<_>>();
-        assert!(
-            counts
-                .iter()
-                .all(|count| (1..=limit as usize).contains(count)),
+        assert_eq!(
+            counts[0],
+            (limit as usize).min(46),
             "limit {limit}: {counts:?}"
         );
-        assert_eq!(counts.iter().sum::<usize>(), 7, "limit {limit}");
-        assert_eq!(
-            pages.len(),
-            7usize.div_ceil(limit as usize),
-            "limit {limit}: the budget allows the limit"
-        );
+        assert_eq!(counts.iter().sum::<usize>(), 46, "limit {limit}");
+        // The rest fits one default page: one more call reads it.
+        let expected = if limit < 46 { 2 } else { 1 };
+        assert_eq!(pages.len(), expected, "limit {limit}: {counts:?}");
     }
 }
 

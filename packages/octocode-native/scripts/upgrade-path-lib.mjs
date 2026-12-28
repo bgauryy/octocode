@@ -3,22 +3,35 @@
 // listing, and the graph-compatibility verdict. Pure functions are exported
 // for tests/upgrade-path.test.mjs.
 import { spawn, spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
 
 // One version rule everywhere: `<version>`, optionally `+<hex>` (the contract fingerprint).
 export const { reportsVersion, sameVersion } = createRequire(import.meta.url)('../bin/fetch-binary.cjs');
 
 export const USAGE =
   'Usage: node packages/octocode-native/scripts/upgrade-path.mjs --packages <dir> ' +
-  '[--from octocode-mcp@<v>] --json <out.json> [--keep]';
+  '[--from <@octocodeai/octocode-mcp|octocode-mcp>@<version>] --json <out.json> [--keep]';
 
-/** The package names the `--from` list may pin: the one package, the MCP server and the CLI. */
-export const LAUNCHERS = ['octocode-mcp'];
+/**
+ * The launcher package names, the one list of them here: the scoped package (v20+) first, then the
+ * unscoped one v19 shipped. `--from` names one of them; the release tarball's file name tells which one
+ * the release is ([`findTarballs`]).
+ */
+export const LAUNCHERS = ['@octocodeai/octocode-mcp', 'octocode-mcp'];
+
+/** The command both launcher packages install. */
+export const LAUNCHER_BIN = 'octocode-mcp';
+
+/** The file-name stem `npm pack` gives a package: `@scope/name` → `scope-name`. */
+export function packStem(name) {
+  return name.replace(/^@/, '').replace('/', '-');
+}
 
 export function parseArgs(argv) {
-  const options = { packages: null, from: {}, json: null, keep: false, help: false };
+  const options = { packages: null, from: null, json: null, keep: false, help: false };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     const value = () => {
@@ -37,26 +50,30 @@ export function parseArgs(argv) {
   return options;
 }
 
-/** `octocode-mcp@19.1.0` → { 'octocode-mcp': '19.1.0' }. */
+/**
+ * One npm spec of a launcher, kept as given: `octocode-mcp@19.1.0` → { name: 'octocode-mcp', version:
+ * '19.1.0', spec }; `@octocodeai/octocode-mcp@20.3.2` likewise. Every install of the old release, and the
+ * rollback, use this spec.
+ */
 export function parseFrom(text) {
-  const from = {};
-  for (const entry of text.split(',').map(part => part.trim()).filter(Boolean)) {
-    const at = entry.lastIndexOf('@');
-    const name = at > 0 ? entry.slice(0, at) : '';
-    const version = at > 0 ? entry.slice(at + 1) : '';
-    if (!LAUNCHERS.includes(name) || !version) {
-      throw new Error(`--from entry '${entry}' must be <${LAUNCHERS.join('|')}>@<version>`);
-    }
-    from[name] = version;
+  const entry = text.trim();
+  const at = entry.lastIndexOf('@');
+  const name = at > 0 ? entry.slice(0, at) : '';
+  const version = at > 0 ? entry.slice(at + 1) : '';
+  if (!LAUNCHERS.includes(name) || !version) {
+    throw new Error(`--from '${entry}' must be <${LAUNCHERS.join('|')}>@<version>`);
   }
-  return from;
+  return { name, version, spec: `${name}@${version}` };
 }
 
 const VERSION = String.raw`(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)`;
 
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /**
- * The tarballs one upgrade needs, from a directory listing: the package and
- * the host platform's package, at one version.
+ * The tarballs one upgrade needs, from a directory listing: the launcher (any
+ * of [`LAUNCHERS`], told apart by its pack file name) and the host platform's
+ * package, at one version.
  */
 export function findTarballs(names, suffix) {
   const pick = (pattern, label) => {
@@ -64,13 +81,37 @@ export function findTarballs(names, suffix) {
     if (hits.length !== 1) {
       throw new Error(`expected one ${label} tarball, found ${hits.length ? hits.map(([name]) => name).join(', ') : 'none'}`);
     }
-    return { file: hits[0][0], version: hits[0][1][1] };
+    return { file: hits[0][0], match: hits[0][1] };
   };
-  const mcp = pick(new RegExp(`^octocode-mcp-${VERSION}\\.tgz$`), 'octocode-mcp');
+  const stems = LAUNCHERS.map(name => escapeRegExp(packStem(name))).join('|');
+  const mcp = pick(new RegExp(`^(${stems})-${VERSION}\\.tgz$`), LAUNCHER_BIN);
   const platform = pick(new RegExp(`^octocodeai-octocode-native-${suffix}-${VERSION}\\.tgz$`), `${suffix} platform`);
-  const versions = new Set([mcp.version, platform.version]);
-  if (versions.size !== 1) throw new Error(`tarball versions differ: ${[...versions].join(', ')}`);
-  return { version: mcp.version, mcp: mcp.file, platform: platform.file };
+  const version = mcp.match[2];
+  if (version !== platform.match[1]) throw new Error(`tarball versions differ: ${version}, ${platform.match[1]}`);
+  const launcher = LAUNCHERS.find(name => packStem(name) === mcp.match[1]);
+  return { version, launcher, mcp: mcp.file, platform: platform.file };
+}
+
+/**
+ * Whether a warm-server socket under the temp dir `tmp` (`<tmp>/octocode-<uid>/serve-<16 hex>.sock`)
+ * fits `sockaddr_un` (104 bytes with its NUL on macOS and the BSDs, 108 on Linux). The server puts a
+ * socket that does not fit in the user's real `/tmp/octocode-<uid>`, outside the run.
+ */
+export function socketFits(tmp, uid, platform = process.platform) {
+  const socket = join(tmp, `octocode-${uid}`, `serve-${'0'.repeat(16)}.sock`);
+  return Buffer.byteLength(socket) < (platform === 'linux' ? 108 : 104);
+}
+
+/**
+ * The nearest directory at or above `dir` that holds a `node_modules`, or null. Node resolves a
+ * package missing from an install by walking up to it, so a run under it is not isolated: a launcher
+ * without its platform package would run the workspace's binary there instead of fetching one.
+ */
+export function moduleAncestor(dir) {
+  for (let current = resolvePath(dir); ; current = dirname(current)) {
+    if (existsSync(join(current, 'node_modules'))) return current;
+    if (dirname(current) === current) return null;
+  }
 }
 
 /** Variables that could reach real user state or credentials: never inherited. */
@@ -139,6 +180,36 @@ export function binPath(dir, name, kind, platform = process.platform) {
 export function packageDir(dir, name, kind, platform = process.platform) {
   if (kind === 'project') return join(dir, 'node_modules', name);
   return platform === 'win32' ? join(dir, 'node_modules', name) : join(dir, 'lib', 'node_modules', name);
+}
+
+/**
+ * What the `.bin`/global shim `bin` runs, and whether that is the bin the installed package `name` (at
+ * `pkgDir`) declares, not another package's bin of the same command.
+ */
+export function shimTarget(bin, pkgDir, name, platform = process.platform) {
+  if (!existsSync(bin)) return { ok: false, note: `${bin} missing` };
+  const text = platform === 'win32' ? readFileSync(bin, 'utf8') : null;
+  const target = text === null ? realpathSync(bin) : /"%dp0%\\([^"]+)"/.exec(text)?.[1] ?? '?';
+  const manifest = join(pkgDir, 'package.json');
+  if (!existsSync(manifest)) return { ok: false, note: `shim → ${target}; ${name} is not installed` };
+  const declared = readJson(manifest).bin;
+  const file = typeof declared === 'string' ? declared : declared?.[LAUNCHER_BIN];
+  if (!file) return { ok: false, note: `shim → ${target}; ${name} declares no ${LAUNCHER_BIN} bin` };
+  // A Windows shim names its target relative to the shim's directory, under node_modules.
+  const ok = text === null
+    ? existsSync(join(pkgDir, file)) && target === realpathSync(join(pkgDir, file))
+    : text.includes(join('node_modules', name, file));
+  return { ok, note: `shim → ${target}` };
+}
+
+/** A file's path, inode, modification time and SHA-256 (null when missing): what a reinstall rewrote. */
+export function fileIdentity(path) {
+  try {
+    const stat = statSync(path);
+    return { path, ino: stat.ino, mtimeMs: stat.mtimeMs, size: stat.size, sha256: createHash('sha256').update(readFileSync(path)).digest('hex') };
+  } catch {
+    return null;
+  }
 }
 
 /** Code-unit order for sorting strings (locale-independent). */
@@ -334,11 +405,15 @@ export function fallbackVerdict(result, version, packageName) {
   };
 }
 
-/** Sorted row ids of a `graphQuery --json` answer (`results[0].data.results[].id`), or null when unparsable. */
+/**
+ * Sorted row ids of a `graphQuery --json` answer, or null when unparsable: `results[0].data.rows[].id`
+ * (20.3.2 and later), `results[0].data.results[].id` (earlier releases).
+ */
 export function graphResultIds(stdout) {
   try {
     const parsed = JSON.parse(String(stdout).trim().split('\n').filter(Boolean).at(-1));
-    const rows = parsed?.results?.[0]?.data?.results;
+    const data = parsed?.results?.[0]?.data;
+    const rows = data?.rows ?? data?.results;
     return Array.isArray(rows) ? rows.map(row => row.id).toSorted(compareText) : null;
   } catch {
     return null;

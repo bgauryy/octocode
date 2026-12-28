@@ -2,7 +2,7 @@
 
 Private library that builds a CLI from an MCP server. Connect with the MCP client, read `initialize` and `tools/list`, and run each tool as a command. A command call sends `tools/call`.
 
-This package does not execute Octocode tools and does not replace the `octocode-mcp` command. `@octocodeai/octocode-browser-tools` and `@octocodeai/octocode-agents-communication` build their `/cli` and MCP surfaces with it.
+Native Octocode uses the `/presentation` module at build time. The Rust binary embeds the resulting command summaries and typed field guides. `@octocodeai/octocode-browser-tools` and `@octocodeai/octocode-agents-communication` build their `/cli` and MCP surfaces with it.
 
 ## MCP server to CLI
 
@@ -20,18 +20,9 @@ try {
 
 `connectStdio` performs the MCP handshake through `@modelcontextprotocol/client`. `cliFromMcp` takes that connected `Client`. Server instructions are the default output and the root `--help`. Each tool name is a command. The tool description is that command's `--help` lead. The tool `inputSchema` is the usage line and the FLAGS section. `runCli` sends `tools/call` with the flag values and prints the tool result.
 
+For a launcher with fixed arguments, set `invocation` to an array of words on the CLI spec, for example `['node', './my tools/cli.mjs']`. Help quotes each word independently. The MCP name stays unchanged. Supply complete `inputSchema.examples` objects when flags depend on each other. Help validates the example before printing it.
+
 ## Build a CLI, add a command, expose it
-
-[examples/mcp-to-cli.ts](examples/mcp-to-cli.ts) connects to the official everything server, adds `cli-doctor`, and can serve that command list as MCP. The examples import the built package: run `yarn workspace @octocodeai/mcp-to-cli build` first, then run them from this directory. Each starts its reference server with `npx`, so the first run downloads it.
-
-```bash
-node examples/mcp-to-cli.ts
-node examples/mcp-to-cli.ts echo --message "hello from mcp"
-node examples/mcp-to-cli.ts cli-doctor
-node examples/mcp-to-cli.ts --expose
-```
-
-`--expose` serves the imported tools plus `cli-doctor` on stdio. The upstream server stays a child process. This process speaks MCP on its own stdin and stdout.
 
 ```ts
 const imported = await cliFromMcp(client);
@@ -54,20 +45,9 @@ registerOn(server, spec);
 
 `defineCli` takes the imported commands plus your own. `help` and `version` stay reserved. `defineCli` rejects a second command with the same name.
 
-## Reference servers
+## Reuse a local tool validator
 
-[examples/everything-cli.ts](examples/everything-cli.ts) and [examples/filesystem-cli.ts](examples/filesystem-cli.ts) connect to the official everything and filesystem servers.
-
-```bash
-node examples/everything-cli.ts echo --message "hello from mcp"
-node examples/everything-cli.ts get-sum --a 2 --b 3
-
-node examples/filesystem-cli.ts /allowed/dir list_allowed_directories
-node examples/filesystem-cli.ts /allowed/dir list_directory --path /allowed/dir
-node examples/filesystem-cli.ts /allowed/dir read_text_file --path /allowed/dir/note.txt
-```
-
-`filesystem-cli.ts` requires the allowed directory as its first argument. The server can access only that directory. A filesystem tool result prints as `key: value` lines or a table when the server returns structured content. `--json` prints the full result object.
+Use `defineLocalCommand` for a trusted in-process object tool that already validates its complete input. Supply `inputSchema`, a synchronous `validate(input)` that throws on invalid arguments, and `run(input)`. The same flag parser and help renderer handle defaults, examples and JSON. Local validation replaces schema compilation, so it must enforce nested constraints and combinations of flags. Keep `defineCommand` for Zod or JSON Schema validation and `cliFromMcp` for remote tools.
 
 ## Add a command
 
@@ -79,10 +59,14 @@ const search = defineCommand({
   name: 'search',
   description: 'Search issues by text.',
   schema: z.object({
-    query: z.string().describe('Search text'),
-    limit: z.number().int().optional().describe('Maximum rows'),
+    query: z.string().describe('Search text').meta({ examples: ['crash'] }),
+    limit: z.int().min(1).max(50).default(10).describe('Maximum rows'),
   }),
-  run: async input => input,
+  outputSchema: z.object({
+    titles: z.array(z.string()).describe('Matching issue titles'),
+    cached: z.boolean().default(false),
+  }),
+  run: async () => ({ titles: ['Fix startup crash'] }),
 });
 
 const cli = defineCli({
@@ -94,13 +78,21 @@ const cli = defineCli({
 process.exitCode = await runCli(cli, process.argv.slice(2));
 ```
 
+Run `issues search --help` to see a validated example such as `issues search --query crash`. Help shows the allowed range for `--limit` and the types of `titles` and `cached`. Run `issues search --query crash --json` to get the parsed result.
+
+```json
+{ "titles": ["Fix startup crash"], "cached": false }
+```
+
+A Zod 4 `outputSchema` parses the handler result before printing. An invalid result exits 1. The CLI and MCP advertise the output side of the schema. Plain JSON Schema from an MCP tool stays intact. Use `--help --json` for the complete schemas.
+
 ## Help contract
 
 | Invocation | Stdout | Exit |
 |---|---|---|
 | `<bin>` | Instructions, usage, and the command index | 0 |
 | `<bin> --help`, `<bin> -h`, `<bin> help` | The same text, plus global flags, one example, and a learn-more line | 0 |
-| `<bin> <command> --help` | Description, display title, usage, flags, output schema, hints, and a validated example when available | 0 |
+| `<bin> <command> --help` | Description, display title, usage, a validated example when available, flags, output schema and hints | 0 |
 | `<bin> <command> --help --json` | `{ name, description, title, usage, flags, schema, inputSchema, outputSchema, annotations }` (`schema` equals `inputSchema`; `title`, `outputSchema` and `annotations` only when the command has them) | 0 |
 | `<bin> <command> …` missing a required flag | The missing flag name, then that command's help, on stdout | 2 |
 | `<bin> <command> …` valid | `key: value` lines or a table for an object, then any content blocks in full. `--json` prints the full result | 0 or 1 |
@@ -111,11 +103,11 @@ Global flags reserved from schemas: `--help`, `-h`, `--version`, `--json`, `--no
 
 The usage line lists required flags first, then optional flags in brackets. A string, integer, number, enum, boolean, or primitive array becomes a typed flag. A nested object, `$ref`, combiner, or array of objects becomes one `--name <json>` flag. The FLAGS section lists each field inside that value with its type, required mark, and default. The example quotes an enum value that contains a space, and it quotes a JSON value that includes the required fields. Ajv still validates the original schema.
 
-Screen sections are `USAGE`, `COMMANDS`, `FLAGS`, `OUTPUT`, `HINTS`, `EXAMPLES`, and `LEARN MORE`. Bare output omits the global flags. The command index uses the display title and the first sentence. Command help keeps the full description. `OUTPUT` and `HINTS` appear only when the command has an output schema or an annotation hint. Fidelity notes stay on the command object and stay off this screen. Zod commands and MCP tools share this screen.
+Bare output omits the global flags. The command index uses the display title and the opening sentence of the tool’s description. A leading `<when>` block supplies the routing sentence. When the description is empty, help falls back to the schema description. Command help keeps the full prose. JSON preserves the original description. `OUTPUT` and `HINTS` appear only when the command has an output schema or an annotation hint. Fidelity notes stay on the command object and stay off this screen. Zod commands and MCP tools share this screen.
 
 `cliFromMcp` pages `tools/list` until `nextCursor` is absent; a repeated cursor is refused, and `cliFromMcp(client, { signal })` stops the paging when the caller's signal fires. The command word is the tool name, including dots. `title`, then `annotations.title`, is the display label. The input schema supplies the flags. The output schema is the OUTPUT section. Annotation hints the server sent appear under HINTS. A record prints as `key: value`. A list of records prints as a table. A nested value prints under its key. The screen prints every leaf in full, including trailing spaces in a table cell. Text content prints in full. Every other content block prints as JSON with its fields, including image data, audio data, resource text, and resource blob. When the server sends structured content and content, the human screen prints both. `--json` keeps both on successful calls, including `_meta`. A tool error writes its content to stderr and exits 1.
 
-Command examples are validated against the complete input schema, including conditional requirements. A schema that cannot produce a valid sample has no generated example; it still exposes its full flags and JSON schema. Authored JSON Schema `examples` take priority. Array flags accept repeated values or a JSON array, including an empty array. `undefined` handler results emit no output, so streaming handlers do not append an extra frame. Errors with an integer `exitCode` between 1 and 255 preserve that status. Standard JSON Schema formats are validated by `ajv-formats`.
+Command examples are validated against the complete input schema, including conditional requirements. A schema that cannot produce a valid sample has no generated example; it still exposes its full flags and JSON schema. Authored JSON Schema `examples` take priority. A standalone `Example: {"query":"crash"}` line in the description becomes a command when its object validates. A required field can supply its own example. Help prints the input before Zod transforms it. Array flags accept repeated values or a JSON array, including an empty array. `undefined` handler results emit no output, so streaming handlers do not append an extra frame. Errors with an integer `exitCode` between 1 and 255 preserve that status. Standard JSON Schema formats are validated by `ajv-formats`.
 
 `registerOn(server, spec)` registers a CLI's commands as MCP tools on a server. `mcpServerOptions(spec)` is `{ instructions }` for the `McpServer` constructor.
 

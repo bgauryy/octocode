@@ -1,0 +1,62 @@
+"group","case","calls","checks","unverified","elapsed_ms"
+"localSearch","text, counts and views",7,15,0,514
+"localSearch","pages, empty answer, near miss, long line, freshness",11,18,0,486
+"localFetch","literal search handoff, regex decoy and scoped recovery",3,10,0,249
+"localFetch","disjoint search hits survive compact and exact reads at the default budget",18,30,0,1249
+"localFetch","views, ranges and the exact default",46,77,0,1768
+"localFetch","mixed batch across pages and CLI --all-pages",7,12,0,247
+"localFetch","pages, long line, errors, freshness",19,31,0,900
+"structureSearch","tree, files, sorts and filters",14,27,0,1166
+"structureSearch","pages and freshness",6,11,0,513
+"structureSearch","match, rules and views",7,14,0,960
+"structureSearch","leads, symbols pages, freshness",6,11,0,774
+"lspSearch","TypeScript: every operation",16,36,0,6148
+"lspSearch","pages, shadowing, repairs, freshness",18,27,0,7056
+"lspSearch","Rust",5,13,0,48565
+"localFetch","reject a changed cursor request and restart after a source edit",8,12,0,170
+"localSearch","reject a changed cursor request and restart after a source edit",4,8,0,101
+"structureSearch","reject a changed cursor request and restart after a source edit",5,9,0,111
+"lspSearch","member name paths (Class/method)",10,21,0,1575
+"surface","presets and enable flags",0,38,0,656
+"surface","tool discovery, input validation, output contracts and one-tool allowlists",0,203,0,3946
+"surface","the default read configuration",0,1,0,18
+"clasify","key refusal, model catalog, previews and loopback evaluation",9,29,0,629
+"graph","graphBuild and graphQuery on the CLI",3,6,0,387
+"security","every tool input, output redaction, source as written and local denylist",186,211,0,6811
+"graph","discover a symbol, verify the re-export chain and cite the exact call",17,29,0,1325
+"graph","recover from a missing path, stale snapshot and mixed lookup",7,12,0,695
+"graph","default map pagination on a large graph",3,4,0,346
+"graph","edges state how they were bound; the high floor drops only guesses",9,18,0,773
+"graph","map ranks core.js first, fits its budget and pages the rest",7,16,0,530
+"ghSearchRepo","synthetic upstream pages through exhaustion",3,15,0,3573
+"artifactSearch","synthetic upstream pages through exhaustion",3,15,0,3773
+"ghSearchCode","CLI text keeps the marks of a cut row",2,6,0,8324
+"ghSearchRepo","get, search, list",5,10,0,4947
+"ghSearchRepo","small search pages and a missing owner in a mixed batch",4,8,0,609
+"ghStructure","tree, refs, languages",3,6,0,2958
+"ghStructure","pinned pages and a relative glob repair",8,15,0,919
+"ghGetFileContent","views and selectors against the contents API",25,53,0,1684
+"ghGetFileContent","a whole file rebuilt from its pages",26,35,0,1199
+"ghSearchCode","path projection to a single pinned source citation",2,6,0,1227
+"ghSearchCode","hits hold the keyword; pages",14,24,0,1899
+"ghSearchHistory","commits, pull requests, issues",5,9,0,2863
+"ghGetHistoryItem","inline path selects a whole discussion across reply pages",7,14,0,1667
+"ghGetHistoryItem","pull request files, commit, compare, issue",21,42,0,5682
+"artifactSearch","discover an npm CLI without a repository directory at its release commit",3,9,0,1360
+"artifactSearch","resolve and search against the registry",7,12,0,3383
+"securityCheck","every operation; verdicts against OSV",13,21,0,8652
+"ghCloneRepo","sparse clone, then local tools",5,15,0,2475
+"ghSearchHistory","workflowRun: failed runs in a closed window, every page",9,18,0,6199
+"ghGetHistoryItem","workflowRun: jobs, steps and the failed job's log to its start",8,14,0,7298
+"ghSearchHistory","codeScanningAlert, dependabotAlert: alert rows and access refusals",9,14,0,9718
+"ghSearchHistory","diff: commits that added or removed a string, whole history",6,17,0,63340
+"securityCheck","a batch states an equal Scorecard once and each row rebuilds whole",2,4,0,824
+"securityCheck","repository Scorecard equals deps.dev",3,16,0,339
+"securityCheck","no Scorecard reads as unscored, never clean",1,3,0,764
+"releases","pypi requests at 2.31.0 matches upstream Git",1,3,0,1301
+"releases","crates serde at 1.0.228 matches upstream Git",2,5,0,3031
+"releases","go github.com/gin-gonic/gin at v1.9.1 matches upstream Git",2,5,0,2347
+"releases","maven com.google.guava:guava at 31.1-jre matches upstream Git",2,5,0,4012
+"releases","nuget Newtonsoft.Json at 13.0.3 matches upstream Git",2,5,0,3243
+"releases","packagist monolog/monolog at 3.8.1 matches upstream Git",2,5,0,1529
+"releases","rubygems rack at 3.1.8 matches upstream Git",2,5,0,2644

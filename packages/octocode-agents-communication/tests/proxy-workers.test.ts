@@ -155,6 +155,7 @@ process.stdin.on('data', chunk => {
 test('a managed codex worker: handshake, first turn, mail delivered between turns, approvals refused, clean leave', { skip: !posix }, async t => {
   const f = fixture(t);
   const directory = tempWorkspace(t, 'proxy-workers-', { real: true });
+  writeFileSync(join(directory, 'package.json'), '{"type":"commonjs"}');
   const log = join(directory, 'frames.log');
   const script = join(directory, 'codex');
   writeFileSync(script, FAKE_CODEX);

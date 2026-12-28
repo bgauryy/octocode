@@ -3,6 +3,8 @@
 mod record_projection;
 #[path = "registry_version_tests.rs"]
 mod registry_versions;
+#[path = "repository_name_tests.rs"]
+mod repository_names;
 #[path = "view_tests.rs"]
 mod views;
 
@@ -51,6 +53,7 @@ async fn answer(http: &RouteHttp, query: Value) -> Result<Value, ArtifactError> 
             config: &default_config(),
             github: None,
             osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+            deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
             share: &crate::artifact::CallShare::new(),
         },
     )
@@ -636,6 +639,49 @@ fn one_advisory_claimed_alike_by_two_sources_is_stated_once() {
     );
 }
 
+/// OSV joins a package's intervals in one `affected` entry; GitHub spreads
+/// them over entries, in another order: they claim the same ranges, stated once.
+#[test]
+fn intervals_spread_over_entries_claim_what_one_entry_joins() {
+    let osv = json_fixture(
+        r#"{
+            "id": "GHSA-multi",
+            "affected": [
+                {
+                    "packageName": "org.apache.logging.log4j:log4j-core",
+                    "ranges": [
+                        {"type": "ECOSYSTEM", "events": [{"introduced": "2.0-beta9"}, {"fixed": "2.12.2"}]},
+                        {"type": "ECOSYSTEM", "events": [{"introduced": "2.13.0"}, {"fixed": "2.15.0"}]},
+                        {"type": "ECOSYSTEM", "events": [{"introduced": "2.3"}, {"fixed": "2.3.1"}]}
+                    ]
+                }
+            ]
+        }"#,
+    );
+    let entry = |range: &str, fixed: &str| {
+        json!({
+            "packageName": "org.apache.logging.log4j:log4j-core",
+            "ecosystemSpecific": {
+                "vulnerable_version_range": range,
+                "first_patched_version": fixed
+            }
+        })
+    };
+    let github = json!({
+        "id": "GHSA-multi",
+        "affected": [
+            entry(">= 2.13.0, < 2.15.0", "2.15.0"),
+            entry(">= 2.0-beta9, < 2.12.2", "2.12.2"),
+            entry(">= 2.3, < 2.3.1", "2.3.1"),
+        ]
+    });
+    let lead = super::answer::advisory_lead(&json!({"advisories": [osv, github]}));
+    let sentence = lead["answer"].as_str().expect("answer");
+    assert_eq!(sentence.matches("GHSA-multi").count(), 1, "{sentence}");
+    assert_eq!(sentence.matches("<2.12.2").count(), 1, "{sentence}");
+    assert!(!sentence.contains("as GitHub writes it"), "{sentence}");
+}
+
 /// GitHub writes a fixed range by its last affected version (`<= 2.14.1`),
 /// OSV by its fix (`<2.14.2`): with the same fix and lower bound they are one
 /// claim, stated once.
@@ -1164,6 +1210,51 @@ async fn a_resumed_release_walk_counts_every_page_not_the_last() {
     assert!(!lead.contains("none known to OSV"), "{lead}");
 }
 
+/// A failed later OSV page must retain the known Debian finding while
+/// disclosing that the advisory list is incomplete. A completed walk is the control.
+#[tokio::test]
+async fn debian_osv_interruption_retains_findings_across_resume() {
+    let finding = debian_record("DSA-1", &["12"]);
+    let complete = RouteHttp::new().osv_pages(vec![(200, json!({"vulns": [finding.clone()]}))]);
+    let control = answer(&complete, debian(Some("12"), Some("3.0.8-1")))
+        .await
+        .expect("complete row");
+    assert_eq!(control["advisories"][0]["id"], "DSA-1", "{control}");
+    assert_ne!(control["isPartial"], true, "{control}");
+
+    let interrupted = RouteHttp::new().osv_pages(vec![
+        (200, json!({"vulns": [finding], "next_page_token": "t1"})),
+        (503, json!({})),
+    ]);
+    let partial = answer(&interrupted, debian(Some("12"), Some("3.0.8-1")))
+        .await
+        .expect("partial row");
+    assert_eq!(partial["isPartial"], true, "{partial}");
+    assert_ne!(partial["affected"], false, "{partial}");
+    assert!(
+        partial["partialReasons"]
+            .to_string()
+            .contains("providerIncompleteResults"),
+        "{partial}"
+    );
+    assert!(
+        partial["warnings"].to_string().contains("next"),
+        "{partial}"
+    );
+    assert!(
+        partial["next"]["nextPage"]["input"]["queries"][0]["resume"].is_string(),
+        "{partial}"
+    );
+    let next = partial["next"]["nextPage"]["input"]["queries"][0].clone();
+    let resumed = RouteHttp::new().osv_pages(vec![(200, json!({}))]);
+    let finished = answer(&resumed, next)
+        .await
+        .expect("completed continuation");
+    assert_eq!(finished["advisories"], control["advisories"], "{finished}");
+    assert_ne!(finished["isPartial"], true, "{finished}");
+    assert_eq!(finished["affected"], true, "{finished}");
+}
+
 fn distro_row(ecosystem: &str, release: Option<&str>) -> Value {
     let mut query = json!({"operation": "package", "ecosystem": ecosystem,
         "packageName": "openssl", "version": "1.1.1k-r0"});
@@ -1229,7 +1320,11 @@ async fn a_bare_version_distro_evaluates_a_version_without_a_release() {
     let bare = &contract.ecosystems.bare_versions;
     assert!(!bare.is_empty());
     for name in bare {
-        let http = RouteHttp::new().osv_pages(vec![(200, json!({}))]);
+        // None at the version, and the name is one OSV lists.
+        let http = RouteHttp::new().osv_pages(vec![
+            (200, json!({})),
+            (200, json_fixture(r#"{"vulns": [{"id": "X-1"}]}"#)),
+        ]);
         let data = answer(&http, distro_row(name, None)).await.expect("row");
         assert_eq!(data["affected"], false, "{name}: {data}");
         assert_eq!(data["sources"][0]["status"], "noneKnown", "{name}: {data}");
@@ -1255,7 +1350,10 @@ async fn a_rolling_distro_version_needs_no_release() {
     let rolling = distros(false);
     assert!(!rolling.is_empty());
     for name in rolling {
-        let http = RouteHttp::new().osv_pages(vec![(200, json!({}))]);
+        let http = RouteHttp::new().osv_pages(vec![
+            (200, json!({})),
+            (200, json_fixture(r#"{"vulns": [{"id": "X-1"}]}"#)),
+        ]);
         let data = answer(&http, distro_row(&name, None)).await.expect("row");
         assert_eq!(data["affected"], false, "{name}: {data}");
         assert_eq!(data["sources"][0]["status"], "noneKnown", "{name}: {data}");
@@ -1567,17 +1665,35 @@ async fn a_record_that_cannot_be_compared_is_listed_not_claimed() {
 }
 
 /// No registry reads this ecosystem: a none-known verdict gets a warning
-/// that the name was not confirmed, as a misspelt name reads the same; a
-/// row with advisories claims nothing a misspelling could fake, and its
+/// that the version was not confirmed, as one nobody published reads the same;
+/// a row with advisories claims nothing that could fake, and its
 /// `registryConfirmed:false` says the rest. The warning names no package, so
 /// a batch of such rows states it once; the answer leaves it to the warning.
+/// A name OSV lists at no version gets no verdict to warn of: the answer says
+/// that nothing tells it from a misspelt one, in both views.
 #[tokio::test]
 async fn an_unconfirmed_none_known_is_said_in_a_warning() {
-    for (vulns, warns) in [
-        (json!([]), true),
-        (json_fixture(r#"[{"id": "GHSA-1"}]"#), false),
-    ] {
-        let http = RouteHttp::new().osv_pages(vec![(200, json!({ "vulns": vulns }))]);
+    let listed = json_fixture(r#"[{"id": "GHSA-1"}]"#);
+    for view in ["details", "summary"] {
+        let http = RouteHttp::new().osv_pages(vec![(200, json!({}))]);
+        let data = answer(
+            &http,
+            json!({"operation": "package", "ecosystem": "Hex", "packageName": "pheonix",
+                "version": "1.4.0", "view": view}),
+        )
+        .await
+        .expect("row");
+        for claim in ["affected", "advisories", "advisoryCount", "warnings"] {
+            assert!(data.get(claim).is_none(), "{claim}: {data}");
+        }
+        assert_eq!(data["sources"][0]["status"], "notCovered", "{data}");
+        assert!(data["answer"].is_string(), "{data}");
+    }
+    for (vulns, warns) in [(json!([]), true), (listed.clone(), false)] {
+        let http = RouteHttp::new().osv_pages(vec![
+            (200, json!({ "vulns": vulns })),
+            (200, json!({ "vulns": listed })),
+        ]);
         let data = answer(
             &http,
             json_fixture(
@@ -2124,18 +2240,17 @@ fn a_lead_another_lead_already_holds_is_dropped() {
         "GHSA-r5fr-rjxr-66jc",
         "GHSA-xxjr-mmjv-4gpg",
     ];
-    let brief = serde_json::Map::new();
     for narrower_first in [false, true] {
         let mut data = json_fixture(r#"{"answer": "lodash@4.17.15 is affected."}"#);
         if narrower_first {
-            super::answer::advisory_calls(&mut data, "globalAdvisories", &ids[3..], &brief, false);
-            super::answer::advisory_calls(&mut data, "readWhole", &ids, &brief, false);
+            super::answer::advisory_calls(&mut data, "globalAdvisories", &ids[3..], false);
+            super::answer::advisory_calls(&mut data, "readWhole", &ids, false);
         } else {
-            super::answer::advisory_calls(&mut data, "readWhole", &ids, &brief, false);
-            super::answer::advisory_calls(&mut data, "globalAdvisories", &ids[3..], &brief, false);
+            super::answer::advisory_calls(&mut data, "readWhole", &ids, false);
+            super::answer::advisory_calls(&mut data, "globalAdvisories", &ids[3..], false);
         }
         // A lead asking an id no other lead asks stays.
-        super::answer::advisory_calls(&mut data, "other", &["GHSA-8p5q-j9m2-g8wr"], &brief, false);
+        super::answer::advisory_calls(&mut data, "other", &["GHSA-8p5q-j9m2-g8wr"], false);
         octocode_runtime_base::response::result::finish_calls(&mut data);
         let asked = data["related"]
             .as_array()
@@ -2273,4 +2388,225 @@ async fn a_withdrawn_malicious_packages_record_fires_no_malware_caution() {
         .await
         .expect("row");
     assert!(!data["cautions"].to_string().contains("malware"), "{data}");
+}
+
+/// Resolving an advisory with 24 aliases caps concurrent in-flight OSV GETs at
+/// `osv::CONCURRENT_READS` (`8`) while preserving exact alias order and
+/// deduplicating repeated aliases.
+#[tokio::test]
+async fn follow_aliases_caps_in_flight_osv_gets_at_eight_and_preserves_order() {
+    use crate::artifact::{ArtifactHttp, ArtifactHttpFuture, ArtifactHttpRequest};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    struct PeakTrackingHttp {
+        inner: SystemArtifactHttp,
+        in_flight: AtomicUsize,
+        peak: AtomicUsize,
+        entered: AtomicUsize,
+        first_wave: Arc<tokio::sync::Barrier>,
+    }
+
+    impl PeakTrackingHttp {
+        fn new() -> Self {
+            Self {
+                inner: SystemArtifactHttp::shared().with_retries(0),
+                in_flight: AtomicUsize::new(0),
+                peak: AtomicUsize::new(0),
+                entered: AtomicUsize::new(0),
+                first_wave: Arc::new(tokio::sync::Barrier::new(super::osv::CONCURRENT_READS)),
+            }
+        }
+
+        fn peak(&self) -> usize {
+            self.peak.load(Ordering::SeqCst)
+        }
+    }
+
+    impl ArtifactHttp for PeakTrackingHttp {
+        fn get<'a>(
+            &'a self,
+            request: ArtifactHttpRequest,
+            budget: &'a RequestBudget,
+        ) -> ArtifactHttpFuture<'a> {
+            let is_alias = request.url.path().contains("GHSA-");
+            let first_wave = Arc::clone(&self.first_wave);
+            Box::pin(async move {
+                if !is_alias {
+                    return self.inner.get(request, budget).await;
+                }
+                let order = self.entered.fetch_add(1, Ordering::SeqCst);
+                let active = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                self.peak.fetch_max(active, Ordering::SeqCst);
+                if order < super::osv::CONCURRENT_READS {
+                    first_wave.wait().await;
+                }
+                // Yield more on even slots so completions finish out of order
+                // within each wave while `.buffered(CONCURRENT_READS)` preserves
+                // deterministic stream output order.
+                let yields = if order.is_multiple_of(2) { 4 } else { 1 };
+                for _ in 0..yields {
+                    tokio::task::yield_now().await;
+                }
+                let result = self.inner.get(request, budget).await;
+                self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                result
+            })
+        }
+
+        fn post<'a>(
+            &'a self,
+            request: ArtifactHttpRequest,
+            body: Vec<u8>,
+            budget: &'a RequestBudget,
+        ) -> ArtifactHttpFuture<'a> {
+            self.inner.post(request, body, budget)
+        }
+    }
+
+    const ALIAS_COUNT: usize = 24;
+    let cve = "CVE-2024-0024";
+    let aliases = (0..ALIAS_COUNT)
+        .map(|index| format!("GHSA-0000-0000-{index:04}"))
+        .collect::<Vec<_>>();
+    let mut listed_aliases = aliases.clone();
+    // Include a duplicate alias to ensure deduplication still holds.
+    listed_aliases.push(aliases[0].clone());
+
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/vulns/{cve}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": cve,
+            "aliases": listed_aliases,
+            "affected": [],
+        })))
+        .mount(&server)
+        .await;
+    for (index, alias) in aliases.iter().enumerate() {
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/vulns/{alias}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": alias,
+                "aliases": [cve],
+                "summary": format!("Alias {index}"),
+                "affected": [{
+                    "package": {"ecosystem": "npm", "name": format!("pkg-{index:02}")},
+                    "ranges": [{
+                        "type": "SEMVER",
+                        "events": [{"introduced": "0"}, {"fixed": format!("1.0.{index}")}],
+                    }],
+                }],
+            })))
+            .mount(&server)
+            .await;
+    }
+
+    let http = PeakTrackingHttp::new();
+    let budget = test_budget();
+    let reused = ReusedSince::default();
+    let config = default_config();
+    let share = crate::artifact::CallShare::new();
+    // Seed `CallShare`'s semaphore wider than `CONCURRENT_READS` so this test
+    // directly proves `follow_aliases`'s own `.buffered(CONCURRENT_READS)` cap.
+    drop(share.advisory_permit(ALIAS_COUNT * 2).await);
+
+    let osv_api = format!("{}/v1", server.uri());
+    let data = run(
+        &row(json!({"operation": "advisory", "id": cve})),
+        &Net {
+            http: &http,
+            budget: &budget,
+            answers: None,
+            reused: &reused,
+            config: &config,
+            github: None,
+            osv_api: &osv_api,
+            deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
+            share: &share,
+        },
+    )
+    .await
+    .expect("24-alias advisory row");
+
+    assert_eq!(
+        http.peak(),
+        super::osv::CONCURRENT_READS,
+        "peak concurrent alias GETs must be capped at CONCURRENT_READS (8)"
+    );
+    assert!(http.peak() <= 8);
+
+    let received = server.received_requests().await.expect("wiremock requests");
+    assert_eq!(
+        received.len(),
+        1 + ALIAS_COUNT,
+        "1 root CVE GET + 24 unique alias GETs"
+    );
+
+    let returned_ids = data["advisories"]
+        .as_array()
+        .expect("advisories")
+        .iter()
+        .map(|entry| entry["id"].as_str().expect("advisory id").to_owned())
+        .collect::<Vec<_>>();
+    let mut expected_ids = vec![cve.to_owned()];
+    expected_ids.extend(aliases);
+    assert_eq!(returned_ids, expected_ids);
+    octocode_runtime_base::test_support::assert_row_contract(ToolId::SecurityCheck, &data);
+}
+
+/// A page of one advisory names the advisory, on OSV's own site (the link this
+/// tool's rows hold), on a database's and on any other page that has the id in
+/// its address: its record is read by that id and nothing else is sent.
+#[tokio::test]
+async fn a_page_of_an_advisory_is_read_as_that_advisory() {
+    for (url, id) in [
+        (
+            "https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm",
+            "GHSA-35jh-r3h4-6jhm",
+        ),
+        (
+            "https://osv.dev/vulnerability/PYSEC-2021-98",
+            "PYSEC-2021-98",
+        ),
+        (
+            "https://nvd.nist.gov/vuln/detail/CVE-2021-23337",
+            "CVE-2021-23337",
+        ),
+        (
+            "https://www.cve.org/CVERecord?id=CVE-2021-23337",
+            "CVE-2021-23337",
+        ),
+        (
+            "https://access.redhat.com/security/cve/cve-2021-23337",
+            "cve-2021-23337",
+        ),
+        ("https://pkg.go.dev/vuln/GO-2023-1571", "GO-2023-1571"),
+        (
+            "https://rustsec.org/advisories/RUSTSEC-2022-0013.html",
+            "RUSTSEC-2022-0013",
+        ),
+    ] {
+        let http = RouteHttp::new().json(
+            &format!("/v1/vulns/{id}"),
+            json!({"id": id, "summary": "s"}),
+        );
+        let data = answer(&http, json!({"operation": "url", "url": url}))
+            .await
+            .unwrap_or_else(|error| panic!("{url}: {}", error.message));
+        assert_eq!(data["advisories"][0]["id"], id, "{url}: {data}");
+        assert_eq!(http.targets(), [format!("/v1/vulns/{id}")], "{url}");
+    }
+    // A credential in the address refuses it, whatever it names.
+    let http = RouteHttp::new();
+    let error = answer(
+        &http,
+        json!({"operation": "url", "url": "https://u:p@nvd.nist.gov/vuln/detail/CVE-2021-23337"}),
+    )
+    .await
+    .expect_err("credentials");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(http.seen().is_empty());
 }

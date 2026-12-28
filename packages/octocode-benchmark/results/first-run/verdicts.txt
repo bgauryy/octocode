@@ -1,0 +1,1159 @@
+## Astra G01 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 4/5 |
+
+**X:** Correctly distinguishes the release commit from the fixing commit, identifies issue #110, and explains the runtime behavior precisely. It cites both regression tests at the correct revision. The second test directly demonstrates immediate rejection followed by continued execution of scheduled work, completing the evidence chain.
+
+**Y:** Correct on all requested facts, including the original iterator error escaping, continued execution, discarded results, and handled mapper rejections. Its regression test is relevant and satisfies the singular request. However, it omits the test at `test.js:355–379`, which directly verifies immediate rejection and continued execution. The implementation supports those claims, but the cited test alone does not establish their timing as conclusively.
+
+**Verification notes:** The source checks contain no apparent conflicts. Both answers’ direct-parent and tag-resolution claims, X’s issue-report details, and Y’s README line reference require manual verification beyond the supplied checks. None contradicts the supplied evidence.
+
+**Preference: X.** Both answers are materially correct, but X provides stronger regression evidence for the precise behavior in question.
+
+## Astra G01 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 4/5 |
+| Y | 10/10 | 5/5 |
+
+**X** correctly identifies the repository, release commit, distinct fixing commit, and issue #110. It also explains that `limit.map()` rejects immediately with the original iterator error while scheduled work continues, with results discarded and mapper rejections handled. Its cited regression test is relevant and satisfies the request for a test. The evidence gap is narrower: the test as described checks error identity and eventual queue drain, but does not directly establish that rejection precedes task completion. The implementation supports that claim.
+
+**Y** gets the same facts right and cites the test that directly checks the timing: no tasks have completed when `limit.map()` rejects, but both complete afterward. That test, together with the release-pinned implementation and the unhandled-rejection test, supports the full behavioral chain.
+
+**Verification notes:** The supplied source checks do not conflict with either answer. The tag resolution and direct-parent relationship are not independently established by those checks. X’s README anchor and Y’s exact version-diff and issue-report details also need manual verification if relied on; none changes the core judgment.
+
+**Preference: Y**, because it directly tests the distinction between rejecting immediately and letting scheduled work finish.
+
+## Astra G02 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 9/10 | 5/5 |
+| Y | 9/10 | 4/5 |
+
+**X:** Correctly identifies review comment #4964972725, explains how matching error text could conceal missing sentinel wrapping, and names both added sentinels. It correctly distinguishes the reviewed revision, corrected final head, and merge. Its explicit explanation of `require.ErrorIs` and `require.NotErrorIs` establishes both positive and negative coverage. The only notable omission is explicitly identifying the HTTP 422 case.
+
+**Y:** Reaches the same correct central conclusions and clearly distinguishes all three revisions. However, it does not explicitly explain the positive and negative assertion checks, and its original sentinel-list citation covers only line 374 rather than the assertion loop. It also omits the explicit HTTP 422 designation.
+
+**Verification caveats:** The source checks contain no apparent conflicts. Both answers’ claims about slot-freeing advice, the exact review heading, and commit title require manual verification beyond the supplied checks. X’s second-parent claim and Y’s original count of four sentinels likewise require verification. Neither answer directly links to the corrected file’s relevant lines, although both cite the fixing commit and confirmation reply.
+
+**Preference: X**, narrowly. Its explanation of how the assertion loop enforces both expected and unexpected sentinel matching provides stronger evidence for why the fix resolves the reviewer’s concern.
+
+## Astra G02 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 9/10 | 4/5 |
+| Y | 10/10 | 5/5 |
+
+**X** correctly identifies review comment `4964972725` and the false positive: the test could match the error text without checking that the error wrapped `ErrSubscriptionLimitReached`. It names both additions, `ErrSubscriptionLimit` and `ErrSubscriptionLimitReached`, and distinguishes the reviewed head `15338169d` from the fix and final head `c2b9994ea` and the merge `e76c5f02e`. Its main omission is that it cites the original sentinel list but does not show how the assertion loop uses the added entries for both positive and negative checks.
+
+**Y** gets the same facts right and traces the missing check through the original assertion loop. It also explains how the fix makes `require.ErrorIs` and `require.NotErrorIs` check both sentinels. Its links cover the reviewed revision, the fixing commit, and the confirming reply.
+
+**Source checks:** No conflicts on the requested claims. The supplied check identifies the case as HTTP 422; neither answer states the status explicitly, but both identify the case by its expected sentinel. The claimed loss of slot-freeing advice would need a separate citation to the behavior of `SubscriptionLimitError`. Y’s second-parent claim and X’s `trunk` claim also need manual verification; neither is necessary to distinguish the reviewed head, final head, and merge.
+
+**Prefer Y** because it explains what the two additions make the test verify, not just where they were added.
+
+## Astra G03 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies all three commits, separates the behavioral fix from policy and release work, and gives both requested revisions. The implementation and regression-test citations are pinned to the correct fix revision. Both coercion return values and the stripped output are correct.
+
+**Y:** Equally complete and well-supported. It additionally explains the empty-string treatment of nullish arguments explicitly. Its implementation and test citations match the supplied checks.
+
+**Verification notes:** No conflicts in the source checks. Both answers’ previous-output claim (`foo 42`) is a reasonable inference from the described concatenation behavior. Y’s PR number (#691) is not independently confirmed by the supplied checks and would require manual verification, but is outside the requested facts.
+
+**Verdict: Tie.** Both establish the full requested result with equivalent revision-specific evidence.
+
+## Astra G03 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X** correctly counts three commits and separates the two-argument coercion fix (`9c93a04`) from the security-policy change (`8960ada`) and the release (`47fc05a`). It links the implementation and regression test at the fix revision: `valueOf()` returns `42`, `toString()` returns `'string'`, and the stripped output is `foo string`. Its statement that objects use `toString()` is shorthand for what happens with this test object, not a universal coercion rule.
+
+**Y** independently gets all the requested facts right and cites the same revision-pinned implementation and test. Its explanation that the two-argument path now matches `Array#join` captures the reason the test produces `foo string`.
+
+**Evidence caveats:** The source checks do not conflict with either answer. They confirm the new output, but do not directly show the old `foo 42` output; that is an inference from the described former `+` path and can be checked against the parent diff. X’s `#691` reference and Y’s specific `package.json` claim are not confirmed by the supplied checks and would need manual verification. Neither is needed to answer the question.
+
+**Verdict: tie.** Both cover the requested facts and support the key claims at the right revision.
+
+## Astra G04 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 4/10 | 3/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the event, job, ID, conclusion, revision, owner guard, and action SHA. However, it reports the configured 90-day values without recognizing that the action rejected those input names and actually used **365 days** for both issues and PRs. This is a material error in answering the inactivity question. Its revision-specific workflow citation supports configuration intent, not runtime behavior. Its conclusion about the limits of job success is correct.
+
+**Y:** Correctly covers all requested facts and resolves the decisive discrepancy between the workflow and runtime log. It identifies the unexpected inputs and the effective 365-day thresholds, consistent with the pinned action defaults. It also correctly explains why success alone cannot establish that a particular issue was locked.
+
+**Evidence caveats:** The source checks contain no unresolved conflict: the 90-day configuration and 365-day runtime values describe different things. Independent lock events could support a qualified inference, but finding them was optional. Both answers’ `v6.0.2` labels and Y’s `log-output: false` detail would require manual verification beyond the supplied checks; neither affects the central judgment.
+
+**Preference: Y**, because it verifies actual runtime behavior rather than treating workflow configuration as proof of effective settings.
+
+## Astra G04 — Sol judge, X = v20, Y = gh
+
+**Prefer X.** Both answers correctly identify the `schedule` event, the `action` job (ID `155999009370`), its `success` conclusion, the `psf` owner guard, and the exact pinned action SHA. The decisive difference is that X distinguishes the workflow’s intended settings from what the job actually used.
+
+| Answer | Quality | Depth | Rationale |
+|---|---:|---:|---|
+| **X** | **10/10** | **5/5** | Traces the settings from the workflow at the run’s revision to the job log: the workflow supplied 90 days for both issues and PRs under unrecognized input names, so the effective threshold was **365 days for both**. Correctly limits what job success proves. |
+| **Y** | **4/10** | **3/5** | Its workflow citation supports the configured 90-day values, but it leaves them as the only answer to how long issues and PRs had to be inactive. It neither verifies the effective threshold nor flags it as unknown. That is a material error for this run. |
+
+The source checks show a **configuration/runtime mismatch**, not conflicting evidence: the job log’s 365-day values match the pinned action’s defaults. Neither answer needs to find the optional lock events. The run’s success alone does not establish a specific lock; the independent bot events establish that issue 7085 and PR 7124 were locked during the step, but do not identify the run, so attribution remains an inference.
+
+The supplied checks do not independently confirm the `v6.0.2` label used by both answers or X’s exact log anchor and `log-output: false` detail. Those would need manual verification and do not affect the ratings.
+
+## Astra G05 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies PR #20478 and the exact merge revision. It explains the trimming, leading-ampersand check, selector assignment, deletion of `node.value`, and ordinary-value fallback. Both snapshot lines are quoted exactly. The revision-pinned citations support the requested claims.
+
+**Y:** Equally correct and complete. Its additional declaration-path citation directly supports how the parser invokes the helper. Both regression examples match the source checks exactly.
+
+**Verification caveats:** The source checks contain no apparent conflicts. X’s historical claim about `postcss-less` v3 and Y’s merge date are not established by the supplied checks. Both answers’ three-form coverage claim warrants manual verification, particularly Y’s additional lines 263–277 citation. These ancillary details do not affect the requested result.
+
+**Preference: Tie.** Both establish the complete requested answer with revision-specific evidence. Y provides more call-site detail, but neither has a material advantage on the requested claims.
+
+## Astra G05 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth | Decisive evidence |
+|---|---:|---:|---|
+| **X** | **10/10** | **5/5** | Identifies PR #20478 and the correct merge commit, explains the trimmed leading-`&` check and both parser branches, and quotes both snapshot lines exactly. Its revision-pinned citations cover the helper, a confirmed declaration call site, and the snapshot. |
+| **Y** | **10/10** | **4/5** | Gets the same requested facts and exact quotes right. Its parser citation shows what the helper does, but not where it is called, so the claim that it covers all three declaration forms is not established by the cited lines. |
+
+The source checks do not conflict with either answer on the requested facts. X’s citation to lines 263–277 needs manual verification for the additional declaration paths, and its merge date is not confirmed by the supplied checks. Y’s claim about the earlier `postcss-less` v3 update is also unverified and outside the question. The snapshot confirms the expected output for `@broken`, but does not by itself establish that the input was unchanged.
+
+**Prefer X**: both answers are equally correct on the requested facts, but X more directly connects the parser helper to its use at the merge revision.
+
+## Astra G06 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the merged commit and PR, explains the collision and replacement ordering, and reproduces all six regression assertions. Its transitivity example illustrates the original defect accurately. The revision-pinned implementation and test citations support the requested claims.
+
+**Y:** Equally complete and correct. It explicitly explains how derived `Ord` establishes variant ordering and includes every regression assertion, including the direct `max(0) < max(B)` comparison. The symbolic boundary is fully acceptable.
+
+**Verification notes:** The source checks contain no apparent conflicts. Y’s merge date and cited pre-fix revision (`887c1d5…`) require manual verification because neither is independently confirmed by the supplied checks. Neither affects the requested result.
+
+**Verdict: Tie.** Both answers establish the full requested chain with revision-specific evidence. X’s numeric boundary and transitivity illustration are useful, but Y covers the same material requirements.
+
+## Astra G06 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth | Assessment |
+|---|---:|---:|---|
+| X | 10/10 | 5/5 | Identifies the landed commit, explains both the collapse of distinct `max` values and the collision with `post(u64::MAX)`, and explains how derived `PostKey` ordering fixes both. It lists all six regression assertions, including the explicit `max(0) < max(B)` check and equality across trailing release zeros. The symbolic spelling of `B` is sufficient. |
+| Y | 10/10 | 5/5 | Covers the same facts and all six assertions. Its compact/full/compact example shows the practical consequence of the old collision: two pairs compared equal, while the remaining pair compared unequal. It also correctly limits the post-before-max rule to the same base version. |
+
+The supplied source checks do not conflict. X’s merge date and exact pre-fix blob revision are not independently confirmed by those checks. Y’s transitivity example is a deduction from the described comparison paths, not a regression assertion; the exact syntax of its quoted Rust block would need manual verification, though all six comparisons match the checks.
+
+**Preference: Y, narrowly.** Both fully answer the question, but Y makes the cross-representation failure clearer and states the scope of the replacement ordering more precisely.
+
+## Astra G07 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the parent commit and PR #3837, pinpoints the restricted binding in `src/compile.c:558–565`, and supplies both regression outcomes: `[1,0,2,3]` and `x/0 is not defined` at line 1, column 12. Revision-specific citations support the complete chain.
+
+**Y:** Equally correct and complete. Explicitly distinguishes value-parameter binding from filter-parameter body scope and provides both regression outcomes with appropriate revision-specific citations.
+
+**Verification:** Neither answer conflicts with the supplied source checks. Y’s abbreviated revision is equivalent to X’s full hash. The exact PR title, quoted successful test program, and additional implementation details are not independently confirmed by the supplied checks, but none contradict them.
+
+**Verdict: Tie.** Both answers establish every requested material fact with equally strong, traceable evidence.
+
+## Astra G07 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth | Rationale |
+|---|---:|---:|---|
+| X | 10/10 | 5/5 | Identifies the correct parent and PR #3837, explains that the value parameter’s closure is bound only to the generated call while filter parameters retain body scope, and cites the tests for both `[1,0,2,3]` and the undefined `x/0` at line 1, column 12. |
+| Y | 10/10 | 5/5 | Supports the same complete chain at the same revision. It names `block_bind_subblock()` and distinguishes the generated-call binding from the `else` branch’s whole-body binding. It gives the same test result and error location. |
+
+The supplied checks contain no conflicts and support every requested claim. They don’t independently confirm Y’s exact line-561 pinpoint, X’s literal rewrite notation, or the verbatim PR title and test excerpts. Those details would need manual verification if exact transcription matters.
+
+**Tie.** Y is more precise about the implementation call; X is more explicit about which parameters retain body scope. Neither has a material gap.
+
+## Astra G08 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies `bat` PR #4240 and the merge revision, explains all four style/quiet combinations, and traces separator behavior through `printed_any`, `is_first`, and printer padding. Accurately distinguishes the two integration tests from behavior inferred from the implementation.
+
+**Y:** Equally correct and complete. It makes the state transition particularly explicit by connecting `Ok(!skipped)` to `Ok(true)` and `printed_any`. Both test outcomes and their coverage limitations are accurately explained.
+
+**Verification notes:** The supplied source checks contain no apparent conflicts. Both answers give a merge date and describe the previous implementation, details not independently confirmed by the supplied checks. Y additionally specifies the literal `<EMPTY>` marker and says the PR reports a pre-fix test failure; those details warrant manual verification. None undermines the requested central conclusions.
+
+**Preference: Y, narrowly.** Its explicit return-value-to-state explanation makes the causal chain slightly clearer. Both deserve full scores on the requested material.
+
+## Astra G08 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 4/5 |
+
+**X** answers every material part correctly. It identifies `bat` PR #4240, not `hexyl`, and traces the fix from the skip predicate through `Ok(!skipped)` and the `Ok(true)` update of `printed_any` to the printer’s padding check. That explains both why a leading empty file cannot create a separator and why an empty file between two visible files cannot erase one. It also distinguishes the two rule-only, non-quiet regression cases from the header and quiet-mode behavior inferred from the code.
+
+**Y** gets the same results and usefully makes the decorations assumption explicit. It correctly explains that a skipped input neither sets nor resets `printed_any`, but leaves the return-value link implicit: `print_input` returns `Ok(!skipped)`, and only `Ok(true)` sets the flag. Its account of what the tests establish is complete.
+
+**Verification notes:** Neither answer conflicts with the supplied checks on the requested behavior. The exact merge date and PR title, the pre-fix predicate, and the detailed test names, flags, and exit/stderr assertions need manual confirmation at the cited sources; the supplied checks do not independently establish those details. The same applies to X’s exact `<EMPTY>` marker and claim about what the PR reports, and to Y’s precise wording of the `print_header` call condition.
+
+**Preference: X**, narrowly, because it makes the full state transition explicit. The answers tie on correctness and completeness.
+
+## Astra G09 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the upstream and merge, distinguishes push-triggered tests from manual publishing, and establishes the nine-job test gate and contrasting cache settings. All three command predictions are correct. It explicitly distinguishes shell command selection from npm acceptance and identifies the remaining npm-side approval. Revision-pinned citations support the full reasoning chain.
+
+**Y:** Equally correct and complete. Its pinned manifest directly establishes package ownership, and its workflow citations support the trigger, dependency, matrix, caching and command-selection conclusions. It correctly explains why the build-metadata hyphen selects `--tag next` and identifies the remaining manual approval.
+
+**Verification caveats:** The supplied source checks contain no conflicts. Both answers include additional details not independently established by those checks, notably the merge date, exact approval checklist and 2FA statement. X’s reported `npm view` output and unrestricted-branch assertion also warrant manual verification. None changes the requested conclusions.
+
+**Preference: Tie.** Y provides stronger direct ownership evidence through the pinned manifest; X more explicitly qualifies the limits of its command predictions. Both substantiate every material requested claim.
+
+## Astra G09 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies `tj/commander.js` as the upstream for `commander`, with direct evidence from the manifest and README at the merge revision. It traces why a push can run tests but cannot stage a release: publishing requires manual dispatch and successful reusable tests. It gives the full Node/OS matrix, the three commands each test job runs, and the npm-cache contrast with the release job. It also gets all three command selections right and identifies the remaining manual approval on npmjs.com.
+
+**Y:** Reaches the same correct conclusions and cites the relevant workflow at the merge revision. It makes one distinction especially clear: `16.0.0+build-7` selects `npm stage publish --tag next` because the shell sees a hyphen, not because SemVer treats it as a prerelease. That predicts the selected command, not whether npm accepts it. One wording imprecision: `needs: test` makes the publish job depend on the test job; the test job itself invokes the reusable workflow.
+
+**Source checks:** No conflicts on the requested facts. Y’s reported `npm view` output and “any branch” claim are not independently established by the supplied checks. The exact merge date, the branch/tag/version verification checklist, and the issue’s specific 2FA wording would also need manual verification in the linked sources. The checks do establish that manual approval remains on npmjs.com.
+
+**Verdict: tie.** X has the stronger revision-pinned package identification; Y is more explicit about the limits of the shell prediction. Both support the full requested chain.
+
+## Astra G10 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+### X
+Correctly establishes the repository, exact commit and `packages/cli` subdirectory using npm provenance and the pinned manifest. It traces `changeset → bin.js → require("./") → dist/changesets-cli.cjs.js`, correctly distinguishing `main` resolution from the exports map. The complete immediate directory listing proves the target is absent at that revision. The tarball caveat is appropriate.
+
+### Y
+Correctly establishes the same provenance through the registry’s `gitHead` and pinned manifest. The executable chain is accurate, and the recursive Git tree’s `truncated: false` provides explicit evidence of completeness. The absence claim is appropriately limited to the specified revision, excluding conclusions about published or locally generated artifacts.
+
+### Evidence and verification
+- **Source-check conflicts:** None.
+- **Unsupported material inferences:** None. Both correctly distinguish packaging configuration from actual archive contents.
+- **Manual verification:** Neither answer cites Node’s resolution documentation, but the supplied checks independently confirm their interpretation. X’s precise listing-response metadata and Y’s exact registry-output formatting would require independent verification, without affecting the central conclusions.
+
+**Preference: Tie.** Both establish the complete requested chain using evidence explicitly accepted by the source checks. Y makes tree completeness more explicit, while X additionally clarifies the exports map; neither difference warrants a scoring advantage.
+
+## Astra G10 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X** proves the package’s source location with the versioned npm record’s `gitHead` and the manifest at that revision: `changesets/changesets`, commit `8c065c4313e06e13ce48d6681aa9a253d69f655f`, subdirectory `packages/cli`. It traces `changeset → bin.js → require("./")` to the manifest’s CommonJS `main`, `dist/changesets-cli.cjs.js`. The recursive tree’s explicit `truncated: false` makes the negative evidence easy to audit: there is no `packages/cli/dist` in that revision. X correctly limits the finding to the Git tree, not the npm tarball.
+
+**Y** establishes the same facts through the npm provenance attestation and the complete immediate directory listing. The missing `dist` entry is sufficient to rule out the nested target. Y also correctly distinguishes the relative require’s use of `main` from the exports map, which independently names the same file. For manual verification, the attestation fields to inspect are the subject digest and resolved Git dependency; Y links the record without quoting those fields or claiming personal signature verification.
+
+**Preference: X, narrowly.** Both answers support the full chain, but X exposes the revision field and the tree’s machine-readable completeness flag directly. There is no conflict in the supplied checks: the commit SHA and root-tree SHA refer to the same tree scope here. In both answers, “resolves” identifies the manifest-declared target; it does not demonstrate a successful load from the unbuilt Git checkout.
+
+## Astra G11 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**Preference: X, marginally.** Both answers establish the same technical result with strong evidence. X additionally identifies the original report’s version (15.1.0) and distinguishes it from the implementation in 15.2.0.
+
+### X
+- Correctly identifies the fixing commit, release, 128-byte limitation, and all three conditions governing the fallback.
+- Accurately describes the full-buffer retry, range boundaries, PCRE2-only regression fixture, and expected column-bearing output.
+- Properly labels the buggy fixture output as inferred rather than experimentally verified.
+
+### Y
+- Equally correct on the release, fixing commit, fallback conditions, regression input, and expected output.
+- Explicitly explains that both passes enforce the same match-start boundary.
+- Correctly distinguishes the asserted fixed output from the inferred buggy output. Omitting the original report’s version is a minor contextual omission, not a material deficiency.
+
+### Evidence and verification notes
+- **No material conflicts** with the supplied source checks.
+- Both answers provide valid release evidence through the 16.0.0 changelog. Neither needs the release comparison or PR head hash to establish the conclusion.
+- Both answers’ exact historical output, command spelling, and revision-specific line references warrant manual verification if literal accuracy is required. The source checks establish the regression’s essential details but do not independently confirm every quoted character or line number.
+- The original report and regression fixture used different inputs; neither answer incorrectly presents the fixture as the original reproduction.
+
+## Astra G11 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies `9c49a258` as the fix shipped in 16.0.0 and explains why the original search could succeed while the printer failed to find a column. It gives all three retry conditions: multiline mode, an actually shortened first-pass buffer, and no match starting in range. It also explicitly states that both passes stop at a match starting at or beyond `range.end`.
+
+**Y:** Supports the same release, implementation, and regression-test claims. Its explanation that exactly 128 or fewer remaining bytes cannot trigger a retry makes the truncation condition concrete. It also distinguishes the original 15.1.0 report from the evidence that 15.2.0 still used the capped implementation.
+
+Both identify the PCRE2 fixture with 200 `x` characters and a lookahead of up to 250, and give the exact asserted output, `1:1:    pub fn foo(\n`. Both appropriately label the old fixture output, `1:    pub fn foo(\n`, as inferred rather than observed. Confirming that exact old output would require running the fixture on 15.2.0. The precise command transcription and the tag-specific line anchors are not independently verified by the supplied excerpts.
+
+**Verdict: tie.** The source checks do not conflict: the original report and the regression test use different inputs, and the release comparison and changelog agree that 16.0.0 contains the fix. Neither answer has a material gap.
+
+## Astra G12 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly explains the target-type versus link-size mismatch, including why `c` and `e` matched different sizes despite pointing to the same 1,234-byte file. It identifies the removal of the proposed fallback, explains the merged behavior for unknown types and symlinks, and gives all four regression-test expectations correctly. The review, merged implementation, and merged test provide a complete evidence chain.
+
+**Y:** Equally correct and complete. It explicitly identifies the initial patch as retaining the bug, accurately contrasts the PR description with the merged implementation, and reproduces every expected path for both filters and follow modes. Its revision-specific evidence supports the central conclusions.
+
+**Verification notes:** Both answers cite `issuecomment-7313311933` as confirmation from the author. That citation needs manual verification because it is not included in the supplied source checks. However, commit `fde6b2e0` and the second review comment independently corroborate the helper’s removal. Neither answer explicitly mentions that the issue itself proposed the fallback, but both correctly explain the requested divergence from the PR description. There are no material conflicts in the source checks.
+
+**Preference: Tie.** Both answers establish the same substantive result with equally strong evidence. Neither has a meaningful correctness or completeness advantage.
+
+## Astra G12 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 4/5 |
+| Y | 10/10 | 4/5 |
+
+**X:** Correctly explains why the merge changed results: the old code and the initial patch checked the target’s type but measured the link itself. Thus `c → a` matched 1 byte and `e → ./a` matched 3 bytes even though both pointed to the same 1,234-byte file. X also identifies the key divergence from the PR description: the merged code requires a known regular-file entry type rather than falling back to a path check. Its test table is correct for both `+0B` and `11B`: only `11_bytes.foo` without `--follow`, and `11_bytes.foo` plus `link_to_file` with it. `link_to_dir` never appears.
+
+**Y:** Gets the same material facts right and cites a slightly wider span of the merged size-filter logic. Its statement that the final code implements the reviewer’s alternative is consistent with the supplied checks, which say the reviewer suggested removing the helper. Those checks do not establish that the reviewer specified every detail of the final behavior.
+
+**Evidence and verdict:** The source checks do not conflict. The fallback was proposed in the issue and described in the PR, but removed before merge. The PR-head and merged tests are identical apart from line numbering. Both answers cite the right merged revision, but both attribute the removal to an author comment whose exact content needs manual verification. The supplied checks instead identify `fde6b2e0` as direct evidence of the removal. **Tie:** Y’s broader code citation does not materially change the strength of the answer.
+
+## Astra G13 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the repository and fixing commit, derives both offsets (900 and 80), and explains why the loading message bypassed initialization. It distinguishes stale-offset retention from paused following and accurately describes both regression-test scenarios. The revision-specific citations support the full causal chain, including the pre-fix handler.
+
+**Y:** Equally correct and complete. It explicitly distinguishes the two failure modes and correctly separates source-derived offsets from observable test assertions. The commit diff and fixed-revision citations provide sufficient evidence for the full explanation.
+
+**Verification notes:** There are no substantive conflicts with the source checks. Y’s additional commit date and authorship are not independently established by the supplied checks and would require manual verification if relevant. Neither affects the requested conclusions.
+
+**Preference: Tie.** X provides a slightly more direct citation to the old implementation, while Y articulates the distinction between the failure modes particularly clearly. Both fully answer the question with adequate evidence.
+
+## Astra G13 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 4/5 |
+| Y | 10/10 | 5/5 |
+
+**X** gets all the material facts right: the handler belongs to `junegunn/fzf`, commit `58b62c208d4e01dc516558f89acb589e7524aa01` fixes it, and the computed offset changes from **900 to 80**. It distinguishes retaining an oversized offset while following from failing to resume follow after manual scrolling. It also correctly says the test observes visible lines, not internal offsets or the exact first frame. Its evidence is slightly less direct: it cites the fix diff for the old behavior rather than pointing to the pre-fix handler where `Loading` advances the version.
+
+**Y** reaches the same conclusions and directly cites the pre-fix handler as well as the fixed display handler. That makes the decisive sequence traceable at both revisions: `Loading` records the new version, the old display path skips initialization, and the fixed path uses `pending` to restore follow and reset the offset before recomputing it. Y also correctly distinguishes the test’s visible `100` and `1000` assertions from the derived offsets.
+
+**Verification notes:** The supplied checks do not conflict on the requested claims. They do not independently confirm X’s author/date or exact tmux row formatting, Y’s event-declaration line or switch directions, or either answer’s exact test method name and `/1000` wait. Those details would need manual verification if relied on; they do not affect the ratings.
+
+**Preference: Y**, for its direct citation of the old code. The answers tie on correctness and completeness.
+
+## Astra G14 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies both mutation leaks in 4.6.7 and only the nested array leak after the fix. The npm provenance is an accepted mapping to the exact published source. It accurately distinguishes the regression test’s top-level content checks from the nested aliasing inferred from the implementation.
+
+**Y:** Reaches the same correct conclusions, establishes the published revision through npm’s `gitHead`, and additionally traces ordinary and compiled fallback invocation. It precisely explains what the regression test establishes and what it does not.
+
+**Verification caveats:** The source checks contain no apparent conflicts. X’s additional API and failure-handler citations, and Y’s classic schema and compiled-parser citations, warrant manual verification because the supplied checks do not independently confirm those exact line references. Neither answer claims cryptographic verification of npm provenance.
+
+**Preference: Y, narrowly.** Both fully answer the question, but Y provides a more explicit evidence chain for compiled execution, directly addressing the distinction between ordinary and compiled schemas.
+
+## Astra G14 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality / 10 | Depth / 5 |
+|---|---:|---:|
+| X | 10 | 5 |
+| Y | 10 | 4 |
+
+**X:** Correctly ties the npm release to its `gitHead` and explains the decisive change: 4.6.7 reuses the fallback object, so both mutations can carry over; PR #6849 makes a shallow copy on each failure, so `on` resets but the `tags` push survives. X also cites both failure paths at the published revision. It correctly distinguishes what the regression test asserts—restored contents for separate array, object, Map, and Set fallbacks under both `schema` and `z.compile(schema)`—from what the implementation implies about nested aliasing. The test checks neither reference identity nor nested mutation.
+
+**Y:** Reaches the same correct result, provides an accepted release-to-source mapping via npm provenance, and describes the test’s scope accurately. Its evidence is slightly less complete: it cites the ordinary failure handler at 4.6.7 but does not trace the compiled failure path at that revision. The post-fix regression test cannot establish the pre-fix compiled behavior on its own.
+
+**Source checks:** No conflicts. The supplied checks do not independently confirm the extra wrapper and dispatch line anchors cited by X and Y or the exact fixed `constantCatch` line anchors; those are candidates for manual verification. The attestation supports Y’s source mapping, but does not show that Y cryptographically verified its signature, and Y does not claim to have done so.
+
+**Preference: X**, for the more complete evidence chain at the published revision, not for a difference in the behavioral conclusion.
+
+## Astra G15 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+### X
+Correctly identifies the review, follow-up commit, and merged revision. It reconstructs both examples and every autofix pass accurately, explains why overlapping fixes favor the inner comparison, and gives all three conditions for adding parentheses. Its distinction between operand-level and whole-expression parentheses is useful.
+
+### Y
+Equally correct and complete. It reconstructs the same passes, explains the overlapping-fix ordering, and accurately describes the merged rule’s precedence and grouping checks. Its additional regression examples illustrate when parentheses are unnecessary.
+
+### Evidence and verification
+- Neither answer conflicts with the supplied source checks.
+- Both cite the merged tests rather than directly linking the follow-up revision’s test lines, but both identify the correct follow-up commit and reproduce the expected outputs.
+- The fixer-ordering citations, reviewer metadata, and reply require manual verification beyond the supplied checks. X’s whole-expression safeguard and Y’s additional regression tests and review date likewise require independent verification. None contradicts the supplied evidence.
+
+**Preference: Tie.** Both establish the complete requested chain with equivalent accuracy and traceable evidence. Their additional details differ, but neither has a material advantage on the requested claims.
+
+## Astra G15 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies review `4946668468` and follow-up `c815e171`. It shows that `a < b < 3` becomes `3 > (a < b)` in one pass, exactly as proposed. It also reconstructs both passes of the second example: the inner comparison flips first, yielding `'object' === typeof address === false`, and the outer comparison then flips, yielding `false === ('object' === typeof address)`. Its fix-ordering explanation accounts for why the inner fix wins, and it correctly gives all three conditions for parenthesizing the moved operand.
+
+**Y:** Independently gets the same review, commit, outputs, pass order, and parenthesization conditions right. It also explains why the reviewer’s proposed second output would not be final under `always`: `typeof address === 'object'` would still be a violation. It usefully distinguishes parentheses around the moved operand from the separate safeguard that can wrap the entire replacement.
+
+**Evidence check:** Neither answer conflicts with the supplied checks. Both cite the merged test ranges, whereas the supplied check anchors the tests at the follow-up commit; the commit diff or pinned follow-up test file is the direct source for what was added. The exact fixer line ranges and same-start range claim, X’s additional regression-test citations, and Y’s verbatim code and separate safeguard citations need manual verification beyond the supplied excerpts. The checks corroborate the pass order and the three-condition rule.
+
+**Preference: Y, narrowly.** Both fully answer the question, but Y makes explicit why the reviewer’s second output would still need another fix and clarifies which expression the new parentheses surround.
+
+## Astra G16 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly binds npm 2.2.3 to the exact revision and package directory using `gitHead`. It accurately traces the musl detection, executable selection, override short-circuit, `NODE_PACKAGE_MANAGER=pnpm/10.4.1`, and exit status 7. Its revision-pinned citations support the full chain.
+
+**Y:** Equally correct and complete. The npm provenance record is an acceptable alternative for establishing the revision. Its pinned manifest and launcher citations support the dependency versions and runtime behavior. It appropriately distinguishes source analysis from runtime testing and does not claim independent signature verification.
+
+**Source and citation assessment:** No conflicts in the supplied source checks or material unsupported inferences. Neither answer requires additional manual verification for the requested claims based on those checks.
+
+**Verdict: Tie.** Both establish the same correct release-to-runtime chain with sufficient evidence. Their different approaches to establishing source provenance are equally valid.
+
+## Astra G16 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 4/5 |
+
+**X** gets all the requested behavior right: the pinned revision and package directory, the Linux arm64 musl executable, the `BIOME_BINARY` override skipping the probe, `NODE_PACKAGE_MANAGER=pnpm/10.4.1`, and propagation of exit status `7`. Its citations cover the release-to-revision link, the manifest’s command mapping and optional dependencies, and the launcher’s behavior. It cites the provenance record without claiming to have independently verified signatures.
+
+**Y** reaches the same correct conclusions. Its npm metadata citation directly supports the revision and directory, but the linked launcher header shows what `bin/biome` is, not that npm maps the `biome` command to it. The package manifest is the direct check for that mapping and for the two optional dependency pins; Y’s attribution of those pins to registry metadata is not explicitly confirmed by the supplied checks.
+
+**Preference: X**, for more direct evidence, not a different runtime conclusion. The source checks do not conflict. If auditing the citations manually, check Y’s registry claims against the versioned npm metadata or pinned manifest, and distinguish inspecting X’s provenance record from verifying its signatures.
+
+## Astra G17 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly establishes all three outcomes (yes, no, yes) from the merge-pinned workflow. It traces both manifest edges, explains the private-workspace exception, and connects the generator’s traversal to the template. Its additional Arborist example illustrates why unrestricted development-dependency traversal would be incorrect.
+
+**Y:** Equally correct and complete. It verifies the same dependency chain and explains the direct-versus-transitive distinction, workspace deduplication, sorting, and PR-only path filtering. Its citations support the full central argument at the correct revision.
+
+**Verification caveats:** The supplied checks do not independently confirm either answer’s `scripts/util.js` details, X’s root-manifest and test-step citations, or X’s characterization of Arborist’s own manifest. Those supplementary claims warrant manual verification, but none is necessary to establish the central result. There are no apparent conflicts in the source checks. Neither answer claims that a workflow actually completed.
+
+**Preference: Tie.** Both fully answer the requested question with revision-specific evidence. X’s additional example is useful but does not establish a material advantage over Y.
+
+## Astra G17 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth | Assessment |
+|---|---:|---:|---|
+| **X** | **10/10** | **5/5** | Gets all three configured triggers right and supports the decisive manifest chain: libnpmaccess’s direct dev dependency on private mock-registry, whose dev dependency on Arborist is followed because mock-registry is private. It correctly explains local, name-based traversal and how the template uses the resulting globs. |
+| **Y** | **10/10** | **5/5** | Gets the same outcomes and supports the full chain at the merge revision. It makes the traversal rule especially clear by contrasting the generator’s initial and recursive calls and using Arborist as an example of where dev-dependency traversal stops. |
+
+**Decisive result:** The Arborist-only PR matches `workspaces/arborist/**`; the libnpmversion-only PR matches no PR path filter; and the libnpmversion-only push to `latest` passes the branch filter without a path check. These are configured triggers, not evidence that a run completed. Following every transitive dev dependency would incorrectly follow dev edges from non-private workspaces reached during traversal.
+
+**Source checks:** No conflicts or material unsupported inferences. The supplied checks do not independently confirm the utility citations in either answer or Y’s additional root-manifest, test-step, and Arborist-manifest citations. Those details would need manual verification if relied on; the checked workflow, manifests, generator, and template establish the core result.
+
+**Preference: tie.** Both answers are complete and support the requested claims at the merge revision.
+
+## Astra G18 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the upstream project, gives every requested result for all three releases, and explains both fixes. It accurately distinguishes logical emptiness from the retained tail reference in 1.2.1. The tagged implementations, exact fixing commits, and regression-test citations support the full reasoning chain.
+
+**Y:** Equally correct and complete. It explains the sentinel bug, the switch to checking node existence, and the subsequent tail cleanup. Its release-specific implementation and test citations provide sufficient evidence even without linking the individual fixing commits.
+
+**Source checks:** No substantive conflicts or unsupported material inferences. Both answers correctly explain why the regression test cannot distinguish the patch releases. Neither claims that clearing the tail proves garbage collection. Exact quoted test text and line anchors would require manual verification beyond the supplied checks.
+
+**Preference: Tie.** X provides more explicit commit-level provenance, but Y establishes the same conclusions through equivalent revision-specific evidence. Both deserve full credit.
+
+## Astra G18 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth | Decisive reason |
+|---|---:|---:|---|
+| X | 10/10 | 5/5 | Correctly identifies `sindresorhus/yocto-queue` and traces all three outcomes to the tagged implementations. It distinguishes a logically empty queue from one that no longer retains its last node, and explains why the test cannot tell the difference. |
+| Y | 10/10 | 5/5 | Reaches the same correct results and ties each fix to the corresponding upstream commit. It correctly explains that the test checks the drained values, empty iteration, and zero size—not the private tail reference. |
+
+The decisive distinction is that **1.2.0 consumes the stored `undefined` without yielding it**, leaving `'B'` in the queue. Both patch releases yield `undefined` and then `'B'`, leaving the queue logically empty, but **only 1.2.2 clears the reference to `'B'`’s node**. The regression test therefore catches the 1.2.0 behavior but cannot distinguish 1.2.1 from 1.2.2 or establish that garbage collection occurred.
+
+**Source checks:** No conflicts with the supplied checks. The checks confirm that both patch releases pass the test, but do not independently establish that the tagged test bodies are identical; that narrower claim in both answers would need manual verification. Y’s additional npm provenance claim is uncited, but the upstream manifest already establishes the project identity.
+
+**Preference: Y, narrowly.** Its fix-commit citations make the release history easier to verify. The answers tie on correctness and completeness.
+
+## Astra G19 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies PR #457, the merge commit and its immediate parent. All six parsing outcomes are correct. It explains the presence-only environment check, zero seconds, both decoded escapes, trailing-comma acceptance and the transition to a single TOML 1.1.0 conformance runner. Revision-pinned citations support the full reasoning chain.
+
+**Y:** Equally correct and complete on all requested claims. Its revision-specific comparisons establish the environment behavior, lexer and parser changes, and conformance test selection. The decoded Go string is also correct.
+
+**Verification caveats:** The supplied source checks contain no apparent conflicts. Both answers claim that the unset parent fails first on the time; this is plausible but not explicitly established by the supplied checks. The parent runner’s implicit 1.0 default also merits manual verification. Y’s merge date and removal of two metadata skips are additional claims not independently confirmed by the checks; neither affects the requested result.
+
+**Verdict: Tie.** Both answers establish the same complete, correct result with comparably strong revision-specific evidence. Neither has a material omission or error.
+
+## Astra G19 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X** correctly identifies PR #457, merge commit `52534926`, and immediate parent `e9544453`. Its decisive point is that the parent used `os.LookupEnv` to check **presence**, so an empty value and `0` both enabled TOML 1.1; only the unset case failed. The merged revision parses all three cases. X accounts for every feature: local time `07:05:00`, ESC followed by `A`, and an accepted trailing comma. Its revision-pinned parser, lexer, and runner citations support the full comparison, including the switch from separate default and opt-in conformance tests to one `TestToml` explicitly selecting `1.1.0`.
+
+**Y** independently gets the same revision, parse matrix, feature behavior, and conformance-test transition right. It also traces the distinction between the lexer accepting the escapes and the parser decoding them. Its pinned citations support the full chain.
+
+**Verification notes:** Neither answer conflicts with the supplied source checks. Those checks establish that the unset parent rejects the input, but do not directly establish both answers’ more specific claim that it fails *first* at `07:05`; that would require checking parser control flow or the actual diagnostic. The exact parent test-runner wiring, especially Y’s claim that the runner’s implicit default selected 1.0, also merits manual verification against the pinned test code and runner dependency. X’s merge date and metadata-skip details are not confirmed by the checks and do not affect the ratings.
+
+**Verdict: tie.** Both answer every requested material point and provide comparable revision-specific evidence.
+
+## Astra G20 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the warning-only behavior at `7e2545f4d9`, the change at `7a81527cb4`, and the error behavior at merge `4f776f287a`. It supports the full chain with revision-specific parser and test citations. All three cases are correctly distinguished by option identity, original spelling, and primary/secondary role, including the string-valued alias result.
+
+**Y:** Equally correct and complete on the requested claims. It identifies the same revision history, explains the parser’s decision order, and connects each case to the appropriate regression test and outcome.
+
+**Verification caveats:** The source checks contain no apparent conflicts. Both answers supply a merge date and commit title not independently confirmed by the supplied checks. X’s claim that the follow-up was the final PR commit, and Y’s claims about the merge’s second parent and removal of the warning from `get_params`, require manual verification. These additional details do not affect the established central conclusions.
+
+**Preference: Tie.** Both answers establish the complete requested history and behavioral distinctions with equally strong evidence. X’s full commit hashes and Y’s abbreviated equivalents do not warrant different scores.
+
+## Astra G20 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth | Decisive reason |
+|---|---:|---:|---|
+| X | 10/10 | 5/5 | Correctly distinguishes the warning and last-declaration-wins behavior at `7e2545f4d9` from the duplicate `TypeError` at merge. Identifies `7a81527cb4` as the change and ties all three outcomes to the merged parser and tests. |
+| Y | 10/10 | 5/5 | Establishes the same revision history and correctly explains both parser distinctions: option identity and primary versus secondary role. Its test citations distinguish the duplicate error, the allowed aliases yielding the string `"1"`, and the boolean normalization error. |
+
+**Source checks:** No conflicts on the requested claims. Both answers explain why two separate, identically spelled options trigger “used more than once,” why aliases on the same option and side are allowed, and why opposite sides of one boolean flag trigger “both normalize.”
+
+The supplied checks do not independently confirm the exact initial line ranges or test name, the follow-up’s title, the merge date, or the exact parent relationship. X’s claim that the follow-up removed the warning specifically from `get_params` and Y’s claim that it was the PR’s final commit also need manual verification. These details don’t affect the requested conclusion. The original parse result alone does not establish which declaration won; the cited parser behavior supports that claim.
+
+**Preference: tie.** Both answer every requested distinction with revision-specific evidence.
+
+## Sol G01 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly distinguishes the release commit from the fixing commit and identifies issue #110. It accurately explains immediate rejection with the original iteration error, continued mapper execution, discarded results and prevention of unhandled rejections. The revision-pinned implementation and both regression tests support the full behavioral chain.
+
+**Y:** Equally correct and complete. It additionally provides a reproducible npm metadata lookup connecting the published version to the release commit. Its explanation of the catch block and the two regression tests establishes both error precedence and continued execution.
+
+**Verification caveats:** No conflicts with the supplied source checks. The annotated tag object, npm `gitHead` output, immediate-parent relationship and detailed test assertions are not independently established by those checks and would require manual verification. X’s tag-reference link may also require dereferencing the annotated tag to establish the commit directly. None of these caveats contradicts the verified central findings.
+
+**Preference: Y, narrowly.** Both deserve full marks, but Y provides a more explicit evidence chain from the pinned npm package to the release commit, directly addressing the requested starting point.
+
+## Sol G01 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 4/5 |
+
+**X:** Covers every requested fact. It traces the published package to `sindresorhus/p-limit` at `4d4ec718…` through npm’s `gitHead`, distinguishes that release commit from the fix `9df0d27f…` and issue #110, and cites the released implementation and tests. The decisive evidence is that `limit.map()` rejects immediately with the original iteration error while scheduled mappers continue; their results are discarded and their rejections are handled. The timing test directly checks that the mappers finish *after* the rejection is observed.
+
+**Y:** Gets the same facts right and identifies both regression tests. Its evidence is weaker at the starting point: the GitHub tag ref does not by itself establish what npm published, and an annotated tag ref identifies the tag object rather than directly identifying the release commit. Its test links target the fixing commit; the supplied checks corroborate the test ranges at the release revision, not the exact line anchors at the fix.
+
+**Verification notes:** No material conflict with the supplied source checks. The exact tag target, immediate-parent relationship, and Y’s README and fix-revision line anchors would need manual verification if relied on. The claims about AVA’s failure behavior are not independently established by the supplied checks and are not needed for either answer’s conclusion.
+
+**Preference: X.** Both are complete, but X gives the stronger evidence chain from the npm pin to the released code and tests.
+
+## Sol G02 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies review comment `4964972725`, explains why matching error text could conceal missing sentinel wrapping, and names both additions. Its revision-specific links establish the original omission, follow-up fix, and separate merge.
+
+**Y:** Equally correct and complete. It explicitly explains the positive and negative assertions and links directly to the corrected assertion at the final PR head. All three revision identifiers agree with the source checks.
+
+**Verification caveats:** Neither answer explicitly mentions HTTP 422 or confirmation reply `4965145418`, but neither omission materially affects the requested explanation. The reviewer attribution, quoted comment title, slot-freeing consequence, and Y’s second-parent claim require manual verification beyond the supplied checks. There are no apparent source-check conflicts.
+
+**Preference: Tie.** X provides stronger direct evidence of the original omission; Y provides stronger direct evidence of the corrected assertion. Both establish the requested chain.
+
+## Sol G02 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X** identifies comment `4964972725` and explains the false positive: the 422 case could have the right message without wrapping `ErrSubscriptionLimitReached`, because the assertion loop never checked that sentinel. It names both additions—`ErrSubscriptionLimit` and `ErrSubscriptionLimitReached`—and cites the fixed assertion at `c2b9994ea`. It clearly separates the reviewed head `15338169d`, the fixed head `c2b9994ea`, and the merge `e76c5f02e`.
+
+**Y** gets the same facts right. Its strongest evidence is the pair of links at the reviewed revision: one to the case’s `wantErr` and one to the loop that did not check it. It links the follow-up commit and distinguishes it from the merge; the merged-file citation shows the resulting code rather than the change itself.
+
+**Verification notes:** The supplied checks do not conflict. They do not independently establish X’s second-parent claim, Y’s “and hint” detail, or either answer’s claim about the downstream slot-freeing advice. Those details need manual verification and are not necessary to answer the question.
+
+**Preference: tie.** Y makes the original gap easier to inspect; X makes the fixed assertion easier to inspect at the final PR head. Both support the requested chain.
+
+## Sol G03 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies all three commits, isolates the runtime fix from the security-policy and release work, and explains the coercion change. Both method return values, the stripped output (`foo string`), and both revision hashes match the source checks. Revision-pinned citations support the full chain.
+
+**Y:** Equally correct and complete. It explains the template-literal fix and its consistency with the multi-argument `join` path, identifies both non-runtime commits, and supplies the correct test values, output, and revisions. Its citations provide direct, revision-specific evidence.
+
+**Verification notes:** No conflicts or material unsupported inferences. Y’s test citation ends at line 91 rather than the supplied check’s line 92; manual verification could confirm whether the final line contains substantive evidence or merely closes the test. This does not warrant a deduction.
+
+**Verdict: Tie.** Both answers establish every requested fact with comparably strong evidence.
+
+## Sol G03 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth | Decisive evidence |
+|---|---:|---:|---|
+| X | 10/10 | 5/5 | Correctly counts three commits, separates the coercion fix from the security-policy edit and release bump, and gives both revisions. It ties `valueOf()` → `42`, `toString()` → `'string'`, and the stripped output `foo string` to the regression test at the fix revision. |
+| Y | 10/10 | 5/5 | Covers the same facts and pins the implementation and regression test to the fix revision. Its test citation matches the full line range in the source check. |
+
+No material conflicts appear in the supplied checks. They confirm the new implementation and test result, but do not independently show the removed `+` expression or confirm the exact `chalk.red` invocation; those details would need a manual check of the fix diff and test. X’s test citation ends at line 91 rather than 92, but the supplied check does not establish that the omitted line contains decisive evidence.
+
+**Tie.** Both answers correctly identify `9c93a04e…` as the fix and `47fc05ab…` as the release, with no material difference in correctness or support.
+
+## Sol G04 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the scheduled event, successful `action` job and ID, repository-owner guard, and exact action revision. Crucially, it explains why the configured 90 days did not apply and establishes the effective 365-day thresholds using the job log. It appropriately limits conclusions about individual locks.
+
+**Y:** Equally correct and complete. It distinguishes the workflow’s intended thresholds from the effective runtime inputs and supports its conclusions with revision-specific workflow and job-log citations. Its treatment of individual locks is appropriately qualified.
+
+**Evidence caveats:** Neither answer directly cites the pinned action’s `action.yml`, but the job log independently supports the effective thresholds. The `v6.0.2` annotation and `log-output: false` details warrant manual verification because the supplied checks do not explicitly confirm them. Neither affects the central result. There is no substantive conflict in the source checks; the independent lock events are optional evidence, not a contradiction.
+
+**Verdict: Tie.** X explicitly names the rejected inputs, making its explanation slightly more transparent, but both establish the complete requested chain without unsupported conclusions about particular issues.
+
+## Sol G04 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the `schedule` event, the `action` job (`155999009370`), its `success` conclusion, the `psf` owner guard, and the exact action SHA. It uses the workflow at the run’s commit and the job log to make the decisive distinction: the workflow specified 90 days, but the run used **365 days for both issues and PRs**. It correctly limits its conclusion about individual locks to what the run record shows.
+
+**Y:** Gets the same facts right and makes the configuration error easier to audit by naming both rejected inputs and their recognized counterparts. It also correctly distinguishes a successful job from evidence that a particular issue was locked.
+
+**Source checks:** The 90-day YAML values and 365-day runtime values are not conflicting evidence: they describe configured intent and effective behavior, respectively. The separate lock events establish that the bot locked the cited issue and PR during the step’s time window, but they do not identify the run, so attribution remains inferential. Neither answer needed those optional events. The supplied checks do not independently confirm the `v6.0.2` annotation or the `log-output: false` detail; those would need manual verification in the linked workflow and log. Neither detail is necessary to the core conclusions.
+
+**Preference: Y, narrowly.** Both earn full marks, but Y names the exact input mismatch that explains why the 90-day settings had no effect.
+
+## Sol G05 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies PR #20478 and the exact merge revision. Accurately explains trimming, leading-`&` detection, selector parsing, deletion of `node.value`, and ordinary value parsing otherwise. Both snapshot quotations are exact. Revision-pinned citations support the complete requested chain.
+
+**Y:** Equally correct and complete. Identifies the same merged change, accurately describes both parser branches, and reproduces both expected snapshot lines verbatim. Its revision-pinned citations also support the full requested chain.
+
+**Verification caveats:** Neither answer conflicts with the supplied source checks. Both make additional claims about the earlier `postcss-less` update, alternate variable-spacing paths, and malformed-selector fallback that require manual verification beyond those checks. X additionally cites the unknown-selector printer, which also needs independent verification. These supplementary claims do not affect the requested results.
+
+**Verdict: Tie.** Both fully answer the question with equivalent evidence for the material facts. X’s additional printer citation does not warrant a higher score for the requested scope.
+
+## Sol G05 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth | Decisive reason |
+|---|---:|---:|---|
+| X | 10/10 | 4/5 | Correctly identifies PR #20478 and its merge revision, explains the trimmed leading-`&` check and the selector versus value paths, and quotes both snapshot lines exactly. It cites the `selector-unknown` fallback but does not trace how that node is printed. |
+| Y | 10/10 | 5/5 | Covers the same material facts and cites the printer at the merge revision, completing the explanation of why `@broken: &::;` survives unchanged. |
+
+**Prefer Y** for the more complete evidence chain, not for a different central result. Neither answer conflicts with the supplied source checks.
+
+**Manual verification:** The checks do not independently confirm the `postcss-less` v3 history, the alternate-spacing paths, or the fallback and printer citations. In particular, the snapshot establishes the malformed output, but not by itself that `&::` reaches `selector-unknown` and is printed from its stored text. Y gives a more direct trail for verifying that inference.
+
+## Sol G06 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the merged commit, explains the old collision and replacement ordering, and reproduces every regression assertion, including the separate `max(0) < max(1 << 20)` check and cross-representation equality. Its revision-pinned citations support the central claims.
+
+**Y:** Equally correct and complete. It also provides a direct citation for the compact representation’s mask, establishing exactly why 1,048,576 is the boundary.
+
+**Verification caveats:** The source checks contain no apparent conflicts. X’s merge date and both answers’ attribution of the non-transitive equality reproducer to the PR or commit require manual verification, as those details are not independently established by the supplied checks. Neither affects the requested conclusions.
+
+**Preference: Y, narrowly.** Both merit full scores, but Y provides slightly stronger evidence through its explicit mask-definition citation and avoids the unnecessary, unverified merge date.
+
+## Sol G06 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X** identifies the landed commit and explains the decisive bug: full comparison collapsed distinct `max` suffixes onto the same key as `post(u64::MAX)`, while compact comparison preserved their numbers. It gives the replacement ordering and every regression example, including the separate `max(0) < max(SUFFIX_VERSION_MASK + 1)` assertion and equality between `[1]` and `[1, 0, 0, 0, 0]` with `max(1)`. Its revision-pinned citations cover the implementation, mask, and test.
+
+**Y** independently gets the same facts right. Its assertion-by-assertion list captures all the strict comparisons, including the direct comparison across the compact boundary, and the cross-representation equality. Its revision-pinned implementation and test citations support the core claims.
+
+**Verification and verdict:** The supplied source checks show no conflict on the requested facts. They do not establish whether the historical three-value reproducer appears in the commit message (X), the PR (Y), or both; those attributions need manual verification. Y’s landing date is also unverified and outside the question. **Tie:** both answers cover the requested facts and support the full chain at the landed revision.
+
+## Sol G07 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the parent and PR #3837, explains the restricted closure binding and preserved filter-parameter scope, and gives both the successful result and exact compile-error location. Revision-pinned citations support every requested claim.
+
+**Y:** Equally correct and complete. It establishes the same provenance, binding behavior, test result, and diagnostic location with equally precise citations.
+
+**Verification caveat:** No conflicts with the supplied source checks on the requested facts. X’s description of the single-parent revision as a “merge commit” warrants manual verification of the merge method; this does not affect the requested provenance.
+
+**Verdict: Tie.** Both answers fully satisfy the question with equivalent evidence and reasoning.
+
+## Sol G07 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth | Rationale |
+|---|---:|---:|---|
+| X | 10/10 | 5/5 | Correctly identifies parent `b1e16ce2bb4b886270b686d9c8e736cc68b0e85a` and PR #3837. It pinpoints the generated call as the only place the value parameter’s closure is bound, distinguishes filter parameters, and gives both `[1,0,2,3]` and the `x/0 is not defined` error at line 1, column 12. Its code and test links are pinned to the requested revision. |
+| Y | 10/10 | 5/5 | Supports the same full chain at the same revision. The `x as $x \| body` illustration makes the binding distinction concrete. “Merge commit recorded” is less precise than “landed via PR #3837”: the checks establish the landing and parent, not the merge method. |
+
+**Preference: X, narrowly.** Both cover all requested facts, but X avoids the ambiguous merge terminology. There are no conflicts in the supplied source checks. The exact PR title, full successful test expression and input, and diagnostic formatting would need manual confirmation if exact transcription matters; the checks corroborate the substantive results and source ranges.
+
+## Sol G08 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies `bat`, PR #4240 and merge `72b05914`. Explains all four style/flag combinations, the persistence of printed state, and both integration tests. Its revision-pinned citations support the full causal chain, and it correctly distinguishes tested behavior from code-derived conclusions.
+
+**Y:** Equally correct and complete. It states the exact skip predicate, explicitly names `printed_any`, and explains why skipped inputs neither set nor reset it. It accurately describes both regression tests and their coverage limits, with revision-pinned evidence.
+
+**Verification notes:** The supplied source checks contain no apparent conflicts. Both answers additionally claim a December 19 merge date, an `<EMPTY>` marker, and specific test setup and stderr assertions. These details require manual verification against their citations. Y’s citation to an existing `header,rule` plus `--quiet-empty` test also needs independent confirmation. None affects the central conclusions.
+
+**Preference: Tie.** Y is slightly more explicit about the implementation predicate, while X explicitly identifies the 80-column separator. Both establish the requested behavior and evidence chain without material omissions.
+
+## Sol G08 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth | Decisive evidence |
+|---|---:|---:|---|
+| X | 10/10 | 5/5 | Identifies `bat`, PR #4240, and merge `72b05914`. States the exact skip predicate and explains why a skipped file neither sets nor resets `printed_any`. Correctly distinguishes the leading-empty test from the middle-empty test and separates both from the header behavior inferred from code. |
+| Y | 10/10 | 5/5 | Identifies the same fix and traces the skip decision through the controller’s state and padding argument to rule emission. Its shorthand “empty input” is accurate for the files asked about, and it explicitly identifies the single 80-column rule in the middle-empty case. |
+
+**Source checks:** No material conflicts. Both answers correctly explain that an empty file counts only in the `header,rule` case without `--quiet-empty`, because it produces a visible header. Both new tests use `rule` without `--quiet-empty`: the first establishes no leading rule, and the second establishes that skipping a middle empty file preserves exactly one separator between visible files. Neither directly tests the header or quiet-empty variants.
+
+The supplied checks don’t independently establish the exact merge date, the literal `<EMPTY>` marker, or X’s cited pre-existing `header,rule` assertion. Those details need manual verification if relied on; they don’t change the requested conclusion.
+
+**Preference: tie.** X states the predicate more precisely; Y makes the padding-to-rule connection and the 80-column expectation more explicit. Both support the full requested explanation at the merged revision.
+
+## Sol G09 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies `tj/commander.js`, the trusted-publishing merge, manual dispatch requirement, nine-combination test matrix, cache distinction, and all three command selections. Its revision-pinned citations support the full chain. The additional 2FA requirement merits manual verification against issue #2709 and PR #2710.
+
+**Y:** Equally complete and correct on the requested facts. It clearly distinguishes push-triggered testing from manually initiated staging, explains the hyphen-in-build-metadata edge case, and identifies the remaining npmjs.com approval. Its revision-pinned evidence supports the full chain.
+
+**Verification caveats:** Both answers assert that npm defaults to `latest`. The supplied checks establish only the command selected, not npm’s resulting registry behavior. Both also describe specific approval review details that should be verified against the PR. There are no apparent conflicts in the supplied source checks.
+
+**Verdict: Tie.** Both answers establish every material requested fact at the correct revision. X’s additional 2FA detail does not independently justify a higher score.
+
+## Sol G09 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies `tj/commander.js` as the upstream for `commander` and pins the workflow evidence to the merge that addressed the trusted-publishing request. It distinguishes a push-triggered test run from the manually dispatched release workflow and traces the staging gate through the full nine-job matrix, including the npm cache contrast. Its decisive point is that the shell matches **any hyphen**: `16.0.0` selects `npm stage publish`, while both `16.0.0-rc.1` and `16.0.0+build-7` select `npm stage publish --tag next`. Final approval still happens on npmjs.com.
+
+**Y:** Independently establishes the same full chain at the right revision. Its separate manifest links make the package name and canonical repository especially easy to verify. It also correctly separates command selection from publication and identifies the remaining npmjs.com approval.
+
+**Verification notes:** The supplied checks do not conflict. They establish which command the shell selects, not whether npm would accept every version string or which tag would ultimately apply. Both answers’ `latest` gloss goes beyond the checked fact that the command has no explicit tag. The exact branch/tag/version review instructions should be verified in the PR, and Y’s explicit **2FA** claim needs confirmation in the approval procedure: an issue requesting 2FA does not by itself establish that the implemented approval flow requires it. Y’s breakdown of what the test scripts cover is also outside the supplied checks.
+
+**Preference: X, narrowly.** Both fully answer the question, but X does not turn the issue’s 2FA request into a claim about the implemented approval procedure.
+
+## Sol G10 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly establishes the repository, exact commit and `packages/cli` subdirectory using npm’s `gitHead` and the revision-pinned manifest. It traces `changeset` → `bin.js` → `require("./")` → `main` → `dist/changesets-cli.cjs.js`. The complete, untruncated recursive Git tree proves absence, appropriately limited to that commit. The source checks confirm that its root-tree SHA corresponds to the specified commit.
+
+**Y:** Establishes the same facts using accepted npm provenance evidence and the pinned manifest. Its executable-resolution chain is correct. The complete immediate directory listing is sufficient to prove absence because the required parent directory, `dist`, is missing. It explicitly distinguishes Git-tree absence from tarball contents and other revisions.
+
+**Verification notes:** No conflicts with the source checks. X’s annotated-tag citation, Y’s reported `notFound` lookup, and both answers’ release-script and `files` claims warrant separate manual verification because the supplied checks do not independently establish them. None is necessary to prove the requested conclusions. Neither answer improperly infers tarball absence.
+
+**Preference: Tie.** Both provide complete, revision-specific evidence through equally valid routes. The recursive tree in X and complete directory listing in Y are equally conclusive for the bounded absence claim.
+
+## Sol G10 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth | Decisive point |
+|---|---:|---:|---|
+| X | 10/10 | 5/5 | The npm provenance and pinned manifest establish the release’s source. The complete `packages/cli` listing at that commit has no `dist` entry, which is sufficient to prove the target is absent from that Git snapshot. |
+| Y | 10/10 | 5/5 | The npm record’s `gitHead` and pinned manifest establish the same source. The untruncated recursive tree proves absence; the supplied commit record confirms that the tree SHA Y cites belongs to the release commit. |
+
+Both correctly trace `changeset` → `bin.js` → `require("./")` → the manifest’s `main`, `dist/changesets-cli.cjs.js`. The relative directory require uses `main`, not `exports`. Neither answer infers that the file is absent from the npm tarball.
+
+**Verification notes:** The source checks do not conflict. X’s reported `notFound` lookup and Y’s annotated-tag citation would need manual verification, but neither is necessary to prove the result. The build script and `files` list do not establish the actual tarball contents.
+
+**Verdict: Tie.** Both prove the requested chain. A complete listing of the package directory and a complete recursive tree are equally decisive here.
+
+## Sol G11 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the fix, distinguishes the reported version from 15.2.0, and explains all three retry conditions, including the exact 128-byte boundary. It provides the regression fixture, command, expected output, and inferred pre-fix output. Its explanation of why the column is 1 is particularly useful.
+
+**Y:** Equally correct and complete. It additionally identifies PR #3626, cites the explicit 16.0.0 changelog entry, explains matcher-error propagation, and clearly distinguishes the original report from the regression fixture.
+
+**Evidence and caveats:** Neither answer conflicts with the supplied source checks. Both appropriately characterize the 15.2.0 output as inferred rather than experimentally observed. The additional 15.2.0 printer citations, X’s release-page citation, and Y’s matcher-error claim warrant manual verification because the supplied checks do not independently establish their precise contents.
+
+**Preference: Y, narrowly.** Its direct changelog and PR references establish release inclusion more explicitly, and it makes the distinction between reported behavior and inferred regression output especially clear. Both answers merit full scores.
+
+## Sol G11 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth | Decisive reason |
+|---|---:|---:|---|
+| **X** | **10/10** | **5/5** | Connects PR #3626 and merge commit `9c49a258` to the 16.0.0 changelog. It gives the exact retry conditions, including that a matcher error propagates rather than triggering a retry. It also distinguishes the test’s asserted output from the inferred 15.2.0 output. |
+| **Y** | **10/10** | **5/5** | Identifies the same fix, retry conditions, and PCRE2 fixture. It makes the effective multiline check explicit, cites the old column writer to explain the omitted field, and explains why the restored column is 1. |
+
+**Decisive behavior:** The printer retries from `range.start` on the full buffer only if the first scan succeeds but finds no match starting inside the range, multiline is effective, and the 128-byte cap actually shortened the buffer. Both passes stop at a match starting at or beyond `range.end`. With the 200-`x` fixture, the fixed test asserts `1:1:    pub fn foo(\n`; the inferred 15.2.0 output is `1:    pub fn foo(\n`.
+
+**Source checks:** No conflicts. The original report used 15.1.0 and a different input, so it does not directly demonstrate the old output for this fixture; both answers properly label that output as inferred. The exact 15.2.0 line anchors and Y’s release-page citation would need manual verification if relied on directly. Release inclusion is independently supported by the supplied comparison and changelog checks.
+
+**Preference: X, narrowly.** Its direct changelog citation and explicit treatment of matcher errors make the release evidence and retry boundary easier to audit.
+
+## Sol G12 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly explains the behavioral change, the target-type versus link-size mismatch in both the old code and initial patch, and the removal of the advertised fallback. All four regression-test expectations are correct. It cites the review, merged implementation, and merged test. The additional walker citation would need manual verification because it is not covered by the supplied checks.
+
+**Y:** Equally correct and complete. It accurately explains why `c` and `e` matched one and three bytes, respectively, and identifies the merged regular-file check. Its citation to the complete merged regression test directly supports all four expected outputs.
+
+**Source checks:** No conflicts. Neither answer cites the intermediate helper-removal commit, but both establish the divergence directly by comparing the PR description with the merged implementation. No material unsupported inference affects either answer.
+
+**Verdict: Tie.** Both answers establish the requested result with sufficient revision-specific evidence. X’s additional details do not materially improve coverage of the requested claims.
+
+## Sol G12 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 4/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly explains why the merged change was not result-preserving. The old code and initial patch checked the target’s type but measured the unfollowed link itself, so `c → a` and `e → ./a` matched 1 and 3 bytes even though `a` was 1,234 bytes. X contrasts the PR’s promised path fallback with the merged regular-file gate and gives all four test expectations correctly. Its evidence gap is that it cites the gate and the test, but not the walker configuration that explains why a followed link is evaluated as its target.
+
+**Y:** Gets the same material facts right and cites the merged walker configuration, making the connection between `--follow`, the regular-file gate, and the test outputs traceable. Both answers correctly report that `+0B` and `11B` each return only `11_bytes.foo` without `--follow` and add `link_to_file` with it; neither includes `link_to_dir`.
+
+**Source checks:** No conflict: the PR-head and merged test references are at different revisions, but the supplied checks say the assertions are identical. The PR description’s fallback and the merged code’s lack of one are the substantive discrepancy. Y’s exact walker line range and the extra fixture details (such as `subdir` being empty) would need manual verification if relied on; the supplied checks do not independently confirm them. Neither answer cites the intermediate helper-removal commit, but the description and merged code establish the requested divergence.
+
+**Preference: Y**, narrowly. The answers tie on correctness and completeness, but Y gives a more direct citation trail for the `--follow` behavior.
+
+## Sol G13 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 9/10 | 4/5 |
+
+**X:** Correctly identifies the repository and fixing commit, derives both offsets, and explains how the delayed event bypassed the old reset. It distinguishes stale-offset behavior from paused follow and accurately separates the regression test’s visible-text assertions from the inferred numeric offsets. Its revision-specific citations support the full causal chain.
+
+**Y:** Gets all central results right, including the two offsets and the regression test’s observations. However, it goes further by claiming that paused follow uses an incoming initial offset, normally zero, and consequently displays the beginning of the preview. The supplied checks establish that following is skipped, but not that particular fallback behavior. The old-revision citations at `terminal.go` lines 6473–6484 and 6808–6824 need manual verification to establish that additional claim. It also does not explicitly mention clearing `pending` on first display.
+
+**Source-check conflicts:** None apparent. Both answers omit the test’s exact one-second delay, a minor detail that does not affect their conclusions.
+
+**Preference: X.** It gives the complete requested explanation without relying on Y’s additional, unverified inference about the non-follow branch.
+
+## Sol G13 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 4/5 |
+| Y | 10/10 | 4/5 |
+
+**X:** Correctly identifies core `junegunn/fzf` and commit `58b62c208d4e01dc516558f89acb589e7524aa01`. It traces why the loading event makes the old display handler skip the reset, leaving the computed offset at `900`, and why the pending flag makes the fixed handler reset and compute `80`. It also distinguishes paused follow from a stale offset and correctly describes what the test observes. Its old-revision formula citation is well targeted, but the supplied checks verify the formula at the fixed revision. The additional claim that the paused-follow branch normally starts at zero and shows the beginning also needs manual verification at the cited old revision.
+
+**Y:** Gets the same material facts right. It makes the manual-scroll distinction especially clear: scrolling pauses active follow without changing the configured option, so the old path skips `followOffset()` altogether. It correctly distinguishes eventual visibility of `100` and `1000` from a first-frame or numeric-offset assertion. Its formula citation is at the fixed revision, so applying it to the old computation assumes the formula was unchanged. Its old-revision scroll citation also needs manual verification; the supplied check points to the fixed revision.
+
+**Tie.** Neither answer conflicts with the supplied checks. X points more directly to the old formula, while Y avoids the extra claim about the fallback offset. Both correctly treat `900` and `80` as code-derived results, not values measured by the regression test.
+
+## Sol G14 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly connects npm 4.6.7 to the release commit and explains why both mutations persist before the fix, while only the nested array mutation persists afterward. Accurately distinguishes the regression test’s top-level mutation checks from the implementation-based inference about nested aliasing.
+
+**Y:** Equally correct and complete. Uses the accepted npm provenance mapping, commit-pinned source citations, and traces both ordinary and compiled failure handlers at both revisions. Correctly explains that the test establishes observable content isolation, not reference identity or deep cloning.
+
+**Verification caveats:** No conflicts with the supplied source checks. X’s tag mapping and claim that the merge was 63 commits ahead require independent verification, as do the additional failure-handler line references in both answers. Y’s provenance citation establishes the requested source mapping but does not independently demonstrate signature verification; Y does not claim otherwise.
+
+**Preference: Y, narrowly.** Its commit-pinned citations and explicit coverage of both execution paths at both revisions make the evidence slightly easier to audit. Both answers fully satisfy the question.
+
+## Sol G14 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 4/5 |
+
+**X** gets both outcomes right: `4.6.7` returns the same fallback object, so both mutations carry over; after PR 6849, a shallow copy resets `on` to `false` but leaves `tags` shared. The npm attestation is an acceptable release-to-commit link, and X cites the ordinary and compiled failure handlers at both revisions. It also correctly distinguishes what the regression test checks—restored contents for separate top-level array, object, Map, and Set fallbacks in both modes—from what the implementation implies about nested aliasing. The test does not assert reference identity.
+
+**Y** reaches the same conclusions and describes the test just as accurately. Its depth is slightly lower because it cites the post-fix compiled handler but not the post-fix ordinary handler. The regression test supports the ordinary behavior for the cases it exercises, but that implementation link is less directly documented.
+
+**Source checks:** No supplied check conflicts with either answer’s material conclusions. The registry check supports Y’s `gitHead` value, but the npm package-page link is not the versioned registry metadata, and the claimed GitHub tag match needs manual verification. The “63 commits ahead” claim is also unverified and immaterial. X’s attestation link supports the source mapping without establishing that anyone validated its signature; the exact handler line ranges it adds are not independently confirmed by the supplied checks.
+
+**Preference: X**, because it documents the implementation chain more directly at both revisions without relying on the tag match.
+
+## Sol G15 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the review discussion and follow-up commit, reconstructs both autofix sequences exactly, and explains why only the first proposed output was adopted literally. It supports the overlapping-fix explanation with the range comparator and fixer implementation. All three conditions for adding parentheses are correct, including the left-associativity rationale.
+
+**Y:** Equally correct and complete. It establishes the same autofix sequence and provides revision-specific evidence for fix ordering, repeated linting, and the grouping condition. Its mixed-operator examples further illustrate why precedence, rather than operator identity, determines grouping.
+
+**Verification caveats:** Neither answer conflicts with the supplied source checks. Both cite the merged tests rather than the follow-up’s test snapshot directly, but identify the correct commit. The reviewer metadata, parent review ID `6372203082`, test-only commit characterization, and supplementary implementation citations require manual verification beyond the supplied checks. The parent review ID is not inherently inconsistent with discussion ID `4946668468`.
+
+**Preference: Tie.** Both establish the complete requested chain with equivalent substantive evidence. Neither has a material correctness or completeness advantage.
+
+## Sol G15 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies inline review `4946668468` and follow-up commit `c815e1714d62f`. It reconstructs the one-pass literal match, `a < b < 3` → `3 > (a < b)`, and the two-pass non-match: the overlapping inner fix wins first, producing `'object' === typeof address === false`; the outer fix then produces `false === ('object' === typeof address)`, not the reviewer’s proposed output. Its merged-revision citations trace the test assertions, fix ordering, and re-lint loop. It also correctly explains that the grouping check wraps the original left operand when it moves right if it is a `BinaryExpression` of equal precedence and is not already parenthesized.
+
+**Y:** Independently gets the same review, commit, and pass sequence right. It explicitly explains why sorting by start and then end offset gives the shorter inner fix priority, and distinguishes RuleTester’s single fix application from the linter’s repeated passes. Its merged-rule explanation correctly identifies all three conditions and explains why equal precedence matters for left-associative grouping.
+
+**Verification notes:** The supplied checks do not conflict with either answer on the material facts. They point to the follow-up revision for the tests, while both answers cite the corresponding assertions at the merged revision. The exact line anchors for the comparator, overlap check, RuleTester, and linter loop are traceable but not independently confirmed by the supplied checks. Likewise, Y’s statement that the reviewer proposed *only one report* goes beyond the supplied review summary and needs checking against the inline comment; it does not affect the output comparison.
+
+**Verdict: Tie.** Both answer every requested part and provide a traceable evidence chain for the decisive behavior.
+
+## Sol G16 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 4/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the revision, package directory, launcher, musl selection, override behavior, package-manager value, and exit-status propagation. Its revision-pinned code citations support the runtime behavior. The minor evidence gap is that it asserts npm’s `gitHead` but links to a GitHub tag rather than npm metadata. The tag match needs manual verification.
+
+**Y:** Covers all requested facts correctly and supports the release-to-revision connection directly through npm’s provenance record, an explicitly accepted source. Its revision-pinned citations support the remaining execution chain. It does not overclaim independent signature verification.
+
+**Preference: Y**, narrowly. Both answers are substantively correct, but Y provides stronger direct evidence connecting the published npm release to the source revision.
+
+There are no apparent conflicts in the supplied source checks or material unsupported runtime conclusions in either answer.
+
+## Sol G16 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth | Decisive reason |
+|---|---:|---:|---|
+| **X** | **10/10** | **5/5** | Covers the full chain from the npm release to the pinned launcher: musl package selection, override before the `ldd` probe, `NODE_PACKAGE_MANAGER=pnpm/10.4.1`, and propagation of exit status `7`. The supplied checks corroborate the version-specific provenance citation, and X does not claim to have independently verified its signatures. |
+| **Y** | **10/10** | **4/5** | Gets the same material facts right and cites the launcher at the correct revision. It accurately reports npm’s `gitHead`, but does not link the npm metadata directly. Its additional claim that the GitHub tag matches the commit needs manual verification: the ref could point to an annotated tag object that must be dereferenced before comparing commit IDs. |
+
+The supplied source checks do not conflict. They establish the npm-to-commit link independently of Y’s tag claim, so that unverified comparison affects depth, not correctness.
+
+**Prefer X narrowly:** both answers correctly explain what runs, but X directly cites the version-specific record that binds the npm release to the source revision.
+
+## Sol G17 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly answers **yes, no, yes** and distinguishes PR path filtering from branch-only push filtering. It establishes the actual dependency chain through private `@npmcli/mock-registry` to Arborist and accurately explains the generator’s selective traversal of development dependencies. The revision-pinned citations support the full reasoning chain.
+
+**Y:** Equally correct and complete. It establishes all three trigger outcomes, traces the same manifest-level dependency chain, and explains workspace discovery, deduplication, glob generation and the private-workspace exception. Its additional root-manifest citation makes workspace discovery slightly easier to trace.
+
+**Source verification:** No conflicts with the supplied source checks. Both answers describe configured triggers rather than claiming completed CI runs. The workspace-loader citations in both answers and Y’s root-manifest citation would require manual verification beyond the supplied checks, but neither introduces an apparent contradiction.
+
+**Preference: Tie.** Both answers fully establish the requested conclusions at the correct merge revision. Y’s additional citation does not materially change the evidentiary strength of the central claims.
+
+## Sol G17 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth | Decisive evidence |
+|---|---:|---:|---|
+| **X** | **10/10** | **5/5** | Gets all three configured triggers right and traces the filter from the workspace manifests through the generator and template to the merged workflow. It correctly explains why the private mock-registry workspace’s dev dependency on Arborist counts. |
+| **Y** | **10/10** | **5/5** | Gets the same three triggers right and supports the same manifest-to-workflow chain. It is especially explicit that all four dependency categories seed the walk, but only private workspaces contribute dev dependencies on later hops. |
+
+Both correctly distinguish the Arborist-only PR (**yes**) from the libnpmversion-only PR (**no**) and the libnpmversion-only push to `latest` (**yes**, because the push trigger has no path filter). These are configured triggers, not evidence that any run completed.
+
+No conflicts appear in the supplied source checks, and neither answer makes a material unsupported inference. The workspace-loader citations and X’s root-manifest citation are pinned to the merge commit but are not independently covered by the supplied checks. For a manual citation audit, also confirm that Y’s narrower template range includes the relevant interpolation; X cites the full checked range.
+
+**Tie.** Both establish the decisive point: following every transitive dev dependency would include edges from public workspaces that the generator deliberately skips.
+
+## Sol G18 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the upstream project and gives every requested result for all three releases. It explains both fixes, distinguishes logical emptiness from the retained private tail reference, and correctly explains why the regression test cannot distinguish the patch releases. Revision-specific source links and both fix commits support the full reasoning chain.
+
+**Y:** Equally correct and complete. It accurately traces the destructive drain and non-destructive snapshot, explains the sentinel bug and tail cleanup, and identifies the regression test’s blind spot. Its tagged implementation and test citations provide sufficient evidence for every material conclusion.
+
+**Verification caveats:** The source checks contain no apparent conflicts. Both answers’ non-fork assertions and Y’s additional claim that npm `gitHead` matched all three release commits would require independent verification. Neither claim is necessary to establish the requested behavior. Neither answer improperly infers that garbage collection actually occurred.
+
+**Verdict: Tie.** X cites both fix commits directly, while Y supports the second fix through the tagged implementation. These are equivalent forms of evidence for the requested conclusions.
+
+## Sol G18 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth | Decisive evidence |
+|---|---:|---:|---|
+| X | 10/10 | 5/5 | Correctly identifies `sindresorhus/yocto-queue` and traces all three releases through tagged source. It explains that 1.2.0 consumes `undefined` without yielding it, while both patches yield it and drain `'B'`. It distinguishes the two patches by the stale tail reference, not by their public output. |
+| Y | 10/10 | 5/5 | Independently reaches the same complete result, citing the tagged iterator and dequeue code and both fix commits. It correctly distinguishes the live `'B'` node in 1.2.0 from the removed but still-referenced `'B'` node in 1.2.1 and the cleared tail in 1.2.2. |
+
+Both correctly conclude that the regression test passes in 1.2.1 and 1.2.2: the drained values, empty spread, and zero size are identical. The test neither observes the private tail reference nor establishes garbage collection.
+
+**Verification notes:** No conflicts with the supplied source checks. X’s npm `gitHead` claim is not supported by a cited npm record and would need manual verification. Exact tagged line ranges and GitHub’s non-fork status are not independently confirmed by the supplied checks. Y’s tag-ref links identify revisions; the separate implementation links, not the tag refs, support the behavior.
+
+**Preference: Tie.** Both cover every requested claim and support the full causal chain. X’s extra provenance claim earns no credit and does not affect the result.
+
+## Sol G19 — Astra judge, X = v20, Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies PR #457, the merged commit and its immediate parent. All six parsing outcomes match the source checks. It explains presence-only environment detection, zero-second local time, both escape conversions, trailing-comma acceptance and the conformance-suite transition. Revision-specific citations support the reasoning throughout.
+
+**Y:** Equally correct and complete. It explicitly distinguishes the first parsing failure from the independently prohibited escapes and trailing comma. Its citations trace the environment gate, parser behavior, lexer changes and conformance-test selection at the relevant revisions.
+
+**Verification notes:** No conflicts appear in the supplied source checks. Both answers provide additional parent-side citations for the runner’s `1.0.0` default and the empty-string opt-in helper that merit manual verification, as these details are not independently established by the supplied checks. X’s abbreviated diff anchor also merits checking. None affects the central conclusions.
+
+**Verdict: Tie.** Both answers establish the complete requested behavior with comparably strong evidence and no material errors.
+
+## Sol G19 — Sol judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 10/10 | 5/5 |
+| Y | 10/10 | 4/5 |
+
+**X:** Correctly identifies PR #457, merge commit `52534926`, and immediate parent `e9544453`. The decisive point is that the parent checks whether the variable **exists**, not what it contains: only the unset case fails. The merged revision accepts the input in all three cases. X correctly explains the local time `07:05:00`, the ESC byte followed by `A`, and the trailing comma adding no entry. It also traces the change from separate default 1.0.0 and opt-in 1.1.0 conformance tests to a single `TestToml` selecting 1.1.0. Its pinned source links and full PR diff support that chain across both revisions.
+
+**Y:** Gets the same material facts right, including the conformance test selection. Its evidence is slightly weaker: the shortened `#diff-9cab35c3` anchor needs manual verification, and its escape citations show the parent lexer gates and merged decoding, but do not directly point to the merged lexer branch that admits both escapes.
+
+**Verification notes:** The supplied source checks do not conflict. Both answers infer that the unset parent fails at the time *before* reaching the escapes or comma. That is consistent with the cited time parser, but the checks establish rejection, not the order of diagnostics. The exact parent test-runner wiring and its blank-version fallback are more specific than the checks’ summary and should be verified at the cited parent revision.
+
+**Preference: X**, narrowly. The answers tie on correctness and completeness; X provides a more reliable citation for the removal of the parser and lexer gates.
+
+## Sol G20 — Astra judge, X = gh, Y = v20
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 9/10 | 4/5 |
+| Y | 10/10 | 5/5 |
+
+**X:** Correctly identifies the initial warning, the pre-merge change in `7a81527cb44`, and the merged behavior. It accurately explains all three parser cases and their corresponding tests. The minor omission is that it does not explicitly establish that the last declaration won at the initial revision. The successful parse alone does not demonstrate which declaration won.
+
+**Y:** Covers the complete historical and behavioral chain. It additionally explains why identical spellings escaped the original collision check and explicitly identifies the last-declaration-wins behavior, citing both the initial parser and test. Its merged parser explanation and test expectations agree with the source checks.
+
+**Verification notes:** The source checks contain no apparent conflicts. Y’s precise merge date and final-head claim, along with X’s PR-parent claim and specific removal of the warning from `get_params`, require manual verification beyond the supplied checks. None changes the central conclusion.
+
+**Preference: Y**, narrowly. Both answers reach the correct conclusion, but Y more completely establishes the original behavior and its implementation-level cause.
+
+## Sol G20 — Sol judge, X = v20, Y = gh
+
+| Answer | Quality | Depth | Decisive reason |
+|---|---:|---:|---|
+| **X** | **10/10** | **5/5** | Gets the revision history and all three merged cases right. It also explains why identical spellings still warned at `7e2545f4d9` and explicitly notes that the last declaration won. It cites the initial parser and test, the follow-up, and the merged parser and tests. |
+| **Y** | **9/10** | **5/5** | Gets the same central result and all three merged cases right, with revision-pinned evidence. Its only substantive omission is that it reports the initial warning and parsed value without explicitly saying that the last declaration won; the output alone doesn’t establish which declaration supplied the lookup entry. |
+
+Both correctly identify `7a81527cb44` as the change that made separate `--xyz` declarations raise a duplicate-name `TypeError` before PR #3924 merged. Both also explain why the merged parser allows `--Foo` and `--foo` on the same option and same side (with `--FOO 1` yielding the string `"1"`), but raises a normalization-collision `TypeError` for `-s/-S` on opposite sides of one flag.
+
+**Verification notes:** The supplied checks do not conflict. They support the core behavior, but do not independently confirm X’s exact merge date or final-head claim, or Y’s exact `get_params` removal and PR-side parent claims. Those details, along with the narrower line ranges and exact test assertions, would need manual verification against the linked revisions.
+
+**Preference: X, narrowly.** It makes the initial last-declaration-wins behavior explicit and ties it to the parser at that revision.

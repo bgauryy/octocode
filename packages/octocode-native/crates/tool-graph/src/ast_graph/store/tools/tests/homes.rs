@@ -144,7 +144,7 @@ fn a_path_outside_the_workspace_names_a_route() {
     .expect("execute");
     let text = refused.data.to_string();
     assert!(
-        text.contains("astSearch") && text.contains("localSearch"),
+        text.contains("structureSearch") && text.contains("localSearch"),
         "{text}"
     );
 }
@@ -472,4 +472,87 @@ fn a_path_no_snapshot_covers_is_not_found() {
             "{missing}"
         );
     }
+}
+
+/// A sub-directory of a covering snapshot answers for itself alone: its
+/// relative targets resolve inside it, and its listings leave out a sibling.
+#[test]
+fn a_path_below_a_built_scope_answers_for_that_directory_only() {
+    let dir = Fixture::new();
+    dir.write(
+        "pkg/inner/a.ts",
+        "import { b } from './b';\nexport const a = b;\n",
+    );
+    dir.write(
+        "pkg/inner/b.ts",
+        "import { a } from './a';\nexport const b = 1;\nexport const c = a;\n",
+    );
+    dir.write(
+        "pkg/other/a.ts",
+        "import { z } from './z';\nexport const a = z;\n",
+    );
+    dir.write(
+        "pkg/other/z.ts",
+        "import { a } from './a';\nexport const z = 1;\n",
+    );
+    call(&dir.0, ToolId::GraphBuild, json!({"path": "pkg"}));
+    let query = |operation: &str, extra: Value| {
+        let mut row = json!({"operation": operation, "path": "pkg/inner"});
+        row.as_object_mut()
+            .expect("row")
+            .extend(extra.as_object().expect("extra").clone());
+        call(&dir.0, ToolId::GraphQuery, row)
+    };
+    let text = |value: &Value| value.to_string();
+    // A relative target resolves under the requested directory, not by suffix
+    // across the snapshot (`a.ts` is also in `pkg/other`).
+    for operation in ["impact", "node", "deps"] {
+        let out = query(operation, json!({"target": "a.ts"}));
+        assert!(out.get("error").is_none(), "{operation}: {out}");
+        assert!(text(&out).contains("pkg/inner/a.ts"), "{operation}: {out}");
+        assert!(!text(&out).contains("pkg/other"), "{operation}: {out}");
+    }
+    for operation in [
+        "find",
+        "symbols",
+        "hubs",
+        "cycles",
+        "issues",
+        "map",
+        "diagnostics",
+    ] {
+        let extra = if operation == "find" {
+            json!({"target": "a"})
+        } else {
+            json!({})
+        };
+        let out = query(operation, extra);
+        assert!(out.get("error").is_none(), "{operation}: {out}");
+        assert!(!text(&out).contains("pkg/other"), "{operation}: {out}");
+    }
+    let cycles = query("cycles", json!({}));
+    assert_eq!(cycles["rows"].as_array().map(Vec::len), Some(1), "{cycles}");
+    assert_eq!(cycles["counts"]["files"], 2, "{cycles}");
+    let stats = query("stats", json!({}));
+    assert_eq!(stats["counts"]["nodesByKind"]["file"], 2, "{stats}");
+}
+
+/// An acyclic `cycles` answer states how much it assessed.
+#[test]
+fn an_acyclic_cycles_answer_states_what_it_assessed() {
+    let dir = Fixture::new();
+    dir.write(
+        "pkg/a.ts",
+        "import { b } from './b';\nexport const a = b;\n",
+    );
+    dir.write("pkg/b.ts", "export const b = 1;\n");
+    call(&dir.0, ToolId::GraphBuild, json!({"path": "pkg"}));
+    let out = call(
+        &dir.0,
+        ToolId::GraphQuery,
+        json!({"operation": "cycles", "path": "pkg"}),
+    );
+    assert_eq!(out["counts"]["cycles"], 0, "{out}");
+    assert_eq!(out["counts"]["files"], 2, "{out}");
+    assert_eq!(out["counts"]["edges"], 1, "{out}");
 }

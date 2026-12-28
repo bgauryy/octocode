@@ -11,6 +11,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
+mod builtins;
 mod entries;
 mod manifests;
 use crate::ast_graph::paths::parent;
@@ -297,6 +298,11 @@ impl Workspace {
         // Sibling workspace packages are internal, not undeclared.
         if self.all().any(|c| c.name == package) {
             return Declared::Runtime;
+        }
+        // Asked after the manifests: a declared backport (`dataclasses`) is a
+        // package.
+        if ecosystem == "pypi" && builtins::python(package) {
+            return Declared::Builtin;
         }
         if ecosystem == "go"
             && self.all().any(|c| {

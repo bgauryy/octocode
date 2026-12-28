@@ -191,10 +191,6 @@ fn unpaged_exempts_only_volatile_row_data() {
             "rateLimit",
             json_fixture(r#"{"resource": "search", "remaining": 0}"#),
         ),
-        (
-            "clientWaits",
-            json_fixture(r#"[{"kind": "quotaPacing", "ms": 1}]"#),
-        ),
         ("observedAt", json!("1970-01-01T00:00:00Z")),
     ] {
         let mut input = json_fixture(

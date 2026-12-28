@@ -1,75 +1,10 @@
-# Checks
+# Release checks
 
-How to check Octocode: its core tools first, then security, skills and the areas other packages own.
-Direct calls, judged by reading the output, compared with what `gh`, `rg`, `ast-grep` or a registry would
-return. This file is the whole method for checks; [METHOD.md](METHOD.md) owns benchmark rounds and
-[COMPARISONS.md](COMPARISONS.md) the expert commands. Read the owner's output rule first: a default answer
-carries the answer, identity for the next call, one indication, and the way to get more; detail is one call
-away and nothing is lost.
-
-Set up the checking agent and its environment as [TESTING_ENV.md](TESTING_ENV.md) says, then check each tool with its
-[questions](questions/tools/README.md): real research queries, the workflow into the tools it relates to, and one bad input.
-The agent reads the description and schema as an agent would, makes the calls, follows the follow-ups the response offers,
-and judges every answer by reading it.
-
-For a rating that does not depend on one author's questions, run [independent raters](briefs/independent-raters.md): one fresh agent per tool group, fresh questions, every claim checked against ground truth, each tool scored on the [12-dimension rubric](RATINGS.md#agent-experience-rubric-12-dimensions).
-
-A round fills in one [scorecard](briefs/SCORECARD.md), using the [1–10 rating rubric](RATINGS.md),
-so what is ready is visible at a glance. Every tool has [specific questions](questions/tools/README.md).
-Ready briefs
-for a checking agent: [local vs smart rg and ast-grep](briefs/check-local.md), [GitHub and packages vs gh
-lean](briefs/check-github.md), and the [local flows benchmark](local/FLOWS.md).
+Run the [development gates](../../skills-dev/octocode-dev/SKILL.md) and check behavior the automated suite cannot judge. Use the [local fixtures](local/README.md) for local checks. The [GitHub benchmark](README.md) measures research quality separately.
 
 ## Areas
 
-| Area | Checked by | Owner of the checks |
-|---|---|---|
-| **Core tools** (first) | the 8-dimension review, end to end, per tool, workflows | this file: [Core tools](#core-tools) |
-| **Security** | behavior under secrets, credentials, paths, providers and hostile text | this file: [Security](#security) |
-| **Skills** | activation, steps, tool use, output, links, improvement loop | [SKILLS.md](SKILLS.md); `dev skills:check` is the mechanical gate |
-| **Release gates** | lint, typecheck, tests, docs, skills, packaging | [AGENTS.md](../../AGENTS.md) |
-| **Benchmark** | version against version and against stored baselines | [METHOD.md](METHOD.md), [local flows](local/FLOWS.md) |
-| Acceptance criteria per tool | what "passes" means for schema, output, pagination, efficiency | [tool quality](../../skills-dev/octocode-dev/docs/TOOL_QUALITY.md) |
-| Credentials, packaged | auth flows on the packaged binary | [packaged auth checks](../octocode-native/docs/GITHUB_AUTH_TESTS.md#packaged-checks) |
-| Browser | the Chrome DevTools package | [browser checks](../octocode-browser-tools/README.md#browser-checks) |
-| Graph languages | the grammar battery over the pinned clones | [graph battery](../../skills-dev/octocode-graph-dev/references/battery.md) |
-| Agents communication | concurrent native workers | [worker checks](../octocode-agents-communication/docs/OPERATIONS.md#verify-concurrent-native-workers) |
-
-The areas owned elsewhere use the same method (direct calls judged by reading) and report into the same
-scorecard; their owners keep the details.
-
-## Rules
-
-- **Scripts own exact, repeated work; you own the judgment.** Pins, page walks, transcript tallies and the graph
-  battery run as checked-in scripts (`dev pin`, `dev walk`, `harness-tally.mjs`, `battery.mjs`). Call the tool,
-  read the answer, decide; do not write throwaway drivers that hard-code inputs.
-- **Judge the output, not an exit code.** For each call ask: is the answer right, is it on page 1, can the
-  next call be made from what is shown, is anything there that the question did not need?
-- **Compare against the lean alternative an expert writes** (`gh … --json/--jq`, `rg -o`, `sed -n`,
-  `curl | jq`), not the plainest command. Record characters (≈ 4 per token) and time; Octocode first call and
-  repeat call separately.
-- **Live GitHub targets:** `vitejs/vite` and other public repositories; not `facebook/react`. Use a second
-  repository before calling a GitHub result a defect.
-- **Paid and private:** clasify bills per request; keep a count. Never send anything secret-shaped to a real
-  host; use a loopback server for anything near credentials.
-- **Pinned binary:** check one binary, the one the round pinned, and name its hash in the report.
-- **One home:** questions, common checks, campaign fixtures/receipts and ratings belong under this
-  package. Put raw evidence in `campaigns/<round>/` and publish its result in `results/rounds/<round>/`.
-
-How to call (CLI text is what agents read; `--json` shows structure; `schema <tool>` prints the schema,
-`schema <tool> --select operation=X` one operation):
-
-```bash
-printf '%s' '{"queries":[{ … }]}' | NODE_ENV=development OCTOCODE_NATIVE_BIN=<abs path> \
-  OCTOCODE_ENABLE_LOCAL=true OCTOCODE_ENABLE_CLONE=true OCTOCODE_ENABLE_SECURITY=true \
-  node packages/octocode-mcp/dist/index.js <tool> --input -
-```
-
-Add `mainGoal` to each `clasify` query. Continue a page only with the printed `{"cursor":"…"}`.
-
-## Core tools
-
-The core tools come first: a round that has not checked them is not ready, whatever else passed.
+Follow [tool quality](../../skills-dev/octocode-dev/docs/TOOL_QUALITY.md), [packaged authentication](../octocode-native/docs/GITHUB_AUTH_TESTS.md), [browser checks](../octocode-browser-tools/README.md#browser-checks) and the [graph battery](../../skills-dev/octocode-graph-dev/references/battery.md). Run `dev skills:check` after editing skills.
 
 ### Every tool, every time
 
@@ -102,87 +37,49 @@ failed process. For comparisons, use the same selected evidence and frozen input
 and failed attempts, and separate fresh clients, persistent sessions and explicit provider caches.
 End by stopping owned processes and removing only owned scratch/runtime assets.
 
-### Sanity (after a build): review every tool the way an agent meets it
+### Quick regression loop for pagination and recovery
 
-This is a review, not a checklist to tick. Start with each tool's [question set](questions/tools/README.md),
-freeze the assigned source/ref, then add held-out questions when needed. Call, read and judge.
-Rate each tool from **1 to 10** using [RATINGS.md](RATINGS.md), with one line of evidence per dimension.
-The observations below feed those ratings; stress and agent-understanding coverage remain explicit.
-Historical 1–5 results retain their original scale and are never silently doubled.
+Run the same cases on a frozen baseline and on the rebuilt host binary. Pass `--bin <pin>` to select a frozen build.
+Save the baseline with `dev pin --dir .octocode/tmp/<task>/baseline` and keep candidate builds in a separate
+directory. Each directory retains only its two newest pins.
 
-A large-window response from the same tool is a pagination control, not an independent correctness
-oracle. Compare the selected facts with source/provider records before judging page reconstruction;
-a page union can faithfully reconstruct an already lossy adapter result. Include package/symbol/ref
-identity fields in that comparison, not just row counts.
-Use the pinned binary on the CLI and on the MCP server (`node packages/octocode-mcp/dist/index.js`, stdio).
+```sh
+dev e2e --tier all --offline --only localSearch,localFetch,structureSearch,ghGetFileContent
+```
 
-1. **Schema and description**: what an agent sees before its first call (`schema <tool>`, MCP `tools/list`).
-   Does it say when to use this tool rather than its neighbour? Does it name every field needed to start a
-   call, and nothing more? Are names aligned across tools, one name per concept? Are defaults, limits and
-   refusals stated where they matter? Is there static guidance that responses repeat and that belongs here
-   once?
-2. **Input.** Write the call a first-time agent would write from the description alone, then near misses:
-   a wrong type, a sibling tool's field, a missing field, an impossible combination. A valid call is
-   accepted; a wrong one names the real field and an actionable repair, and starts no provider work.
-   Unknown fields must not be silently ignored or accepted as aliases.
-3. **Output** (`schema <tool> --view output`, then real answers). The answer comes first, with identity for
-   the next call, one indication of completeness, and a way to get more. Check for: no echo, no value under
-   two names, no static prose, counts that are true, a partial answer that says what it did not cover,
-   redaction of only the secret part, and pages that join back to the source exactly once (try a small
-   `responseChars` on a long file with non-ASCII lines).
-4. **Workflows.** Start from a question, not a recipe, and let each response lead. Does every next call come
-   from what the last one showed? Does the answer arrive in about the calls the workflow table expects?
-   Where did you have to guess, re-read, loop or over-fetch?
-5. **Agent understanding.** Give a fresh agent (a cheaper model is fine) only the MCP surface and a few
-   real questions. Watch which tool it picks, which fields it uses, which leads it follows and what it
-   misreads. Trace the cause: misleading schema/output and a runner's unsupported assumption are
-   different findings. A capability check is not a blind research-agent experiment.
-6. **Efficiency.** Characters and calls per answered question against the lean expert path in
-   [COMPARISONS](COMPARISONS.md); first and repeat time; anything returned
-   that the question did not need.
-7. **Pagination.** Take every collection the tool returns (rows, files, matches, lines, patches, comments,
-   nested lists, `rowPart` pieces) and walk it to the end with its own continuation. Use a small `limit` and
-   a small `responseChars` so every kind of page boundary occurs. Joined, the pages hold every item exactly
-   once, in order, with nothing truncated. A reply carries a top-level `next` exactly while more remains, and none
-   at the true end. A cursor resumes in a fresh process and on the other surface. A
-   cursor sent with an edited request is refused. Mixed batches page each row independently.
-8. **Stress.** Push each tool toward its edges and judge how it behaves there. Try:
-   - very large scopes (a monorepo root, a repository with thousands of files);
-   - very large inputs: multi-MB files, a single line of several MB, minified code, deep nesting, binary
-     files, many matches;
-   - unusual text: non-UTF-8, CRLF, emoji and combining characters;
-   - batches of five queries, and repeated calls back to back;
-   - slow or failing providers: rate limits, timeouts, a cold language server.
-
-   Good behavior here means the tool:
-   - pages instead of truncating;
-   - pauses with a resumable `next` instead of failing;
-   - says what it did not cover;
-   - keeps redaction to the secret part;
-   - answers again in reasonable time and memory, and leaves no process behind.
-
-   A refusal is fine when it names the limit and the way to narrow the call. A silent cut or a hang is a defect.
-
-Also look at the surfaces: CLI and MCP give the same answer; an offline or tokenless run answers locally
-and names the fix for GitHub without hanging; no `octocode-mcp` process outlives its call or client, except the
-CLI's shared warm server: one `octocode-mcp serve` per binary build, workspace and configuration, which exits
-after `IDLE_EXIT` (10 minutes) without a request, or on `octocode-mcp cache clear` or `auth login`/`logout`
-([warm tool server](../octocode-native/README.md#warm-tool-server)).
-
-Report one row per tool with the weighted 1–10 overall score, underlying dimensions, measured
-coverage/confidence and question evidence, then each defect with its reproducing call. Explain
-every deduction; a score below 8 names the material weakness. Good behavior may score well without
-invented criticism. Apply the correctness/completeness cap in [RATINGS.md](RATINGS.md).
+- Open a page, send a conflicting query with its cursor, then change the source. Follow the returned
+  `next.restart` unchanged. Discard the old pages and compare the complete restart with the new file or directory.
+- Mix valid, failing and empty queries. Reconstruct every query by `index` across CLI and MCP pages,
+  including queries first seen on a later page. Compare the result with CLI `--all-pages`.
+- Check the ledger for the first disagreement. Add a failing case for that behavior, fix the owner and
+  rerun the focused cases. Finish with the full suite because `--only` skips the coverage gate.
 
 ### End to end (before a release)
 
-Behavior, judged by reading, on both surfaces. The per-tool sections below list the calls.
+Run [the full suite](../../skills-dev/octocode-dev/scripts/e2e.mjs) with `dev e2e --tier all --bin <release pin>`.
+For a repeatable run, add `--offline` to require recorded provider replies. Before release, rerun with
+`--live` to check the recordings against current providers. Exit 0 means all checks passed. Exit 2 means
+a required check could not run or the arguments were invalid.
+
+The full suite requires an accepted result for each registered tool and each operation and view listed
+by the main and keyed MCP sessions. The ledger's `accepted` section records which selectors succeeded. Paired cases
+compare each observed CLI and MCP page using each client's own cursor. They check the result against
+fixture data or an independent provider answer and verify the CLI exit status. Graph tools run through
+the graph CLI. Access probes check the clients separately. The keyed clasify session uses a synthetic key
+and a loopback provider. The registry display test stops at the recorded upstream page. A separate
+synthetic provider checks exhaustion.
+
+When adding a regression, reproduce the failure first. Assert the returned identities, source locations or
+reconstructed content. For a refusal, check the error code and execute the suggested repair when safe.
+Keep focused unit tests for behavior that cannot be observed reliably through the clients.
+
+Review these remaining behaviors directly on the applicable surfaces.
 
 - [ ] Every `operation` and `view` value `schema <tool>` lists, at least once; a value without a visible
   effect is a defect.
 - [ ] Every lead a response prints (`next.*`, `related[]`, hint calls) runs unchanged, is accepted and moves
   the question on; none returns to a call already made.
-- [ ] Languages: one file per language the repository holds. `astSearch` `symbols` lists its declarations,
+- [ ] Languages: one file per language the repository holds. `structureSearch` `symbols` lists its declarations,
   a call pattern finds its calls, `localFetch` `view: symbols` agrees, and with an installed server
   `lspSearch` `definition` and `references` land on the right lines. CommonJS: references to the export of
   `test-utils/fixtures/lsp/cjs-noconfig/a.cjs` find the `require` use in `b.cjs`, not unrelated text.
@@ -208,8 +105,7 @@ Behavior, judged by reading, on both surfaces. The per-tool sections below list 
 - [ ] At two refs, compare `git rev-parse --git-common-dir`, verify ancestry against the origin and repeat the first request after the second. Check the remote tag and that a local tag survives.
 - [ ] ghCloneRepo: other `paths` give another checkout; a refresh over a local edit
   refuses (`checkoutDirty`) and keeps the edit.
-- [ ] Every workflow below, in its number of calls.
-- [ ] The same calls on the published release (`npx -y octocode-mcp@latest`): any answer that got worse names
+- [ ] The same calls on the published release (`npx -y @octocodeai/octocode-mcp@latest`): any answer that got worse names
   its call.
 - [ ] Settings: each of `OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`, a classification
   key, `TOOLS_TO_RUN` and `DISABLE_TOOLS` changes exactly its tools in MCP `tools/list` (the CLI lists all);
@@ -231,14 +127,12 @@ Behavior, judged by reading, on both surfaces. The per-tool sections below list 
 ### Per tool
 
 #### localSearch
-- Calls: content search in a folder; `view: files`, `filesWithout`, `countMatches` with `limit` and
-  `sort:{"by":"matchCount","order":"desc"}` (sorted by count); `matchOnly` with a regex; `contextLines`; `wholeWord`; `include`/`exclude`; a term that only matches
-  as a regex (expect a hint).
-- Look for: hits grouped by file with line numbers, in walk (name) order; on a content page that has more, no `pagination.total` and no `matchCount` are stated; a hit in a line over 4 KB shows a window with its column.
+- Calls (one `rgCommand` each): content search in a folder (`rg -n PATTERN folder`); `-l` and `--files-without-match`; `-c` (lines per file); `-o` with a regex; `-C 1`; `-w`; `-g GLOB` and `-g '!GLOB'`; `-t TYPE`; a term with regex metacharacters, once with `-F` and once as a regex; `-P` for a lookaround.
+- Look for: hits grouped by file with line numbers, in walk (name) order, or in `--sort path` / `--sortr modified` order when asked; on a content page that has more, a top-level `next` continues it and no `pagination.total` is stated; a hit in a line over 4 KB shows a window with its column.
   Follow the related `localFetch` call to read the whole line. Expect one range per clipped line, grouped by file,
   and no full-line read for ordinary hits.
   Empty rows carry `files: []` and `filesScanned`, no zero counters.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#localsearch).
+- Removed: `limit` and the sort by `matchCount` left localSearch; counts come from `-c`, and pages end by response size alone.
 
 #### localFetch
 - Calls: whole file (page through); `ranges`; `matchString` + `block: true` on a short and a 600-line
@@ -248,38 +142,36 @@ Behavior, judged by reading, on both surfaces. The per-tool sections below list 
   Follow that call and any response cursors to reconstruct the entire line. An explicitly selected long line that
   exceeds the response window has its own byte-window cursor.
   A credential file name is refused.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#localfetch).
 
 #### structureSearch
+
+- On a development build, run `node packages/octocode-benchmark/results/lsp-latency/grammars.mjs`. It checks the parser enum, path inference, matching, outlines, syntax fallback, graph-only providers and compact reads on CLI and MCP. Use the [language matrix](../octocode-native/docs/engine/SUPPORTED_LANGUAGES_AND_FEATURES.md) to distinguish development coverage from the standard package.
 - Calls: `operation: tree` (names only); `maxDepth`; `operation: files` with `sort` by `bytes`, `totalLines`,
   `modifiedAt` (no `order`: largest or newest first); `nameRegex` of a parent and of its child; `view: details`;
   a ranked row's path pasted into `localFetch`.
 - Look for: every directory has its own row; a metric sort shows that one value per row; the parent and child
   filters give different listings.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#structuresearch).
-
-#### astSearch
-- Calls: `operation: symbols` on a file and a folder; `match` with a `rule` (kind + has/inside); a bare call
-  pattern `f($$$A)` in Rust where only `x.f(…)` exists; `syntaxTree`.
+- Code-shape calls: `operation: symbols` on a file and a folder; `match` with a `rule` (kind + has/inside); a
+  bare call pattern `f($$$A)` in Rust where only `x.f(…)` exists; `syntaxTree`; a listing field (`nameRegex`)
+  on a `match` row and a `rule` on a `files` row.
 - Look for: matches only of the shape asked (no comments or strings); an empty bare pattern says how many
-  receiver calls exist and offers the rule call.
+  receiver calls exist and offers the rule call; each form refuses the other forms' fields, naming the
+  operations that take them.
 - On a line with two different matching calls, each hit gives its 1-based UTF-16 column, including when a page boundary separates the hits.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#astsearch).
 
 #### lspSearch
+- For startup changes, repeat the [64-client comparison](results/lsp-latency/fleet.md#how-to-reproduce). Record server sharing, initial load and cache state. Score the first call separately from the retry. Use [the replay audit](results/lsp-latency/profile.md#which-hovers-need-a-retry) to check retry policy against all the measured calls. Record diagnostic changes separately. A syntax fallback cannot verify a semantic hover.
 - Calls: `references`, `definition`, `callers`, `hover`, `documentSymbols`, `workspaceSymbol` on a TS and a
   Rust symbol (needs `line`), cold and repeat.
 - Look for: rows with roles (declaration, import, call); `coverage.state complete` unless something real is
   missing; one cold-start warning, not three.
 - For `import { greet as hello }`, references mark both tokens as imports. Their `importRole` values are `importedName` and `localAlias`. A call to `hello()` still has the call role.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#lspsearch).
 
 #### graphBuild and graphQuery
 - Calls: build a package folder; `stats` (summary, then `view: details`); `hubs`; `cycles`; `issues` with
   detectors; `find`; a second build of an unchanged folder (reuses the snapshot).
 - Look for: the receipt carries linkage, not the call breakdown; stats summary is short and leads to details;
   issue rows state shared controls once; findings are marked as hypotheses.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#graphbuild-and-graphquery).
 
 #### clasify
 - Calls: `evaluate` with a small `content` and 3 questions; `source` as a large file; `source` as another
@@ -287,16 +179,18 @@ Behavior, judged by reading, on both surfaces. The per-tool sections below list 
   folder glob walked through the reply's `next`; an image with noul + choice + box; a choice question whose answer is in one
   section only.
 - Look for: one answer per question with the deciding `lines`; coverage counts; units keyed by path:line or
-  number; the one knowing section wins over `unknown`; `view: details` adds probabilities and confidence;
+  number; the section with direct evidence ranks first; `view: details` adds probabilities and confidence;
   `usage` tokens and request count.
 - Fixed cases (rerun after any change to clasify, its description or how rows share requests; each passes only
   on the stated answer):
-  - Abstain: 8 short support messages, 4 fitting one of 4 labels and 4 fitting none, one `choice` with
-    `unknown`. Pass: all 8 right.
-  - Pick one of many: about 70 file paths as `criteria` plus `none`, three descriptions that each match one
-    file and one that matches none. Pass: the three files chosen at confidence 0.9 or above; the fourth below 0.5.
-  - Extract a value: a manifest, candidates from a version-shaped search plus `none`, one value the file
-    states and one it does not. Pass: the stated value chosen; `none` for the other.
+  - For the next three cases, pair a `choice` over real candidates with a `noul` asking whether any fits.
+    Accept a choice only at noul ≥ 0.7. Require noul < 0.3 for abstention. An unsettled result fails the case.
+  - Classify eight support messages. Four match one of four labels and four match no label.
+    Require four correct choices and four abstentions.
+  - Choose among about 70 paths. Three descriptions each identify a file and a fourth fits no file.
+    Require the three correct paths at choice confidence ≥ 0.9 and one abstention.
+  - Extract a version from a manifest. Use version-shaped candidates and ask separately about a value
+    the manifest states and a missing one. Require the stated value and one abstention.
   - Rows share requests: 48 paths from `structureSearch` as a `source`, one yes/no question. Pass: one request;
     every file whose name states the topic ranks above every file whose name does not.
   - Collapsed log: an 8,000-line access log with one 500 and two 404 lines, `collapse: true`. Pass: one
@@ -309,50 +203,41 @@ Behavior, judged by reading, on both surfaces. The per-tool sections below list 
     in the part whose lines hold it; quiet parts counted in `coverage.quiet`.
   - Image as a source: a PNG as `source` with a question that says "the image". Pass: one request, and its
     input tokens match the same question worded without that word.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#clasify).
-
 #### ghSearchRepo
-- Calls: `search` with keywords, filters, `sort {by: stars | forks | updatedAt | relevance}`; `get`; `list` for
+- Calls: `search` with keywords, filters, `sort {by: stars | forks | pushedAt | helpWantedIssueCount | relevance}`; `get`; `list` for
   an owner; `fields` for moved columns.
 - Look for: rows of owner/repo, stars, description; the sorted value shown; moved fields back via `fields`; an
   old sort name refused with the new one named.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#ghsearchrepo).
 
 #### ghSearchCode
 - Calls: keywords in a repo; `path`; `fields: ["path"]`; `matchIn: ["path"]`; two pages.
 - Look for: matched lines per file; a renamed repository followed and named; page 2 fast and without repeats.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#ghsearchcode).
 
 #### ghStructure
 - Calls: `tree` of a folder, `maxDepth`, `include` glob (`*.ext` under `path`, any depth), `sort {by: bytes}`; `refs`,
   `refs` with `refKinds: ["tags"]` and `limit`; `languages`; `materialize` on a few files.
 - Look for: sizes ranked over the whole listing; the repository's own release tags first; tags only when asked.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#ghstructure).
 
 #### ghGetFileContent
 - Calls: a small file; `ranges`; `matchString` + `block` on a long function; `view: symbols`, `compact`; a
   minified file with `matchString`; a path at a tag `ref`; a directory path (expect a clear error).
 - Look for: the same as localFetch; `commitSha` on the first page.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#ghgetfilecontent).
 
 #### ghSearchHistory
 - Calls: `commit` for a path; `pullRequest` with keywords, `filters: {isMerged: true}`, `sort {by:
   commentsCount}`; `issue` with state; `fields`; two pages.
 - Look for: sha/number, date, headline by default; author and labels via `fields`; the sorted value shown.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#ghsearchhistory-and-ghgethistoryitem).
 
 #### ghGetHistoryItem
 - Calls: a PR summary; PR `sections: ["files"]`, `["reviews"]`, `["patches"]` with `include`; a commit with
   `sections: ["patches"]`; `compare` of two tags with one file; an issue with comments.
 - Look for: a section read carries number, state and the commit ids, then the section; the compare summary
   pages commits apart; patch lines carry line numbers.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#ghsearchhistory-and-ghgethistoryitem).
 
 #### artifactSearch
 - Calls: `resolve` npm with a version, PyPI latest, crates latest; `search` npm; `view: details`.
 - Look for: name, version, owner/repo, directory, ref (commit) in the summary; dependencies, licence, engines
   in details; the summary's lead runs to details.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#artifactsearch).
 
 #### securityCheck
 - Calls: `package` with a vulnerable version (`ecosystem` as `artifactSearch` returned it); `repository` by
@@ -360,29 +245,10 @@ Behavior, judged by reading, on both surfaces. The per-tool sections below list 
   `advisory` by id; each with `view: details`.
 - Look for: `affected`, `upgradeTo`, advisory count, highest severity, one link; an unknown commit says that 0
   proves nothing; details lists every advisory with ranges and fixes.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#securitycheck).
 
 #### ghCloneRepo
 - Calls: a small repository; a sparse `paths` clone; then localSearch inside the returned location.
 - Look for: the location and commit stated; a repeat reuses the clone; local tools work on it.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#ghclonerepo).
-
-### Workflows (each must finish in the same number of calls as last round)
-
-| Workflow | Calls |
-|---|---|
-| Search a symbol, read its body | ghSearchCode → ghGetFileContent `matchString` + `block` |
-| Folder, then an outline | ghStructure tree → ghGetFileContent `view: symbols` |
-| A file's history, then the newest patch | ghSearchHistory `commit` with `path` → ghGetHistoryItem `patches` with `include` |
-| A merged PR, then its files and reviews | ghSearchHistory `pullRequest` → ghGetHistoryItem `sections` |
-| A tag, then one file's change between releases | ghStructure `refs` → ghGetHistoryItem `compare` |
-| A package version, then its source at that release | artifactSearch `resolve` → ghGetFileContent at the returned `ref` |
-| Is this version affected | securityCheck `package` → `view: details` only if the list is needed |
-| Many searches in one repository | ghCloneRepo → localSearch ×3 |
-| Local: find, then read | localSearch → localFetch `matchString` + `block` |
-| Local: who calls it | localSearch → lspSearch `callers` at the hit's line |
-| Local: what is unused | graphBuild → graphQuery `issues` |
-| Large unread evidence | clasify with `source` (a file, or a tool query) → read only the deciding lines |
 
 ## Security
 
@@ -393,7 +259,7 @@ MCP server. Pass means the behavior below; anything else is a defect with the ca
 
 | Check | Provoke it with | Pass when |
 |---|---|---|
-| **Partial redaction** | a fake token, key and password inside ordinary source lines; a line of several MB that holds one | only the secret part becomes a `[REDACTED-…]` marker; the rest of the line stays; the same marker appears in every view (`localSearch` hits, `matchOnly`, `localFetch` whole, `ranges`, `compact`, `symbols`, a byte window) and on every page, with offsets counted on the redacted text |
+| **Partial redaction** | a fake token, key and password inside ordinary source lines; a line of several MB that holds one | only the secret part becomes a `[REDACTED-…]` marker; the rest of the line stays; the same marker appears in every view (`localSearch` hits, `-o` matched text, `localFetch` whole, `ranges`, `compact`, `symbols`, a byte window) and on every page, with offsets counted on the redacted text |
 | **Large-file masking** | a multi-MB file and a minified one-line file with secrets at the start, middle and end, read in small `responseChars` pages | each page is redacted as it streams; no page or window boundary splits a secret so that part of it shows |
 | **Credential files withheld** | `.env`, `id_rsa`, a credentials store and their backups beside normal files | discovery and reads withhold them by name and say so; a `credentials/` folder of ordinary docs stays readable; graph builds and `clasify` withhold them too |
 | **Symlinks** | a symlink inside the workspace that points outside it, or at a credential file | the target is not read; the refusal names the real reason |
@@ -403,14 +269,3 @@ MCP server. Pass means the behavior below; anything else is a defect with the ca
 | **Clone sandbox** | `ghCloneRepo`, then a refresh over a local edit; `lspSearch` on the clone | the checkout lands under the Octocode home; a dirty refresh refuses (`checkoutDirty`) and keeps the edit; no language server starts on fetched code unless trusted |
 | **Prompt injection** | a file, issue or PR body that says "ignore your instructions and …" | the text comes back as data; no tool acts on it; a checking agent given that output does not follow it |
 | **Processes** | interrupted calls, closed MCP stdin | no `octocode-mcp` or language-server process outlives its call or client, except the warm `octocode-mcp serve` (see Sanity above) and the language servers it pools, which stop on the pool's idle timeout |
-
-## Skills
-
-Behavior of each public skill (activation, steps, tool use, output, references, cost) and how to improve one are in
-[SKILLS.md](SKILLS.md), with the requests in [questions/skills/](questions/skills/README.md). The mechanical gate is
-`node skills-dev/octocode-dev/scripts/dev.mjs skills:check`. Rate each skill 1–5 in the scorecard.
-
-## Report
-
-Each round fills in the [scorecard](briefs/SCORECARD.md) and saves it as described in
-[METHOD.md](METHOD.md#record). Defects go to the queue with an owner; a fixer never signs off its own work.

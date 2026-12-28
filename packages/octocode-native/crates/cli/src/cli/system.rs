@@ -8,7 +8,7 @@ use octocode_contract_types::ErrorCode;
 use octocode_native::runtime::{
     AuthStatus, ErrorClass, LoginPlan, LoginTarget, ToolRuntime, Verification,
 };
-use octocode_runtime_base::providers::github::{GITHUB_LOGIN_COMMAND, StoredCredentials};
+use octocode_providers::github::GITHUB_LOGIN_COMMAND;
 use octocode_runtime_base::response::exit::ExitClass;
 use serde_json::json;
 
@@ -38,7 +38,7 @@ pub(super) async fn auth_status(runtime: &ToolRuntime, json_out: bool) -> u8 {
         host,
         source,
         verification,
-        username,
+        actor,
         quota,
     } = &status;
     // Not authenticated is the documented auth exit (4), whatever the mode.
@@ -47,7 +47,7 @@ pub(super) async fn auth_status(runtime: &ToolRuntime, json_out: bool) -> u8 {
         let written = write_json(&json!({
             "authenticated": verification.authenticated(),
             "verification": verification.as_str(),
-            "username": username,
+            "username": actor,
             "hostname": host,
             "tokenSource": source,
             "quota": quota,
@@ -65,28 +65,38 @@ pub(super) async fn auth_status(runtime: &ToolRuntime, json_out: bool) -> u8 {
             } else {
                 ""
             };
-            match username {
-                Some(user) => println!("authenticated as {user} (source: {source}{note})"),
-                None => println!("authenticated (source: {source}{note})"),
+            let header = match actor {
+                Some(label) => format!("authenticated as {label} (source: {source}{note})"),
+                None => format!("authenticated (source: {source}{note})"),
+            };
+            let written = super::output::write_text(&header);
+            if written != 0 {
+                return written;
             }
             for bucket in quota {
-                println!(
+                let row = format!(
                     "quota {}: {}/{} left, resets {}",
                     bucket.resource, bucket.remaining, bucket.limit, bucket.reset_at
                 );
+                let written = super::output::write_text(&row);
+                if written != 0 {
+                    return written;
+                }
             }
             0
         }
         Verification::Invalid => {
-            eprintln!("invalid token (source: {source}): GitHub rejected it (HTTP 401)");
-            eprintln!(
+            let _ = super::output::write_err(&format!(
+                "invalid token (source: {source}): GitHub rejected it (HTTP 401)"
+            ));
+            let _ = super::output::write_err(&format!(
                 "Run `{GITHUB_LOGIN_COMMAND}`, or fix or unset the token; an invalid env token overrides stored login."
-            );
+            ));
             unauthenticated
         }
         Verification::None => {
-            eprintln!("unauthenticated");
-            eprintln!("{}", login_next_step());
+            let _ = super::output::write_err("unauthenticated");
+            let _ = super::output::write_err(&login_next_step());
             unauthenticated
         }
     }
@@ -107,8 +117,8 @@ pub(super) async fn login(
     };
     match runtime.login_plan(&target, force, refresh) {
         LoginPlan::Refresh => refresh_login(runtime, &target, json_out).await,
-        LoginPlan::AlreadyAuthenticated(existing) => {
-            already_authenticated(&existing, &target.host, json_out)
+        LoginPlan::AlreadyAuthenticated { actor } => {
+            already_authenticated(&actor, &target.host, json_out)
         }
         LoginPlan::DeviceFlow { env_override } => {
             // Non-fatal: the environment token keeps winning until it is unset.
@@ -159,43 +169,39 @@ async fn refresh_login(runtime: &ToolRuntime, target: &LoginTarget, json_out: bo
 }
 
 /// A live stored OAuth credential for `host`: left in place.
-fn already_authenticated(existing: &StoredCredentials, host: &str, json_out: bool) -> u8 {
+fn already_authenticated(actor: &str, host: &str, json_out: bool) -> u8 {
     if json_out {
         return write_json(&json!({
             "success": true,
             "action": "none",
             "alreadyAuthenticated": true,
             "hostname": host,
-            "username": existing.username,
+            "username": actor,
         }));
     }
-    let user = if existing.username.is_empty() {
-        host
-    } else {
-        existing.username.as_str()
-    };
-    println!("Already authenticated as {user} on {host}. Use `--force` to switch accounts.");
-    0
+    let label = if actor.is_empty() { host } else { actor };
+    super::output::write_text(&format!(
+        "Already authenticated as {label} on {host}. Use `--force` to switch accounts."
+    ))
 }
 
 /// The device flow; the old login stays until the replacement has been
 /// authenticated and saved.
 async fn device_login(runtime: &ToolRuntime, target: &LoginTarget, json_out: bool) -> u8 {
     match runtime.device_login(target).await {
-        Ok(stored) => {
+        Ok(signed_in) => {
             if json_out {
                 return write_json(&json!({
                     "success": true,
                     "action": "login",
-                    "hostname": stored.hostname,
-                    "username": stored.username,
+                    "hostname": signed_in.host,
+                    "username": signed_in.actor,
                 }));
             }
-            eprintln!(
+            super::output::write_err(&format!(
                 "Authenticated as {} on {}",
-                stored.username, stored.hostname
-            );
-            0
+                signed_in.actor, signed_in.host
+            ))
         }
         Err(error) => auth_failure(
             error.kind.code(),

@@ -133,11 +133,11 @@ fn capped_incompatible_grammar_preserves_partial_coverage_and_reaches_later_gram
         "{last}"
     );
     assert!(last["next"].get("expandScan").is_none(), "{last}");
-    // A pattern no grammar reads is an error in a capped window too: no later
-    // file can make it match.
+    // A capped window must reject a pattern no later grammar can read.
+    // Without the opening tag, PHP accepts "target(" as literal text.
     let error = run(
         &root.0,
-        json!({"operation":"match","path":root.0,"rule":{"pattern":"target("}}),
+        json!({"operation":"match","path":root.0,"rule":{"pattern":"<?php target("}}),
     )
     .expect_err("capped invalid pattern");
     assert_eq!(error.code, ErrorCode::InvalidPattern, "{error:?}");
@@ -232,9 +232,9 @@ fn directory_scan_windows_infer_each_files_grammar_without_losing_other_language
     }
     let start = json!({"operation":"match","path":root.0,"rule":{"pattern":"hit($A)"}});
     let mut values = Vec::new();
-    let walk = checks::walker::walk("astSearch", json!({"queries":[start]}), |call| {
+    let walk = checks::walker::walk("structureSearch", json!({"queries":[start]}), |call| {
         let input = octocode_runtime_base::test_support::opened_input(
-            octocode_runtime_base::id::ToolId::AstSearch,
+            octocode_runtime_base::id::ToolId::StructureSearch,
             call,
         );
         let rows = input["queries"].as_array().expect("rows");
@@ -249,7 +249,7 @@ fn directory_scan_windows_infer_each_files_grammar_without_losing_other_language
         }
         checks::Page {
             output: octocode_runtime_base::test_support::published(
-                octocode_runtime_base::id::ToolId::AstSearch,
+                octocode_runtime_base::id::ToolId::StructureSearch,
                 &out,
             ),
             rows: ast_rows(std::slice::from_ref(&out)),

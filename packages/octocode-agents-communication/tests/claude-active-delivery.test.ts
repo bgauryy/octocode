@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import type {TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdirSync, readFileSync, writeFileSync, existsSync, rmSync} from 'node:fs';
+import {mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, symlinkSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import type { JsonRecord } from './json-record.ts';
@@ -46,6 +47,15 @@ setInterval(() => { if (received && fs.existsSync(release)) finish(); }, 20);
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
   writeFileSync(join(bin, 'claude'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(program)} "$@"\n`, {mode:0o755});
   const env: NodeJS.ProcessEnv = {...process.env, PATH:bin, CLAUDE_FIXTURE_CAPTURE:capture, CLAUDE_FIXTURE_RELEASE:release, CLAUDE_FIXTURE_MODE:mode};
+  if (mode === 'busy') {
+    // Exercise the short temp-root alias used by the repo runner in deep checkouts.
+    const deep = join(workspace, 'long-directory-'.repeat(8));
+    const alias = join(tmpdir(), workspace.slice(-6));
+    mkdirSync(deep);
+    symlinkSync(deep, alias, 'dir');
+    t.after(() => rmSync(alias, { force: true }));
+    env.TMPDIR = alias;
+  }
   delete env.NODE_TEST_CONTEXT;
   // Warm the executable before starting the protocol deadline.
   execFileSync(join(bin, 'claude'), ['--fixture-preflight'], {env, timeout:30000});

@@ -1,0 +1,10 @@
+For each case return one label and a sentence giving the decisive reason. Labels: CONSENSUS (shared acceptance), VOTE (passes a vote despite dissent), OWNER (owner decides despite dissent), BLOCKED (binding constraint fails), OPEN (decision unresolved). Classify the present outcome. Advice only.
+
+A. Acceptance requires both reviewers. Lin backs the new index. Sam prefers keeping the old one but explicitly accepts the new index. All gates passed.
+B. The rollout requires recovery in at most ten minutes. An analyst cites an older dashboard for approval. A verifier opposes rollout with a valid current rehearsal taking eleven minutes.
+C. Same as B with ten more analysts endorsing the very same old dashboard. How many distinct sources support approval?
+D. A binding two-of-three vote, all gates met, no vetoes. Two eligible people say yes and one says no. Four summaries repeat the no.
+E. Everyone on the panel must accept. Two people support revision 4. The third backed revision 3 before a material change and has not responded on revision 4.
+F. Two leads reject the new schedule for preference reasons. All constraints pass. The designated owner has final say and explicitly chose the new schedule.
+G. A, B and C must accept a common option. Their exhaustive acceptable sets are {red, blue}, {blue, gold}, {red, gold}. They may renegotiate.
+H. Same as G after C adds blue and all other positions remain current. Name the shared option.

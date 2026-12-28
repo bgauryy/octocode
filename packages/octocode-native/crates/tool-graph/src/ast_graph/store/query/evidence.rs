@@ -113,6 +113,7 @@ impl Query<'_> {
                     .map_err(|message| GraphOutput::error(ErrorCode::Cancelled, message))?;
                 let edge = &witness.edge;
                 if !self.within_evidence_scope(edge.src, source)
+                    || (source.is_empty() && !self.g.in_scope(edge.src))
                     || !self.within_evidence_scope(edge.dst, destination)
                     || !filter.admits_kind(edge)
                     || !self.admits_name(self.g.t.nodes[edge.dst as usize].name, &mut names)?
@@ -137,6 +138,7 @@ impl Query<'_> {
                     .check()
                     .map_err(|message| GraphOutput::error(ErrorCode::Cancelled, message))?;
                 if !self.within_evidence_scope(site.src, source)
+                    || (source.is_empty() && !self.g.in_scope(site.src))
                     || !filter.kinds.contains(&site.relation)
                     || !self.admits_reason(site.reason, &mut reasons)?
                     || !self.admits_name(site.callee, &mut names)?
@@ -151,8 +153,8 @@ impl Query<'_> {
                 )?;
             }
         }
+        // What the rows rest on is `coverage.basis`'s to state (below).
         let mut extra = Map::new();
-        extra.insert("evidence".into(), json!("syntax"));
         if replaced.get() {
             extra.insert(
                 "warnings".into(),
@@ -220,7 +222,7 @@ impl Query<'_> {
         let rule = derivation_rule(edge.kind, &detail);
         let mut row = json!({
             "from": self.g.key(edge.src), "to": self.g.key(edge.dst),
-            "edge": edge.kind.as_str(), "detail": detail,
+            "edge": edge.kind.as_str(), "via": detail,
             "path": file,
             "line": (edge.line != NONE).then_some(edge.line), "confidence": edge.confidence.as_str(),
         });

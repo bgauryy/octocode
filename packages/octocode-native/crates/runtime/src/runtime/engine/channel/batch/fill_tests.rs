@@ -8,6 +8,7 @@ use octocode_runtime_base::response::outcome::DomainResult;
 use octocode_runtime_base::response::read_share::{self, published_chars};
 use octocode_runtime_base::security::CheckedQuery;
 use serde_json::{Value, json};
+use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
 
 /// A row of a source `need` chars long read with `share`: the whole source
@@ -36,6 +37,8 @@ fn read(need: usize, share: usize) -> DomainResult {
 struct Source {
     needs: Vec<usize>,
     reads: Mutex<Vec<(usize, usize)>>,
+    room_checks: Cell<usize>,
+    measured: RefCell<Vec<usize>>,
 }
 
 impl Source {
@@ -43,6 +46,8 @@ impl Source {
         Self {
             needs: needs.to_vec(),
             reads: Mutex::default(),
+            room_checks: Cell::default(),
+            measured: RefCell::default(),
         }
     }
 
@@ -74,9 +79,22 @@ impl Source {
         let queries = self.queries();
         let share = room / queries.len();
         let first = self.read(&queries.iter().collect::<Vec<_>>(), share);
-        fill_page(first, &queries, (room, share), |open, share| {
-            Ok(self.read(open, share))
-        })
+        fill_page(
+            first,
+            &queries,
+            share,
+            |_| {
+                self.room_checks.set(self.room_checks.get() + 1);
+                room
+            },
+            |row| {
+                self.measured
+                    .borrow_mut()
+                    .push(row.data["content"].as_str().expect("content").len());
+                published_chars(&row.data).row
+            },
+            |open, share| Ok(self.read(open, share)),
+        )
     }
 
     fn reads_of(&self, row: usize) -> Vec<usize> {
@@ -92,6 +110,20 @@ impl Source {
 
 fn chars(rows: &[DomainResult]) -> usize {
     rows.iter().map(|row| published_chars(&row.data).row).sum()
+}
+
+#[test]
+fn complete_reads_skip_room_and_row_measurements() {
+    for needs in [&[20][..], &[20, 30][..]] {
+        let source = Source::new(needs);
+        let rows = source.fill(20_000).expect("fill");
+        assert_eq!(rows.len(), needs.len());
+        for (row, need) in rows.iter().zip(needs) {
+            assert_eq!(row.data["content"], "x".repeat(*need));
+        }
+        assert_eq!(source.room_checks.get(), 0);
+        assert!(source.measured.borrow().is_empty());
+    }
 }
 
 /// The defect hoist X8 measured: a whole file batched with a short range was
@@ -123,6 +155,7 @@ fn rows_that_all_read_on_are_each_read_once() {
     let source = Source::new(&[30_000, 25_000, 40_000]);
     let rows = source.fill(room).expect("fill");
     assert!(rows.iter().all(|row| read_share::reads_on(&row.data)));
+    assert!(source.measured.borrow().is_empty());
     for row in 0..3 {
         assert_eq!(source.reads_of(row), [room / 3], "row {row}");
     }
@@ -144,6 +177,8 @@ fn each_round_finishes_a_row_until_the_page_is_full() {
         .sum::<usize>();
     assert!(rows[..3].iter().all(|row| !read_share::reads_on(&row.data)));
     assert!(read_share::reads_on(&rows[3].data));
+    assert_eq!(source.room_checks.get(), 1);
+    assert_eq!(*source.measured.borrow(), source.needs[..3]);
     assert_eq!(*source.reads_of(3).last().expect("read"), room - whole);
     assert_eq!(
         source.reads_of(2).len(),
@@ -168,8 +203,13 @@ fn a_failed_read_again_fails_the_fill() {
     let source = Source::new(&[18_000, 600]);
     let queries = source.queries();
     let first = source.read(&queries.iter().collect::<Vec<_>>(), 10_000);
-    let failed = fill_page(first, &queries, (20_000, 10_000), |_, _| {
-        Err(ExecutionError::WorkerFailed)
-    });
+    let failed = fill_page(
+        first,
+        &queries,
+        10_000,
+        |_| 20_000,
+        |row| published_chars(&row.data).row,
+        |_, _| Err(ExecutionError::WorkerFailed),
+    );
     assert!(matches!(failed, Err(ExecutionError::WorkerFailed)));
 }

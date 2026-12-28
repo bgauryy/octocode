@@ -359,7 +359,7 @@ fn the_view_reports_a_key_set_in_the_shell_without_its_value() {
         .expect("spawn");
     let request = serde_json::json!({
         "operation": "inspect",
-        "expectedFingerprint": workspace.runtime(&[]).catalog()["fingerprint"].clone(),
+        "expectedFingerprint": workspace.runtime(&[]).catalog().expect("machine catalog")["fingerprint"].clone(),
     });
     child
         .stdin

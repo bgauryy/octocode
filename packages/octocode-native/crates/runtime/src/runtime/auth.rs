@@ -5,10 +5,9 @@ use super::ToolRuntime;
 use octocode_contract_types::ErrorCode;
 use octocode_github::{ProviderError, ProviderErrorKind};
 use octocode_io::budget::RequestBudget;
-use octocode_runtime_base::providers::github::login::{self, TokenCheck};
-use octocode_runtime_base::providers::github::{
-    AuthMode, AuthSelection, Authentication, CredentialStore, StoredCredentials,
-    configured_credential_host,
+use octocode_providers::github::login::{self, TokenCheck};
+use octocode_providers::github::{
+    AuthMode, AuthSelection, Authentication, CredentialStore, configured_credential_host,
 };
 use std::time::Duration;
 
@@ -21,12 +20,35 @@ pub struct LoginTarget {
     client_id: String,
 }
 
+const PRINTABLE_ASCII: &[u8; 94] =
+    b"!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+
+/// Copy printable non-whitespace ASCII handle bytes from a static lookup table
+/// so untrusted Enterprise API responses cannot inject terminal control
+/// sequences into CLI output.
+#[must_use]
+pub fn clean_actor_label(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if let b'!'..=b'~' = byte {
+            out.push(char::from(PRINTABLE_ASCII[usize::from(byte - b'!')]));
+        }
+    }
+    out
+}
+
+/// Public GitHub identity returned to CLI presenters without tokens.
+pub struct SignedInHost {
+    pub actor: String,
+    pub host: String,
+}
+
 /// What `auth login` does for a [`LoginTarget`].
 pub enum LoginPlan {
     /// Exchange the stored refresh token; no device flow.
     Refresh,
     /// A live stored credential stays in place (`force` replaces it).
-    AlreadyAuthenticated(Box<StoredCredentials>),
+    AlreadyAuthenticated { actor: String },
     /// Run the device flow. `env_override` names an environment token that
     /// will keep taking precedence over the credential this login saves.
     DeviceFlow { env_override: Option<String> },
@@ -65,7 +87,7 @@ pub struct AuthStatus {
     pub host: String,
     pub source: String,
     pub verification: Verification,
-    pub username: Option<String>,
+    pub actor: Option<String>,
     /// What the token has left of each GitHub bucket; empty when unknown.
     pub quota: Vec<login::Quota>,
 }
@@ -80,7 +102,7 @@ impl ToolRuntime {
     }
 
     async fn auth_selection(&self, host: &str) -> Option<AuthSelection> {
-        let auth = Authentication::new(std::sync::Arc::new(self.config().clone()));
+        let auth = Authentication::new(self.shared_config());
         let budget = RequestBudget::with_timeout(STATUS_WAIT, 0);
         auth.resolve(host, AuthMode::Inspect, &budget)
             .await
@@ -95,7 +117,7 @@ impl ToolRuntime {
     /// token is `Some(false)`, as requests then run anonymously.
     pub async fn github_token_found(&self) -> Option<bool> {
         let host = self.github_credential_host();
-        let auth = Authentication::new(std::sync::Arc::new(self.config().clone()));
+        let auth = Authentication::new(self.shared_config());
         let budget = RequestBudget::with_timeout(STATUS_WAIT, 0);
         match auth.resolve(&host, AuthMode::Inspect, &budget).await {
             Ok(selection) => Some(selection.is_some()),
@@ -148,12 +170,15 @@ impl ToolRuntime {
             Some(TokenCheck::Unverified) => (Verification::Unverified, None),
             Some(TokenCheck::Rejected) => (Verification::Invalid, None),
         };
-        let username = verified_login.or_else(|| {
-            verification
-                .authenticated()
-                .then(|| selection.as_ref().and_then(|s| s.username.clone()))
-                .flatten()
-        });
+        let actor = verified_login
+            .or_else(|| {
+                verification
+                    .authenticated()
+                    .then(|| selection.as_ref().and_then(|s| s.username.clone()))
+                    .flatten()
+            })
+            .map(|raw| clean_actor_label(&raw))
+            .filter(|label| !label.is_empty());
         AuthStatus {
             host,
             source: selection
@@ -161,7 +186,7 @@ impl ToolRuntime {
                 .map_or("none", AuthSelection::source_label)
                 .to_owned(),
             verification,
-            username,
+            actor,
             quota,
         }
     }
@@ -206,7 +231,9 @@ impl ToolRuntime {
             .flatten()
             .map(|(stored, _)| stored);
         if let Some(existing) = stored.filter(|stored| !force && !login::is_token_expired(stored)) {
-            return LoginPlan::AlreadyAuthenticated(Box::new(existing));
+            return LoginPlan::AlreadyAuthenticated {
+                actor: clean_actor_label(&existing.username),
+            };
         }
         // The resolved selection names the token the request path would use.
         let env_override = self
@@ -231,17 +258,18 @@ impl ToolRuntime {
 
     /// The device flow for `target`; the old login stays until the
     /// replacement has been authenticated and saved.
-    pub async fn device_login(
-        &self,
-        target: &LoginTarget,
-    ) -> Result<StoredCredentials, ProviderError> {
-        login::login_device_flow_in_store(
+    pub async fn device_login(&self, target: &LoginTarget) -> Result<SignedInHost, ProviderError> {
+        let stored = login::login_device_flow_in_store(
             &login::LoginEndpoints::from_host(&target.host),
             &target.client_id,
             &octocode_io::cancellation::Cancellation::new(),
             &self.credential_store(),
         )
-        .await
+        .await?;
+        Ok(SignedInHost {
+            actor: clean_actor_label(&stored.username),
+            host: clean_actor_label(&stored.hostname),
+        })
     }
 
     /// Remove the stored credential of `host` (and its OS-store copy).

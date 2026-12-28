@@ -49,6 +49,7 @@ super::listing::listing_fields!(StructureSearchQueryFiles {
             &include_globs(self).unwrap_or_default(),
             &self.extensions.iter().map(ToString::to_string).collect::<Vec<_>>(),
             self.name_regex.as_deref().map(String::as_str),
+            self.path_regex.as_deref().map(String::as_str),
         )
     }
     fn engine_options(&self, root: &std::path::Path) -> FileSystemQueryOptions {
@@ -66,6 +67,7 @@ super::listing::listing_fields!(StructureSearchQueryFiles {
             names: include_globs(self),
             extensions: (!self.extensions.is_empty()).then(|| self.extensions.iter().map(ToString::to_string).collect()),
             regex: self.name_regex.as_ref().map(ToString::to_string),
+            path_regex: self.path_regex.as_ref().map(ToString::to_string),
             entry_type: self.entry_type.map(entry_kind),
             empty: self.empty,
             modified_from: self.modified_at.as_ref().and_then(|range| range.from.as_ref()).and_then(|value| timestamp(value.as_str())),
@@ -87,6 +89,9 @@ super::listing::listing_fields!(StructureSearchQueryFiles {
     }
     fn broadening(&self) -> Self {
         self.clone()
+    }
+    fn depth_limit(&self) -> Option<usize> {
+        self.max_depth.map(|depth| octocode_engine::num::saturating_usize(depth.get()))
     }
     /// A file root lists itself.
     fn check_root(

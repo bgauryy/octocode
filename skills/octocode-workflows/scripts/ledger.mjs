@@ -21,7 +21,7 @@ Ledger input (the coverage ledger in references/verification.md):
                                            fixture) the evidence relies on, separated by ";". An entry
                                            ending in "*" ("sanity · *") names every row whose name starts
                                            with the text before the "*".
-                  Other columns, such as "Gap or next action", are kept and not read.
+                  Filled extra columns, such as "Gap or next action", protect queued rows from removal.
   coverage.jsonl  one JSON object per line, keyed by the same headings, with string values; a missing key other
                   than "Surface or scenario" and "State" reads as an empty cell.
   Names are compared after removing backticks and collapsing whitespace; they are case-sensitive.
@@ -30,9 +30,8 @@ Ledger options:
   --stale-after <name>  <name> (a row's name, a "*" prefix or a Depends on entry) changed. That row and every row that depends on
                         it, directly or through other rows, changes from verified or failed to stale; queued,
                         unverified and stale rows keep their state. Repeatable. Run it before rechecking anything.
-  --dedupe              group rows that share a name. A group keeps every row that is not queued (or its first row
-                        when all are queued) and removes the other, queued rows: a rediscovered path carries no check.
-                        A group that keeps two rows needs the orchestrator to merge their evidence.
+  --dedupe              remove only a queued repeat with the same name, check and dependencies as a retained row
+                        and no evidence or extra details. Reconcile remaining duplicates before claiming coverage.
   --claim full          exit 1 unless fullClaimAllowed.
   --write               apply staleMarked and the removed duplicates to the file (atomic replace; other text is
                         unchanged). Without it nothing is written and the output shows the ledger as if applied.
@@ -43,11 +42,11 @@ Ledger output: one JSON object:
   invalidStates     [{"line","row","state"}]: a State cell that is not one of the five states
   staleMarked       [{"line","row","from","via"}]: via is the chain from the --stale-after name to the row
   duplicates        with --dedupe: [{"row","lines","states","kept","removed"}] (line numbers)
-  fullClaimAllowed  true when the ledger has rows and every row is verified with its Acceptance check and Deciding
+  fullClaimAllowed  true when the ledger has unique rows and every row is verified with its Acceptance check and Deciding
                     evidence filled. It covers the ledger only: traversal exhaustion and source/live inventory
                     reconciliation are not checked here.
   blockingRows      [{"line","row","state","reason"}]: rows that prevent the claim; reason is the state,
-                    invalid-state, no-acceptance-check or no-evidence
+                    invalid-state, duplicate, no-acceptance-check or no-evidence
   written           true when --write changed the file
 
 Compare input (--before/--after): the same acceptance check and fixed inputs replayed before and after one change:
@@ -131,6 +130,11 @@ function columnsOf(headings, where, required = REQUIRED) {
   return index;
 }
 
+function hasExtraDetails(cells, index) {
+  const known = new Set(Object.values(index));
+  return cells.some((value, i) => !known.has(i) && value != null && value !== '');
+}
+
 function rowOf(values, line, source) {
   const row = {
     line,
@@ -171,7 +175,8 @@ export function parseMarkdown(text) {
     for (; i < lines.length && lines[i].trim() && hasPipe(lines[i]); i++) {
       const cells = splitCells(lines[i]);
       const values = Object.fromEntries(Object.entries(index).map(([key, at]) => [key, cells[at]?.text ?? '']));
-      rows.push(rowOf(values, i + 1, { kind: 'markdown', stateCell: cells[index.state] ?? null }));
+      const extra = hasExtraDetails(cells.map(cell => cell.text), index);
+      rows.push(rowOf(values, i + 1, { kind: 'markdown', stateCell: cells[index.state] ?? null, extra }));
     }
     i--;
   }
@@ -195,7 +200,8 @@ export function parseJsonl(text) {
       if (value != null && typeof value !== 'string') throw new InputError('invalid-row', `line ${at + 1}: "${keys[position]}" must be a string`);
       values[field] = value ?? '';
     }
-    rows.push(rowOf(values, at + 1, { kind: 'jsonl', object, stateKey }));
+    const extra = hasExtraDetails(Object.values(object), index);
+    rows.push(rowOf(values, at + 1, { kind: 'jsonl', object, stateKey, extra }));
   });
   return rows;
 }
@@ -253,9 +259,16 @@ export function dedupe(rows) {
   const duplicates = [];
   for (const [name, group] of groups) {
     if (group.length < 2) continue;
-    const checked = group.filter(row => row.state !== 'queued');
-    const kept = checked.length ? checked : [group[0]];
-    for (const row of group) if (!kept.includes(row)) row.removed = true;
+    const signature = row => JSON.stringify([row.check, row.dependsOn]);
+    const canRemove = row => row.state === 'queued' && !row.evidence && !row.source.extra;
+    const retained = new Set(group.filter(row => !canRemove(row)).map(signature));
+    for (const row of group) {
+      if (!canRemove(row)) continue;
+      const key = signature(row);
+      if (retained.has(key)) row.removed = true;
+      else retained.add(key);
+    }
+    const kept = group.filter(row => !row.removed);
     duplicates.push({ row: name, lines: group.map(row => row.line), states: group.map(row => row.rawState), kept: kept.map(row => row.line), removed: group.filter(row => row.removed).map(row => row.line) });
   }
   return duplicates;
@@ -267,6 +280,7 @@ export function summarize(rows) {
   const counts = Object.fromEntries(STATES.map(state => [state, 0]));
   const invalidStates = [];
   const blockingRows = [];
+  const seen = new Set();
   for (const row of remaining) {
     const valid = STATES.includes(row.state);
     if (valid) counts[row.state]++;
@@ -275,7 +289,9 @@ export function summarize(rows) {
       : row.state !== 'verified' ? row.state
         : !row.check ? 'no-acceptance-check'
           : !row.evidence ? 'no-evidence'
-            : null;
+            : seen.has(row.name) ? 'duplicate'
+              : null;
+    seen.add(row.name);
     if (reason) blockingRows.push({ line: row.line, row: row.name, state: valid ? row.state : row.rawState, reason });
   }
   return { rows: remaining.length, counts, invalidStates, fullClaimAllowed: remaining.length > 0 && blockingRows.length === 0, blockingRows };

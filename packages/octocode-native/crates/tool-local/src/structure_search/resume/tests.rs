@@ -58,6 +58,7 @@ fn walk() -> (
 #[test]
 fn a_kept_cursor_serves_its_walk_at_its_position_until_a_held_directory_changes() {
     let (root, paths) = walk();
+    octocode_engine::stamp::settle_written_so_far();
     let identity = json_fixture(r#"["walk"]"#);
     keep_cut(&identity, &paths, root.path());
     assert!(take(&identity, "other policy", 1).is_none());
@@ -79,6 +80,7 @@ fn an_edited_ignore_rule_of_the_directory_the_walk_is_inside_drops_the_cursor() 
     let (root, paths) = walk();
     let rules = root.path().join("a").join(".gitignore");
     std::fs::write(&rules, "2.txt\n").expect("rules");
+    octocode_engine::stamp::settle_written_so_far();
     let identity = json_fixture(r#"["rules"]"#);
     keep_cut(&identity, &paths, root.path());
     assert!(take(&identity, "p", 1).is_some());

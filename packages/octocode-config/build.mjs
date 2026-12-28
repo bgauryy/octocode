@@ -1,56 +1,82 @@
 #!/usr/bin/env node
-/**
- * Build script for @octocodeai/config.
- * Uses esbuild (fast) for JS output + tsc --emitDeclarationOnly for .d.ts files.
- *
- * The published package has zero runtime dependencies; build-only validation
- * is completed before esbuild emits the self-contained runtime.
- * esbuild produces a self-contained ESM file for each entry point.
- */
-
+// Build @octocodeai/config in memory. Readers of the contract hubs include
+// running MCP clients and dev scripts, even while another build is in progress.
 import * as esbuild from 'esbuild';
-import { rm } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import ts from 'typescript';
+import { isMainModule } from '../../skills-dev/octocode-dev/scripts/lib/entrypoint.mjs';
+import { publishOutputs } from '../../skills-dev/octocode-dev/scripts/package-build.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const require = createRequire(import.meta.url);
-// The workspace's own tsc, never a global one.
-const tscBin = require.resolve('typescript/bin/tsc');
+function check(diagnostics) {
+  const errors = diagnostics.filter(
+    d => d.category === ts.DiagnosticCategory.Error
+  );
+  if (errors.length)
+    throw new Error(
+      ts.formatDiagnostics(errors, {
+        getCanonicalFileName: name => name,
+        getCurrentDirectory: ts.sys.getCurrentDirectory,
+        getNewLine: () => ts.sys.newLine,
+      })
+    );
+}
 
-await rm('dist', { recursive: true, force: true });
+// Emit to the final paths so the declaration maps keep their relative sources.
+// Keep files separate: bundling the contract hubs hoists core's imports before
+// graph registration, which core then refuses as late.
+function compile(project) {
+  const config = ts.getParsedCommandLineOfConfigFile(
+    project,
+    {},
+    {
+      ...ts.sys,
+      onUnRecoverableConfigFileDiagnostic: error => check([error]),
+    }
+  );
+  check(config.errors);
+  const program = ts.createProgram(config.fileNames, config.options);
+  check(ts.getPreEmitDiagnostics(program));
+  const files = [];
+  const result = program.emit(undefined, (path, contents) =>
+    files.push({ path, contents })
+  );
+  check(result.diagnostics);
+  if (result.emitSkipped)
+    throw new Error(`No TypeScript output for ${project}`);
+  return files;
+}
 
-const shared = {
-  bundle: true,
-  platform: 'node',
-  format: 'esm',
-  target: 'node24',
-  // Mark all Node built-ins as external — no need to bundle them.
-  external: ['node:fs', 'node:os', 'node:path', 'node:process', 'fs', 'os', 'path'],
-  sourcemap: true,
-};
+export async function buildConfig(root) {
+  const dist = join(root, 'dist');
+  // Browser tools copy this self-contained entry directly.
+  const { outputFiles } = await esbuild.build({
+    absWorkingDir: root,
+    entryPoints: ['src/index.ts'],
+    outfile: 'dist/index.js',
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node24',
+    external: [
+      'node:fs',
+      'node:os',
+      'node:path',
+      'node:process',
+      'fs',
+      'os',
+      'path',
+    ],
+    sourcemap: true,
+    write: false,
+  });
+  publishOutputs(dist, [
+    ...outputFiles,
+    ...compile(join(root, 'tsconfig.build.json')),
+    ...compile(join(root, 'tsconfig.contracts.json')),
+  ]);
+}
 
-// Library entry: imported by Octocode packages.
-await esbuild.build({
-  ...shared,
-  entryPoints: ['src/index.ts'],
-  outfile: 'dist/index.js',
-});
-
-// Contract hub entry: thin re-export of @octocodeai/octocode-core so research-tool
-// surfaces import contracts from "@octocodeai/config/schema". Core (and
-// its Zod dependency) are marked external — never bundled here — so the source
-// of truth stays in octocode-core and the zero-dep dist/index.js is untouched.
-await esbuild.build({
-  ...shared,
-  external: [...shared.external, '@octocodeai/octocode-core', '@octocodeai/octocode-core/*', 'zod'],
-  entryPoints: ['src/contracts/schema.ts'],
-  outdir: 'dist/contracts',
-});
-
-// Generate TypeScript declarations (uses workspace tsc, not global PATH).
-execFileSync(process.execPath, [tscBin, '--emitDeclarationOnly', '--outDir', 'dist', '-p', 'tsconfig.build.json'], { stdio: 'inherit', cwd: __dirname });
-
-console.log('✓ @octocodeai/config built → dist/');
+if (isMainModule(import.meta.url)) {
+  await buildConfig(import.meta.dirname);
+  console.log('✓ @octocodeai/config built → dist/');
+}

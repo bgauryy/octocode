@@ -67,6 +67,26 @@ impl Scoped {
         kept
     }
 
+    /// A snippet has no path or parent module. Its only test sites are
+    /// Rust items gated in the supplied text. Use the same scan as a file,
+    /// giving the fallback parser a Rust extension without reading a path.
+    /// Count excluded sites as lines, since no file was scanned.
+    pub fn inline_filter(&self, parser: Option<&str>, source: &str) -> impl Fn(u32) -> bool {
+        let facts = (parser == Some("rust") && source.contains("cfg"))
+            .then(|| TestCodeIndex::facts(Path::new("content.rs"), source));
+        move |line| {
+            let test = facts
+                .as_ref()
+                .is_some_and(|facts| super::in_spans(&facts.test_lines, line));
+            let kept = self.keep.keeps(test);
+            if !kept {
+                self.lines
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            kept
+        }
+    }
+
     /// [`Self::keeps`] uncounted: for a pass that repeats one that counted.
     pub fn sides(&self, path: &Path, line: u32) -> bool {
         self.keep.keeps(self.index.is_test_line(path, line))

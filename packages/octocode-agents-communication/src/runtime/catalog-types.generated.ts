@@ -11,12 +11,12 @@ export type SendMessageInput = ({
  */
 to?: string
 /**
- * Snapshot current subscribers; excludes to.
+ * Current subscribers only. Omit to.
  */
 topic?: string
 parts: Parts
 /**
- * Require a final result from each recipient.
+ * Each recipient owes a final reply.
  */
 replyRequired?: boolean
 key?: Key
@@ -26,7 +26,14 @@ wake?: Wake
 contextId?: ContextId
 } & SendMessageInput1)
 /**
- * Ordered content. Data is opaque; no automatic actions.
+ * Part label only.
+ *
+ * This interface was referenced by `CatalogTypes`'s JSON-Schema
+ * via the `definition` "intent".
+ */
+export type Intent = ("notice" | "offer" | "request" | "question" | "answer" | "proposal" | "challenge" | "decision" | "handoff" | "progress" | "blocker" | "alert" | "correction" | "evidence" | "summary")
+/**
+ * Optional intent labels opaque content.
  *
  * @minItems 1
  *
@@ -36,10 +43,11 @@ contextId?: ContextId
 export type Parts = ({
 [k: string]: unknown | undefined
 } & {
+intent?: Intent
 text?: string
 data?: unknown
 /**
- * Reference only; never fetched automatically.
+ * Never auto-fetched.
  */
 url?: string
 mediaType?: string
@@ -67,7 +75,7 @@ export type TtlMs = number
  */
 export type Reasoning = string
 /**
- * action may wake an idle recipient; passive waits for a host boundary. Default: action for requests, passive for notices.
+ * Requests default to action (may wake). Notices default to passive (next host event).
  *
  * This interface was referenced by `CatalogTypes`'s JSON-Schema
  * via the `definition` "wake".
@@ -382,6 +390,26 @@ session: string
 modelCalls: 0
 } | DispatchOutcome)
 /**
+ * Hook settings to merge into the host configuration.
+ *
+ * This interface was referenced by `CatalogTypes`'s JSON-Schema
+ * via the `definition` "HostConfigResult".
+ */
+export type HostConfigResult = ({
+version?: 1
+hooks: {
+[k: string]: {
+[k: string]: unknown | undefined
+}[] | undefined
+}
+} | {
+"octocode-agents-communication": {
+[k: string]: {
+[k: string]: unknown | undefined
+}[] | undefined
+}
+})
+/**
  * All leases acquired, or none and the conflict.
  *
  * This interface was referenced by `CatalogTypes`'s JSON-Schema
@@ -559,7 +587,6 @@ SubscriptionRemovedData: SubscriptionRemovedData
 AttachmentCreatedData: AttachmentUpdatedData
 AttachmentUpdatedData: AttachmentUpdatedData
 DeliveryCreatedData: DeliveryAcknowledgedData
-DeliveryClaimedData: DeliveryClaimedData
 DeliveryAcknowledgedData: DeliveryAcknowledgedData
 DispatchStagedData: DispatchReadyData
 DispatchSubmittedData: DispatchReadyData
@@ -583,7 +610,7 @@ export interface JoinInput {
  */
 name: string
 /**
- * Your provider/host label; preserve it in caller metadata on each tool call.
+ * Your provider/host label; any supplied caller metadata must match this binding.
  */
 vendor: string
 /**
@@ -690,6 +717,7 @@ after?: string
  * via the `definition` "InboxInput".
  */
 export interface InboxInput {
+intent?: Intent
 /**
  * Cursor from next.input.
  */
@@ -759,6 +787,7 @@ export interface DbInfoInput {
  * via the `definition` "InboxWaitInput".
  */
 export interface InboxWaitInput {
+intent?: Intent
 /**
  * Maximum wait in milliseconds.
  */
@@ -1263,6 +1292,7 @@ name: string
 vendor: string
 vendorSession?: string
 expiresAt: number
+hints?: string[]
 }
 /**
  * Presence renewed.
@@ -1483,8 +1513,10 @@ path: string
 }
 owner: {
 id: string
+agentId: string
 name: string
 vendor: string
+task: string
 expiresAt: number
 }
 retryAfterMs: number
@@ -1816,20 +1848,12 @@ export interface HostHookResult {
 continue?: true
 additional_context?: string
 hookSpecificOutput?: HookSpecificOutput
+injectSteps?: {
+systemMessage: {
+systemMessage: string
 }
-/**
- * Hook settings to merge into the host configuration.
- *
- * This interface was referenced by `CatalogTypes`'s JSON-Schema
- * via the `definition` "HostConfigResult".
- */
-export interface HostConfigResult {
-version?: 1
-hooks: {
-[k: string]: {
-[k: string]: unknown | undefined
-}[] | undefined
-}
+}[]
+decision?: "allow"
 }
 /**
  * The registered document; created false for an identical retry.
@@ -2362,14 +2386,6 @@ messageId: number
 }
 /**
  * This interface was referenced by `CatalogTypes`'s JSON-Schema
- * via the `definition` "DeliveryClaimedData".
- */
-export interface DeliveryClaimedData {
-messageId: number
-owner: string
-}
-/**
- * This interface was referenced by `CatalogTypes`'s JSON-Schema
  * via the `definition` "dispatchData".
  *
  * This interface was referenced by `CatalogTypes`'s JSON-Schema
@@ -2654,7 +2670,6 @@ export interface RecordData {
   'attachment.created': CatalogTypes['AttachmentCreatedData'];
   'attachment.updated': CatalogTypes['AttachmentUpdatedData'];
   'delivery.created': CatalogTypes['DeliveryCreatedData'];
-  'delivery.claimed': CatalogTypes['DeliveryClaimedData'];
   'delivery.acknowledged': CatalogTypes['DeliveryAcknowledgedData'];
   'dispatch.staged': CatalogTypes['DispatchStagedData'];
   'dispatch.submitted': CatalogTypes['DispatchSubmittedData'];

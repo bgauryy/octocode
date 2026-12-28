@@ -196,6 +196,23 @@ fn located(xml: &str) -> Located {
     found
 }
 
+/// The artifactId and version a project's POM in its repository states: its
+/// own version, else the one it inherits from its parent. `None` for one it
+/// does not state as text (a `${…}` property), and for both in XML that is
+/// not read (a DOCTYPE or entity).
+pub(in crate::artifact) fn coordinate(xml: &str) -> (Option<String>, Option<String>) {
+    if patterns::doctype().is_match(xml) {
+        return (None, None);
+    }
+    let xml = patterns::comment().replace_all(xml, "");
+    let stated = |text: String| (!text.is_empty() && !text.contains("${")).then_some(text);
+    let name = child_block(&xml, "artifactId").map(|name| name.trim().to_owned());
+    (
+        name.and_then(stated),
+        located(&xml).version.and_then(stated),
+    )
+}
+
 /// A POM's text, comments removed. Enrichment is best-effort: a missing POM
 /// or suspicious XML (a DOCTYPE or entity) is no text instead of failing a
 /// lookup that already resolved.

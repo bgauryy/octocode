@@ -4,9 +4,8 @@
 
 use super::anchor::Position;
 use super::failure::{
-    ALIAS_RECOVERY_FAILED, IMPORTER_REQUEST_FAILED, LspFailure, RequestFailures,
-    mark_diagnostics_unpublished, no_answer, partial_with_related_rerun, quoted_paths, shown_paths,
-    text_search_lead,
+    IMPORTER_REQUEST_FAILED, LspFailure, RequestFailures, mark_diagnostics_unpublished, no_answer,
+    partial_with_related_rerun, quoted_paths, shown_paths, text_search_lead,
 };
 use super::heritage;
 use super::importers::{self, Importers, WindowRequest};
@@ -14,21 +13,23 @@ use super::locations::{
     RECOVERED_ALIAS, items_payload, locations, public_hover, public_range, public_workspace_symbol,
     salted_items_payload, salted_locations, snapshot_changed,
 };
+use super::quoted::DeclaringFiles;
 use super::recovery::{
     AliasSearch, get_counted_locations, get_locations, get_spelled_locations, recover_aliases,
-    resolve_definition_chain, snippet_identity,
+    recover_other_builds, resolve_definition_chain, snippet_identity,
 };
 use super::render::uri_to_path;
 use super::render::{into_items, items};
 use super::scope::Scope;
-use super::source::{SourceCache, filter_authorized_items};
+use super::source::{PathGate, SourceCache};
 use super::walk::{HierarchyRequest, ImporterRecovery, hierarchy};
 use super::{LspSearchQuery, Op};
 use super::{Readiness, cancellable};
 use crate::lsp_search::lsp_search_query;
-use octocode_engine::lsp::client::{LocationRequest, NativeLspClient, SnippetReadPolicy};
-use octocode_engine::lsp::config::{
-    directory_languages, directory_representative, representative_source_for,
+use octocode_lsp::client::{LocationRequest, NativeLspClient, SnippetReadPolicy};
+use octocode_lsp::config::{
+    directory_languages_with_options, directory_representative_with_options,
+    representative_source_for,
 };
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
@@ -42,6 +43,7 @@ mod hierarchy;
 mod index_answer;
 mod lookups;
 mod reexport;
+pub(super) use reexport::is_import_site;
 mod references;
 use diagnostics::anchor_diagnostics;
 pub(super) use diagnostics::{dedupe_diagnostics, diagnostic_items};
@@ -49,16 +51,18 @@ pub(super) use gaps::verify_answer_gaps;
 #[cfg(test)]
 pub(super) use lookups::SEARCHED_MEMBERS;
 pub(super) use lookups::WorkspaceSymbols;
-pub(super) use lookups::directory_members;
+pub(super) use lookups::directory_members_with_options;
+pub(in crate::lsp_search) use lookups::rank_workspace_symbols;
+pub(super) use lookups::uses_exclusive_document_set;
 use lookups::*;
 
 /// Label for references found from a verified importer anchor.
 const RECOVERED_IMPORTER: &str = "recoveredImporter";
 
-pub(super) const PUSH_DIAGNOSTICS_WAIT_MS: u32 = 1_500;
+pub(super) const DOCUMENT_DIAGNOSTICS_WAIT_MS: u32 = 1_500;
 
-/// How long an empty anchored answer, or one whose document this request
-/// opened, waits for the file's diagnostics. Without a report the row says
+/// Base wait for the diagnostics of an empty anchored answer or a newly
+/// opened file (see `anchor_diagnostics`). Without a report the row says
 /// they are unavailable; it never reads as free of errors.
 const ANCHOR_DIAGNOSTICS_WAIT_MS: u32 = 1_000;
 
@@ -85,13 +89,13 @@ const SCAN_ONLY: octocode_runtime_base::response::paging::PartialReason =
 enum Implemented {
     /// The server's answer, with the heritage scan when it was kept beside it.
     Server {
-        found: Vec<octocode_engine::lsp::types::LspCodeSnippet>,
+        found: Vec<octocode_lsp::types::LspCodeSnippet>,
         scan: Option<heritage::HeritageScan>,
     },
     /// The heritage scan, with the note that labels it and the files it
     /// could not read.
     Scan {
-        found: Vec<octocode_engine::lsp::types::LspCodeSnippet>,
+        found: Vec<octocode_lsp::types::LspCodeSnippet>,
         note: String,
         unread: Vec<String>,
     },
@@ -161,9 +165,9 @@ fn mark_scan_answer(
 /// its file spans its line (servers locate an implementation at its name or
 /// over its whole declaration).
 pub(super) fn scan_only(
-    found: &[octocode_engine::lsp::types::LspCodeSnippet],
+    found: &[octocode_lsp::types::LspCodeSnippet],
     scan: heritage::HeritageScan,
-) -> (Vec<octocode_engine::lsp::types::LspCodeSnippet>, String) {
+) -> (Vec<octocode_lsp::types::LspCodeSnippet>, String) {
     let file = |uri: &str| super::scope::canonical_uri(uri);
     let answered = found
         .iter()
@@ -190,7 +194,7 @@ pub(super) fn scan_only(
 
 /// A heritage-scan declaration as a row of the answer, labelled with the
 /// source that read it.
-pub(super) fn scan_row(snippet: &octocode_engine::lsp::types::LspCodeSnippet) -> Value {
+pub(super) fn scan_row(snippet: &octocode_lsp::types::LspCodeSnippet) -> Value {
     let mut value = serde_json::to_value(snippet).unwrap_or(Value::Null);
     value["source"] = json!(SCAN_SOURCE);
     value
@@ -199,10 +203,7 @@ pub(super) fn scan_row(snippet: &octocode_engine::lsp::types::LspCodeSnippet) ->
 /// Flag an `implementation` row incomplete when `extra` scan declarations
 /// stand beside the answer. Each row's `source` and `partialReasons` state
 /// it; the reason's meaning lives in the contract.
-pub(super) fn flag_scan_only(
-    row: &mut Value,
-    extra: &[octocode_engine::lsp::types::LspCodeSnippet],
-) {
+pub(super) fn flag_scan_only(row: &mut Value, extra: &[octocode_lsp::types::LspCodeSnippet]) {
     if !extra.is_empty() && row.get("errorCode").is_none() {
         octocode_runtime_base::response::paging::mark_partial(row, SCAN_ONLY, &[]);
     }
@@ -272,6 +273,7 @@ impl Operation<'_, '_> {
         let (client, path, line, cancel, query) =
             (self.client, self.path, self.line, self.cancel, self.query);
         let anchor_opened = self.anchor_opened;
+        let (paths, security) = (self.sources.policy(), self.security);
         let anchored = !matches!(
             lsp_search_query::op(self.query),
             Op::DocumentSymbols | Op::WorkspaceSymbol | Op::Diagnostic
@@ -293,7 +295,7 @@ impl Operation<'_, '_> {
         if opened_by_text {
             let reason = if client.is_indexing() {
                 octocode_runtime_base::response::paging::PartialReason::LanguageServerIndexing
-            } else if octocode_engine::lsp::clangd_database::reads_compile_database(
+            } else if octocode_lsp::clangd_database::reads_compile_database(
                 client.config(),
                 std::path::Path::new(path)
                     .parent()
@@ -328,12 +330,14 @@ impl Operation<'_, '_> {
                 anchor_diagnostics(client, path, cancel, (empty, anchor_opened)).await?;
             // No report states `unavailable`: a row without its analysis
             // context would read as one whose document has no errors.
-            super::analysis_context::annotate_diagnostics(
+            super::analysis_context::annotate_judged(
                 &mut row,
                 query,
-                diagnostics.as_ref(),
-                line + 1,
-            );
+                diagnostics,
+                (path, line + 1),
+                (&mut SourceCache::new(paths), security),
+            )
+            .await;
         }
         Ok(row)
     }
@@ -393,7 +397,7 @@ impl Operation<'_, '_> {
                         .get_document_symbols_settled(self.path.to_owned(), content),
                 )
                 .await??;
-                super::symbol_cache::received(&symbols, None);
+                super::symbol_cache::received(std::sync::Arc::clone(&symbols), None);
                 Ok(outline_row(
                     query,
                     std::sync::Arc::unwrap_or_clone(symbols),

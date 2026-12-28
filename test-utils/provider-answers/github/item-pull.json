@@ -234,7 +234,7 @@
     "url": "https://api.github.com/graphql",
     "accept": "application/vnd.github+json",
     "body": {
-     "query": "query($owner:String!,$repo:String!,$number:Int!,$files:Int!){ repository(owner:$owner,name:$repo){ pullRequest(number:$number){ number title url state isDraft author { login } baseRefName baseRefOid headRefName headRefOid createdAt updatedAt closedAt mergedAt mergedBy { login } mergeCommit { oid } comments { totalCount } changedFiles additions deletions commitsCount: commits { totalCount } reviewThreads { totalCount } files(first:$files){ pageInfo{ hasNextPage endCursor } nodes{ path additions deletions changeType } } } } }",
+     "query": "query($owner:String!,$repo:String!,$number:Int!,$files:Int!){ repository(owner:$owner,name:$repo){ pullRequest(number:$number){ number title state author { login } baseRefOid headRefOid mergedAt mergeCommit { oid } changedFiles files(first:$files){ pageInfo{ hasNextPage endCursor } nodes{ path additions deletions changeType } } } } }",
      "variables": {
       "owner": "octocat",
       "repo": "Hello-World",
@@ -250,40 +250,22 @@
      "application/json; charset=utf-8"
     ]
    ],
-   "digest": "sha256:b292653578c18f946f731081bffc30a1c4f86b50411ff6d2867e1452b7c39e63",
+   "digest": "sha256:a3c4e5d8b0f2cd7c555718dc7e256c37cfab04f40dacffbdd0e9e937b1136a7f",
    "body": {
     "data": {
      "repository": {
       "pullRequest": {
        "number": 1,
        "title": "Edited README via GitHub",
-       "url": "https://github.com/octocat/Hello-World/pull/1",
        "state": "CLOSED",
-       "isDraft": false,
        "author": {
         "login": "unoju"
        },
-       "baseRefName": "master",
        "baseRefOid": "553c2077f0edc3d5dc5d17262f6aa498e69d6f8e",
-       "headRefName": "patch-1",
        "headRefOid": "7044a8a032e85b6ab611033b2ac8af7ce85805b2",
-       "createdAt": "2011-05-09T19:10:00Z",
-       "updatedAt": "2026-11-10T21:37:53Z",
-       "closedAt": "2011-05-18T20:00:25Z",
        "mergedAt": null,
        "mergeCommit": null,
-       "comments": {
-        "totalCount": 2494
-       },
        "changedFiles": 1,
-       "additions": 6,
-       "deletions": 1,
-       "commitsCount": {
-        "totalCount": 1
-       },
-       "reviewThreads": {
-        "totalCount": 32
-       },
        "files": {
         "pageInfo": {
          "hasNextPage": false,
@@ -304,26 +286,12 @@
    },
    "unread": [
     "data.repository.pullRequest.title",
-    "data.repository.pullRequest.url",
     "data.repository.pullRequest.author.login",
-    "data.repository.pullRequest.baseRefName",
-    "data.repository.pullRequest.headRefName",
-    "data.repository.pullRequest.createdAt",
-    "data.repository.pullRequest.updatedAt",
-    "data.repository.pullRequest.closedAt",
-    "data.repository.pullRequest.comments.totalCount",
     "data.repository.pullRequest.files.nodes[*].changeType"
    ],
    "unreadReasons": {
     "data.repository.pullRequest.title": "Lean default row (owner decision 2026-11-11): a read that names `sections` answers with them under `number`, `state` and `headCommitSha`; the pull request's header is the summary read (the same call without `sections`), which github/item-pull-summary.carried checks.",
-    "data.repository.pullRequest.url": "Lean default row (owner decision 2026-11-11): a read that names `sections` answers with them under `number`, `state` and `headCommitSha`; the pull request's header is the summary read (the same call without `sections`), which github/item-pull-summary.carried checks.",
     "data.repository.pullRequest.author.login": "Lean default row (owner decision 2026-11-11): a read that names `sections` answers with them under `number`, `state` and `headCommitSha`; the pull request's header is the summary read (the same call without `sections`), which github/item-pull-summary.carried checks.",
-    "data.repository.pullRequest.baseRefName": "Lean default row (owner decision 2026-11-11): a read that names `sections` answers with them under `number`, `state` and `headCommitSha`; the pull request's header is the summary read (the same call without `sections`), which github/item-pull-summary.carried checks.",
-    "data.repository.pullRequest.headRefName": "Lean default row (owner decision 2026-11-11): a read that names `sections` answers with them under `number`, `state` and `headCommitSha`; the pull request's header is the summary read (the same call without `sections`), which github/item-pull-summary.carried checks.",
-    "data.repository.pullRequest.createdAt": "Lean default row (owner decision 2026-11-11): a read that names `sections` answers with them under `number`, `state` and `headCommitSha`; the pull request's header is the summary read (the same call without `sections`), which github/item-pull-summary.carried checks.",
-    "data.repository.pullRequest.updatedAt": "Lean default row (owner decision 2026-11-11): a read that names `sections` answers with them under `number`, `state` and `headCommitSha`; the pull request's header is the summary read (the same call without `sections`), which github/item-pull-summary.carried checks.",
-    "data.repository.pullRequest.closedAt": "Lean default row (owner decision 2026-11-11): a read that names `sections` answers with them under `number`, `state` and `headCommitSha`; the pull request's header is the summary read (the same call without `sections`), which github/item-pull-summary.carried checks.",
-    "data.repository.pullRequest.comments.totalCount": "Lean default row (owner decision 2026-11-11): a read that names `sections` answers with them under `number`, `state` and `headCommitSha`; the pull request's header is the summary read (the same call without `sections`), which github/item-pull-summary.carried checks.",
     "data.repository.pullRequest.files.nodes[*].changeType": "Shown as the file row's one-letter status (`M` for MODIFIED, as `[*].status` was for the REST read), which a text match cannot find."
    }
   }

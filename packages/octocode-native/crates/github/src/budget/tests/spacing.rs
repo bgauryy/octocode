@@ -37,7 +37,7 @@ fn spacing_ms(waits: &ClientWaits) -> u64 {
     waits
         .summed()
         .iter()
-        .filter(|wait| wait.kind == octocode_contract_base::ClientWaitKind::Spacing)
+        .filter(|wait| wait.kind == ClientWaitKind::Spacing)
         .map(|wait| wait.ms.unsigned_abs())
         .sum()
 }
@@ -123,16 +123,11 @@ async fn search_starts_within_quota_burst() {
     let (budget, state) = limited(quota_paced());
     state.report_quota(Group::Search.bucket(), Duration::from_millis(150));
     let deadline = Instant::now() + Duration::from_secs(5);
-    let started = Instant::now();
     for _ in 0..3 {
-        let _admission = admit(&state, &budget, Group::Search, deadline)
+        let _admission = admit(&state, &budget, Group::Search, without_spacing(deadline))
             .await
-            .expect("admitted");
+            .expect("covered start must need no spacing");
     }
-    assert!(
-        started.elapsed() < Duration::from_millis(290),
-        "covered searches must not wait for two reported-spacing intervals"
-    );
 }
 
 /// Without a quota-paced config, a reported search quota spaces nothing.

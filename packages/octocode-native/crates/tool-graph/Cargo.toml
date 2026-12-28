@@ -30,11 +30,16 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 memchr = { workspace = true }
+foldhash = { workspace = true }
+simdutf8 = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }
-# artifactSearch reads `.cargo_vcs_info.json` from a `.crate` archive (already in the lockfile via the CLI).
+# DEFLATE compression for graph blocks and checkpoints (already in the lockfile via the CLI).
 flate2 = { workspace = true }
 octocode-engine = { path = "../engine" }
+octocode-syntax = { path = "../syntax", default-features = false }
+octocode-security = { path = "../security" }
+octocode-lsp = { path = "../lsp", default-features = false }
 octocode-tools-shared = { path = "../tools-shared" }
 
 [dev-dependencies]

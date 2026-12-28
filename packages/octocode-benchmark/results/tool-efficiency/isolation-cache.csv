@@ -1,0 +1,65 @@
+build,condition,trial,step,selector,page1,page2,page3,requests,missing,elapsedMs,workers
+original,control,1,1,default,25,4,26,55,0,5470,
+original,control,1,2,default,2,2,2,6,0,858,
+original,control,1,3,literal,2,2,2,6,0,834,
+original,control,1,4,default,2,2,2,6,0,810,
+original,control,1,5,default,2,2,2,6,0,767,
+original,control,1,6,default,2,2,2,6,0,856,
+original,control,2,1,default,25,4,26,55,0,5533,
+original,control,2,2,default,2,2,2,6,0,868,
+original,control,2,3,literal,2,2,2,6,0,857,
+original,control,2,4,default,2,2,2,6,0,850,
+original,control,2,5,default,2,2,2,6,0,894,
+original,control,2,6,default,2,2,2,6,0,917,
+original,control,3,1,default,25,4,26,55,0,5270,
+original,control,3,2,default,2,2,2,6,0,824,
+original,control,3,3,literal,2,2,2,6,0,685,
+original,control,3,4,default,2,2,2,6,0,671,
+original,control,3,5,default,2,2,2,6,0,667,
+original,control,3,6,default,2,2,2,6,0,700,
+original,control,4,1,default,25,4,26,55,0,4298,
+original,control,4,2,default,2,2,2,6,0,693,
+original,control,4,3,literal,2,2,2,6,0,691,
+original,control,4,4,default,2,2,2,6,0,711,
+original,control,4,5,default,2,2,2,6,0,748,
+original,control,4,6,default,2,2,2,6,0,835,
+original,control,5,1,default,25,4,26,55,0,4835,1 1 1
+original,control,5,2,default,2,2,2,6,0,785,1 1 1
+original,control,5,3,literal,2,2,2,6,0,673,1 1 1
+original,control,5,4,default,2,2,2,6,0,694,1 1 1
+original,control,5,5,default,2,2,2,6,0,699,1 1 1
+original,control,6,1,default,25,4,26,55,0,5033,2 2 2
+original,control,6,2,default,2,2,2,6,0,701,2 2 2
+original,control,6,3,literal,2,2,2,6,0,674,2 2 2
+original,control,6,4,default,2,2,2,6,0,672,2 2 2
+original,control,6,5,default,2,2,2,6,0,732,2 2 2
+original,control,7,1,default,25,4,26,55,0,4800,3 3 3
+original,control,7,2,default,2,2,2,6,0,793,3 3 3
+original,control,7,3,literal,2,2,2,6,0,650,3 3 3
+original,control,7,4,default,2,2,2,6,0,676,3 3 3
+original,control,7,5,default,2,2,2,6,0,688,3 3 3
+original,control,8,1,default,25,4,26,55,0,4898,4 4 4
+original,control,8,2,default,2,2,2,6,0,772,4 4 4
+original,control,8,3,literal,2,2,2,6,0,663,4 4 4
+original,control,8,4,default,2,2,2,6,0,653,4 4 4
+original,control,8,5,default,2,2,2,6,0,673,4 4 4
+original,two interrupted workers,9,1,default,25,4,26,55,0,4301,5 5 5
+original,two interrupted workers,9,2,default,22,4,26,52,0,4157,6 7 7
+original,two interrupted workers,9,3,literal,22,2,2,26,0,2213,7 7 7
+original,two interrupted workers,9,4,default,2,2,2,6,0,653,7 7 7
+original,private cleanup,10,1,default,25,4,26,55,0,16196,8 8 8
+original,private cleanup,10,2,default,2,2,2,6,0,5869,8 8 8
+original,private cleanup,10,3,literal,2,2,2,6,0,1885,8 8 8
+original,private cleanup,10,4,default,2,2,2,6,0,1692,8 8 8
+final,private cleanup,11,1,default,25,4,26,55,0,12118,9 9 9
+final,private cleanup,11,2,default,2,2,2,6,0,4454,9 9 9
+final,private cleanup,11,3,literal,2,2,2,6,0,1053,9 9 9
+final,private cleanup,11,4,default,2,2,2,6,0,1151,9 9 9
+final,private cleanup,12,1,default,25,4,26,55,0,15662,10 10 10
+final,private cleanup,12,2,default,2,2,2,6,0,5266,10 10 10
+final,private cleanup,12,3,literal,2,2,2,6,0,1227,10 10 10
+final,private cleanup,12,4,default,2,2,2,6,0,1309,10 10 10
+final,private cleanup,13,1,default,25,4,26,55,0,14340,11 11 11
+final,private cleanup,13,2,default,2,2,2,6,0,4689,11 11 11
+final,private cleanup,13,3,literal,2,2,2,6,0,1491,11 11 11
+final,private cleanup,13,4,default,2,2,2,6,0,1525,11 11 11

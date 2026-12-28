@@ -1,8 +1,8 @@
-//! astSearch pages by bytes: with no count asked, a page fills the response
+//! structureSearch pages by bytes: with no count asked, a page fills the response
 //! window (never past it, so the response layer never splits it), a walk
 //! reaches every item exactly once, and totals agree on every page. An
 //! explicit count is honored exactly.
-use super::{AstSearchQuery, execute_ast};
+use super::{CodeShape, execute_ast};
 use octocode_runtime_base::execution::cancel::NeverCancel;
 
 use octocode_runtime_base::id::ToolId;
@@ -31,17 +31,16 @@ pub(super) fn walk_within(
     rows: fn(&Value) -> Vec<String>,
     window: usize,
 ) -> Vec<Value> {
-    let (paths, security) = simple_policy(root);
+    let (paths, _) = simple_policy(root);
     let mut outputs = Vec::new();
-    checks::walker::walk("astSearch", json!({"queries":[row]}), |call| {
-        let input = opened_input(ToolId::AstSearch, call);
+    checks::walker::walk("structureSearch", json!({"queries":[row]}), |call| {
+        let input = opened_input(ToolId::StructureSearch, call);
         let row = &input["queries"][0];
-        let query: AstSearchQuery = serde_json::from_value(row.clone()).expect("typed row");
+        let query: CodeShape = serde_json::from_value(row.clone()).expect("typed row");
         let out = execute_ast(
             octocode_runtime_base::test_support::BUILD_IDENTITY,
             &query,
             &paths,
-            &security,
             &NeverCancel,
             Some(window),
         )
@@ -53,7 +52,7 @@ pub(super) fn walk_within(
         }
         let page = checks::Page {
             output: octocode_runtime_base::test_support::published(
-                octocode_runtime_base::id::ToolId::AstSearch,
+                octocode_runtime_base::id::ToolId::StructureSearch,
                 &out,
             ),
             rows: rows(&out),
@@ -130,7 +129,7 @@ pub(super) fn symbol_rows(out: &Value) -> Vec<String> {
 /// ([`octocode_runtime_base::response::hoist::apply_on`]).
 pub(super) fn stated(out: &Value) -> Value {
     let mut data = out.as_object().cloned().unwrap_or_default();
-    octocode_runtime_base::response::hoist::apply_on(ToolId::AstSearch, &mut data);
+    octocode_runtime_base::response::hoist::apply_on(ToolId::StructureSearch, &mut data);
     Value::Object(data)
 }
 
@@ -350,14 +349,13 @@ fn a_syntax_tree_page_reuses_its_walk_and_past_the_end_is_out_of_range() {
     let root = Fixture::new();
     let file = root.0.join("tree.ts");
     root.write("tree.ts", numbered_functions(300));
-    let (paths, security) = simple_policy(&root.0);
+    let (paths, _) = simple_policy(&root.0);
     let run = |row: Value| {
-        let query: AstSearchQuery = serde_json::from_value(row).expect("typed row");
+        let query: CodeShape = serde_json::from_value(row).expect("typed row");
         execute_ast(
             octocode_runtime_base::test_support::BUILD_IDENTITY,
             &query,
             &paths,
-            &security,
             &NeverCancel,
             Some(WINDOW),
         )
@@ -381,7 +379,7 @@ fn a_syntax_tree_page_reuses_its_walk_and_past_the_end_is_out_of_range() {
     );
     assert_eq!(second["pagination"]["offset"], length, "{second}");
     let mut past = next;
-    past["page"] = json!(pages + 5);
+    past["rowOffset"] = json!(total + 5);
     let out = run(past);
     assert!(out.get("errorCode").is_none(), "{out}");
     assert_eq!(out["nodes"], json!([]), "{out}");
@@ -437,7 +435,7 @@ fn a_match_walk_with_matches_states_no_prefilter_count() {
     }
 }
 
-/// astSearch has one engine: no match page states it.
+/// structureSearch has one engine: no match page states it.
 #[test]
 fn a_match_page_states_no_engine_name() {
     let root = Fixture::new();

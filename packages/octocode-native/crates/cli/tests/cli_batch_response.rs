@@ -1,14 +1,9 @@
 use crate::support;
-use octocode_test_support::json_fixture;
 use serde_json::json;
 use support::Workspace;
 
-fn search(root: &str, extra: serde_json::Value) -> serde_json::Value {
-    let mut query = json!({"path":root,"matchString": ["needle"]});
-    for (key, value) in extra.as_object().unwrap() {
-        query[key] = value.clone();
-    }
-    query
+fn search(root: &str) -> serde_json::Value {
+    json!({"rgCommand": format!("rg -i needle '{root}'")})
 }
 
 #[tokio::test]
@@ -16,7 +11,7 @@ async fn cli_exit_is_two_when_any_batch_row_is_rejected() {
     let workspace = Workspace::new();
     let file = workspace.write("src/a.txt", "needle\n");
     let root = file.parent().unwrap().to_string_lossy().into_owned();
-    let input = json!({"queries":[search(&root, json!({})), search(&root, json_fixture(r#"{"serchText": "x"}"#))]});
+    let input = json!({"queries":[search(&root), {"rgCommand": "rg x", "serchText": "x"}]});
     let output = workspace
         .cli()
         .args(["localSearch", &input.to_string(), "--json"])
@@ -50,7 +45,7 @@ fn cli_pages_follow_only_the_cursor_across_processes() {
         .unwrap()
         .to_string_lossy()
         .into_owned();
-    let query = search(&root, json!({}));
+    let query = search(&root);
     let mut input = json!({"queries":[query],"responseChars":4000});
     let mut files = Vec::new();
     let mut pages = 0;

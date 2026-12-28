@@ -55,13 +55,13 @@ fn unfinished_patch_pages_open_with_a_per_file_summary() {
         );
         row.get("fileSummary").cloned()
     };
+    // The first hunk lacks one context line despite matching the change totals.
     assert_eq!(
         summary(json!({}), Some(50)),
         Some(json_fixture(
             r#"[
-                {
-                    "src/": ["M +2 -1 2 hunks a.rs", "A +900 -0 !tooLarge b.rs"]
-                },
+                "M +2 -1 2 hunks !truncated src/a.rs",
+                "A +900 -0 !tooLarge src/b.rs",
                 "R +1 -0 1 hunk README.md <- OLD.md"
             ]"#
         ))
@@ -99,13 +99,104 @@ fn a_summarized_page_states_status_and_counts_once() {
     assert!(!shown.is_empty(), "{row}");
     for file in shown {
         assert!(file.get("path").is_some(), "{file}");
-        for repeated in ["status", "additions", "deletions"] {
+        for repeated in ["status", "additions", "deletions", "change"] {
             assert!(
                 file.get(repeated).is_none(),
                 "{repeated} repeats the summary: {row}"
             );
         }
     }
+}
+
+/// A file can start several windows after its change and rename were
+/// listed. Keep every patch segment at its path, with one inventory for
+/// the entire file page, including unambiguous rename evidence.
+#[test]
+fn summarized_patch_walk_keeps_each_change_once() {
+    let files = vec![
+        json!({"filename":"first.rs","status":"added","additions":1,"deletions":0,
+               "patch":format!("@@ -0,0 +1 @@\n+{}", "a".repeat(300))}),
+        json!({"filename":"last.rs","status":"renamed","previous_filename":"old.rs",
+               "additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-old\n+new"}),
+    ];
+    let mut joined = HashMap::<String, String>::new();
+    let mut fields = json!({"sections":["files","patches"]});
+    loop {
+        let mut row = json!({});
+        let mut pagination = Map::new();
+        let query = with_budget(patch_request(fields.clone()), 180);
+        shape_pr_files(
+            &mut row,
+            &mut pagination,
+            files.clone(),
+            WindowState::COMPLETE,
+            &query,
+            true,
+            None,
+        );
+        if fields.get("offset").is_none() {
+            assert_eq!(
+                row["fileSummary"],
+                json!([
+                    "A +1 -0 1 hunk first.rs",
+                    "R +1 -1 1 hunk last.rs <- old.rs"
+                ]),
+                "{row}"
+            );
+        } else {
+            assert!(row.get("fileSummary").is_none(), "{row}");
+        }
+        for file in row["files"].as_array().expect("patch rows") {
+            assert!(file.get("change").is_none(), "{row}");
+            assert!(file.get("previousPath").is_none(), "{row}");
+            joined
+                .entry(file["path"].as_str().unwrap().to_owned())
+                .or_default()
+                .push_str(file["patch"].as_str().unwrap());
+        }
+        let span = &pagination["patches"];
+        if span["hasMore"] != true {
+            break;
+        }
+        fields["offset"] = span["nextOffset"].clone();
+        assert!(fields["offset"].as_u64() > span["offset"].as_u64());
+    }
+    assert_eq!(
+        joined["first.rs"],
+        format!("@@ -0,0 +1 @@\n1 +{}", "a".repeat(300))
+    );
+    assert_eq!(joined["last.rs"], "@@ -1 +1 @@\n1 -old\n1 +new");
+}
+
+/// A continuation can fit both remaining rows exactly. Charging again for
+/// their changes would force an unnecessary third request.
+#[test]
+fn summarized_patch_walk_budgets_only_the_published_headers() {
+    let files = vec![file("a.rs", "a"), file("b.rs", "b"), file("c.rs", "c")];
+    let expected = json!([{"path":"b.rs","patch":"b"}, {"path":"c.rs","patch":"c"}]);
+    let budget = expected
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| octocode_engine::json_size::utf16_units(file).unwrap() + 1)
+        .sum();
+    let query = with_budget(
+        patch_request(json!({"sections":["patches"],"offset":1})),
+        budget,
+    );
+    let mut row = json!({});
+    let mut pagination = Map::new();
+    shape_pr_files(
+        &mut row,
+        &mut pagination,
+        files,
+        WindowState::COMPLETE,
+        &query,
+        true,
+        None,
+    );
+    assert_eq!(pagination["patches"]["hasMore"], false, "{row}");
+    assert_eq!(row["files"], expected);
 }
 
 /// (PR microsoft/TypeScript#51387 file page 6 at a 40k page): a
@@ -124,7 +215,8 @@ fn first_window_reserves_patchless_rows_and_summary() {
         })
         .collect::<Vec<_>>();
     files.extend((0..4).map(|i| {
-        let patch = format!("@@ -1,900 +1,900 @@\n{}", "-old line of code here\n+new line of code here\n".repeat(450));
+        // Distinct patches: an identical one is delivered once.
+        let patch = format!("@@ -1,900 +1,900 @@\n{}", format!("-old line {i} of code here\n+new line {i} of code here\n").repeat(450));
         json!({"filename":format!("src/big{i}.ts"),"status":"modified","additions":450,"deletions":450,"sha":"2","patch":patch})
     }));
     let mut query = patch_request(json!({}));
@@ -142,22 +234,17 @@ fn first_window_reserves_patchless_rows_and_summary() {
     );
     assert!(row.get("fileSummary").is_some(), "{row}");
     assert!(pagination.contains_key("patches"), "the patches continue");
-    // The row may use the page's patch share; the rest of the page holds
-    // the envelope (identity, pagination, continuation, warnings).
-    // Patch text renders verbatim in the text channel: count its chars,
-    // not its JSON escapes.
-    let mut meta = row.clone();
-    let mut patch_chars = 0;
-    for file in meta["files"].as_array_mut().into_iter().flatten() {
-        if let Some(patch) = file.get("patch").and_then(Value::as_str) {
-            patch_chars += patch.chars().count();
-            file["patch"] = json!("");
-        }
-    }
-    let chars = octocode_engine::json_size::utf16_units(&meta).unwrap_or(0) + patch_chars;
-    // The envelope around the row (identity, pagination, continuation,
-    // warnings) takes well under 2k chars.
-    assert!(chars <= page - 2_000, "row {chars} chars on a {page} page");
+    // The section, as it publishes (escaped), fits the page; the rest of the
+    // row (identity, pagination, continuation, warnings) is measured where
+    // the row is built ([`super::super::window::fit_patches`]) and cuts the
+    // window again when the row outgrows its share.
+    let chars = octocode_engine::json_size::utf16_units(&row).unwrap_or(0);
+    assert!(
+        chars <= page,
+        "row {chars} chars on a {page} page: summary {}, files {}",
+        octocode_engine::json_size::utf16_units(&row["fileSummary"]).unwrap_or(0),
+        octocode_engine::json_size::utf16_units(&row["files"]).unwrap_or(0)
+    );
 }
 
 /// A page whose patches all fit lists them alone, even when more file

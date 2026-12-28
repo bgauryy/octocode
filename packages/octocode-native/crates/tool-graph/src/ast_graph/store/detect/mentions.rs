@@ -6,6 +6,7 @@ use super::*;
 use crate::ast_graph::classify::VENDORED_DIRS;
 use octocode_engine::search::walk::GlobalIgnore;
 use octocode_engine::stamp::{Link, Proof};
+use octocode_runtime_base::policy::path::PathPolicy;
 use octocode_tools_shared::page_memo::{
     PageMemo, Proven, Watch, directory_ignore_inputs_with, repository_markers,
 };
@@ -78,11 +79,15 @@ struct Listed {
 }
 
 /// The text the scan may read under `root`, in path order, and the directories
-/// the walk entered.
+/// the walk entered. Enforces `paths` (`PathPolicy`) so withheld/secret files
+/// and directories are never listed or read.
 fn listed_files(
     root: &std::path::Path,
-    global: GlobalIgnore,
+    paths: &PathPolicy,
 ) -> (Vec<Listed>, Vec<std::path::PathBuf>) {
+    let global = paths.global_ignore();
+    let admission = crate::ast_graph::walk_scope::build_admission(paths, root);
+    let mut withheld: Option<std::path::PathBuf> = None;
     let (mut files, mut dirs) = (Vec::new(), Vec::new());
     for entry in octocode_tools_shared::pruned_walk_in(
         root,
@@ -94,11 +99,22 @@ fn listed_files(
     .build()
     .flatten()
     {
+        let path = entry.path();
+        if withheld.as_ref().is_some_and(|held| path.starts_with(held)) {
+            continue;
+        }
+        if path != root && !admission.admit(path, entry.file_type(), |_| false) {
+            withheld = entry
+                .file_type()
+                .is_some_and(|kind| kind.is_dir())
+                .then(|| path.to_path_buf());
+            continue;
+        }
         if entry.file_type().is_some_and(|kind| kind.is_dir()) {
             dirs.push(entry.into_path());
         } else if entry.file_type().is_some_and(|kind| kind.is_file()) {
-            let rel = entry.path().strip_prefix(root).map_or_else(
-                |_| entry.path().to_string_lossy().into_owned(),
+            let rel = path.strip_prefix(root).map_or_else(
+                |_| path.to_string_lossy().into_owned(),
                 octocode_engine::text::slash_path,
             );
             files.push(Listed {
@@ -128,9 +144,10 @@ fn listing_proof(
         .map(|file| file.path.clone())
         .chain(dirs.iter().cloned())
         .collect::<Vec<_>>();
-    let mut rules = octocode_engine::search::walk::external_ignore_inputs_with(root, global);
+    let mut rules =
+        octocode_engine::search::walk::external_ignore_inputs_with(root, global.clone());
     for dir in dirs {
-        let inputs = directory_ignore_inputs_with(dir, root, global, |_| true);
+        let inputs = directory_ignore_inputs_with(dir, root, global.clone(), |_| true);
         if inputs.untracked {
             return None;
         }
@@ -153,29 +170,50 @@ pub(super) fn scan_mentions(
     names: &BTreeSet<String>,
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> Option<MentionHits> {
-    scan_listed(
-        &listed_files(root, GlobalIgnore::NONE).0,
-        stems,
-        names,
-        stopped,
-    )
+    if stems.is_empty() && names.is_empty() {
+        return (!stopped()).then(MentionHits::default);
+    }
+    let paths = octocode_runtime_base::test_support::workspace_policy(root);
+    scan_mentions_with_policy(root, &paths, stems, names, stopped)
+}
+
+#[cfg(test)]
+pub(super) fn scan_mentions_with_policy(
+    root: &std::path::Path,
+    paths: &PathPolicy,
+    stems: &BTreeSet<String>,
+    names: &BTreeSet<String>,
+    stopped: &(dyn Fn() -> bool + Sync),
+) -> Option<MentionHits> {
+    if stems.is_empty() && names.is_empty() {
+        return (!stopped()).then(MentionHits::default);
+    }
+    scan_listed(&listed_files(root, paths).0, paths, stems, names, stopped)
 }
 
 /// [`scan_listed`] of `root`, kept across calls while what it read stands
 /// ([`listing_proof`]): an edit, an added or removed file and a `.gitignore`
 /// change all miss, with no walk on a hit. A scan with no proof runs each time.
-/// `None` when `stopped` ended the scan, which keeps nothing.
+/// `None` when `stopped` ended the scan, which keeps nothing. Short-circuits
+/// with zero filesystem walks when both `stems` and `names` are empty.
 pub(super) fn memoized_mentions(
     root: &std::path::Path,
-    global: GlobalIgnore,
+    paths: &PathPolicy,
     stems: &BTreeSet<String>,
     names: &BTreeSet<String>,
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> Option<Arc<MentionHits>> {
-    static MENTIONS: PageMemo<Proven<MentionHits>> = PageMemo::new();
+    if stems.is_empty() && names.is_empty() {
+        return (!stopped()).then(|| Arc::new(MentionHits::default()));
+    }
+    static MENTIONS: PageMemo<Proven<MentionHits>> = PageMemo::reusable();
+    let global = paths.global_ignore();
     let mut key = octocode_engine::digest::HashWriter::default();
     key.update(root.as_os_str().as_encoded_bytes());
-    // The call's own global file shapes the listing.
+    // The call's own policy and global ignore file shape the listing.
+    key.update([0]);
+    key.update(paths.identity().as_bytes());
+    key.update([0]);
     key.update(format!("{:?}", global.file()).as_bytes());
     for set in [stems, names] {
         key.update([0]);
@@ -189,8 +227,8 @@ pub(super) fn memoized_mentions(
         return Some(kept);
     }
     let started = octocode_engine::stamp::settle_clock();
-    let (files, dirs) = listed_files(root, global);
-    let mut scanned = scan_listed(&files, stems, names, stopped)?;
+    let (files, dirs) = listed_files(root, paths);
+    let mut scanned = scan_listed(&files, paths, stems, names, stopped)?;
     scanned.proof = listing_proof(root, global, &files, &dirs, started);
     let scanned = Arc::new(scanned);
     if let Some(proof) = &scanned.proof {
@@ -212,71 +250,92 @@ pub(super) fn memoized_mentions(
 /// appear as identifiers, and where: every file, with its first line. This is
 /// the SCARF/vulture "is it mentioned anywhere" safety check. A name in a
 /// source file (any grammar the engine parses, or script-bearing markup:
-/// [`octocode_engine::signatures::languages::may_reference_code`])
+/// [`octocode_syntax::signatures::languages::may_reference_code`])
 /// or qualified by a module path or object (`mod.run`, `index.run`) is a
 /// reference; a bare word of other text (a README's "run") is only a word.
 /// Workers hold one file's text at a time, or one window of a larger file.
 /// `None` when `stopped` ended the scan.
 fn scan_listed(
     files: &[Listed],
+    paths: &PathPolicy,
     stems: &BTreeSet<String>,
     names: &BTreeSet<String>,
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> Option<MentionHits> {
+    if stopped() {
+        return None;
+    }
+    if files.is_empty() || (stems.is_empty() && names.is_empty()) {
+        return Some(MentionHits::default());
+    }
     let keys = Keys::new(stems, names);
     let next = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .min(files.len().max(1));
-    let found = std::thread::scope(|scope| {
-        let workers = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut hits = Vec::new();
-                    while let Some(file) = files
-                        .get(next.fetch_add(1, Ordering::Relaxed))
-                        .filter(|_| !stopped())
-                    {
-                        let (local, unread) = scan_file(file, &keys, stopped);
-                        if unread || local.iter().any(|kind| !kind.is_empty()) {
-                            hits.push((file.rel.as_str(), local, unread));
-                        }
-                    }
-                    hits
-                })
-            })
-            .collect::<Vec<_>>();
-        workers
-            .into_iter()
-            .flat_map(|worker| {
-                worker
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-            .collect::<Vec<_>>()
-    });
+    let aborted = std::sync::atomic::AtomicBool::new(false);
+    let _computing = octocode_engine::cpu::host().enter();
+    let workers = octocode_engine::cpu::host().share().min(files.len());
+    struct AbortOnUnwind<'a> {
+        aborted: &'a std::sync::atomic::AtomicBool,
+        completed: bool,
+    }
+    impl Drop for AbortOnUnwind<'_> {
+        fn drop(&mut self) {
+            if !self.completed {
+                self.aborted
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+    let batches = match octocode_engine::cpu::run_parallel(workers, |_| {
+        let mut guard = AbortOnUnwind {
+            aborted: &aborted,
+            completed: false,
+        };
+        let mut hits = Vec::new();
+        while !aborted.load(Ordering::Relaxed)
+            && let Some(file) = files
+                .get(next.fetch_add(1, Ordering::Relaxed))
+                .filter(|_| !stopped())
+        {
+            let (local, unread) = scan_file(file, paths, &keys, stopped);
+            if unread || local.iter().any(|kind| !kind.is_empty()) {
+                hits.push((file.rel.as_str(), local, unread));
+            }
+        }
+        guard.completed = true;
+        hits
+    }) {
+        Ok(batches) => batches,
+        Err(panic) => panic.resume_unwind(),
+    };
+    let found = batches.into_iter().flatten().collect::<Vec<_>>();
     (!stopped()).then(|| assemble(found))
 }
 
 /// The hits of one file, and whether it could not be read (wholly or in
-/// part). Binary content is no text: none, and read.
+/// part). Withheld files are refused by `paths` before opening and never
+/// cited in mentions or `unread`. Binary content is no text: none, and read.
 fn scan_file<'k>(
     file: &Listed,
+    paths: &PathPolicy,
     keys: &Keys<'k>,
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> (Found<'k>, bool) {
+    let Ok(valid) = paths.validate_read(&file.path) else {
+        return (Found::default(), false);
+    };
+    let read_path = &valid.canonical;
     let extension = octocode_engine::text::extension_of(&file.rel, true, "");
-    let code = octocode_engine::signatures::languages::may_reference_code(&extension);
+    let code = octocode_syntax::signatures::languages::may_reference_code(&extension);
     let limit = if file.size <= MENTION_MAX_FILE {
         MENTION_MAX_FILE
     } else {
-        match large_file(file) {
+        match large_file(read_path) {
             Some(Large::Windows(source)) => return scan_stream(source, code, keys, stopped),
             Some(Large::Whole) => file.size,
             None => return (Found::default(), true),
         }
     };
-    let Ok(source) = octocode_engine::text::read_regular(&file.path, limit) else {
+    let Ok(source) = octocode_engine::text::read_regular(read_path, limit) else {
         return (Found::default(), true);
     };
     // The one source admission: binary refused, any text decoded as the
@@ -294,9 +353,9 @@ enum Large {
     Whole,
 }
 
-fn large_file(file: &Listed) -> Option<Large> {
+fn large_file(path: &std::path::Path) -> Option<Large> {
     use std::io::{Read, Seek};
-    let (mut source, _) = octocode_engine::text::open_regular(&file.path).ok()?;
+    let (mut source, _) = octocode_engine::text::open_regular(path).ok()?;
     let mut mark = [0; 2];
     let marked = source.read_exact(&mut mark).is_ok();
     source.rewind().ok()?;
@@ -352,3 +411,6 @@ pub(super) fn mentions_outside(hits: &Mentions, key: &str, subject: &str) -> Vec
         .cloned()
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

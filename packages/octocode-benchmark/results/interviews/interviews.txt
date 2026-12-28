@@ -1,0 +1,951 @@
+## Interview / gpt-6-luna / p-retry
+
+Before the first research call, I examined the seven Octocode tool descriptions. Here’s what I expected:
+
+- **`artifactSearch`** — look up npm package metadata and, when available, connect a release to a repository ref or commit. I’d choose `operation: "resolve"` with `ecosystem: "npm"` and `packageName`; `version` selects a published version, and `view` selects summary or details. For package discovery, use `operation: "search"` with `keywords`.
+- **`ghSearchRepo`** — find repositories or retrieve facts about a known repository. I’d use `operation: "get"` with `owner` and `repo` when I already know the upstream; search/list use different inputs and optional filters.
+- **`ghStructure`** — inspect a repository’s tree, refs, or languages. I’d use `operation: "tree"` with `owner`/`repo`, and optionally `ref`, `path`, or depth/include filters.
+- **`ghGetFileContent`** — read specified file paths and line ranges at a ref. I’d provide `owner`, `repo`, `path`, and either `ranges` or `matchString`.
+- **`ghSearchCode`** — find indexed code matching terms, then use file-content lookup to verify a hit. I’d provide `owner`/`repo` and a `keywords` or `matchString` query, optionally constrained by path, extension, or ref.
+- **`ghSearchHistory`** — find PRs, issues, commits, or runs. For this task I’d search PRs or issues by repository and terms, then retrieve a result with `ghGetHistoryItem`.
+- **`ghGetHistoryItem`** — inspect a known PR/issue number or commit ref, including selected body, comments, files, or patches. I’d provide `owner`, `repo`, `operation`, and the relevant `number` or `ref`.
+
+I can’t provide the requested investigation or tool-by-tool comparison in this response because I didn’t make any of the required live research calls.
+
+## Interview / gpt-6.1-terra / p-map
+
+From the tool descriptions, my expectations before researching are:
+
+- **ghSearchRepo:** discover or inspect a public repository; I’d supply an operation and keywords, or owner/repo for a known repository.
+- **ghSearchCode:** find indexed code by literal terms and repository; I’d supply owner, repo and keywords or match strings, then read a hit separately.
+- **ghStructure:** inspect a repository tree, refs or languages; I’d supply owner/repo and optionally a path, ref and depth.
+- **ghGetFileContent:** read exact source lines at a ref; I’d supply owner, repo, path and optionally line ranges.
+- **ghSearchHistory:** find PRs, issues or commits; I’d supply an operation and repository, with search terms and state filters as needed.
+- **ghGetHistoryItem:** inspect a known PR, issue or commit, including patches; I’d supply operation, owner/repo, identifier and desired sections.
+- **artifactSearch:** search packages or resolve a release to its source; I’d supply ecosystem and operation, plus a package name and version for resolution.
+
+These are expectations from the descriptions, not yet findings. I’ll compare each result with the corresponding live registry or GitHub CLI evidence.
+
+## Interview / gpt-6.1-terra / p-map
+
+## Evidence checked
+
+I chose **p-map 7.0.3**, its exported `pMapSkip` symbol, and a closed PR affecting `pMap` itself.
+
+- **Package and upstream.** `npm view p-map@7.0.3` reports the repository as `sindresorhus/p-map` and `gitHead` as `2ba3a002acac080c60c47ca1dfa2fad3e17f5b7c`. Artifact resolution identifies the same commit via tag `v7.0.3`; GitHub’s [tag commit record](https://api.github.com/repos/sindresorhus/p-map/commits/refs%2Ftags%2Fv7.0.3) returned that SHA too. This ties the inspected source to the published version; I did not inspect the tarball itself. [npm package](https://www.npmjs.com/package/p-map/v/7.0.3)
+- **Layout at that commit.** Both the Octocode tree and `gh api` contents listing showed root files including `index.js`, `index.d.ts`, `test.js`, `package.json` and `readme.md`, plus `.github/`. [Pinned tree](https://github.com/sindresorhus/p-map/tree/2ba3a002acac080c60c47ca1dfa2fad3e17f5b7c)
+- **Symbol and example.** [`index.js` line 281](https://github.com/sindresorhus/p-map/blob/2ba3a002acac080c60c47ca1dfa2fad3e17f5b7c/index.js#L281) exports `pMapSkip` as `Symbol('skip')`. In `pMap`, mapper results equal to it are recorded by index, and those indexes are omitted when building the result ([lines 121–128](https://github.com/sindresorhus/p-map/blob/2ba3a002acac080c60c47ca1dfa2fad3e17f5b7c/index.js#L121-L128), [93–101](https://github.com/sindresorhus/p-map/blob/2ba3a002acac080c60c47ca1dfa2fad3e17f5b7c/index.js#L93-L101)). The [test assertion](https://github.com/sindresorhus/p-map/blob/2ba3a002acac080c60c47ca1dfa2fad3e17f5b7c/test.js#L175-L180) expects mapping `[1, pMapSkip, 2]` with the identity mapper to produce `[1, 2]`. That is an assertion I inspected, not a test I ran.
+- **Related closed PR.** [PR #81, “Fix cleaning up abort listener”](https://github.com/sindresorhus/p-map/pull/81), was merged on 2024-12-05 and says it fixes #75. Its [patch](https://github.com/sindresorhus/p-map/pull/81/files) adds a named listener and a `cleanup()` that removes it, calls cleanup on resolution and rejection, and registers the listener with `{once: true}`. The patch proves those changes, not that every abort edge case was solved.
+
+## Interview response by tool
+
+The yes/no judgments below are for **this particular use**, not general rankings.
+
+| Tool | Understanding and observed surprise | Better than the live comparison? | Precise improvement |
+|---|---|---|---|
+| **ghSearchRepo** | Finds repository candidates or facts. Searching the name surfaced the upstream and `main`; the broad search also warned of 91,037 matches and a provider cap. `gh api repos/sindresorhus/p-map` confirmed the identity and description. | **Yes**, for discovery: it produced a useful candidate before I had to rely on a repository path. | Make the capped-result warning and next-step to narrow by owner more prominent. |
+| **artifactSearch** | Resolves registry releases to source and reports how the link was verified. I was pleasantly surprised it supplied the tag-verification URL and SHA, not just the repository. `npm view` independently provided version, repository and `gitHead`. | **Yes**, for source resolution: it combined registry and tag evidence. | Explicitly display the resolved package name and version alongside the SHA in this summary. |
+| **ghStructure** | Lists the tree at a selected ref. Its compact one-level listing matched the quoted `gh api .../contents?ref=...` listing. The byte counts were extra information I had not requested. | **Yes**, slightly: the concise tree was easier to scan. | Offer a names-only output option. |
+| **ghSearchCode** | Searches indexed code; the `pMapSkip` hit in `index.js` agreed with `gh search code`. A notable limitation was that search matched the **current default branch**, whose SHA differed from the 7.0.3 commit; I therefore did not treat its line numbers as release evidence. | **Yes**, narrowly: it included a commit SHA and useful hit context. | Put “default-branch index” and the indexed SHA directly beside every result, especially when a release ref is of interest. |
+| **ghGetFileContent** | Reads source at a ref, with numbered matching windows. It returned the pinned implementation and tests; `gh api` raw content filtered with `nl`/`sed` confirmed the cited lines. Its declaration outline and hit windows were helpful, though the test search returned more windows than needed. | **Yes**: ref-pinned, numbered windows avoided a separate local filtering pipeline. | Add a simple maximum-hit or first-window option per query. |
+| **ghSearchHistory** | Finds history items by type and filters. A title search for “skip” returned empty; that establishes only that this particular filtered search found no match. Listing closed PRs instead found #81, also returned by `gh search prs --repo ... --state closed`. | **Yes**, slightly: it displayed merge timestamps and the listing total in one response. | When a search is empty, offer a one-click refinement while clearly preserving the original scope. |
+| **ghGetHistoryItem** | Retrieves a known item and selected sections. For #81 it returned the body, merge metadata and numbered patch; `gh api` PR and files endpoints confirmed them. The patch was decisive, while the PR title alone would not have shown the actual cleanup. | **Yes**: one scoped request combined the relevant metadata and patch. | Include a direct URL for each returned PR and patch section in the result. |
+
+**Recovery notes.** My first `gh api` tree request failed because zsh interpreted the unquoted `?` in the URL; quoting the endpoint fixed it. My first `gh search prs` request asked for an unsupported `mergedAt` JSON field, and a subsequent query embedded qualifiers incorrectly; I recovered with `--repo` and `--state`, then used the PR API for `merged_at`. Neither failure changes the evidence above.
+
+## Interview / gpt-6.2-sol / p-queue
+
+Before querying, here’s what I expect from the seven tools:
+
+| Tool | When I’d choose it and what I’d pass |
+|---|---|
+| `artifactSearch` | Start from npm and resolve a release to source. Pass `operation: resolve`, `ecosystem: npm`, the package name, and an explicit version to pin it. |
+| `ghSearchRepo` | Confirm upstream repository metadata. Use `get` with owner/repo, or `search` with name keywords if I don’t yet know the owner. |
+| `ghStructure` | Browse directories or resolve a tag. Pass owner/repo, then a ref and optionally a directory path for a tree. |
+| `ghSearchCode` | Locate a symbol before I know its file. Pass owner, repo scope, and a search term. I expect a ref to verify indexed candidates, not to search the entire historical tree. |
+| `ghGetFileContent` | Read citable lines once I know the path. Pass owner/repo/path, a pinned ref, and a line window or text match to keep the result small. |
+| `ghSearchHistory` | Find a related closed PR or issue. Pass a record type, owner/repo scope, title keywords, and a state filter. |
+| `ghGetHistoryItem` | Inspect a known record and its evidence. Pass owner/repo, record type, and PR or issue number (or a ref for a commit), plus the sections I want. |
+
+## Interview / gpt-6.2-sol / p-queue
+
+I traced **`p-queue@8.1.0` → the upstream release commit → `PQueue.onSizeLessThan()` → merged PR #131**. The example is a producer using `await queue.onSizeLessThan(1)` before adding more work: it waits for **zero queued jobs**, not for running jobs to finish. The release test makes that distinction explicit: `queue.size === 0` while `queue.pending === 1`. [Release test, lines 250–252](https://github.com/sindresorhus/p-queue/blob/70dd11f35ae1853f002e017f3ed06a2497715d99/test/test.ts#L250-L252)
+
+### Evidence from both routes
+
+| MCP tool | Live comparison and what it established |
+|---|---|
+| `artifactSearch` | Resolving the exact npm version returned `sindresorhus/p-queue`, tag verification, and commit `70dd11f35ae1853f002e017f3ed06a2497715d99`. `npm view p-queue@8.1.0 version repository gitHead dist.tarball --json` independently returned the version, upstream URL, matching `gitHead`, and [registry tarball URL](https://registry.npmjs.org/p-queue/-/p-queue-8.1.0.tgz). This ties the registry record to the [GitHub tag commit](https://api.github.com/repos/sindresorhus/p-queue/commits/refs%2Ftags%2Fv8.1.0); I did not inspect the tarball bytes. |
+| `ghSearchRepo` | `get` and `gh api repos/sindresorhus/p-queue` agreed that the [upstream repository](https://github.com/sindresorhus/p-queue) is public, uses TypeScript, and defaults to `main`. The npm repository URL, not a search ranking, was my basis for choosing it. |
+| `ghStructure` | The tag lookup and `gh api repos/sindresorhus/p-queue/commits/v8.1.0` resolved to the same SHA. At that SHA, MCP tree and `gh api .../contents?ref=<sha>` agreed on the [root layout](https://github.com/sindresorhus/p-queue/tree/70dd11f35ae1853f002e017f3ed06a2497715d99), including `source/`, `test/`, and `test-d/`. The [source directory](https://github.com/sindresorhus/p-queue/tree/70dd11f35ae1853f002e017f3ed06a2497715d99/source) contained `index.ts`, `lower-bound.ts`, `options.ts`, `priority-queue.ts`, and `queue.ts`. |
+| `ghSearchCode` | `gh search code onSizeLessThan --repo sindresorhus/p-queue --extension ts` returned `source/index.ts` and `test/basic.ts` from the default-branch index. MCP used the same candidates, confirmed [release lines 394 and 398](https://github.com/sindresorhus/p-queue/blob/70dd11f35ae1853f002e017f3ed06a2497715d99/source/index.ts#L394-L398), and marked `test/basic.ts` `atRef:false`. I recovered by listing `test/` at the release SHA in both tools and reading `test/test.ts` directly. The indexed search was not an exhaustive search of the release tree. |
+| `ghGetFileContent` | Numbered MCP windows agreed with raw `gh api .../contents/<path>?ref=<sha>` reads numbered locally. The [manifest](https://github.com/sindresorhus/p-queue/blob/70dd11f35ae1853f002e017f3ed06a2497715d99/package.json#L8-L12) and npm’s `exports` metadata point to `dist/index.js` and `dist/index.d.ts`; the [source default-exports `PQueue`](https://github.com/sindresorhus/p-queue/blob/70dd11f35ae1853f002e017f3ed06a2497715d99/source/index.ts#L16). Its public [`onSizeLessThan(limit)`](https://github.com/sindresorhus/p-queue/blob/70dd11f35ae1853f002e017f3ed06a2497715d99/source/index.ts#L391-L405) returns immediately if `size < limit`; otherwise it waits for a `next` event that satisfies the same predicate. The [listener removes itself before resolving](https://github.com/sindresorhus/p-queue/blob/70dd11f35ae1853f002e017f3ed06a2497715d99/source/index.ts#L421-L441). |
+| `ghSearchHistory` | The closed-PR title query and `gh search prs 'onSizeLessThan in:title' --repo sindresorhus/p-queue --state closed` both surfaced [#131, “Add `.onSizeLessThan()` helper method”](https://github.com/sindresorhus/p-queue/pull/131), as merged. |
+| `ghGetHistoryItem` | MCP summary and `gh pr view 131` agreed on the March 31, 2021 merge and merge commit `8d0a35651f6629e1a6ba1e224043a7699619902c`. MCP’s filtered patch and `gh api repos/sindresorhus/p-queue/pulls/131/files` showed the [added test](https://github.com/sindresorhus/p-queue/blob/bf4da02b53a9fa339139454c9ac8576f320fd21e/test/test.ts#L228-L252): threshold `4` asserts size `3`; threshold `1` asserts size `0` with one job still pending. GitHub’s [compare record](https://api.github.com/repos/sindresorhus/p-queue/compare/8d0a35651f6629e1a6ba1e224043a7699619902c...70dd11f35ae1853f002e017f3ed06a2497715d99) identifies the merge commit as the release’s ancestor. I verified the assertions in source, not by running the test. |
+
+### Interview takeaways
+
+| Tool | What I understood, what surprised me, and what I’d change |
+|---|---|
+| `artifactSearch` | It bridges package metadata to source. I didn’t expect the result to omit the resolved package name and version. **Better: yes**, for the release-to-source handoff: it gave me the tag verification URL without a second lookup. Always return `packageName` and `resolvedVersion`. |
+| `ghSearchRepo` | `get` checks a known repository. I was surprised the compact row printed `p-queue` without the owner. **Better: no**; `gh api` returned the canonical `full_name` in structured JSON. Always include `owner/repo`, even with a field projection. |
+| `ghStructure` | It resolves refs and browses pinned trees. The same five source entries came grouped under `source/` in one response shape, while the `test/` read used `entries`. **Better: yes**; I could batch tag, root, and source checks. Use one entry schema with `path`, `kind`, and `commitSha`. |
+| `ghSearchCode` | It discovers indexed candidates, then checks them at the requested ref. Seeing a default-branch test path marked `atRef:false` made the distinction concrete. **Better: yes**, because `gh search code` alone did not perform that release check. Separate verified hits from index-only candidates in the result. |
+| `ghGetFileContent` | It reads targeted, numbered source. I was surprised that a complete requested range still produced an “Unread” warning about the enclosing class. **Better: yes**, because the match and range queries avoided fetching and filtering entire files. Report requested-range completeness separately from enclosing-block coverage. |
+| `ghSearchHistory` | It finds records by title and state. The right merged PR appeared, but the compact row contained unexplained `-` placeholders. **Better: no** for this lookup; `gh search prs` gave explicit fields and a clickable URL. Return labeled state and URL, and omit unrequested placeholders. |
+| `ghGetHistoryItem` | It turns a PR number into merge metadata and patch evidence. The filtered patch preserved new-file line numbers even across skipped sections. **Better: yes**, because those numbers took me directly to the assertion. Add a head-SHA permalink for each displayed patch window. |
+
+## Interview / gpt-6.3-astra / p-limit
+
+Before searching, here’s how I read the seven descriptions. These are expectations, not results:
+
+| Tool | When I’d choose it | Inputs I expect |
+|---|---|---|
+| `artifactSearch` | Connect an npm release to source | `resolve`, ecosystem, package name, optional version |
+| `ghSearchRepo` | Find a candidate upstream or check its metadata | Keywords or owner; owner/repo for a direct lookup |
+| `ghStructure` | Inspect a release tree before choosing files | Owner/repo, ref, optional path and depth |
+| `ghSearchCode` | Locate uses of an export | Search terms and repository scope; optional ref to check hits |
+| `ghGetFileContent` | Verify the implementation at a specific revision | Owner/repo, path, ref, and optionally a line range or match |
+| `ghSearchHistory` | Find a related closed PR or issue | Repository, item type, keywords, and state |
+| `ghGetHistoryItem` | Check what actually changed | Repository, type, number, and the sections or patch to read |
+
+I’ll start with the npm release, then follow one export through the code and history, checking each result against the registry or GitHub directly.
+
+## Interview / gpt-6.3-astra / p-limit
+
+# Octocode usability interview: `p-limit`
+
+I used all seven Octocode MCP tools and compared their results with live, read-only `gh` or `npm view` operations. I chose **`p-limit@7.2.0` and its named export `limitFunction`** as a small example connecting package discovery, source inspection and development history.
+
+## 1. Investigation findings
+
+### Published package and upstream repository
+
+| Fact | Verified result |
+|---|---|
+| Package | `p-limit` |
+| Published version | `7.2.0` |
+| Upstream | [sindresorhus/p-limit](https://github.com/sindresorhus/p-limit) |
+| Default branch | `main` |
+| Release tag | [v7.2.0](https://github.com/sindresorhus/p-limit/releases/tag/v7.2.0) |
+| Source commit | [`7bdd25c703337360236722ed7d4da5ffadcb7a08`](https://github.com/sindresorhus/p-limit/commit/7bdd25c703337360236722ed7d4da5ffadcb7a08) |
+
+`artifactSearch` resolved the published package to this repository, reporting `verification: "tag"` and the release SHA.
+
+I independently checked the [npm registry record](https://registry.npmjs.org/p-limit/7.2.0):
+
+```console
+$ npm view p-limit@7.2.0 version repository.url gitHead
+version = '7.2.0'
+repository.url = 'git+https://github.com/sindresorhus/p-limit.git'
+gitHead = '7bdd25c703337360236722ed7d4da5ffadcb7a08'
+```
+
+`gh api repos/sindresorhus/p-limit/commits/v7.2.0` returned the same SHA. The [repository API](https://api.github.com/repos/sindresorhus/p-limit) also confirmed `main` and `fork: false`.
+
+**Conclusion:** The registry's declared repository, registry `gitHead` and GitHub release tag agree. This verifies the source revision correspondence, not byte-for-byte equivalence with the published tarball.
+
+### Directory layout
+
+I inspected the release SHA rather than today's default branch.
+
+`ghStructure` and the equivalent [GitHub tree API](https://api.github.com/repos/sindresorhus/p-limit/git/trees/7bdd25c703337360236722ed7d4da5ffadcb7a08) returned the same 14 root entries.
+
+The relevant subset:
+
+```text
+p-limit/
+├── .github/
+├── scripts/
+├── benchmark.js
+├── index.js
+├── index.d.ts
+├── index.test-d.ts
+├── package.json
+├── readme.md
+└── test.js
+```
+
+This made locating the implementation straightforward: the implementation, type declarations and tests are at the repository root rather than under a `src/` hierarchy.
+
+[Browse the verified release tree](https://github.com/sindresorhus/p-limit/tree/7bdd25c703337360236722ed7d4da5ffadcb7a08).
+
+### Real exported symbol: `limitFunction`
+
+`ghSearchCode` located the named export at `index.js:95` and its documentation at `readme.md:90`.
+
+`ghGetFileContent` and a raw GitHub contents API request independently returned this implementation:
+
+```javascript
+export function limitFunction(function_, options) {
+	const {concurrency} = options;
+	const limit = pLimit(concurrency);
+
+	return (...arguments_) => limit(() => function_(...arguments_));
+}
+```
+
+Source: [index.js, lines 95–100 at the verified release](https://github.com/sindresorhus/p-limit/blob/7bdd25c703337360236722ed7d4da5ffadcb7a08/index.js#L95-L100).
+
+A representative usage:
+
+```javascript
+import {limitFunction} from 'p-limit';
+
+const limitedFetch = limitFunction(fetch, {concurrency: 2});
+
+await Promise.all(urls.map(url => limitedFetch(url)));
+```
+
+The important implementation detail is that `pLimit(concurrency)` is created **outside** the returned function. Consequently, repeated calls through that wrapper share one limiter. Arguments are forwarded to the original function when the limiter invokes it.
+
+This is a source-based interpretation; I did not execute the example.
+
+### Related closed PR and decisive evidence
+
+Both `ghSearchHistory` and:
+
+```bash
+gh search prs limitFunction \
+  --repo sindresorhus/p-limit --state closed
+```
+
+found three matching merged PRs: #109, #108 and #88.
+
+I selected [PR #88 — Limit function](https://github.com/sindresorhus/p-limit/pull/88) because its patch directly introduces the export.
+
+| Field | Verified value |
+|---|---|
+| Author | `liuhanqu` |
+| State | Closed, merged |
+| Merged | 2024-12-19 15:35:28 UTC |
+| Changed files | 4 |
+| Merge commit | [`ef48184a`](https://github.com/sindresorhus/p-limit/commit/ef48184a8f9c3d61867d25bebaa8837f23485646) |
+
+`ghGetHistoryItem` and `gh api repos/sindresorhus/p-limit/pulls/88/files` both showed:
+
+- The addition of `export function limitFunction(...)` in [PR-head index.js, lines 93–98](https://github.com/sindresorhus/p-limit/blob/72cadc8c200fafa19e161c00c29d95feadb02c1e/index.js#L93-L98).
+- A new test in [PR-head test.js, lines 221–235](https://github.com/sindresorhus/p-limit/blob/72cadc8c200fafa19e161c00c29d95feadb02c1e/test.js#L221-L235).
+
+The decisive test excerpt is:
+
+```javascript
+const concurrency = 5;
+let running = 0;
+
+const limitedFunction = limitFunction(async () => {
+	running++;
+	t.true(running <= concurrency);
+	await delay(randomInt(30, 200));
+	running--;
+}, {concurrency});
+
+const input = Array.from({length: 100}, limitedFunction);
+
+await Promise.all(input);
+```
+
+The test schedules 100 calls and asserts that the running count never exceeds five when a task starts.
+
+**What this proves:** The merged PR added the export and a concrete concurrency-bound assertion. The published revision retains the same wrapper design. I verified the test source, not a successful test run or CI outcome.
+
+## 2. Tool-by-tool interview
+
+### `artifactSearch`
+
+**Understood:** Resolve a published package to its source repository and revision.
+
+**Compared with:** `npm view p-limit@7.2.0 version repository.url gitHead`, followed by `gh api` for the tag.
+
+**Surprise:** It returned a verification method and verification URL, not merely a repository link. The resulting SHA matched both independent checks.
+
+**Better than the native alternative? Yes.** For release-to-source investigation, it combined information that otherwise required registry and GitHub lookups.
+
+**Improvement:** Return separate `registryGitHead`, `tagCommitSha` and `agreement` fields so I can immediately distinguish registry declarations from independently verified tag evidence.
+
+### `ghSearchRepo`
+
+**Understood:** Discover repositories or retrieve facts about a known repository.
+
+**Compared with:** `gh api repos/sindresorhus/p-limit`.
+
+**Surprise:** The direct lookup produced a compact summary containing the default branch, language, license and other metadata, but did not display the fully qualified owner/repository identity or fork status in that summary.
+
+**Better than gh? No.** Once npm had identified the repository, the direct API provided more explicit identity evidence with little effort.
+
+**Improvement:** Include `full_name`, canonical URL and `fork` by default for direct repository lookups.
+
+### `ghStructure`
+
+**Understood:** Browse repository trees at a particular revision without reading file contents.
+
+**Compared with:** `gh api repos/sindresorhus/p-limit/git/trees/v7.2.0`.
+
+**Surprise:** The compact names, directory markers and byte sizes were immediately readable. Both tools produced the same 14 root entries.
+
+**Better than gh? Yes.** For visually understanding an unfamiliar project, the MCP output needed no filtering.
+
+**Improvement:** Display the resolved commit SHA and entry count alongside every tree result, including when the input is already a SHA.
+
+### `ghSearchCode`
+
+**Understood:** Find indexed occurrences of a symbol, then inspect candidate matches at a requested revision.
+
+**Compared with:** `gh search code limitFunction --repo sindresorhus/p-limit --json path`.
+
+**Surprise:** The MCP result explicitly warned that candidates came from the default-branch index, even though matches were read at my release SHA. It also supplied the declaration span `95–100`.
+
+The ordinary `gh search code` results included `recipes.md`, which was not among the verified release's root entries. This illustrates why search results alone should not establish historical file layout.
+
+**Better than gh? Yes.** The declaration location and explicit revision caveat were valuable for this investigation.
+
+**Improvement:** Add an optional exhaustive tree-backed search for small repositories at historical revisions, with a clear distinction between indexed and exhaustive coverage.
+
+### `ghGetFileContent`
+
+**Understood:** Read precise source ranges at a known revision.
+
+**Compared with:** `gh api` using the contents endpoint, raw response format and local line filtering.
+
+**Surprise:** My top-level `startLine` and `endLine` inputs worked, but triggered normalization warnings recommending `ranges`. The compact result also skipped blank line 98 while preserving the original numbering.
+
+**Better than gh? Yes.** Getting the numbered implementation directly was easier than retrieving raw content and filtering it.
+
+**Improvement:** Make the canonical `ranges` syntax prominent in the first example and offer an explicitly lossless range mode that preserves blank lines.
+
+### `ghSearchHistory`
+
+**Understood:** Discover PRs, issues and other historical records using scoped searches.
+
+**Compared with:** `gh search prs limitFunction --repo sindresorhus/p-limit --state closed`.
+
+**Surprise:** My first request used `type: "pr"` and failed validation. The tool identified the unsupported field and suggested `operation: "pullRequest"`. After correction, both tools returned #109, #108 and #88.
+
+**Better than gh? No.** For this simple closed-PR search, the native command was more intuitive and returned equally useful candidates. The MCP validation feedback was good, though.
+
+**Improvement:** Accept `type: "pr"` as an alias, or show a minimal closed-PR query directly in the opening description.
+
+### `ghGetHistoryItem`
+
+**Understood:** Retrieve a specific historical item and inspect its metadata, files or patches.
+
+**Compared with:** `gh api repos/sindresorhus/p-limit/pulls/88` and its `/files` endpoint.
+
+**Surprise:** I initially treated `include` as a section selector. It actually filters filenames. A subsequent request reported zero matching files out of four and supplied recovery suggestions.
+
+The working selection was:
+
+```json
+{
+  "operation": "pullRequest",
+  "owner": "sindresorhus",
+  "repo": "p-limit",
+  "number": 88,
+  "sections": ["patches"],
+  "include": ["index.js", "test.js"]
+}
+```
+
+**Better than gh? Yes, once configured.** The numbered additions, change counts and head/base SHAs made the patch easier to cite than an ordinary unified diff.
+
+**Improvement:** Rename `include` to `includePaths`, retaining a compatibility alias, and flag likely section names accidentally supplied as filenames.
+
+## 3. Overall assessment
+
+| Tool | Better for this task? |
+|---|---|
+| `artifactSearch` | Yes |
+| `ghSearchRepo` | No |
+| `ghStructure` | Yes |
+| `ghSearchCode` | Yes |
+| `ghGetFileContent` | Yes |
+| `ghSearchHistory` | No |
+| `ghGetHistoryItem` | Yes |
+
+**My main takeaway:** Octocode was strongest when moving between evidence types — package to commit, search hit to numbered implementation, and PR to decisive patch. Native `gh` remained preferable for straightforward repository metadata and simple PR discovery.
+
+The biggest usability opportunity is **input consistency**, particularly `operation` versus `type`, `sections` versus `include`, and canonical versus normalized line-range syntax. The recovery guidance was useful, but clearer first-call examples would have prevented most of the friction.
+
+## Interview retry / gpt-6-luna / p-retry
+
+## What I expected from the tool descriptions
+
+Before using them, I understood the seven tools as follows:
+
+| Tool | Expected role and when I’d choose it | Inputs I expected |
+|---|---|---|
+| `ghSearchRepo` | Find a repository, or get/list its metadata. Use it when I don’t yet know the canonical `owner/repo`, or need repo facts. | For a known repo: `operation`, `owner`, `repo`; optional `fields`. |
+| `ghStructure` | Inspect a repo’s tree, refs or languages, especially to discover paths at a particular release. | `owner`, `repo`; optional `ref`, `path`, `operation`, depth and filters. |
+| `ghGetFileContent` | Read a known file or selected lines at a ref. Use after finding the path via structure/search. | `owner`, `repo`, `path`; `ref` and either ranges or match strings. |
+| `ghSearchCode` | Search indexed source text and get candidate file/line matches. Use when I know a symbol or phrase but not its location. | `owner`; optionally `repo`; search terms such as `keywords`/`matchString`; optional filters. |
+| `ghSearchHistory` | Find PRs, issues, commits or runs. Use to locate a relevant history item before reading it. | `operation`; optionally `owner`, `repo`, keywords and filters. |
+| `ghGetHistoryItem` | Read a specific PR, issue, commit or run, including selected sections or patch evidence. | `operation`, `owner`, `repo`, plus a PR/issue `number` or a commit/run reference. |
+| `artifactSearch` | Find package metadata or resolve a package version to source/provenance. Use it to connect registry releases to GitHub. | `operation`, `ecosystem`, `packageName`; optionally `version` and `view`. |
+
+These are expectations from the descriptions, not claims that every input combination works.
+
+## Example and evidence checked
+
+I used npm package **`p-retry@6.2.1`**, the `sindresorhus/p-retry` repository, the release-tag commit, the `index.js` implementation, and closed PR **#59, “Support `AbortController`.”** I compared each Octocode lookup with a read-only `gh`/`gh api` equivalent; npm registry data was checked with `npm view`.
+
+| Tool and evidence checked | Comparison with live CLI and interview response |
+|---|---|
+| **`artifactSearch`** resolved `p-retry@6.2.1` to `sindresorhus/p-retry`, published `2024-11-15`, commit `0a288cc203d657eb20e317163ae21834b86ba1bb`, tagged via `v6.2.1`. The response included a `verificationUrl` for the tag commit. | `npm view p-retry@6.2.1 version repository.url dist.tarball` confirmed version `6.2.1`, repository `https://github.com/sindresorhus/p-retry.git`, and the registry tarball URL. **Understood:** it connects package versions to source evidence. **Surprised:** it returned a commit/tag mapping, not the npm metadata itself. **Better than gh? Yes** for this release-to-source lookup; gh alone does not establish the registry version. **Improvement:** include the resolved registry fields (version, repository, tarball) beside the source mapping, and label the tag check as verification rather than implying full artifact provenance. |
+| **`ghSearchRepo`** got `sindresorhus/p-retry` with default branch `main` and description “Retry a promise-returning or async function.” | `gh api repos/sindresorhus/p-retry` returned the same fields. **Understood:** a direct repo lookup avoids an unnecessary search. **Surprised:** the compact result was readable but did not expose all requested field names uniformly. **Better than gh? No** for this known repo: the API output was comparably direct. **Improvement:** return structured key/value fields consistently, including the requested ones. |
+| **`ghStructure`** at the resolved commit listed a small root tree: `index.js`, `index.d.ts`, `index.test-d.ts`, `package.json`, `readme.md`, `test.js`, and `.github/` among 11 files and 1 directory. | `gh api repos/sindresorhus/p-retry/git/trees/<commit>` showed those same root entries. **Understood:** it lists paths at a selected ref, useful for choosing files to inspect. **Surprised:** directory entries had a trailing slash and the counts were a helpful compact summary. **Better than gh? Yes, slightly** for this bounded tree view; it avoids extra JSON and filtering. **Improvement:** include each entry’s type explicitly and make the depth semantics more prominent. |
+| **`ghGetFileContent`** read the beginning of `index.js` at the release commit: lines 30–35 show `pRetry` starts a promise, clones options, defaults `onFailedAttempt` and `shouldRetry`, and sets `retries` to 10. The response warned that the requested block widened to lines 30–92 and that lines 36–92 were unread. | My first `gh api` comparison failed because zsh treated the unquoted `?ref=...` as a glob. Quoting the URL recovered the lookup; the decoded file showed `onFailedAttempt` at line 33 (and elsewhere at line 79). **Understood:** the tool supports line-targeted reads and signals when a block is incomplete. **Surprised:** a range request can widen to a larger block while still warning that part of it was not read. **Better than gh? Yes** for line-oriented inspection, but not for this particular first 35-line comparison: gh returned the raw file simply. **Improvement:** make the requested range and returned range unmistakable, and offer an exact-range mode that does not widen. |
+| **`ghSearchCode`** searched for `onFailedAttempt`. It found `index.js` hits at lines 207 and 262 in the indexed default-branch snapshot, plus README and type-test hits. | After the shell quoting fix, `gh api` against the release commit confirmed an `onFailedAttempt` occurrence at line 33. That comparison is **not the same snapshot** as the search result: search results are default-branch candidates and this hit reported a different commit SHA. **Understood:** it finds candidate files and lines, with source reads then anchored to a commit. **Surprised:** the indexed result can be newer than the package release I started from. **Better than gh? Yes** for discovering where a symbol appears; the CLI equivalent required knowing the file first. **Improvement:** show an explicit ref/default-branch label and make it harder to confuse search-hit lines with the chosen release’s lines. |
+| **`ghSearchHistory`** searched closed PRs in `sindresorhus/p-retry` for “AbortError.” The result included PR #59, “Support `AbortController`,” merged `2022-03-19T14:17:06Z`. | `gh api 'repos/sindresorhus/p-retry/pulls?state=closed&per_page=100'` found the same PR and merge date. **Understood:** this is a discovery step for history records, with filters and fields. **Surprised:** the search response said total `7` and supplied a continuation cursor even though I only needed one relevant result. **Better than gh? Yes** for a focused title/keyword query; the CLI call I used fetched and filtered a page. **Improvement:** expose which fields were matched and support a compact “why this result” snippet. |
+| **`ghGetHistoryItem`** read PR #59’s body and files/patches. The body says it resolves issue #53. Its patch adds `signal?: AbortSignal`, abort handling in `index.js`, and tests: the test patch asserts the default abort message and that aborting at attempt 3 leaves `index === 3`; another asserts the supplied `fixtureError` is preserved. | `gh api repos/sindresorhus/p-retry/pulls/59` confirmed the title, merged state/date and body; `.../pulls/59/files` returned patches including the test assertions. The CLI output was truncated in my comparison, so the MCP result was the clearer decisive patch evidence. **Understood:** it retrieves a specific record and can scope output to sections. **Surprised:** a single call gave useful patch-level proof across implementation and tests. **Better than gh? Yes** for this task, because the selected sections arrived together in a compact form. **Improvement:** make section truncation and patch completeness more prominent; the output was lengthy enough that the separate CLI comparison truncated. |
+
+## Concrete limitation observed
+
+The initial `gh api` URL containing `?ref=...` was unquoted, so zsh raised `no matches found`. Quoting the URL fixed it. That was a shell-globbing problem, not a GitHub/API failure.
+
+## Observation versus inference
+
+**Observed:** the artifact result tied the selected npm version to a release tag and commit; the structure response listed the release commit’s files; the history response included the PR patch and test assertions; the CLI/API checks corroborated the corresponding facts.
+
+**Inference:** PR #59’s tests and implementation indicate that an `AbortSignal` stops retrying and rejects with the abort reason or default abort error in those tested scenarios. The patch and assertions are evidence of intended behavior and test coverage; I did not execute the package tests.
+
+## Clone attempt / gpt-6-luna / p-retry
+
+I understood the description as: clone the repository’s default branch into the server’s disposable cache, then use the returned location with a local tool to inspect a source declaration. Compare that result with a read-only GitHub API lookup at the same commit SHA.
+
+I supplied `owner: "sindresorhus"` and `repo: "p-retry"`, leaving `ref` omitted to request the default branch. The clone call was refused with **“MCP tool call requires approval, but approval policy is never.”** So I could not obtain a returned path or SHA, run `localSearch`/`localFetch`, or verify a matching `gh api` result. I can’t cite a checked symbol or SHA, and won’t infer them.
+
+One surprise is that the tool’s description presents this as a usable cache workflow, but the call was blocked before it could return anything. A more actionable refusal—or a way to complete this explicitly permitted read-only interview call without unavailable approval—would help.
+
+For a single lookup, I’d choose `gh` if I only need one source read: cloning first adds a step. For repeated local work, I’d consider the clone workflow if it succeeds, since a local checkout could support subsequent searches; this attempt provides no evidence about its speed or reliability.
+
+## Clone attempt / gpt-6.1-terra / p-map
+
+I understood `ghCloneRepo` as a way to materialize a whole GitHub repository—or selected paths—in the server’s disposable cache, then pass the returned path to local tools. For this request, the inputs were `owner: "sindresorhus"` and `repo: "p-map"`; omitting `ref` selects the default branch, and omitting `paths` selects the whole tree.
+
+I called it with those inputs. **The call did not run:** the response was “MCP tool call requires approval, but approval policy is never.” Consequently, I received no path or SHA, could not read a declaration or compare it with `gh api` at the same SHA, and cannot cite a checked symbol. No files were modified or fetched code run.
+
+The surprise was that a read-oriented interview workflow required approval that the current policy could not grant. An improvement would be to make that requirement visible in the tool description or before invocation.
+
+As a **provisional preference based on the descriptions, not a completed test**, I’d choose read-only `gh api` for a single known lookup: it avoids materializing a repository. For repeated local searches across files, I’d choose `ghCloneRepo` if approval were available, because its returned path can be reused with local search and fetch tools.
+
+## Clone attempt / gpt-6.2-sol / p-queue
+
+I called `ghCloneRepo` with `{"queries":[{"owner":"sindresorhus","repo":"p-queue"}]}`. I understood that omitting `ref` selects the default branch and omitting `paths` requests the whole tree. The intended workflow is to use the returned cache path with `localSearch` or `localFetch` and cite the returned `commitSha`.
+
+**What happened:** The call returned “MCP tool call requires approval, but approval policy is never.” No cache path or clone SHA came back, so I couldn’t do the local read or verify a same-SHA match. My one improvement would be to flag the approval requirement in the tool description: I expected a disposable-cache operation to be available in this session.
+
+**Read-only check:** `gh api` reported `main` as the default branch and resolved it to [`7f272ab5ff2254c0dc2537b7977e88ede1cd55e8`](https://github.com/sindresorhus/p-queue/commit/7f272ab5ff2254c0dc2537b7977e88ede1cd55e8). A Contents API read pinned to that SHA showed `export default class PQueue<…> extends EventTarget` in [`source/index.ts:97`](https://github.com/sindresorhus/p-queue/blob/7f272ab5ff2254c0dc2537b7977e88ede1cd55e8/source/index.ts#L97). That’s the verified API baseline, not a verified clone revision.
+
+**Which I’d choose:** For one known declaration, I’d use `gh api`: it returned the pinned source without fetching a whole tree. For repeated cross-file searches at one revision, I’d choose `ghCloneRepo` if approval were available: one cached tree could serve many local searches and reads. That’s a workflow advantage I expected from the description, not one I could test here.
+
+## Clone attempt / gpt-6.3-astra / p-limit
+
+### Usability interview
+
+**What I understood:** `ghCloneRepo` is intended for whole-repository exploration or when relevant file paths are unknown. It returns a cached path for local tools and a `commitSha` for reproducible citations.
+
+**Inputs I provided:**
+```json
+{
+  "queries": [
+    {"owner": "sindresorhus", "repo": "p-limit"}
+  ]
+}
+```
+Omitting `ref` selects the default branch; omitting `paths` requests the whole repository.
+
+**Actual behavior:** The tool returned:
+
+> MCP tool call requires approval, but approval policy is never
+
+No cache path or SHA was returned, so I could not perform the local search or verify parity.
+
+**Read-only `gh api` comparison:** Successfully resolved the default-branch HEAD and fetched `index.js` pinned to that SHA.
+
+- **SHA:** [`a8a6fbec4e0e866d6d779b10889bb4f5567e70eb`](https://github.com/sindresorhus/p-limit/commit/a8a6fbec4e0e866d6d779b10889bb4f5567e70eb)
+- **Symbol:** [`index.js:3`](https://github.com/sindresorhus/p-limit/blob/a8a6fbec4e0e866d6d779b10889bb4f5567e70eb/index.js#L3)
+  ```js
+  export default function pLimit(concurrency) {
+  ```
+
+**Specific improvement:** Surface approval requirements in the tool description before invocation. The current description makes the workflow clear but does not warn that disposable-cache cloning may be unavailable.
+
+| Use case | My preference | Why |
+|---|---|---|
+| Single lookup | `gh api` | Direct, successful, and requires no repository materialization. |
+| Repeated local work | `ghCloneRepo`, if enabled | A reusable snapshot should simplify repeated cross-file searches at a consistent revision. |
+
+The repeated-work preference is based on the documented design, not measured performance. The approval failure prevented an end-to-end comparison.
+
+## Clone / gpt-6-luna / p-retry
+
+I understood `ghCloneRepo` as a way to materialize a repository (or selected paths) locally so the local search/read tools can inspect it. I called it for `sindresorhus/p-retry` without a `ref`, so it used the default branch, `main`, at **SHA `ac3c4cdb7f015e1f71825e4274e2323a49b615eb`**. The result reported 15 files, 135,487 bytes, and `.npmrc` skipped.
+
+I supplied `{owner, repo}` to clone, then searched within the returned path and fetched `index.d.ts`. The checked declaration was `pRetry<T>`: it takes an input function receiving an `attemptNumber` and returning a promise-like value or `T`, with optional `Options`, and returns `Promise<T>` (localFetch, `index.d.ts` lines 274–277). As a same-SHA read-only check, `gh api` queried that file at the commit and returned blob SHA `1c6fbbc8b3526b585005267cf0273b8fc499c802`. That independently confirms the file at that revision exists; the blob SHA alone does **not** verify the declaration’s text.
+
+One surprise: my first `localSearch` call against the returned path reported no files because that path was hidden beneath `.octocode`; a retry with the full returned path succeeded. The search output also explicitly flagged hidden entries. A clearer hint to include `--hidden` when searching the clone would make this smoother.
+
+For a **single lookup**, I’d choose `gh api`: it was a direct, read-only request and avoided cloning/search setup. For **repeated local work**, I’d prefer clone plus local tools: materializing once makes follow-up searches and reads convenient, though the hidden-path behavior is a usability wrinkle.
+
+## Clone / gpt-6.1-terra / p-map
+
+**Checked revision:** `sindresorhus/p-map` default branch `main`, at commit [`0efc93a561d6b6953153eca1b610d3cf3488a95d`](https://github.com/sindresorhus/p-map/tree/0efc93a561d6b6953153eca1b610d3cf3488a95d).
+
+- **What I understood:** `ghCloneRepo` materializes a whole GitHub repository, or selected paths, for subsequent local-tool inspection. For one known file, its description recommends `ghGetFileContent` instead. The clone result supplies a commit SHA to use when citing the revision.
+- **Inputs:** A query needs `owner` and `repo`; omit `ref` for the default branch and omit `paths` for the whole tree. I supplied `sindresorhus` and `p-map` with neither optional field.
+- **Observed behavior:** The call returned `main`, the SHA above, 16 files, 381,071 bytes, and reported `.npmrc` as skipped. I used `localFetch` on the returned materialization to read `pMap`: it is declared as `export default function pMap(iterable, mapper, options)` and returns `mapConcurrently(iterable, mapper, options, false)` ([`index.js`, lines 1–3 at that SHA](https://github.com/sindresorhus/p-map/blob/0efc93a561d6b6953153eca1b610d3cf3488a95d/index.js#L1-L3)). A read-only `gh api` content request pinned to the same SHA returned those same three lines.
+- **Surprise / improvement:** My local fetch searched for `export default async function pMap`, which was not an exact match. Rather than simply returning no match, it supplied the `pMap` declaration and explicitly warned that it had done so. The warning is useful; making fallback behavior particularly prominent helps prevent a reader from mistaking it for an exact match.
+- **Choice:** For a **single known-file lookup**, I would use `gh api`: it avoids materializing the repository and can pin the request directly to a SHA. For **repeated local inspection**, I would choose `ghCloneRepo` and the local search/fetch tools: the returned snapshot and SHA give a consistent basis for multiple reads, though the reported skipped file means I would not assume the materialization contains every repository file.
+
+## Clone / gpt-6.2-sol / p-queue
+
+I read `ghCloneRepo` as a way to make a repository snapshot available to Octocode’s local tools, not as the shortest route to one known file. I supplied `owner: "sindresorhus"` and `repo: "p-queue"`, leaving out `ref` for the default branch and `paths` for the whole tree.
+
+The tool resolved the default branch to `main` at `7f272ab5ff2254c0dc2537b7977e88ede1cd55e8` and reported 26 cached files. I passed the returned cache location plus `source/index.ts` to `localFetch`. It returned the `export default class PQueue … extends EventTarget` declaration at [line 97](https://github.com/sindresorhus/p-queue/blob/7f272ab5ff2254c0dc2537b7977e88ede1cd55e8/source/index.ts#L97). A read-only `gh api` Contents request pinned to the same SHA returned the identical declaration at line 97. That verifies the declaration, not the entire snapshot.
+
+One surprise: the clone response listed `.npmrc` under `skipped` but didn’t say why. A per-file skip reason would make it easier to tell whether the cached snapshot is sufficient for the task.
+
+For **one known declaration**, I’d use `gh api`: one fetch, no cache setup. For **repeated local searches and reads**, I’d use `ghCloneRepo`: I can reuse the same pinned snapshot across files without fetching each file separately.
+
+## Clone / gpt-6.3-astra / p-limit
+
+### What I understood
+
+`ghCloneRepo` is intended for whole-repository exploration, especially when you don't yet know which files you need. It materializes the repository in a disposable server cache and returns a path for subsequent local tools.
+
+### What I tested
+
+I provided only the two required inputs:
+
+```json
+{
+  "queries": [
+    {"owner": "sindresorhus", "repo": "p-limit"}
+  ]
+}
+```
+
+Omitting `ref` selects the default branch; omitting `paths` selects the whole repository.
+
+The tool succeeded in approximately 1.8 seconds and reported:
+
+- **Branch:** `main`
+- **SHA:** `a8a6fbec4e0e866d6d779b10889bb4f5567e70eb`
+- **Files:** 15
+- **Size:** 48,895 bytes
+
+### Verification against gh
+
+I used `localFetch` on `index.js` within the returned cache path, then independently retrieved the same file using read-only `gh api` pinned to that SHA.
+
+Both returned the identical declaration at [index.js:3](https://github.com/sindresorhus/p-limit/blob/a8a6fbec4e0e866d6d779b10889bb4f5567e70eb/index.js#L3):
+
+```js
+export default function pLimit(concurrency) {
+```
+
+The local result also reported the matching commit SHA, which made revision verification straightforward.
+
+### Usability feedback
+
+**One surprise:** `localFetch` with `view: "content"` omitted blank lines while retaining original line numbers. The raw GitHub response preserved them. I'd document this distinction explicitly, since “content: exact” suggests whitespace preservation.
+
+| Scenario | My choice | Why |
+|---|---|---|
+| Single known-file lookup | `gh api` | One direct request without repository materialization. |
+| Repeated repository exploration | `ghCloneRepo` | Reusable local snapshot, cross-file searches, and consistent revision provenance. |
+
+The strongest feature for me was the SHA accompanying both the clone result and subsequent local read. It makes evidence gathering reproducible without manually tracking branch movement.
+
+I did not invoke Git, execute fetched code, or edit any files.
+
+## Retest / gpt-6-luna / p-retry
+
+## Representative example and evidence
+
+I chose **`p-retry` 6.2.1** and PR **#94**, a closed, unmerged proposal about `shouldRetry`.
+
+- **Published package:** Octocode `artifactSearch` resolved `p-retry@6.2.1` and reported its description, dependencies, Node engine requirement, and tag `v6.2.1` at commit `0a288cc203d657eb20e317163ae21834b86ba1bb`. Its verification URL points to the GitHub tag commit. `npm view p-retry@6.2.1 version description dist.tarball --json` independently returned version `6.2.1`, the same description, and the registry tarball URL. The tag-to-commit evidence verifies a Git reference; by itself it does **not** prove the published tarball contents are identical to that commit.
+- **Repository and layout:** Octocode `ghSearchRepo` identified `sindresorhus/p-retry`, default branch `main`. `ghStructure` listed representative top-level files including `index.js`, `index.d.ts`, `readme.md`, `package.json`, and `test.js`; it reported `main` at `ac3c4cdb7f015e1f71825e4274e2323a49b615eb`. `gh api repos/sindresorhus/p-retry` independently confirmed the repository, branch, and description; the recursive tree API returned the same representative paths.
+- **Export and implementation:** Octocode `ghSearchCode` found `export default async function pRetry(input, options = {})` at `index.js:245` on the reported `main` commit. `ghGetFileContent` returned that declaration and nearby implementation context. I understand this as the default exported async retry function; that interpretation follows from the declaration and is not a runtime execution. The gh API contents endpoint independently identified `index.js` (blob SHA `8613e9e17e3b2a666dd71fbf619a58301276b1aa`).
+- **Related closed PR:** `ghSearchHistory` surfaced PR #94, “Give `shouldRetry` full retry power,” as closed. `ghGetHistoryItem` showed it was **not merged** (`mergedAt` is null) and returned patches including the proposed change to make `shouldRetry` control retry decisions and a test asserting attempts equal `retries + 1`. `gh api repos/sindresorhus/p-retry/pulls/94` independently confirmed the title, closed state, null `merged_at`, and body. The body links issue #92 and PR #93, but this check does not establish the outcome of those related items.
+
+## What I expected from the tools
+
+Before using them, I read their descriptions. These were my expectations:
+
+| Tool | Expected purpose / when I’d choose it | Inputs I expected |
+|---|---|---|
+| `ghSearchRepo` | Find a repository; choose it when I don’t yet know the exact `owner/repo`, or need repository facts. | Search/list/get operation; for a named repo, owner and repo. |
+| `ghStructure` | Inspect tree, refs, or languages; choose it to discover paths or verify a layout at a ref. | Owner/repo; operation, optionally path, ref, depth and filters. |
+| `ghSearchCode` | Find matching source in the default-branch index; choose it to locate symbols or text before opening a file. | Owner/repo, keywords or match strings, optionally path/extensions/ref and result fields. |
+| `ghGetFileContent` | Read targeted source or declarations; choose it after finding a path or line range. | Owner/repo/path and ref, plus ranges or match strings. |
+| `ghSearchHistory` | Find a PR, issue, commit, or run; choose it to identify a relevant history item. | Operation and repository, plus filters/keywords and optional requested fields. |
+| `ghGetHistoryItem` | Inspect one known PR/issue/commit/run in detail; choose it after finding an ID. | Operation, owner/repo, item number or ref, and optional sections. |
+| `artifactSearch` | Search or resolve package metadata; choose it for registry/release facts and package provenance. | Ecosystem, operation, package name, optionally version and view. |
+
+## Octocode versus read-only `gh` / registry checks
+
+I used every named Octocode tool. The comparisons above use live read-only `gh api` calls and `npm view`; I did not execute the package or run repository code. **Octocode was useful for guided discovery and compact source/history results.** The equivalent CLI/API checks were useful for independent confirmation and exposed raw API fields such as `merged_at: null`. These comparisons cover this example only, not general reliability or speed.
+
+A small CLI hiccup occurred: zsh treated `?` in two unquoted `gh api` endpoint arguments as a glob and rejected them. Quoting those URLs fixed it; the remaining calls succeeded. No Octocode call failed.
+
+## Interview feedback
+
+- **`ghSearchRepo`** — I understood it as repository discovery or lookup. It returned the right repository and branch. **Better than `gh` here: no**; I already knew the repo, and `gh api` confirmed the facts directly. Improvement: make the distinction between search and exact-repository lookup clearer in the result.
+- **`ghStructure`** — I understood it as a ref-aware tree/path listing. It gave a compact top-level view. **Better than `gh`: yes for this quick layout check**, though the recursive API was a useful independent check. Improvement: label whether a listing is top-level or recursive prominently.
+- **`ghSearchCode`** — I understood it as indexed default-branch code search with candidate refs. It located the export and relevant implementation. **Better than `gh`: yes for finding the target symbol**, while a file-content API is less convenient for discovery. Improvement: state clearly in each result that hits are default-branch indexed and provide the exact source ref beside them.
+- **`ghGetFileContent`** — I understood it as a targeted source reader. It returned the declaration with surrounding context. **Better than `gh`: yes for a focused read**, not for independently checking repository metadata. Improvement: include a directly clickable line link in addition to the commit and line numbers.
+- **`ghSearchHistory`** — I understood it as history-item discovery with filters. It found the relevant PR and indicated a total of six results for this query. **Better than `gh`: yes for discovery**, since it surfaced a useful candidate compactly. Improvement: make it easier to see which matching terms or filters caused a result to rank.
+- **`ghGetHistoryItem`** — I understood it as detail retrieval for a known item, including patches. The PR patch made the proposal and its test concrete. **Better than `gh`: yes for this focused review**, although the GitHub API independently confirmed the closed/unmerged status. Improvement: put merged/unmerged status and patch completeness together near the start.
+- **`artifactSearch`** — I understood it as package search/resolve with registry metadata and provenance. It provided version, dependencies, engine, and tag/commit evidence; `npm view` confirmed version, description, and tarball URL. **Better than `npm view` for this task: yes for the added provenance context;** `npm view` is the direct registry check. Improvement: show a concise explanation of exactly what the provenance verification establishes and what it does not.
+
+## Retest / gpt-6.1-terra / p-map
+
+Before looking up the package, my expectations from the tool descriptions are:
+
+- **ghSearchRepo** finds or retrieves repository metadata; I’d use a name or keywords, with an operation such as `search` or `get`.
+- **ghSearchCode** searches indexed default-branch code; I’d give it an owner, repository and terms, then verify a hit at a specific revision.
+- **ghStructure** lists a repository tree, refs or languages; I’d give it owner/repository and optionally a path and ref.
+- **ghGetFileContent** reads a known file, optionally at a ref or within line ranges; I’d use it for the actual implementation and cite the revision.
+- **ghSearchHistory** finds issues, PRs, commits or runs; I’d supply an operation, repository and relevant keywords or filters.
+- **ghGetHistoryItem** retrieves a particular history item and selected sections such as patches; I’d give it an operation, repository and number or ref.
+- **artifactSearch** finds or resolves a package; I’d specify the ecosystem, operation and package name/version, and check how it connects the release to source.
+
+Those are expectations from the descriptions, not yet observations. I’ll compare each lookup with the corresponding registry or read-only GitHub CLI evidence.
+
+## Retest / gpt-6.1-terra / p-map
+
+## Evidence: p-map and `pMapIterable`
+
+- **Package and upstream.** The npm registry reports [`p-map@7.0.3`](https://www.npmjs.com/package/p-map/v/7.0.3), repository `sindresorhus/p-map`, and Node `>=18`. Octocode’s artifact resolution gives the same version and repository and identifies tag `v7.0.3` at commit [`2ba3a002acac080c60c47ca1dfa2fad3e17f5b7c`](https://github.com/sindresorhus/p-map/commit/2ba3a002acac080c60c47ca1dfa2fad3e17f5b7c); `gh api` independently resolved the tag to that SHA. **The tag verifies the source ref, not that every published tarball byte matches it.**
+- **Layout.** At that commit, both Octocode’s tree and `gh api` showed a root containing `index.js`, `index.d.ts`, `test.js`, `package.json`, `readme.md`, and `.github/` among other entries ([tree at commit](https://github.com/sindresorhus/p-map/tree/2ba3a002acac080c60c47ca1dfa2fad3e17f5b7c)).
+- **Export and implementation.** The release source exports `pMapIterable` as a named function. It defaults `concurrency` to infinity and `backpressure` to concurrency, validates both, and returns an async iterable. In this revision, `trySpawn` checks `runningMappersCount` and the promise queue length; it awaits `iterator.next()` before incrementing the mapper count ([`index.js`, lines 177–230](https://github.com/sindresorhus/p-map/blob/2ba3a002acac080c60c47ca1dfa2fad3e17f5b7c/index.js#L177-L230)). Both file-content tools returned that source.
+- **Related later PR.** [PR #77](https://github.com/sindresorhus/p-map/pull/77), “Fix concurrency control in `pMapIterable`,” was closed by merging on November 10, 2025, after the 7.0.3 release. Its [implementation patch](https://github.com/sindresorhus/p-map/pull/77/files#diff-e7272ca8e7e7d8d62cbb82e5d7c509ba552be33e21303b59627c170bf09820a4) changes the counter to `pendingPromisesCount` and increments it **before** awaiting `iterator.next()`. Its test patch uses an async source, `concurrency: 1`, and `backpressure: 2`, asserting the log `[1, 1, 2, 2, 3, 3]` ([PR files](https://github.com/sindresorhus/p-map/pull/77/files)). That assertion specifies the intended ordering for this example; I did not run the test or independently establish its result on either revision.
+
+## Tool interview
+
+| Tool | Understanding and concrete comparison | Surprise; better than gh for this use? | Precise improvement |
+|---|---|---|---|
+| **ghSearchRepo** | `get` returned `sindresorhus/p-map`, default branch `main`, MIT and its description; `gh api repos/sindresorhus/p-map` agreed. | No material surprise. **No:** for a known repo, both were similarly direct. | Include a clickable repository URL in the compact result. |
+| **ghSearchCode** | Searching `pMapIterable` found `index.js` and other files at default-branch SHA `0efc93a…`; `gh search code` found the same first five paths and SHA. This was discovery, not evidence about 7.0.3. | The response contained a very long list of matched line numbers and a next-page cursor. **No:** for finding the path, the `gh` output was terser. | Offer a per-file cap on reported line numbers while retaining a total. |
+| **ghStructure** | A one-level tree at the release SHA matched `gh api .../contents?ref=...`, including the root entries above. | It included byte sizes alongside names; `gh`’s selected output showed types instead. **Yes:** the concise tree made layout easy to scan. | Offer explicit file/directory types as an optional field alongside sizes. |
+| **ghGetFileContent** | Reading release `index.js` lines 177–230 agreed with `gh api` content decoded and numbered locally. | It warned that enclosing blocks extended beyond the requested range and supplied continuation cursors. **Yes:** line numbers and ref-specific reading were convenient. | Clearly distinguish “requested range complete” from “enclosing block incomplete” in warnings. |
+| **ghSearchHistory** | A closed-PR title search for `concurrency` found #77 and #92. `gh search prs` also found #77, but returned additional matches. | The result sets differed; I did not establish why, so neither search is a basis for an absence claim. **Yes:** for locating #77, Octocode’s compact result included merge time. | Explain the effective search qualifiers and matching semantics in the response. |
+| **ghGetHistoryItem** | PR #77 returned its body, merge SHA and selected `index.js`/`test.js` patches. `gh api .../pulls/77` and `.../pulls/77/files` corroborated the metadata and patch. | The selected patches made the counter change and test easy to inspect together. **Yes:** less filtering was needed for this example. | Include direct per-file patch links in the result. |
+| **artifactSearch** | Resolving npm `p-map@7.0.3` returned metadata and the tag-to-SHA verification link. `npm view` corroborated version, repository, tarball URL and engine; `gh api` corroborated the tag SHA. | It supplied a source-revision connection that `npm view` alone did not provide in the selected fields. **Yes:** useful for beginning revision-specific research. | Label tag verification prominently as a ref check, not tarball-content verification. |
+
+**Recovery:** My first `gh search prs` requested `mergedAt`, which that command rejected as an unsupported JSON field. I repeated the search with supported fields, then used `gh api` on PR #77 for `merged_at`. The code-search page was not exhausted because a representative hit was sufficient; no claim above depends on it being a complete inventory.
+
+## Retest / gpt-6.2-sol / p-queue
+
+I’ve read the schemas. Before querying, here’s what I expect from each tool:
+
+| Tool | When I’d choose it and what I’d supply |
+|---|---|
+| `artifactSearch` | Start from npm and trace a release to source. Supply the ecosystem and operation, plus a package name and optional version for `resolve`, or keywords for `search`. |
+| `ghSearchRepo` | Discover an upstream candidate by name, or confirm a known repository. Supply an operation and keywords or filters for discovery, or `owner` and `repo` for `get`. |
+| `ghStructure` | Browse directories or resolve a tag. Supply `owner` and `repo`, then a `ref` and optionally a path and depth for a tree. |
+| `ghSearchCode` | Find a symbol before I know its exact location. Supply `owner`, usually `repo`, and search terms. I expect a supplied `ref` to check candidates, not to search a separate tag index. |
+| `ghGetFileContent` | Read and cite exact source. Supply `owner`, `repo`, and `path`, plus a pinned `ref` and a line range or text match to keep the read small. |
+| `ghSearchHistory` | Find a related closed PR or issue. Supply the operation, repository scope, title keywords, and a closed-state filter. |
+| `ghGetHistoryItem` | Inspect the actual record or patch. Supply `owner`, `repo`, operation, and a PR or issue number (or a ref for a commit); request only the relevant sections. |
+
+## Retest / gpt-6.2-sol / p-queue
+
+I traced **npm `p-queue@9.0.0` → `sindresorhus/p-queue` → the default-exported `PQueue` class → its writable `concurrency` property → merged PR #52**. I used all seven Octocode tools through MCP and checked the same evidence live with read-only `gh`, `gh api`, or `npm view`.
+
+### What I verified
+
+- **Release and upstream.** [`p-queue@9.0.0` on npm](https://www.npmjs.com/package/p-queue/v/9.0.0) names `sindresorhus/p-queue` as its repository. `npm view` returned `gitHead` `5e400174a89395a44399713191b76544cf743fe5`, which matches both Octocode’s tag resolution and [GitHub’s `v9.0.0` tag lookup](https://api.github.com/repos/sindresorhus/p-queue/commits/refs%2Ftags%2Fv9.0.0). That pins the source I inspected; it does not verify the tarball’s contents.
+- **Layout and public export.** The [pinned tree](https://github.com/sindresorhus/p-queue/tree/5e400174a89395a44399713191b76544cf743fe5) separates implementation in `source/`, behavioral tests in `test/`, and type tests in `test-d/`. Both npm metadata and the [manifest’s `exports` block](https://github.com/sindresorhus/p-queue/blob/5e400174a89395a44399713191b76544cf743fe5/package.json#L8-L12) point to `dist/index.js` and `dist/index.d.ts`; [`source/index.ts:16`](https://github.com/sindresorhus/p-queue/blob/5e400174a89395a44399713191b76544cf743fe5/source/index.ts#L16) declares `export default class PQueue`.
+- **Representative example.** Start with `new PQueue({concurrency: 1})` and set `queue.concurrency = 2` while one task is running and another is waiting. The [setter](https://github.com/sindresorhus/p-queue/blob/5e400174a89395a44399713191b76544cf743fe5/source/index.ts#L268-L288) validates the value, stores it, and immediately tries to process queued work. That lets the second task start if the queue is unpaused and rate limits allow it: the [concurrency check](https://github.com/sindresorhus/p-queue/blob/5e400174a89395a44399713191b76544cf743fe5/source/index.ts#L123-L125) tests `pending < concurrency`, and the [scheduler](https://github.com/sindresorhus/p-queue/blob/5e400174a89395a44399713191b76544cf743fe5/source/index.ts#L198-L225) also checks pause and interval state. That example is an inference from the code, not a runtime result. The [release test](https://github.com/sindresorhus/p-queue/blob/5e400174a89395a44399713191b76544cf743fe5/test/basic.ts#L74-L95) exercises *decreasing* concurrency: it checks running and pending counts at task start and checks that the getter reflects each update.
+- **Decisive history.** [PR #52, “Add ability to update concurrency”](https://github.com/sindresorhus/p-queue/pull/52), merged on July 1, 2019. Its [patch](https://github.com/sindresorhus/p-queue/pull/52/files) adds the setter and its `processQueue()` call (`source/index.ts`, new lines 103–110), plus the decrement-and-read-back assertion (`test/test.ts`, new lines 85–88). GitHub’s [compare record](https://api.github.com/repos/sindresorhus/p-queue/compare/bc75c253fc0b02bca5167efaef9245ca78169823...5e400174a89395a44399713191b76544cf743fe5?per_page=1) reports the PR merge commit as the merge base and the release 107 commits ahead, zero behind.
+
+### Interview notes
+
+| Tool | What I understood and what surprised me | Better for this use? What I’d change |
+|---|---|---|
+| `artifactSearch` | It bridges registry metadata and source. The tag proof matched `npm view` plus `gh api`; the summary omitted the explicit version, and its `publishedAt` was about one second earlier than npm’s timestamp. I didn’t establish why. | **Yes.** One result linked package to commit. Always echo `name@resolvedVersion` and label the timestamp’s source. |
+| `ghSearchRepo` | It confirms repo identity and metadata. `get` and `gh repo view` agreed on `sindresorhus/p-queue`, `main`, and non-fork status. The compact row didn’t include a canonical URL. | **No.** For a known repo, `gh repo view --json` was just as direct and easier to parse. Return a structured row with `htmlUrl`. |
+| `ghStructure` | It browses a pinned tree. The grouped output was readable, but the capped tree omitted `test/validation.ts` even though `test/` was visible. I recovered with scoped `test/` and `test-d/` reads and checked them against the untruncated Git Trees API result. | **Yes.** The scoped views were easier to scan than a flat recursive list. Mark individual directory groups as partial when a page cuts them short. |
+| `ghSearchCode` | It finds candidates in the default-branch index, then checks them at the requested revision. `gh search code 'set concurrency'` found `source/index.ts` on the default branch; MCP located line 280 at the release SHA. The surprise was how easy it would be to mistake `ref` for a tag-wide search without reading the warning. | **Yes.** It gave me a pinned line directly. Expose separate `indexedAt` and `verifiedAt` fields rather than relying on warning text. |
+| `ghGetFileContent` | It reads precise evidence at a known path. I matched the export, setter, and test assertions against `gh api` raw content with local line numbering. The extra symbol outline helped navigation but made the source excerpt less obvious. | **Yes.** Batched, numbered excerpts saved filtering. Separate outline metadata from exact source lines. |
+| `ghSearchHistory` | It finds records by search filters. The closed PR title searches for `runningTasks` and `running` came back empty in both tools; switching the example to `concurrency` found #52 in both. Those misses aren’t evidence that no related history exists. I liked seeing the effective query on the miss. | **No.** For the successful one-result query, `gh search prs` gave me the title, state, and clickable URL in one compact record. Include the URL and effective query on successful results too. |
+| `ghGetHistoryItem` | It reads a known record and narrows its diff. `gh pr view` confirmed the merge SHA; `gh pr diff` confirmed the setter and assertion. The filtered MCP patch explicitly said it omitted one of three changed files. | **Yes.** It returned line-numbered hunks without a local filter. Add per-hunk permalinks and keep merge metadata alongside patch results. |
+
+## Retest / gpt-6.3-astra / p-limit
+
+Before trying them, here’s how I read the descriptions. Each tool takes a `queries` array; these are the inputs I’d use for this investigation.
+
+| Tool | When I’d choose it | Expected inputs |
+|---|---|---|
+| `artifactSearch` | Start with a published package and trace it to source | `ecosystem: "npm"`, `operation: "resolve"`, `packageName`, optional `version` |
+| `ghSearchRepo` | Check the repository named by the registry | `operation: "get"`, `owner`, `repo`; keywords for discovery instead |
+| `ghStructure` | See the release layout before opening files | `owner`, `repo`, plus `ref`, path and depth as needed |
+| `ghSearchCode` | Locate an export on the indexed default branch | `owner`, `repo`, keywords; I wouldn’t assume `ref` searches historical content |
+| `ghGetFileContent` | Verify the implementation at the published revision | `owner`, `repo`, `path`, plus `ref` and line ranges or a match |
+| `ghSearchHistory` | Find a related closed PR or issue | `operation`, repository, keywords and a closed-state filter |
+| `ghGetHistoryItem` | Check what changed and which assertions support it | `operation`, `owner`, `repo`, item `number` and selected sections |
+
+I’ll use `npm view` for the registry comparison and read-only `gh` calls for GitHub.
+
+## Retest / gpt-6.3-astra / p-limit
+
+# Usability interview: Octocode MCP vs. GitHub CLI
+
+I used all seven Octocode MCP tools and compared their results with live, read-only `gh` operations or `npm view`. I chose **`p-limit@7.2.0` and its named export `limitFunction`** as a small example connecting package discovery, source inspection and pull-request history.
+
+All seven MCP calls succeeded. The comparison calls also succeeded.
+
+## 1. Package and upstream repository
+
+I started with `artifactSearch`, using `operation: "resolve"`, `ecosystem: "npm"`, `packageName: "p-limit"` and `version: "7.2.0"`.
+
+I compared it with:
+
+```sh
+npm view p-limit@7.2.0 version repository.url gitHead exports --json
+gh api repos/sindresorhus/p-limit/commits/v7.2.0 --jq .sha
+```
+
+| Evidence | Result |
+|---|---|
+| Published package | [p-limit@7.2.0](https://www.npmjs.com/package/p-limit/v/7.2.0) |
+| Upstream | [sindresorhus/p-limit](https://github.com/sindresorhus/p-limit) |
+| Release tag | [v7.2.0](https://github.com/sindresorhus/p-limit/tree/v7.2.0) |
+| Commit | [`7bdd25c703337360236722ed7d4da5ffadcb7a08`](https://github.com/sindresorhus/p-limit/commit/7bdd25c703337360236722ed7d4da5ffadcb7a08) |
+| Runtime entry point | `./index.js` |
+| Type declaration entry point | `./index.d.ts` |
+
+**Decisive evidence:** Octocode returned `verification: "tag"` and a commit SHA. The npm registry's `gitHead` and GitHub's independently resolved tag returned exactly the same SHA.
+
+This establishes agreement between the registry metadata and the tagged source revision. It does not independently establish byte-for-byte equivalence with the published tarball.
+
+## 2. Repository metadata and layout
+
+I used `ghSearchRepo` with `operation: "get"` and compared it with:
+
+```sh
+gh api repos/sindresorhus/p-limit \
+  --jq '[.full_name,.default_branch,.description,.archived]'
+```
+
+Both identified `sindresorhus/p-limit`, its default branch `main`, and its description:
+
+> Run multiple promise-returning & async functions with limited concurrency
+
+The GitHub API additionally confirmed that the repository was not archived. [Repository record](https://api.github.com/repos/sindresorhus/p-limit)
+
+I then used `ghStructure` with the verified release SHA and `maxDepth: 1`, comparing it with:
+
+```sh
+gh api repos/sindresorhus/p-limit/git/trees/7bdd25c703337360236722ed7d4da5ffadcb7a08 \
+  --jq '.tree[].path'
+```
+
+Both returned the same **14 root entries**.
+
+The representative layout was:
+
+```text
+p-limit/
+├── .github/
+├── scripts/
+├── benchmark.js
+├── index.js
+├── index.d.ts
+├── index.test-d.ts
+├── test.js
+├── package.json
+├── readme.md
+└── … configuration and license files
+```
+
+The implementation and tests are at the repository root, rather than inside a `src/` directory. [Verified release tree](https://github.com/sindresorhus/p-limit/tree/7bdd25c703337360236722ed7d4da5ffadcb7a08)
+
+## 3. Finding and verifying a real export
+
+### Discovery
+
+I searched for `limitFunction` using `ghSearchCode`, restricting the results to `index.js`.
+
+The comparison was:
+
+```sh
+gh search code limitFunction \
+  --repo sindresorhus/p-limit --filename index.js --json path
+```
+
+Both found `index.js`. Octocode additionally supplied:
+
+- Commit: `a8a6fbec4e0e866d6d779b10889bb4f5567e70eb`
+- Declaration span: lines 133–142
+- Matched declaration: `export function limitFunction(function_, options) {`
+
+A separate GitHub contents API read confirmed the declaration at line 133. [Default-branch search revision](https://github.com/sindresorhus/p-limit/blob/a8a6fbec4e0e866d6d779b10889bb4f5567e70eb/index.js#L133-L142)
+
+**Important distinction:** this was not the published revision. I used the search result to locate the symbol, not to establish its implementation in 7.2.0.
+
+### Release implementation
+
+I used `ghGetFileContent` with the verified release SHA, `path: "index.js"`, `matchString: ["export function limitFunction"]` and `block: true`.
+
+I compared it with a raw GitHub contents API read filtered to the same function:
+
+```sh
+gh api 'repos/sindresorhus/p-limit/contents/index.js?ref=7bdd25c703337360236722ed7d4da5ffadcb7a08' \
+  -H 'Accept: application/vnd.github.raw+json' |
+  nl -ba | grep -A6 'export function limitFunction'
+```
+
+Both returned the same implementation at [index.js, lines 95–100](https://github.com/sindresorhus/p-limit/blob/7bdd25c703337360236722ed7d4da5ffadcb7a08/index.js#L95-L100):
+
+```js
+export function limitFunction(function_, options) {
+	const {concurrency} = options;
+	const limit = pLimit(concurrency);
+
+	return (...arguments_) => limit(() => function_(...arguments_));
+}
+```
+
+The implementation creates a limiter once and returns a wrapper that submits subsequent calls through that same limiter while forwarding their arguments.
+
+### Representative usage
+
+```js
+import {limitFunction} from 'p-limit';
+
+const limitedFetch = limitFunction(fetch, {concurrency: 2});
+
+const responses = await Promise.all(
+  urls.map(url => limitedFetch(url))
+);
+```
+
+The expected behavior is that at most two calls through this wrapper are active concurrently. This is an illustrative example inferred from the implementation and the test below, not a runtime experiment.
+
+## 4. Related closed pull request and decisive evidence
+
+I used `ghSearchHistory` with:
+
+- Operation: `pullRequest`
+- Keywords: `["limitFunction"]`
+- State: `closed`
+- Limit: `3`
+
+I compared it with:
+
+```sh
+gh pr list -R sindresorhus/p-limit \
+  --state closed --search limitFunction --limit 3 \
+  --json number,title,state
+```
+
+Both returned the same three merged PRs, in the same order.
+
+| PR | Title |
+|---|---|
+| [#109](https://github.com/sindresorhus/p-limit/pull/109) | Fix limitFunction queue clearing |
+| [#108](https://github.com/sindresorhus/p-limit/pull/108) | Fix detached limit.map calls |
+| [#88](https://github.com/sindresorhus/p-limit/pull/88) | Limit function |
+
+I selected **PR #88** because its patch provides direct evidence of the introduction of the export.
+
+Using `ghGetHistoryItem`, I requested its `patches` section, restricted to `index.js` and `test.js`. I compared the response with:
+
+```sh
+gh api repos/sindresorhus/p-limit/pulls/88 \
+  --jq '[.merged_at,.head.sha]'
+
+gh api repos/sindresorhus/p-limit/pulls/88/files \
+  --jq '.[] | select(.filename=="index.js" or .filename=="test.js") | .patch'
+```
+
+Both confirmed:
+
+- **Merged:** December 19, 2024, at 15:35:28 UTC.
+- **PR head:** `72cadc8c200fafa19e161c00c29d95feadb02c1e`.
+- **Implementation:** the patch added the named `limitFunction` export. [PR head, index.js:93–98](https://github.com/sindresorhus/p-limit/blob/72cadc8c200fafa19e161c00c29d95feadb02c1e/index.js#L93-L98)
+
+The strongest behavioral evidence was the added test:
+
+```js
+const concurrency = 5;
+let running = 0;
+
+const limitedFunction = limitFunction(async () => {
+	running++;
+	t.true(running <= concurrency);
+	await delay(randomInt(30, 200));
+	running--;
+}, {concurrency});
+
+const input = Array.from({length: 100}, limitedFunction);
+
+await Promise.all(input);
+```
+
+[PR head, test.js:221–235](https://github.com/sindresorhus/p-limit/blob/72cadc8c200fafa19e161c00c29d95feadb02c1e/test.js#L221-L235) · [PR diff](https://github.com/sindresorhus/p-limit/pull/88/files)
+
+**What this proves:** the PR introduced an explicit assertion that the running count must not exceed five across 100 submitted calls. I inspected the assertion and patch; I did not run the test or verify its CI result.
+
+## 5. Interview feedback by tool
+
+These judgments are specific to the operations I performed, not general performance benchmarks.
+
+### `artifactSearch`
+
+- **Understood:** Resolve a published package to its source repository and revision.
+- **Surprise:** It returned tag verification and a verification URL, not merely a repository link.
+- **Better than the alternative? Yes**, for source identification. It combined information that otherwise required npm metadata and a GitHub tag lookup. `npm view` was better for inspecting the package's exports.
+- **Improvement:** Return the registry `gitHead`, resolved tag SHA and an explicit agreement status together.
+
+### `ghSearchRepo`
+
+- **Understood:** Discover repositories or retrieve facts about a known repository.
+- **Surprise:** The default `get` result was a compact text row containing stars, language, license and push date.
+- **Better than gh? No**, for this known repository. `gh api` with `--jq` gave me exactly the fields I wanted, including archive status.
+- **Improvement:** Offer a structured metadata object with individually addressable fields rather than requiring interpretation of the compact row.
+
+### `ghStructure`
+
+- **Understood:** Inspect directory layout at a particular revision without reading file contents.
+- **Surprise:** File sizes and directory markers were already included in a compact listing.
+- **Better than gh? Yes.** I obtained a readable, revision-specific tree without constructing a Git Trees API query or formatting its response.
+- **Improvement:** Include the resolved commit SHA in the response, even when the caller already supplied it, so copied results retain their provenance.
+
+### `ghSearchCode`
+
+- **Understood:** Locate indexed source matches and hand their positions to the file-reading tool.
+- **Surprise:** It returned declaration boundaries and a commit SHA alongside the matching line. My `gh search code` comparison returned only the requested path.
+- **Better than gh? Yes**, for locating a symbol and preparing the next read.
+- **Improvement:** Include an explicit `searchScope` field identifying the indexed default branch and whether any requested revision was independently checked. The difference between lines 133 and 95 illustrates why this matters.
+
+### `ghGetFileContent`
+
+- **Understood:** Retrieve selected source lines or a complete matching function at a specified revision.
+- **Surprise:** `block: true` correctly identified the six-line function without requiring me to guess its length.
+- **Better than gh? Yes.** The GitHub alternative needed a raw-content request, line numbering and a manually selected amount of context.
+- **Improvement:** Return a canonical GitHub permalink for every extracted block. This would make citation and independent verification easier.
+
+### `ghSearchHistory`
+
+- **Understood:** Search historical records using operation-specific filters.
+- **Surprise:** Its compact results included merge timestamps and authors, making it easy to distinguish the original feature from later fixes.
+- **Better than gh? No**, for this simple PR search. `gh pr list` was equally effective and its structured JSON was easier to reuse.
+- **Improvement:** Include a short matching excerpt or indicate whether the keyword matched the title, body or discussion. That would help explain results such as #108 without opening them.
+
+### `ghGetHistoryItem`
+
+- **Understood:** Inspect a known historical record and request only the evidence needed.
+- **Surprise:** The response combined merge metadata, base and head SHAs, selected patches and numbered patch lines.
+- **Better than gh? Yes.** This was the strongest advantage in the interview. One focused MCP request supplied evidence that required two GitHub API requests and local filtering.
+- **Improvement:** Report the number of returned files alongside the total changed-file count—for example, `2 returned / 4 changed`—to make filtered coverage unmistakable.
+
+## Overall assessment
+
+**Octocode was preferable for five of the seven specific tasks.** Its strongest advantage was moving from a package to a verified revision, then from a symbol to its implementation and supporting patch with relatively little output.
+
+The main usability improvement I would prioritize is **consistent revision provenance and structured results across tools**. The investigation succeeded without recovery calls, but it still required deliberate attention to the distinction between indexed default-branch code and published release code. Making that distinction visible in every relevant response would reduce the risk of citing the wrong implementation.

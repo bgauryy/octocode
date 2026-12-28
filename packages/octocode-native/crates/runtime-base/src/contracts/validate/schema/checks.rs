@@ -1,14 +1,19 @@
 use super::super::{internal, issue};
-use super::{ContractValidationError, validate_read_only};
+use super::{ContractValidationError, validate_read_only_ref};
 use serde_json::Value;
 
-fn matches(schema: &Value, value: &mut Value) -> Result<bool, ContractValidationError> {
-    super::probe(validate_read_only(schema, schema, value, &mut Vec::new()))
+fn matches(schema: &Value, value: &Value) -> Result<bool, ContractValidationError> {
+    super::probe(validate_read_only_ref(
+        schema,
+        schema,
+        value,
+        &mut Vec::new(),
+    ))
 }
 
 pub(super) fn validate(
     schema: &Value,
-    value: &mut Value,
+    value: &Value,
     path: &[String],
 ) -> Result<(), ContractValidationError> {
     let Some(checks) = schema.get("x-checks") else {
@@ -32,7 +37,7 @@ pub(super) fn validate(
             continue;
         }
         let mut apply =
-            |candidate: &mut Value, at: Vec<String>| -> Result<(), ContractValidationError> {
+            |candidate: &Value, at: Vec<String>| -> Result<(), ContractValidationError> {
                 if let Some(when) = check.get("when")
                     && !matches(when, candidate)?
                 {
@@ -49,7 +54,7 @@ pub(super) fn validate(
             let each = each
                 .as_str()
                 .ok_or_else(|| internal("x-checks each must be a field name".into()))?;
-            if let Some(entries) = value.get_mut(each).and_then(Value::as_object_mut) {
+            if let Some(entries) = value.get(each).and_then(Value::as_object) {
                 for (key, candidate) in entries {
                     let mut at = path.to_vec();
                     at.extend([each.to_owned(), key.clone()]);

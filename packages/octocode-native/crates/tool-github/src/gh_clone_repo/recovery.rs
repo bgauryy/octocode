@@ -49,7 +49,7 @@ pub(super) fn sparse_next(
         }
     }
     if let Some(dir) = uncorrectable {
-        let lead = octocode_tools_shared::gh_shared::RepoPath {
+        let lead = crate::gh_shared::RepoPath {
             owner: query.owner.as_str(),
             repo: query.repo.as_str(),
             path: &dir,

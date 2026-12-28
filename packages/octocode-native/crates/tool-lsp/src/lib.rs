@@ -14,6 +14,7 @@
 // owner, never stray stdout/stderr prints; deliberate sites carry `#[expect]`.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod editor_lock;
 pub mod lsp_search;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

@@ -1,59 +1,133 @@
-# Octocode Graph
+# Octocode graph
 
-Build a repository graph, find callers and dependency paths, assess change impact, and compare saved snapshots. The CLI, MCP server, JavaScript API and interactive viewer share the same graph queries. Graph construction uses the native engine included through the `octocode-mcp` dependency.
+**Build a local code graph once; query callers, impact, dependency paths, cycles and PR diffs offline from CLI, MCP, JS or a browser viewer.**
 
-## Start with a repository
+[Install](#install) · [Quick start](#start-with-a-repository) · [How graph creation works](#how-graph-creation-works) · [Progress](#live-progress-cli-and-mcp) · [Query](#query-the-graph) · [Languages](#languages-and-grammars) · [MCP](#connect-an-mcp-client) · [Benchmark](#benchmark-against-graphify)
 
-Requires Node 24.15 or later. Run from the repository you want to inspect:
+---
+
+## Install
+
+Requires **Node.js 24.15+**. Uses `@octocodeai/octocode-mcp` for its native Rust engine. Syntax-only builds (`--lsp off`) need no language server or API key.
 
 ```sh
 npm install --save-dev @octocodeai/octocode-graph
-npx octocode-graph build . --out .octocode/first-run
-npx octocode-graph query .octocode/first-run 'search main'
-npx octocode-graph query .octocode/first-run 'about src/main.ts'
+npx octocode-graph preflight --json
 ```
 
-Use a path returned by `search` in the next query. A build prints its saved result directory and counts as JSON. Read that directory's `brief.txt` for scope and coverage. To explore it visually:
+Without installing, replace `npx octocode-graph` with `npx -y @octocodeai/octocode-graph`.
+
+<details>
+<summary>Install from a local Octocode monorepo checkout</summary>
 
 ```sh
-npx octocode-graph serve --replay .octocode/first-run
-npx octocode-graph html .octocode/first-run graph.html
+yarn install --immutable
+yarn workspace @octocodeai/mcp-to-cli build
+yarn workspace @octocodeai/config build:dev
+cd packages/octocode-graph && npm pack
 ```
 
-The viewer command prints its URL. The HTML command writes a standalone interactive page. Without installing, use `npx -y @octocodeai/octocode-graph <command>` for any command here.
+Or run `node packages/octocode-graph/bin/octocode-graph.mjs` directly from the monorepo checkout.
 
-Build from the workspace root when you need relationships across packages. The default build resolves that scope in one native snapshot; package boundaries only group export work. `--whole` uses one export partition with the same binding scope. If a native size limit forces separate snapshots, the saved graph’s `bindingScope` coverage field becomes `partitioned` and coverage is explicitly partial. A file path builds only that file. The default `--lsp smart` confirms selected calls through available language servers; `--lsp all` probes every eligible callable declaration, and `--lsp off` produces a syntax-only graph. Skipped or unanswered probes remain visible in coverage. [Build options](skills/octocode-graph/references/commands.md) · [Evidence and limits](skills/octocode-graph/references/evidence.md)
+</details>
 
-## Ask focused questions
+## Start with a repository
 
 ```sh
-npx octocode-graph query .octocode/first-run 'callers src/main.ts#main'
-npx octocode-graph query .octocode/first-run 'impact src/main.ts depth 2'
-npx octocode-graph query .octocode/first-run 'path src/main.ts src/lib.ts'
-npx octocode-graph query .octocode/first-run 'context src/main.ts --tokens 1024' --json
+# 1. Build (fast syntax pass; omit --lsp off for default smart LSP confirmation)
+npx octocode-graph build . --lsp off --out .octocode/first-run
+
+# 2. Orient & inspect
+npx octocode-graph query .octocode/first-run 'overview 3'
+npx octocode-graph query .octocode/first-run 'impact src/billing.ts depth 2 --tests'
+
+# 3. After edits: incremental refresh + quick diff
+npx octocode-graph refresh .octocode/first-run
+npx octocode-graph diff .octocode/first-run --quick --json
 ```
 
-Saved queries work offline. Plain queries disclose unverified source freshness; use `query <result> '<query>' --refresh` when the answer must reflect current files and resolver inputs. An explicit `refresh <result>` updates the saved graph and retains its predecessor as `previous.json`.
+Explore visually with `npx octocode-graph serve --replay .octocode/first-run` or export a standalone page with `npx octocode-graph html .octocode/first-run .octocode/graph.html`.
 
-Large answers return executable continuations. For saved queries, run `next.query` (text output: `more:`) unchanged against the same result. Continue until it is absent, including pages containing edges or other evidence without rows. Budgets control delivery, not which evidence exists; indivisible oversized values remain whole. [Query syntax and pagination](skills/octocode-graph/references/query.md) owns defaults, filters, ranked selection and cursor recovery.
+## How graph creation works
 
-Graph relationships identify places to inspect. Read the cited source before making a code claim, and follow `confirm` calls before claiming every caller. Scope, incomplete probes, confidence and unresolved bindings limit what an empty result proves.
+```mermaid
+flowchart LR
+  Src["Repository\n(--scope, --max-depth, --prod)"] --> List["1. List\nstructureSearch"]
+  List --> Plan["2. Plan\nwhole or parallel chunks"]
+  Plan --> Ingest["3. Ingest\nnative graphBuild + cache"]
+  Ingest --> Stitch["4. Stitch\ncross-chunk edges -> stitched.json"]
+  Stitch --> Finish["5. LSP + Verify + Metrics\n-> data.json + brief.txt"]
+  Finish --> Query["6. Query / Diff / Check\nCLI · MCP · JS · Viewer"]
+```
 
-## Review a pull request
+One native Rust engine parses every file (Tree-sitter / oxc), resolves imports/calls, and caches unchanged chunks by content digest under `OCTOCODE_HOME/graph-cache`.
 
-Build the PR's exact merge base and head from separate clean source directories, using the same scope and options:
+### Large repositories: fragments, depth, prod and partials
+
+| Strategy | CLI flag | MCP (`build_graph`) | When to use | Coverage disclosure |
+|---|---|---|---|---|
+| **Whole snapshot** *(default)* | *(none)* (`--whole` for 1 export group) | *(default)* / `whole: true` | Single- and multi-package repositories (including Cargo workspaces); full cross-package binding in one snapshot | `bindingScope: "repository"` |
+| **Fragments (subtrees)** | `--scope packages/api` *(repeatable)* | `scopes: ["packages/api"]` | Known packages in a huge monorepo; grow later with `--extend <prior-out> --scope <next>` | `isPartial: true`, `selectedScopes` |
+| **Depth cap** | `--max-depth 3` | `maxDepth: 3` | Unfamiliar huge repositories (`1` = root files, `2` = 1 subdir deep). *Note:* Java/Scala deep package paths (`src/main/java/...`) prefer `--scope` or higher depth | `isPartial: true`, `maxDepthLimited` |
+| **Prod-only preset** | `--prod` | `prod: true` | Architectural maps without tests, benches or fixtures (matches Rust `test_paths.rs`) | `isPartial: true`, `testsExcluded` |
+| **Parallel partitions** | `--partitioned` | `partitioned: true` | Opt-in parallel per-package snapshots for fast warm incremental rebuilds | `isPartial: true`, `bindingScopePartitioned` |
+| **Inventory guardrail** | `--max-files 1000` | `maxFiles: 1000` | Fail fast before ingest if selection is too large | Refuses before ingest |
+
+> **Partial honesty:** Every partial build (`--scope`, `--max-depth`, `--prod`, `--partitioned`, or `scopeTooBroad` auto-split) sets `isPartial: true` and `partialReasons` in `data.json`, `brief.txt`, and every query `scope`. Scoped and depth-limited fragments **never** overwrite the default project graph — pass their explicit `result` directory to `query`, `refresh` or `diff`.
+
+## Live progress (CLI and MCP)
+
+- **CLI:** Pass `--progress` on `build` or `refresh` for live stderr phase/chunk updates, or inspect `events.jsonl` with `octocode-graph events <result>`.
+- **MCP protocol (`notifications/progress`):** When an MCP client includes `_meta.progressToken` in a `tools/call` request for `build_graph`, `refresh_graph`, or `query_graph` (`refresh: true`), the server streams standard `notifications/progress` frames (`progress: 0..100`, `total: 100`, phase/chunk `message`), throttled so stdio is never flooded. Clients that omit `progressToken` receive zero progress notifications.
+- **Mid-run checkpoint:** Once stitching finishes, the pipeline writes `stitched.json` before LSP/verification finishes. Queries against `<result>` already answer from `stitched.json` (labeled `lspStatus: "pending"`) until `data.json` atomically replaces it.
+
+## Query the graph
+
+A plain query runs offline on `data.json`. Add `--refresh` (MCP `refresh: true`) to incrementally update changed chunks first. Batch queries over `--stdin` to load the graph once.
+
+| Goal | Query | Key flags / notes |
+|---|---|---|
+| Orient in an unfamiliar repository | `overview 5` → `community <id>` | Ranked file clusters and leading hubs |
+| Find files or symbols | `search billing --symbols` | `--files`, `--kind`, `--lang`, `--role`, `--exported`, `--param`, `--returns` |
+| Pick a target before fetching signatures | `search billing --discovery` | Follow a row's `detail` for that match or use `--discovery --all` to page all candidates |
+| Inspect one target | `about src/billing.ts#charge` | Metrics, community, direct deps/callers |
+| Agent context pack | `context src/billing.ts --tokens 1024` | Personalized PageRank neighborhood within token budget |
+| Trace forward / routes | `callees <sym>` · `region <a> <b>` · `path <a> <b>` | `region` marks `mustPass` bottlenecks; `--all`, `--hops` |
+| Affected files / callers | `callers <sym>` · `impact src/billing.ts depth 2` | Add `--tests`, `--imports`, `--runtime`, `--eager`, `--count`, `--group dir` |
+| Cycles & bottlenecks | `cycle` · `critical points 5` · `critical path` | Structural cut points and dependency loops |
+| Load model vs runtime | `reach <entry> --eager` · `why <a> <b>` · `evidence <file>` | `evidence` / `hot paths` use `capture` or `enrich` exports |
+
+**Pagination & verification:** Large answers page whole evidence under `--tokens N` (default `4096`). Replay `next.query` (`more:` in text) unchanged until absent. Never claim zero callers from a partial graph — follow `next.confirm` (`lspSearch`) or `next.read` (`localFetch`) to verify in source.
 
 ```sh
-npx octocode-graph build /path/to/merge-base --out /path/to/review/before --lsp off
-npx octocode-graph build /path/to/pr-head --out /path/to/review/after --lsp off
-npx octocode-graph diff /path/to/review/before /path/to/review/after --json
+printf '%s\n' 'overview 3' 'critical points 5' 'cycle' |
+  npx octocode-graph query .octocode/first-run --stdin --json
 ```
 
-The comparison includes declaration signatures, call witnesses, dependency changes, cycles and structural findings. Follow its returned `next` to finish the evidence. Keep the exact Git revisions with the results and also inspect the source diff: graph changes do not prove runtime breakage or unchanged function bodies. [PR and branch workflow](skills/octocode-graph/references/diff-review.md) · [Diff fields and continuation](skills/octocode-graph/references/diff.md)
+## Languages and grammars
+
+Graph coverage depends on the installed binary. The standard configuration includes 9 native search grammars and component scripts. The all-grammar build includes 17 search grammars and graph-only providers for Vue, Svelte and SQL. Check `grammarCapabilities` in `octocode-mcp schema --view full --json` and the [build matrix](../octocode-native/docs/engine/SUPPORTED_LANGUAGES_AND_FEATURES.md).
+
+| Grammar | Symbols, Imports, Calls | Re-exports | Inherits | Overloads | Dynamic load | LSP server (`--lsp smart`) |
+|---|---|---|---|---|---|---|
+| TypeScript / TSX | ✅ | ✅ | ✅ | TS ✅ | ✅ | `typescript-language-server` |
+| JavaScript (ESM / CJS) | ✅ | ✅ | ✅ | – | ✅ | `typescript-language-server` |
+| Python | ✅ | ✅ | ✅ | ✅ | ✅ | `basedpyright-langserver` |
+| Go | ✅ | – | ✅ | – | – | `gopls` |
+| Rust | ✅ | ✅ | ✅ | – | – | `rust-analyzer` |
+| Java | ✅ | – | ✅ | ✅ | ✅ | `jdtls` |
+| C / C++ / CUDA | ✅ | – | C++ ✅ | C++ ✅ | – | `clangd` *(needs `compile_commands.json`)* |
+| C# | ✅ | – | ✅ | ✅ | ✅ | `csharp-ls` |
+| Scala | ✅ | – | ✅ | ✅ | – | `metals` |
+| Assembly (`.s`/`.S`/`.asm`) | ✅ | – | – | – | – | – *(syntax only)* |
+| Bash, PHP, PowerShell (optional) | Direct calls and literal relative loads | – | – | – | – | – |
+| Kotlin (optional) | Direct calls and explicit qualified imports | – | – | – | – | – |
+| Vue and Svelte | One inline JS/TS script, original file locations | – | – | – | – | – |
+| SQL (optional) | Table and view declarations | – | – | – | – | – |
+
+Dynamic loads, component templates and SQL execution are outside these static checks. The SQL extractor records unambiguous local view reads as syntax facts. They are not caller links. Unsupported graph inputs include Swift, Ruby, Dart, Terraform/HCL, Lua, R, Objective-C and CSS/SCSS.
 
 ## Connect an MCP client
-
-Add a stdio MCP server:
 
 ```json
 {
@@ -66,54 +140,44 @@ Add a stdio MCP server:
 }
 ```
 
-The server exposes `build_graph`, `query_graph`, `refresh_graph`, `diff_graph`, `check_graph` and `link_graph`. `query_graph` accepts a saved `result`, the same `query` string as the CLI, and optional `refresh: true`. The [bundled skill](skills/octocode-graph/SKILL.md) supplies the agent workflow and is exported as `@octocodeai/octocode-graph/skill`. `channel` adds the live viewer, chat and wiki for Claude Code.
+**Six saved-graph MCP tools** (all return `structuredContent` matching CLI `--json` and `outputSchema`):
 
-Native `graphBuild` and `graphQuery` are CLI commands, not MCP tools:
+| Tool | Purpose |
+|---|---|
+| `build_graph` | Build full, scoped (`scopes`/`extend`), depth-capped (`maxDepth`), `--prod`, or `partitioned` graph; streams `notifications/progress` when `_meta.progressToken` is sent |
+| `query_graph` | Run any query on `result` (optional `refresh: true`); returns `scope` (`isPartial`, `partialReasons`, `scopes`, `maxDepth`, `prod`, `bindingScope`) and `next` |
+| `refresh_graph` | Incrementally rebuild changed chunks; retains `previous.json` for `diff_graph`; streams `notifications/progress` |
+| `diff_graph` | Start with `view: "quick"` (`structure` vs `source`), then follow `details` for paged full diff or `--profiles cpu\|heap` |
+| `check_graph` | Enforce `.octocode/graph-rules.json` (forbidden/allowed/required/circular, baselines, `--since <rev>`, SARIF) |
+| `link_graph` | Add/list/review/remove verified doc/config/concept links with quoted anchors |
 
-```sh
-npx octocode-graph schema graphQuery --view variants
-npx octocode-graph graphBuild '{"queries":[{"path":"."}]}' --json
-npx octocode-graph graphQuery '{"queries":[{"path":".","operation":"cycles"}]}' --all-pages
-```
+### Use the same tools from a shell
 
-`--all-pages` reconstructs every native response page and evidence fragment, checking stated counts. [Native build and query workflow](skills/octocode-graph/references/build-and-read.md)
+Use `octocode-graph tools --json` to run the exact same six tools from a shell, `octocode-graph session` for warm JSONL native calls (`graphBuild`/`graphQuery`), or `octocode-graph channel` for the Claude Code live viewer + wiki. Agent instructions ship in [SKILL.md](skills/octocode-graph/SKILL.md) (`@octocodeai/octocode-graph/skill`).
 
-## Use the JavaScript API
+## JavaScript API
 
 ```js
 import { buildGraph, openGraph, openFreshGraph, refreshGraph } from '@octocodeai/octocode-graph';
 
-const { out } = await buildGraph('.', { lsp: 'smart' });
+const { out } = await buildGraph('.', { prod: true, maxDepth: 4, lsp: 'off' });
 const graph = openGraph(out);
-const answer = graph.query('about src/main.ts');
-// Pass each answer.next.query to graph.query until no continuation remains.
+const overview = graph.query('overview 3');
 await refreshGraph(out);
-const current = await openFreshGraph(out);
-const changes = current.diffFrom(`${out}/previous.json`);
+const changes = (await openFreshGraph(out)).diffFrom(`${out}/previous.json`);
 ```
 
-The package also exports native `graphBuild` and `graphQuery` functions, which preserve their native input and response envelopes; `startMcp`; and `runGraphCli` from `@octocodeai/octocode-graph/cli`. [Saved-query surfaces](skills/octocode-graph/references/query-surfaces.md)
+## Benchmark against Graphify
 
-## More workflows
+On 1,228 directed calls identified from TypeScript, Go and Python source, the local all-grammar build recovered **1,228**, up from **1,224**. Graphify 0.9.137 recovered **1,217**. Octocode Graph answered 54 of 54 selected CLI questions and Graphify answered 46.
 
-| Task | Command and guide |
-|---|---|
-| Check dependencies in CI | `check <result> --format sarif` · [rules](skills/octocode-graph/references/rules.md) |
-| Inspect docs and code links | `query <result> 'links --unresolved'` · [links](skills/octocode-graph/references/links.md) |
-| Build or annotate a code wiki | `wiki build <result>` · [wiki](skills/octocode-graph/references/wiki.md) |
-| Add coverage, traces, profiles or bundle evidence | `enrich` · [providers](skills/octocode-graph/references/providers.md) |
-| Check local prerequisites | `preflight --json` · [commands](skills/octocode-graph/references/commands.md) |
-| Inspect a build or its cache | `events <result>` and `cache stats` · [pipeline](skills/octocode-graph/references/build-pipeline.md) |
-| Read or share saved artifacts | [Saved result files](skills/octocode-graph/output.md) |
+Graphify finished 34 of 36 clean builds faster. Median build times were 11.54 s for Octocode and 3.84 s for Graphify on a busy development machine. Median fresh CLI queries took 135 ms and 127 ms respectively. Both tools ran without language servers or model calls.
 
-## Develop
+On five FastAPI questions, warm MCP search took a median 13.36 ms. Opt-in `search <question> --discovery` took 2.37 ms and returned a compact lead or exact choices. Use `rows[].detail` for one declaration or `next.full` for the complete search.
 
-```sh
-yarn workspace @octocodeai/octocode-graph verify
-cd packages/octocode-graph
-npm pack
-```
+[Before and after, data and limits](../octocode-benchmark/results/graphify/rfc/README.md) · [Original benchmark](docs/benchmarks.md)
 
-Verification builds the package and checks TypeScript, formatting, lint, the skill and package tests. Packing builds the distributable CLI, ESM entry points, declarations and portable skill. `yarn docs:check` executes marked skill examples through the source CLI against an isolated graph and follows their continuations; native builds, providers and live viewers have separate integration checks.
+## References & develop
 
-[Architecture and implementation boundaries](ARCHITECTURE.md)
+- **Guides:** [Commands](skills/octocode-graph/references/commands.md) · [Pipeline & cache](skills/octocode-graph/references/build-pipeline.md) · [Query syntax](skills/octocode-graph/references/query.md) · [Diff & PR review](skills/octocode-graph/references/diff-review.md) · [CI rules](skills/octocode-graph/references/rules.md) · [Capture](skills/octocode-graph/references/capture.md) · [Providers](skills/octocode-graph/references/providers.md) · [Links](skills/octocode-graph/references/links.md) · [Wiki](skills/octocode-graph/references/wiki.md) · [Saved artifacts](skills/octocode-graph/output.md) · [Architecture](ARCHITECTURE.md)
+- **Verify locally:** `yarn workspace @octocodeai/octocode-graph verify` (build, typecheck, format, lint, executable doc examples, tests).

@@ -14,6 +14,11 @@ For an agent, add one stdio MCP server that runs `octocode-graph mcp`
 (`build_graph`, `query_graph`, `refresh_graph`, `diff_graph`, `check_graph`, `link_graph`). The engine's
 `graphBuild` and `graphQuery` are graph CLI commands only. `octocode-graph channel` adds the live viewer for Claude Code.
 
+Run `octocode-graph tools` to discover the same six commands locally. Use
+`octocode-graph query_graph --help --json` to inspect a command's flags, examples and result schema.
+The generated commands print the MCP `structuredContent` object with `--json`. Save the `result`
+from `build_graph` for later calls. [Shell and agent workflows](../packages/octocode-graph/README.md#use-the-same-tools-from-a-shell)
+
 Saved graphs go under `.octocode/octocode-graph/` in the project. Engine snapshots live under `.octocode/graph/`
 by default ([change the location](CONFIGURATION.md#all-settings-and-defaults)).
 
@@ -74,5 +79,4 @@ Use the build's `path` in every query, or pass its `graph` value to pin that sna
 
 Edges are syntax evidence, confirmed by the language server where it was asked: before a claim, open the cited
 lines (`localFetch`) and check an uncertain binding with `lspSearch`. Impact lists what a change can affect; tests
-or execution establish breakage. [Graph skill](../packages/octocode-graph/skills/octocode-graph/SKILL.md) ·
-[Local code tools](OCTOCODE_TOOLS.md#local-code-tools-reference)
+or execution establish breakage. [All user guides](README.md) · [Graph skill](../packages/octocode-graph/skills/octocode-graph/SKILL.md) · [Local code tools](OCTOCODE_TOOLS.md#local-code-tools-reference) · [Autonomous research](OCTOCODE_ORCHESTRATION.md)

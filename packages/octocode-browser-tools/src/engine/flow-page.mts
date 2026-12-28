@@ -7,6 +7,8 @@ import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
+/** Saved files that hold credentials by contract (cookies, localStorage): the reply never inlines their values. */
+const CREDENTIAL_SAVE = /(^|[\\/])(local-)?storage-state[^\\/]*\.json$/;
 const parse = (text: string) =>
   JSON.parse(text, (_key, value, context) =>
     typeof value === 'number' &&
@@ -70,6 +72,7 @@ type RawFlowFile = {
   coverage?: unknown;
   eventCoverage?: RawEventEntry[];
   webmcpTools?: unknown[];
+  downloadedFiles?: { file?: unknown; [key: string]: unknown }[];
   requestedSteps?: number;
   completedSteps?: number;
   failedOptionalSteps?: { step?: number; error?: unknown }[];
@@ -178,12 +181,22 @@ export async function flowPage(
     if (
       source.status === 'complete' &&
       !source.condition &&
+      !source.healed &&
+      !source.dialog &&
+      !source.popup &&
+      !source.preview &&
       !(source.op === 'wait' && source.data) &&
       typeof source.op === 'string' &&
       ['act', 'wait', 'waitEvent', 'listen'].includes(source.op)
     )
       continue;
     const { artifact, startedAt, finishedAt, source: origin, ...row } = source;
+    const withheld =
+      typeof row.saved === 'string' && CREDENTIAL_SAVE.test(row.saved);
+    if (withheld) {
+      delete row.data;
+      row.note = 'Values stay in the saved file; they are not echoed here.';
+    }
     if (origin) {
       // One source per page: the URL a step reached, else the last one reached on its target, else
       // the selection URL. The saved result keeps every raw field.
@@ -225,6 +238,7 @@ export async function flowPage(
     }
     if (
       artifact &&
+      !withheld &&
       row.status === 'complete' &&
       typeof row.op === 'string' &&
       ['extract', 'cdp', 'protocol', 'webmcp'].includes(row.op)
@@ -402,6 +416,16 @@ export async function flowPage(
         : {}),
       ...(sources.length ? { sources } : {}),
       ...(flow.webmcpTools?.length ? { webmcpTools: flow.webmcpTools } : {}),
+      ...(flow.downloadedFiles?.length
+        ? {
+            downloadedFiles: flow.downloadedFiles.map(row => ({
+              ...row,
+              ...(typeof row.file === 'string'
+                ? { file: capturePath(row.file, workspace) }
+                : {}),
+            })),
+          }
+        : {}),
       requestedSteps: flow.requestedSteps,
       completedSteps: flow.completedSteps,
       ...(flow.failedOptionalSteps?.length

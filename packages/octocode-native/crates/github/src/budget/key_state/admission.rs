@@ -2,9 +2,10 @@
 //! releasing a reservation.
 use super::{Admission, KeyFacts, KeyState};
 use crate::budget::slots::{Fit, PlannedStart, Queued, Reserved, ReservedSlot, SlotPlan, Subject};
-use crate::budget::{ClientWaits, ExecutorConfig, Group, WaitLimit, acquire, now_ms, waits};
+use crate::budget::{
+    ClientWaitKind, ClientWaits, ExecutorConfig, Group, WaitLimit, acquire, now_ms, waits,
+};
 use crate::{ProviderError, ProviderErrorKind};
-use octocode_contract_base::ClientWaitKind;
 use octocode_io::budget::pause_reporting;
 use octocode_io::cancellation::Cancellation;
 use std::{sync::Arc, time::Duration};
@@ -316,7 +317,14 @@ impl KeyState {
 
     /// `refresh_from_disk` for async callers: the stat and read run on a
     /// blocking thread, not on the executor worker that polls this request.
+    /// A key with no state file (no state directory) has nothing to read
+    /// and goes nowhere. Each admission still stats an attached file: a
+    /// peer's cooldown or exhausted bucket must stop this process's next
+    /// request, not one after some interval.
     pub(in crate::budget) async fn refresh_off_thread(self: &Arc<Self>) {
+        if !self.mirrors_disk() {
+            return;
+        }
         let state = Arc::clone(self);
         let _ = tokio::task::spawn_blocking(octocode_io::notice::carried(move || {
             state.refresh_from_disk();

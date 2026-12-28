@@ -106,7 +106,7 @@ impl Query<'_> {
         }
         extra.insert(
             "target".into(),
-            Value::Object(g.node_json(target, self.cancel)?),
+            Value::Object(g.relation_json(target, self.cancel)?),
         );
         extra.insert("summary".into(), summary);
         Ok((extra, rows))

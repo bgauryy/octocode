@@ -9,7 +9,7 @@ fn compact_pool_storage_profile_retains_bytes_and_index_only() {
         .unwrap();
     let started = std::time::Instant::now();
     let table = SourceTable::from_origins(
-        fixture.descriptors,
+        (*fixture.descriptors).clone(),
         std::iter::repeat_n(&origin, COUNT),
         &NeverCancel,
     )

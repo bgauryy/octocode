@@ -38,7 +38,7 @@ fn large_cycle_preview_links_to_all_members() {
 
 /// A default witness or unresolved row states what differs between rows: its
 /// digest `id` is provenance (`includeProvenance:true` returns it), `test`
-/// appears only when true, and `evidence` is the page's.
+/// appears only when true, and what it rests on is `coverage.basis`'s.
 #[test]
 fn default_evidence_rows_leave_out_id_false_test_and_the_pages_evidence() {
     use crate::ast_graph::test_support::{ask_with, fixture, ingest};
@@ -57,7 +57,8 @@ fn default_evidence_rows_leave_out_id_false_test_and_the_pages_evidence() {
         let lean = page(false);
         let rows = lean["rows"].as_array().expect("rows");
         assert!(!rows.is_empty(), "{op}: {lean}");
-        assert_eq!(lean["evidence"], "syntax", "{op}: {lean}");
+        assert_eq!(lean["coverage"]["basis"], "syntax", "{op}: {lean}");
+        assert!(lean.get("evidence").is_none(), "{op}: {lean}");
         for row in rows {
             for key in ["id", "evidence"] {
                 assert!(row.get(key).is_none(), "{op} {key}: {row}");

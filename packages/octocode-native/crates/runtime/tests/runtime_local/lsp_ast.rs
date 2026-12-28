@@ -1,4 +1,4 @@
-//! lspSearch server discovery and astSearch row paths through the runtime.
+//! lspSearch server discovery and structureSearch row paths through the runtime.
 
 use crate::support::{Workspace, call, row_data, row_status};
 use octocode_test_support::json_fixture;
@@ -76,9 +76,21 @@ process.stdin.on('data', chunk => {
         let row = &payload["results"][0]["data"];
         // The row's path is the request's own: stated by the request, not the row.
         assert!(row.get("path").is_none(), "{output}");
-        let items = row["files"].as_array().expect("locations");
+        // A files view states each file as its entry string
+        // (`"src/lib.ts (lines 1|2)"`), read back as its row.
+        let items = row["files"]
+            .as_array()
+            .expect("locations")
+            .iter()
+            .flat_map(|item| match item {
+                serde_json::Value::Object(file) if file.contains_key("path") => vec![item.clone()],
+                _ => octocode_runtime_base::response::groups::rows_of_summaries(
+                    std::slice::from_ref(item),
+                ),
+            })
+            .collect::<Vec<_>>();
         assert!(
-            items.iter().all(|item| item["path"] == "src/lib.ts"),
+            !items.is_empty() && items.iter().all(|item| item["path"] == "src/lib.ts"),
             "{output}"
         );
     }
@@ -96,7 +108,7 @@ process.stdin.on('data', chunk => {
                     assert_eq!(file["path"], "src/lib.ts");
                     file["matches"].as_array().expect("locations")
                 })
-                .map(|location| format!("{}", location["line"]))
+                .map(|location| format!("{}", crate::support::hit_object(location)["line"]))
                 .collect()
         },
     )
@@ -255,7 +267,7 @@ async fn unsupported_ast_batch_keeps_indices_hints_and_executable_document_recov
     let response = runtime
         .run_mcp(
             "unsupported-batch".into(),
-            "astSearch".into(),
+            "structureSearch".into(),
             json!({"queries":[
                 {"operation":"notAnOperation","path":path},
                 {"operation":"syntaxTree","path":path}
@@ -274,7 +286,10 @@ async fn unsupported_ast_batch_keeps_indices_hints_and_executable_document_recov
     // schema, so no command), never a repeat of the allowed values.
     let message = rows[0]["data"]["error"].as_str().expect("error message");
     assert!(
-        message.contains("queries.0.operation") && message.contains("allowed: match"),
+        message.contains("queries.0.operation")
+            && ["tree", "files", "match", "syntaxTree", "symbols"]
+                .iter()
+                .all(|operation| message.contains(operation)),
         "{message}"
     );
     let hints = rows[0]["data"]["hints"].as_array().expect("call reference");
@@ -311,11 +326,11 @@ async fn ast_search_match_and_symbol_paths_are_executable() {
 
     let matched = call(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json!({"operation":"match","path":scope,"parser":"rust","rule":{"pattern":"helper($A)"}}),
     )
     .await
-    .expect("astSearch match");
+    .expect("structureSearch match");
     let path = row_data(&matched)["files"][0]["path"]
         .as_str()
         .unwrap_or_else(|| panic!("match row path: {}", matched.structured_content));
@@ -327,11 +342,11 @@ async fn ast_search_match_and_symbol_paths_are_executable() {
 
     let symbols = call(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json!({"operation":"symbols","path":scope}),
     )
     .await
-    .expect("astSearch symbols");
+    .expect("structureSearch symbols");
     let path = row_data(&symbols)["files"][0]["path"]
         .as_str()
         .unwrap_or_else(|| panic!("symbol row path: {}", symbols.structured_content));

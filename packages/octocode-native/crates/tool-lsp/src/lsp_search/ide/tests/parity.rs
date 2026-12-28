@@ -102,10 +102,12 @@ async fn an_ide_outline_names_a_typescript_alias_a_type() {
     }));
     editor.open(&bridge);
     let row = editor
-        .ask(json_fixture(r#"{"operation": "documentSymbols"}"#))
+        .ask(json_fixture(
+            r#"{"operation": "documentSymbols", "locals": true}"#,
+        ))
         .await;
     assert_eq!(row["lsp"]["level"], "ide", "{row}");
-    assert_eq!(row["symbols"][0]["kind"], "typeAlias", "{row}");
+    assert_eq!(row["symbols"][0]["kind"], "type", "{row}");
 }
 
 /// `implementation` on a type lists the heritage-scan declarations the

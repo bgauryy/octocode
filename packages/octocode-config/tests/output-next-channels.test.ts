@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildEnforcementContractIr, DIRECT_TOOL_DEFINITIONS } from '@octocodeai/octocode-core/schema';
+import { buildEnforcementContractIr, DIRECT_TOOL_DEFINITIONS } from '../src/contracts/schema.ts';
 import { at, tool } from './cli-presentation-fixture.ts';
 
 type Registry = Readonly<Record<string, { readonly row: Readonly<Record<string, unknown>> }>>;
@@ -35,7 +35,10 @@ describe('output reference next channels (pkg-13)', () => {
 
   it("says what clasify's read lead reads", () => {
     const output = at(tool('clasify'), 'output');
-    expect(output['next.read']).toMatch(/deciding lines/);
+    expect(output['next.read']).toMatch(/the parts judged yes/);
+    expect(output['next.readUnsettled']).toContain('unsettled parts or search hits');
+    expect(output['next.readUnsettled']).toContain('0.3 inclusive to 0.7 exclusive');
+    expect(output['next.readUnsettled']).toContain('grouped by file');
     expect(output['next.confirm']).toMatch(/maxRequests raised to its requestsCeiling/);
     expect(Object.keys(output).filter(key => key.startsWith('next.'))).toEqual([
       'next.nextPage',
@@ -43,8 +46,15 @@ describe('output reference next channels (pkg-13)', () => {
       'next.details',
       'next.confirm',
       'next.read',
+      'next.readUnsettled',
       'next.retry',
       'next.restart',
     ]);
+  });
+
+  it("describes lspSearch's nextCandidatePage as workspace syntax candidate paging", () => {
+    const output = at(tool('lspSearch'), 'output');
+    expect(output['next.nextCandidatePage']).toMatch(/subtypes/);
+    expect(output['next.nextCandidatePage']).not.toMatch(/billed/);
   });
 });

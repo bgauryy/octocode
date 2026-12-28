@@ -29,8 +29,12 @@ fn idle_keys_are_dropped_past_the_cap_but_throttled_ones_stay() {
         "{} keys",
         keys.len()
     );
-    assert!(keys.contains_key(&super::LimiterKey::new("github.com", Some("hot"))));
-    assert!(keys.contains_key(&super::LimiterKey::new("github.com", Some("held"))));
+    let kept = |token: &str| super::StateKey {
+        key: super::LimiterKey::new("github.com", Some(token)),
+        dir: None,
+    };
+    assert!(keys.contains_key(&kept("hot")));
+    assert!(keys.contains_key(&kept("held")));
     drop(held);
 }
 
@@ -121,18 +125,27 @@ fn quota_paced() -> ExecutorConfig {
     }
 }
 
-/// One `group` admission under `deadline`.
+/// Refuse any positive pacing delay while leaving the request deadline
+/// for permits and state-file I/O. The scheduler can delay either one.
+fn without_spacing(deadline: Instant) -> WaitLimit {
+    WaitLimit {
+        deadline,
+        sleep_by: Instant::now(),
+    }
+}
+
+/// One `group` admission under `limit`.
 async fn admit(
     state: &Arc<KeyState>,
     budget: &GitHubBudget,
     group: Group,
-    deadline: Instant,
+    limit: impl Into<WaitLimit>,
 ) -> Result<Admission, ProviderError> {
     state
         .admit(
             Some(group),
             budget.config(),
-            deadline,
+            limit,
             &Cancellation::new(),
             &ClientWaits::default(),
         )

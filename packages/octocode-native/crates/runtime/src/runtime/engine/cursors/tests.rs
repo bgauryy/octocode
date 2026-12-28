@@ -379,6 +379,7 @@ fn extending_saved_response_pages_retains_earlier_source_work() {
 #[cfg(unix)]
 mod evidence_bodies;
 mod handles;
+mod rewrites;
 mod turns;
 
 /// A write the store's filesystem refuses (a full or read-only disk) is a
@@ -497,4 +498,97 @@ fn a_saved_continuation_stores_no_raw_credential_from_a_path() {
         stored.contains("REDACTED") && stored.contains("deploy-"),
         "{stored}"
     );
+}
+
+#[test]
+fn streaming_canonical_handle_matches_reference_canonical_json_across_all_work_variants() {
+    use octocode_engine::digest::{Nulls, canonical_json};
+
+    fn reference_handle(
+        policy: &str,
+        access: &[u8; 32],
+        tool: ToolId,
+        input: &Value,
+        work: &SavedWork,
+    ) -> String {
+        let identity = serde_json::json!([
+            "issued-continuation",
+            policy,
+            hex::encode(access),
+            tool.as_str(),
+            canonical_json(input.clone(), Nulls::Keep),
+            canonical_json(serde_json::to_value(work).unwrap_or_default(), Nulls::Keep),
+        ]);
+        let digest = octocode_engine::digest::json_sha256(&identity)
+            .unwrap_or_else(|| octocode_engine::digest::sha256_digest(&[]));
+        let (set, member) = digest.split_at(issued::ID_BYTES);
+        let part = |bytes: &[u8]| {
+            let mut id = [0; issued::ID_BYTES];
+            id.copy_from_slice(bytes);
+            issued::encode(&id)
+        };
+        issued::format(&part(set), &part(member))
+    }
+
+    let unsorted_input = json_fixture(
+        r#"{
+            "z_outer": null,
+            "queries": [
+                {
+                    "zeta": [3, {"b": true, "a": null, "m": "🦀\n\"quoted\""}],
+                    "alpha": "src/lib.rs",
+                    "page": 2
+                }
+            ],
+            "a_outer": {"y": 1.5, "x": false}
+        }"#,
+    );
+    let sorted_input = json_fixture(r#"{"a": 1, "b": {"c": null, "d": "ok"}}"#);
+
+    let works = [
+        SavedWork::ToolResume { index: None },
+        SavedWork::ToolResume { index: Some(3) },
+        SavedWork::Rows {
+            indices: vec![4, 1, 9],
+        },
+        SavedWork::ResponsePage {
+            cursor: Cursor {
+                key: [0xab; 32],
+                digest: [0x12; 32],
+                length: 4096,
+                offset: 2,
+            },
+            shape: Box::new(PageShape {
+                beside_rows: 128,
+                repairs: vec!["trimmed".into(), "redacted".into()],
+                echoes_dropped: true,
+            }),
+            index: Some(0),
+            rows: None,
+        },
+        SavedWork::ResponsePage {
+            cursor: Cursor {
+                key: [0xfe; 32],
+                digest: [0x01; 32],
+                length: 8192,
+                offset: 1,
+            },
+            shape: Box::new(PageShape {
+                beside_rows: 0,
+                repairs: Vec::new(),
+                echoes_dropped: false,
+            }),
+            index: None,
+            rows: Some(vec![0, 2, 5]),
+        },
+    ];
+
+    let access = [0x5c; 32];
+    for input in [&unsorted_input, &sorted_input] {
+        for work in &works {
+            let actual = handle("policy:v1", &access, ToolId::LocalSearch, input, work);
+            let expected = reference_handle("policy:v1", &access, ToolId::LocalSearch, input, work);
+            assert_eq!(actual, expected);
+        }
+    }
 }

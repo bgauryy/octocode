@@ -9,6 +9,8 @@ import type { LiveState, QueryAnswer, ViewDeps } from './live-state.ts';
 type QueryEvent = QueryAnswer & { type: string };
 const PAGE = 60;
 const HINTS = [
+  'overview',
+  'evidence file',
   'search name',
   'about file',
   'impact pipeline.ts',
@@ -50,6 +52,7 @@ const TEMPLATE = `
 
 function tags(r: Row) {
   const t: string[] = [];
+  if (r.query && r.role) t.push(r.role);
   if (r.component != null) t.push(`group ${r.component + 1}`);
   if (r.depth != null) t.push(`depth ${r.depth}`);
   if (r.order != null) t.push(`ring ${r.order + 1}`);
@@ -99,6 +102,12 @@ function extrasHtml(e: QueryAnswer) {
     out.push(
       `<div class="qb-sub">Did you mean</div>${e.candidates.map(c => `<button type="button" class="qb-cand mono" data-q="${esc(c.query)}">${esc(c.id)}</button>`).join('')}`
     );
+  if (e.op === 'overview' || e.op === 'evidence')
+    for (const row of e.rows ?? [])
+      if (typeof row.query === 'string')
+        out.push(
+          `<button type="button" class="qb-cand" data-q="${esc(row.query)}">${esc(row.query)}</button>`
+        );
   if (e.links?.length)
     out.push(
       `<div class="qb-sub">Linked communities</div>${e.links.map(l => `<button type="button" class="qb-cand" data-q="community ${l.community}"><b>${l.community}</b> ${esc(l.label ?? '')} <span class="qb-tag">w ${num(l.weight)}</span></button>`).join('')}`

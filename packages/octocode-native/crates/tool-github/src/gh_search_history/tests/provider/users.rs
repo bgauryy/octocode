@@ -190,9 +190,10 @@ async fn an_empty_commit_list_naming_a_missing_author_is_the_missing_user_failur
 /// without error and answers the unfiltered total. A named login is
 /// confirmed once per call (`GET /users/{login}`): a missing one is the same
 /// typed missing-user failure and `withoutUsers` lead that issue and PR
-/// search return, and the search never runs.
+/// search return, and the search's unfiltered answer is never used. The
+/// confirmation runs beside the search, so the search may already be sent.
 #[tokio::test]
-async fn commit_search_naming_a_missing_user_fails_before_the_search() {
+async fn commit_search_naming_a_missing_user_fails_with_the_search_discarded() {
     use octocode_github::ProviderErrorReason;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -220,7 +221,6 @@ async fn commit_search_naming_a_missing_user_fails_before_the_search() {
                 "items": []
             }"#,
         )))
-        .expect(0)
         .mount(&server)
         .await;
     let provider = one_shot_provider(&server);
@@ -326,4 +326,56 @@ async fn commit_search_confirms_each_named_login_once_and_only_then() {
     let data = run(Some(json_fixture(r#"{"author": "flaky"}"#))).await;
     let warnings = data["warnings"].to_string();
     assert!(warnings.contains("flaky"), "{data}");
+}
+
+/// The login confirmation runs beside the commit search, not before it: with
+/// both answers delayed by the same amount the call takes about one delay,
+/// where two serial round trips take at least two.
+#[tokio::test]
+async fn commit_search_confirms_its_login_beside_the_search() {
+    use std::time::{Duration, Instant};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const DELAY: Duration = Duration::from_millis(500);
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/users/dev"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json_fixture(r#"{"login": "dev"}"#))
+                .set_delay(DELAY),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/commits"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json_fixture(
+                    r#"{"total_count": 0, "incomplete_results": false, "items": []}"#,
+                ))
+                .set_delay(DELAY),
+        )
+        .mount(&server)
+        .await;
+    let query: GhSearchHistoryQuery = serde_json::from_value(json!({
+        "operation":"commit","owner":"o","repo":"r","keywords":["fix"],
+        "filters": {"author": "dev"}
+    }))
+    .expect("query");
+    let started = Instant::now();
+    crate::gh_search_history::execute(
+        &one_shot_provider(&server),
+        query,
+        &default_context(),
+        &Passthrough,
+    )
+    .await
+    .expect("commit search");
+    assert!(
+        started.elapsed() < DELAY * 2,
+        "serial round trips: {:?}",
+        started.elapsed()
+    );
 }

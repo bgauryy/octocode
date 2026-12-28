@@ -83,4 +83,4 @@ pub const NOT_FOUND_HINT: &str = "Check the exact name and where it was looked u
 pub const NO_HINT: &str = "";
 
 /// Recovery for a path a local read could not open (`fileAccessFailed`).
-pub const LIST_FILES_HINT: &str = "Path did not open as a file: list it with structureSearch operation:\"files\", then retry with one exact listed file.";
+pub const LIST_FILES_HINT: &str = "Check the directory listing and retry with an exact file path.";

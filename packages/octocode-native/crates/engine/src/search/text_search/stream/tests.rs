@@ -107,3 +107,49 @@ pub(in crate::search::text_search) fn with_share<R>(share: usize, f: impl FnOnce
     SHARE.with(|cell| cell.set(None));
     result
 }
+
+#[test]
+fn worker_panic_in_search_stream_unwinds_cleanly_without_deadlocking_siblings() {
+    use crate::types::{SearchSort, TextSearchOptions};
+    use octocode_test_support::TmpDir;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    struct AllowAll;
+    impl TextSearchPathFilter for AllowAll {
+        fn allows(&self, _: &Path, _: bool) -> bool {
+            true
+        }
+    }
+
+    let tmp = TmpDir::new();
+    for i in 0..16 {
+        tmp.write(&format!("file_{i:02}.rs"), "let needle = 1;\n");
+    }
+    let opts = TextSearchOptions {
+        path: tmp.path(),
+        pattern: "needle".to_owned(),
+        sort: SearchSort::Traversal,
+        ..Default::default()
+    };
+    let stream = Stream {
+        bind: "panic-test".to_owned(),
+        from: 0,
+        pin: None,
+        anchor: Anchor::START,
+        enough: Box::new(|_| false),
+        prepare: Some(Box::new(|path| {
+            if path.ends_with("file_03.rs") {
+                panic!("simulated worker panic in stream prepare");
+            }
+        })),
+    };
+    let outcome = with_share(4, || {
+        catch_unwind(AssertUnwindSafe(|| {
+            super::super::search_stream(opts, Arc::new(AllowAll), &|| false, stream)
+        }))
+    });
+    assert!(
+        outcome.is_err(),
+        "worker panic must propagate out of search_stream without hanging sibling workers"
+    );
+}

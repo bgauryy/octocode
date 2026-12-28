@@ -5,6 +5,19 @@ import {isAbsolute, relative, sep} from 'node:path';
 import {promisify} from 'node:util';
 import {bindingArgs, runtimeCommand, type HostBinding} from './shared/command.js';
 const execute = promisify(execFile);
+async function runBinary(binary: string, argv: string[]) {
+  const invocation = runtimeCommand(binary, argv);
+  return execute(invocation.command, invocation.args, {timeout: 2500, maxBuffer: 256 * 1024, windowsHide: true});
+}
+// The bound binary is this package's own runtime entry: the host process is already Node, so skip booting a second one.
+async function runsHere(binary: string): Promise<boolean> {
+  const {ENTRY} = await import('../runtime/cli.js');
+  try { return await realpath(binary) === await realpath(ENTRY); } catch { return false; }
+}
+async function runInProcess(argv: string[]): Promise<{checks?: {lease?: {expiresAt?: number}}[]; ok?: unknown}> {
+  const {capture} = await import('../runtime/cli.js');
+  return await capture(argv) as {checks?: {lease?: {expiresAt?: number}}[]; ok?: unknown};
+}
 // Hosts normalize aliases differently. Admit plain paths only instead of guessing
 // whether lexical normalization and filesystem traversal identify the same file.
 export function plainHostPath(path: unknown): path is string {
@@ -27,8 +40,8 @@ export async function checkHostWrite(binding: Partial<HostBinding> | undefined, 
   if (!plainHostPath(path) || !plainHostPath(cwd)) throw Error('Use a plain path without host aliases or parent traversal');
   // The runtime owns canonical symlink and lease normalization for the plain target.
   const target = isAbsolute(path) ? path : `${directory}${sep}${path}`;
-  const invocation = runtimeCommand(bound.binary, ['check_write', JSON.stringify({paths: [{path: target}], vendorSession}), ...bindingArgs({workspace, database: bound.database, session: bound.session})]);
-  const {stdout} = await execute(invocation.command, invocation.args, {timeout: 2500, maxBuffer: 256 * 1024, windowsHide: true});
-  const result = JSON.parse(stdout), expiry = result.checks?.[0]?.lease?.expiresAt;
+  const argv = ['check_write', JSON.stringify({paths: [{path: target}], vendorSession}), ...bindingArgs({workspace, database: bound.database, session: bound.session})];
+  const result = await runsHere(bound.binary) ? await runInProcess(argv) : JSON.parse((await runBinary(bound.binary, argv)).stdout);
+  const expiry = result.checks?.[0]?.lease?.expiresAt;
   return result.ok === true && result.checks?.length === 1 && Number.isSafeInteger(expiry) && expiry > Date.now();
 }

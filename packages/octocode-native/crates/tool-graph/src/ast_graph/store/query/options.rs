@@ -8,6 +8,9 @@ pub struct QueryOptions {
     /// The graphQuery `path` that selected the snapshot: every
     /// continuation and hint repeats it with the snapshot id.
     pub path: Option<String>,
+    /// The directory the call's `path` names (absolute). Below the snapshot's
+    /// root, it scopes the answer to that subtree of the covering snapshot.
+    pub scope: Option<PathBuf>,
     /// Full origin objects and `derivation` on every row; lean rows (the
     /// default) mark proven identity origins `"identity"` and omit
     /// `derivation`.

@@ -27,9 +27,6 @@ pub(super) struct Coverage {
     pub(super) skip_hint: Option<String>,
     /// include/exclude filtered out every file: nothing was searched.
     pub(super) scope_miss: bool,
-    /// `keyPath` left out every file in scope, none of them a JSON or TOML
-    /// document: how many it left out, when nothing was searched.
-    pub(super) key_path_miss: Option<u32>,
     /// The walk found no file: no include/exclude, scope or skip explains it.
     pub(super) nothing_walked: bool,
     /// Entries the security path policy withheld from the walk.
@@ -37,40 +34,9 @@ pub(super) struct Coverage {
     /// The warning for an include/exclude glob with a `..` segment, which
     /// never matches: globs match paths under `path`.
     pub(super) parent_glob: Option<String>,
-    /// Warnings naming the fields the row's other fields leave without
-    /// effect ([`inert_fields`]).
-    pub(super) inert: Vec<String>,
     /// The walk stopped before it reached every path (a cap other than a
     /// binary cut, which only ends one file's content).
     pub(super) walk_cut: bool,
-}
-
-/// The fields set to a non-default value that the row's other fields leave
-/// without effect, one warning per reason: context lines in a view that
-/// lists no lines, and include/exclude globs when `path` is one file (it is
-/// searched whatever the globs).
-fn inert_fields(query: &LocalSearchQuery, root_is_file: bool) -> Vec<String> {
-    let set = |fields: &[(&'static str, bool)]| {
-        fields
-            .iter()
-            .filter(|(_, set)| *set)
-            .map(|(name, _)| *name)
-            .collect::<Vec<_>>()
-    };
-    let have = |fields: &[&str]| if fields.len() == 1 { "has" } else { "have" };
-    let mut warnings = Vec::new();
-    let globs = set(&[
-        ("include", !local_search_query::include(query).is_empty()),
-        ("exclude", !local_search_query::exclude(query).is_empty()),
-    ]);
-    if root_is_file && !globs.is_empty() {
-        warnings.push(format!(
-            "{} {} no effect: path is one file, searched whatever the globs.",
-            globs.join(", "),
-            have(&globs)
-        ));
-    }
-    warnings
 }
 
 /// Each file that grew while it was searched, under `root`, with the bytes
@@ -95,6 +61,42 @@ fn grown_file_list(files: &[octocode_engine::types::GrownFile], root: &std::path
         .join(", ")
 }
 
+/// Chars of the warnings whose length grows with the files a scan names
+/// (binary, not UTF-8, byte-order mark, grown): each list as the warning
+/// spells it, and the sentence around it. A cut reserves them before the
+/// page's rows (`executor/scanned.rs`).
+pub(super) fn listed_warning_chars(
+    scanned: &octocode_engine::types::TextSearchStats,
+    output_root: &std::path::Path,
+) -> usize {
+    /// The longest sentence around one of these lists, with its quotes and comma.
+    const SENTENCE_CHARS: usize = 200;
+    let named = |files: Option<&[String]>| {
+        files.filter(|files| !files.is_empty()).map_or(0, |files| {
+            binary_file_list(files, saturating_u32(files.len()), output_root).len() + SENTENCE_CHARS
+        })
+    };
+    let binary = scanned
+        .binary_files
+        .as_deref()
+        .filter(|files| !files.is_empty())
+        .map_or(0, |files| {
+            binary_file_list(files, scanned.binary_file_count.unwrap_or(0), output_root).len()
+                + SENTENCE_CHARS
+        });
+    let grown = scanned
+        .grown_files
+        .as_deref()
+        .filter(|files| !files.is_empty())
+        .map_or(0, |files| {
+            grown_file_list(files, output_root).len() + SENTENCE_CHARS
+        });
+    binary
+        + named(scanned.not_utf8_files.as_deref())
+        + named(scanned.utf8_bom_files.as_deref())
+        + grown
+}
+
 impl Coverage {
     pub(super) fn of(
         query: &LocalSearchQuery,
@@ -108,16 +110,6 @@ impl Coverage {
         // A file named alone and binary from its leading bytes never gets
         // here: [`super::executor`] refuses it as `binaryFileUnsupported`.
         let skip_hint = skipped_target_hint(root, stats.files_searched, &stats.cap_reasons);
-        // A key path reads only JSON and TOML documents: with nothing
-        // searched, the files it left out are why, whatever else was set.
-        let key_path_miss = scanned
-            .scope_left_out
-            .filter(|_| {
-                local_search_query::key_path(query).is_some()
-                    && stats.files_searched == 0
-                    && skip_hint.is_none()
-            })
-            .filter(|left_out| *left_out > 0);
         Self {
             error_count: stats.error_count.unwrap_or(0),
             pattern_error_count: scanned.pattern_error_count.unwrap_or(0),
@@ -142,29 +134,24 @@ impl Coverage {
                 .as_deref()
                 .filter(|files| !files.is_empty())
                 .map(|files| grown_file_list(files, output_root)),
-            scope_miss: !root.is_file()
-                && stats.files_searched == 0
+            scope_miss: stats.files_searched == 0
                 && skip_hint.is_none()
-                && key_path_miss.is_none()
                 && (!local_search_query::include(query).is_empty()
                     || !local_search_query::exclude(query).is_empty()),
             nothing_walked: !root.is_file()
                 && stats.files_searched == 0
                 && skip_hint.is_none()
-                && key_path_miss.is_none()
                 && local_search_query::include(query).is_empty()
                 && local_search_query::exclude(query).is_empty()
                 && scanned
                     .test_code_excluded
                     .is_none_or(|excluded| excluded.files == 0),
             skip_hint,
-            key_path_miss,
             withheld: skipped.withheld.total(),
             parent_glob: octocode_runtime_base::policy::include::parent_glob_warning(
                 local_search_query::include(query),
                 local_search_query::exclude(query),
             ),
-            inert: inert_fields(query, root.is_file()),
             walk_cut: stats.capped == Some(true)
                 && (stats.cap_reasons.is_empty()
                     || stats
@@ -201,7 +188,6 @@ impl Coverage {
     pub(super) fn warnings(&self, layout: &Layout, shown_redacted: usize) -> Vec<String> {
         let mut warnings = vec![];
         warnings.extend(self.parent_glob.clone());
-        warnings.extend(self.inert.iter().cloned());
         if shown_redacted > 0 && !layout.list {
             warnings.push(octocode_runtime_base::security::redacted_mark());
         }
@@ -227,7 +213,7 @@ impl Coverage {
         }
         if self.binary_cut {
             warnings.push(format!(
-                "binaryFileSkipped: {} searched only up to the first NUL byte.",
+                "binaryFileSkipped: {} searched only up to the first NUL byte. Use contextLines (-C) around hits before it.",
                 self.binary_files
             ));
         }
@@ -235,7 +221,7 @@ impl Coverage {
         // unreadable-path explanation as a warning.
         if self.pattern_error_count > 0 {
             warnings.push(format!(
-                "patternLimit: the regex hit the engine's matching limit in {}, which went unsearched; simplify nested repetition, or use regex:\"rust\".",
+                "patternLimit: the regex hit the engine's matching limit in {}, which went unsearched; simplify nested repetition, or drop -P.",
                 octocode_runtime_base::response::pages::counted(u64::from(self.pattern_error_count), "file", "files")
             ));
         }
@@ -254,11 +240,6 @@ impl Coverage {
         .into_owned()
     }
 
-    /// The empty row's fact when `keyPath` left out every file in scope.
-    pub(super) fn key_path_miss_hint(&self) -> Option<String> {
-        self.key_path_miss.map(key_path_miss_hint)
-    }
-
     /// An empty row's fact about its scope: include/exclude matched no
     /// file, nothing was under the path, or the one target file was
     /// skipped. `sparse`: the scope is a checkout of some of its
@@ -266,12 +247,10 @@ impl Coverage {
     /// warning says what is on disk). Unreadable paths are stated in
     /// `warnings`; a plain miss has none.
     pub(super) fn scope_hint(&self, sparse: bool, query: &LocalSearchQuery) -> Option<String> {
-        if self.key_path_miss.is_some() {
-            None
-        } else if self.scope_miss {
+        if self.scope_miss {
             (!sparse).then(|| self.scope_miss_hint(query))
         } else if self.nothing_walked && self.withheld == 0 && self.error_count == 0 {
-            (!sparse).then(|| NOTHING_WALKED_HINT.into())
+            (!sparse).then(|| nothing_walked_hint(query))
         } else if self.error_count > 0 {
             None
         } else {
@@ -283,15 +262,20 @@ impl Coverage {
 /// What an empty page over files holding `masked` masked spans says: text
 /// a read masks as a secret is matched by no search. With nothing else left
 /// out everything else was searched, so the absence is exact outside those
-/// values; when the walk also left paths out (`left_out`: withheld, ignored,
-/// hidden, excluded, unreadable or binary) the sentence leaves them out too
-/// and proves no absence beyond the text searched.
-pub(super) fn masked_hint(masked: u32, left_out: bool) -> String {
+/// values; when the walk also left paths out (`left_out`: the row fields
+/// that state them, such as `skippedPaths`, `binarySkipped` or
+/// `fileErrors`) the sentence names those fields and proves no absence
+/// beyond the text searched.
+pub(super) fn masked_hint(masked: u32, left_out: &[&str]) -> String {
     let masked = masked_unsearched(masked);
-    if left_out {
-        format!("No match in the searched text; {masked}, and skippedPaths were not searched.")
-    } else {
+    if left_out.is_empty() {
         format!("No match in the searched text; {masked}, so absence is proven everywhere else.")
+    } else {
+        format!(
+            "No match in the searched text; {masked}, and what {} name{} was not searched.",
+            left_out.join(" and "),
+            if left_out.len() == 1 { "s" } else { "" }
+        )
     }
 }
 
@@ -304,17 +288,21 @@ pub(super) fn masked_unsearched(masked: u32) -> String {
 }
 
 /// The empty row's fact when the walk found no file at all, with no
-/// include/exclude, test-code scope or skip to blame.
-const NOTHING_WALKED_HINT: &str = "Nothing searched: no file under path; check the path, or set includeHidden/includeIgnored when the files are dot or ignored entries.";
-
-/// The empty row's fact when `keyPath` left out every file in scope, its
-/// `left_out` count of them: none is a JSON or TOML document. The related[]
-/// call is the same search without the key path.
-fn key_path_miss_hint(left_out: u32) -> String {
-    format!(
-        "Nothing searched: keyPath reads only .json, .jsonc, .json5 and .toml files, and left out the {} in scope; the related[] call searches without keyPath.",
-        octocode_engine::text::counted(left_out, "file", "files")
-    )
+/// include/exclude, test-code scope or skip to blame: the walk switches
+/// named by the flags a command writes them as. A file type filters first,
+/// so it is named before the dot and ignored entries.
+fn nothing_walked_hint(query: &LocalSearchQuery) -> String {
+    let flags = octocode_runtime_base::contracts::rg_command::WALK_SWITCHES.map(|(_, flag)| flag);
+    match local_search_query::file_type(query) {
+        Some(kind) => format!(
+            "Nothing searched: no file of type {kind} under path; check the type and the path, or add {} when the files are dot or ignored entries.",
+            flags.join(" or ")
+        ),
+        None => format!(
+            "Nothing searched: no file under path; check the path, or add {} when the files are dot or ignored entries.",
+            flags.join(" or ")
+        ),
+    }
 }
 
 /// A query that explicitly targets a single file which the engine then skips
@@ -347,7 +335,7 @@ pub(super) fn skipped_target_hint(
             meta.len() <= octocode_tools_shared::source_view::prepare::MAX_STREAM_SOURCE_BYTES
         });
         if readable {
-            format!("Nothing searched: the target file was skipped ({reasons}). Read it with localFetch.")
+            format!("Nothing searched: the target file was skipped ({reasons}). Inspect the file directly.")
         } else {
             format!(
                 "Nothing searched: the target file was skipped ({reasons}); it is past every local reader's size ceiling."

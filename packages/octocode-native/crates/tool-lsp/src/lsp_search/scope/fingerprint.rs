@@ -1,9 +1,38 @@
 //! Scope fingerprints, their invalidation proof, and file stamp comparison.
 use super::*;
 
+type FastHashSet<T> = std::collections::HashSet<T, foldhash::fast::FixedState>;
+
+#[cfg(test)]
+use octocode_engine::digest::stamped_sha256 as source_digest;
+
 /// A scope fingerprint: the digest, and the entries it covers (relative
 /// path → stamp).
-pub(super) type Fingerprint = (String, Arc<BTreeMap<String, String>>);
+pub(super) use octocode_lsp::client::WatchFingerprint as Fingerprint;
+
+/// Keep each path and stamp in the allocations the final map will own.
+type Entry = (String, String);
+
+fn encode_stamp(stamp: octocode_engine::stamp::SourceStamp, content: &str) -> String {
+    format!(
+        "{}\0{}\0{}\0{}\0{content}",
+        stamp.size, stamp.modified_ns, stamp.changed_ns, stamp.inode,
+    )
+}
+
+/// Hash ordered path/stamp pairs without allocating joined lines.
+fn digest_entries<'a>(entries: impl IntoIterator<Item = (&'a String, &'a String)>) -> String {
+    let mut hasher = octocode_engine::digest::HashWriter::default();
+    for (index, (path, stamp)) in entries.into_iter().enumerate() {
+        if index > 0 {
+            hasher.update(b"\n");
+        }
+        hasher.update(path.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(stamp.as_bytes());
+    }
+    hex::encode(hasher.finalize())
+}
 
 /// What a fingerprint covers: the family and project files of the lexical
 /// scope `root` and of the language server's `server_root` that their ignore
@@ -11,18 +40,18 @@ pub(super) type Fingerprint = (String, Arc<BTreeMap<String, String>>);
 /// does, and the build-script output (`target/<profile>/build/<pkg>/out`)
 /// rust-analyzer loads with build scripts on. Credential directories remain
 /// excluded. A server that loads no file of a Cargo cache directory
-/// ([`octocode_engine::lsp::workspace::UnloadedCargoCaches`]: rust-analyzer
+/// ([`octocode_lsp::workspace::UnloadedCargoCaches`]: rust-analyzer
 /// with build scripts off) has none of them covered.
-#[derive(Clone, Copy)]
-pub(super) struct FingerprintScope<'a> {
-    pub(super) root: &'a Path,
-    pub(super) server_root: Option<&'a Path>,
-    pub(super) include: &'a [String],
+#[derive(Clone)]
+pub(in crate::lsp_search) struct FingerprintScope<'a> {
+    pub(in crate::lsp_search) root: &'a Path,
+    pub(in crate::lsp_search) server_root: Option<&'a Path>,
+    pub(in crate::lsp_search) include: &'a [String],
     /// The server is rust-analyzer with build scripts off: the Cargo cache
     /// directories it leaves out are not walked.
-    pub(super) cargo_caches_unloaded: bool,
+    pub(in crate::lsp_search) cargo_caches_unloaded: bool,
     /// The global ignore rules of the call, which the honored walks apply.
-    pub(super) global_ignore: octocode_engine::search::walk::GlobalIgnore,
+    pub(in crate::lsp_search) global_ignore: octocode_engine::search::walk::GlobalIgnore,
 }
 
 /// The digest of every file `scope` covers ([`FingerprintScope`]), with
@@ -47,12 +76,45 @@ pub(super) struct FingerprintScope<'a> {
 /// earlier instant may still need content hashes. A scope written within the
 /// settle window before the walk began is not kept
 /// ([`Watch::capture_with_taken`](octocode_tools_shared::page_memo::Watch::capture_with_taken)).
-pub(super) fn fingerprint(
+pub(in crate::lsp_search) fn fingerprint(
     scope: &FingerprintScope<'_>,
     observed: SystemTime,
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> Option<Fingerprint> {
-    let key = [
+    obtain_settled_or_walked(scope, observed, stopped).map(|(found, _)| found)
+}
+
+impl FingerprintScope<'_> {
+    /// Digest over every non-generated family and project file under `self.root`
+    /// plus the covered family file set, sharing [`FINGERPRINTS`]'s single
+    /// `Proven` memo entry without a secondary `PageMemo`.
+    pub(in crate::lsp_search) fn workspace_fingerprint(
+        &self,
+        observed: SystemTime,
+        stopped: &(dyn Fn() -> bool + Sync),
+    ) -> Option<(String, Arc<FastHashSet<PathBuf>>)> {
+        let (found, workspace) = obtain_settled_or_walked(self, observed, stopped)?;
+        Some(
+            workspace
+                .unwrap_or_else(|| derive_workspace_projection(self.root, self.include, &found.1)),
+        )
+    }
+}
+
+fn fingerprint_key(scope: &FingerprintScope<'_>) -> String {
+    let global_file = scope
+        .global_ignore
+        .file()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let global_inputs = scope
+        .global_ignore
+        .inputs()
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("\u{0}");
+    [
         scope.root.to_string_lossy().as_ref(),
         &scope
             .server_root
@@ -64,12 +126,74 @@ pub(super) fn fingerprint(
         } else {
             ""
         },
+        &global_file,
+        &global_inputs,
     ]
-    .join("\u{1}");
+    .join("\u{1}")
+}
+
+/// Threshold of recently-edited (`< FRESH_MTIME`) files kept on the
+/// incremental fast-path before falling back to a full re-walk.
+const FRESH_FAST_PATH_FILE_THRESHOLD: usize = 512;
+
+type WorkspaceProjection = (String, Arc<FastHashSet<PathBuf>>);
+
+fn settled_fingerprint_bytes(
+    found: &Fingerprint,
+    workspace: &Option<WorkspaceProjection>,
+    fresh_paths: &[(PathBuf, String)],
+    proof: &octocode_engine::stamp::Proof,
+) -> usize {
+    let workspace_bytes = workspace.as_ref().map_or(0, |(digest, covered)| {
+        digest.len()
+            + covered
+                .iter()
+                .map(|path| 32 + path.as_os_str().len())
+                .sum::<usize>()
+    });
+    let fresh_bytes: usize = fresh_paths
+        .iter()
+        .map(|(path, rel)| {
+            path.as_os_str().len() + rel.len() + std::mem::size_of::<(PathBuf, String)>()
+        })
+        .sum();
+    std::mem::size_of::<SettledFingerprint>()
+        + found.0.len()
+        + found
+            .1
+            .iter()
+            .map(|(path, stamp)| path.len() + stamp.len() + 2 * std::mem::size_of::<String>())
+            .sum::<usize>()
+        + workspace_bytes
+        + fresh_bytes
+        + proof.weight()
+}
+
+fn obtain_settled_or_walked(
+    scope: &FingerprintScope<'_>,
+    observed: SystemTime,
+    stopped: &(dyn Fn() -> bool + Sync),
+) -> Option<(Fingerprint, Option<WorkspaceProjection>)> {
+    let key = fingerprint_key(scope);
     if let Some(kept) = FINGERPRINTS.current(&key, ANY_POLICY)
         && observed >= kept.observed
     {
-        return Some((kept.fingerprint.0.clone(), Arc::clone(&kept.fingerprint.1)));
+        if kept.fresh_paths.is_empty() {
+            let workspace = kept
+                .workspace
+                .as_ref()
+                .map(|(digest, covered)| (digest.clone(), Arc::clone(covered)));
+            return Some((
+                (kept.fingerprint.0.clone(), Arc::clone(&kept.fingerprint.1)),
+                workspace,
+            ));
+        }
+        // Fast-path: directories and all settled files are proved unchanged;
+        // re-stat/hash only the handful of recently-edited files instead of
+        // re-walking the entire repository.
+        if let Some(refreshed) = refresh_fresh_paths(scope, &key, &kept, observed, stopped) {
+            return Some(refreshed);
+        }
     }
     #[cfg(test)]
     WALKS.note(scope.root);
@@ -77,20 +201,16 @@ pub(super) fn fingerprint(
     let started = octocode_engine::stamp::settle_clock();
     let read = Mutex::new(Read::default());
     let found = walked_fingerprint(scope, observed, stopped, &read)?;
-    let read = read.into_inner().ok()?;
-    let any_fresh = found
-        .1
-        .values()
-        .any(|stamp| !split_stamp(stamp).1.is_empty());
-    if !any_fresh && let Some(proof) = read.proof(scope.root, started) {
-        let bytes = std::mem::size_of::<SystemTime>()
-            + found.0.len()
-            + found
-                .1
-                .iter()
-                .map(|(path, stamp)| path.len() + stamp.len() + 2 * std::mem::size_of::<String>())
-                .sum::<usize>()
-            + proof.weight();
+    let mut read = read.into_inner().ok()?;
+    let fresh_paths = std::mem::take(&mut read.fresh);
+    if fresh_paths.len() <= FRESH_FAST_PATH_FILE_THRESHOLD
+        && let Some(proof) = read.proof(scope.root, started)
+    {
+        let workspace =
+            (fresh_paths.is_empty() && scope.server_root.is_none() && !scope.cargo_caches_unloaded)
+                .then(|| derive_workspace_projection(scope.root, scope.include, &found.1));
+        let bytes = settled_fingerprint_bytes(&found, &workspace, &fresh_paths, &proof);
+        let stored_proof = (!fresh_paths.is_empty()).then(|| proof.clone());
         FINGERPRINTS.put_proven(
             key,
             ANY_POLICY.to_owned(),
@@ -99,10 +219,151 @@ pub(super) fn fingerprint(
             Arc::new(SettledFingerprint {
                 observed,
                 fingerprint: found.clone(),
+                workspace: workspace.clone(),
+                fresh_paths,
+                proof: stored_proof,
+            }),
+        );
+        return Some((found, workspace));
+    }
+    Some((found, None))
+}
+
+/// Re-stat (and hash if still within `FRESH_MTIME`) only the `fresh_paths`
+/// recorded by a cached fingerprint whose directories and settled files still
+/// pass their filesystem proof. Promotes newly-settled files into the stored
+/// [`octocode_engine::stamp::Proof`] and writes updated state back into [`FINGERPRINTS`] so subsequent
+/// calls hit the O(1) settled fast-path (or `updates.is_empty()` while files
+/// remain fresh). Returns `None` if any fresh path vanished, turned
+/// non-regular, or failed to stamp, causing a full re-walk.
+fn refresh_fresh_paths(
+    scope: &FingerprintScope<'_>,
+    key: &str,
+    kept: &SettledFingerprint,
+    observed: SystemTime,
+    stopped: &(dyn Fn() -> bool + Sync),
+) -> Option<(Fingerprint, Option<WorkspaceProjection>)> {
+    let settle_now = octocode_engine::stamp::settle_clock();
+    let mut updates: Vec<(&str, String)> = Vec::new();
+    let mut still_fresh: Vec<(PathBuf, String)> = Vec::new();
+    let mut newly_settled: Vec<(PathBuf, octocode_engine::stamp::SourceStamp)> = Vec::new();
+    for (path, rel) in &kept.fresh_paths {
+        if stopped() {
+            return None;
+        }
+        #[cfg(test)]
+        FILE_STATS.note(path);
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if !meta.file_type().is_file() {
+            return None;
+        }
+        let stamp = octocode_engine::stamp::cache_stamp(&meta)?;
+        let fresh = meta.modified().ok().is_none_or(|time| {
+            !observed
+                .duration_since(time)
+                .is_ok_and(|age| age >= FRESH_MTIME)
+        });
+        let content = if fresh {
+            still_fresh.push((path.clone(), rel.clone()));
+            octocode_engine::digest::stamped_sha256(path, Some(stamp), stopped)?
+        } else {
+            if stamp.is_settled_at(settle_now) {
+                newly_settled.push((path.clone(), stamp));
+            } else {
+                still_fresh.push((path.clone(), rel.clone()));
+            }
+            String::new()
+        };
+        let encoded = encode_stamp(stamp, &content);
+        if kept.fingerprint.1.get(rel.as_str()).map(String::as_str) != Some(encoded.as_str()) {
+            updates.push((rel.as_str(), encoded));
+        }
+    }
+    if updates.is_empty() && newly_settled.is_empty() {
+        return Some((
+            (kept.fingerprint.0.clone(), Arc::clone(&kept.fingerprint.1)),
+            None,
+        ));
+    }
+    #[cfg(test)]
+    FRESH_REHASHES.note(scope.root);
+    let updated_fingerprint = if updates.is_empty() {
+        (kept.fingerprint.0.clone(), Arc::clone(&kept.fingerprint.1))
+    } else {
+        let mut entries = (*kept.fingerprint.1).clone();
+        for (rel, encoded) in updates {
+            entries.insert(rel.to_owned(), encoded);
+        }
+        let digest = digest_entries(&entries);
+        (digest, Arc::new(entries))
+    };
+    let mut workspace = None;
+    if let Some(base_proof) = &kept.proof {
+        let updated_proof = if newly_settled.is_empty() {
+            base_proof.clone()
+        } else {
+            base_proof
+                .clone()
+                .with_taken(octocode_engine::stamp::Link::Itself, newly_settled)
+        };
+        if still_fresh.is_empty() {
+            workspace = (scope.server_root.is_none() && !scope.cargo_caches_unloaded).then(|| {
+                derive_workspace_projection(scope.root, scope.include, &updated_fingerprint.1)
+            });
+        }
+        let stored_proof = (!still_fresh.is_empty()).then(|| updated_proof.clone());
+        let bytes = settled_fingerprint_bytes(
+            &updated_fingerprint,
+            &workspace,
+            &still_fresh,
+            &updated_proof,
+        );
+        FINGERPRINTS.put_proven(
+            key.to_owned(),
+            ANY_POLICY.to_owned(),
+            bytes,
+            updated_proof,
+            Arc::new(SettledFingerprint {
+                observed,
+                fingerprint: updated_fingerprint.clone(),
+                workspace: workspace.clone(),
+                fresh_paths: still_fresh,
+                proof: stored_proof,
             }),
         );
     }
-    Some(found)
+    Some((updated_fingerprint, workspace))
+}
+
+fn derive_workspace_projection(
+    root: &Path,
+    include: &[String],
+    entries: &BTreeMap<String, String>,
+) -> (String, Arc<FastHashSet<PathBuf>>) {
+    let extensions = include
+        .iter()
+        .filter_map(|glob| glob.strip_prefix("*."))
+        .collect::<Vec<_>>();
+    let mut covered = FastHashSet::default();
+    let included = entries.iter().filter_map(|(relative, stamp)| {
+        let rel_path = Path::new(relative.as_str());
+        let name = rel_path.file_name()?.to_string_lossy();
+        if octocode_runtime_base::policy::discovery::generated_file_pattern(&name).is_some() {
+            return None;
+        }
+        let family = extensions.is_empty()
+            || rel_path.extension().is_some_and(|extension| {
+                extensions.contains(&extension.to_string_lossy().as_ref())
+            });
+        if family {
+            covered.insert(root.join(rel_path));
+        } else if !PROJECT_FILES.contains(&name.as_ref()) {
+            return None;
+        }
+        Some((relative, stamp))
+    });
+
+    (digest_entries(included), Arc::new(covered))
 }
 
 /// A metadata-only fingerprint remains the same at later observations while
@@ -111,13 +372,22 @@ pub(super) fn fingerprint(
 struct SettledFingerprint {
     observed: SystemTime,
     fingerprint: Fingerprint,
+    /// Folded workspace symbol-cache projection when `server_root` is `None`,
+    /// `cargo_caches_unloaded` is `false`, and `fresh_paths` is empty.
+    workspace: Option<(String, Arc<FastHashSet<PathBuf>>)>,
+    /// Recently-edited (`< FRESH_MTIME`) files excluded from the settled proof
+    /// and re-statted directly on cache hits instead of re-walking the repo.
+    fresh_paths: Vec<(PathBuf, String)>,
+    /// Shared proof retained while `fresh_paths` is non-empty so newly-settled
+    /// files can be attached and promoted back into [`FINGERPRINTS`].
+    proof: Option<octocode_engine::stamp::Proof>,
 }
 
 /// Kept fingerprints, by scope root, server root and family globs, against
 /// the one process budget. Observation bounds belong to the value, not the key.
 static FINGERPRINTS: octocode_tools_shared::page_memo::PageMemo<
     octocode_tools_shared::page_memo::Proven<SettledFingerprint>,
-> = octocode_tools_shared::page_memo::PageMemo::new();
+> = octocode_tools_shared::page_memo::PageMemo::reusable();
 
 /// Scope policy is already in the key; the value checks observation validity.
 const ANY_POLICY: &str = "";
@@ -128,10 +398,13 @@ struct Read {
     /// Entered directories, their ignore files, and the Cargo cache tags
     /// watched in place of an unloaded cache directory.
     watched: Vec<PathBuf>,
-    /// The files the walks stamped, each with the stamp its digest line
+    /// The settled files the walks stamped, each with the stamp its digest line
     /// carries: the proof takes it as its own, so a cold walk stats each
     /// file once.
     stamped: Vec<(PathBuf, octocode_engine::stamp::SourceStamp)>,
+    /// Recently-edited (`< FRESH_MTIME`) files recorded as `(path, entry_key)`
+    /// for incremental re-stat on subsequent hits.
+    fresh: Vec<(PathBuf, String)>,
     /// Ignore inputs outside the walks: the walked roots' own and nested
     /// repositories'.
     rules: Vec<PathBuf>,
@@ -162,6 +435,7 @@ impl Read {
     fn absorb(&mut self, other: Self) {
         self.watched.extend(other.watched);
         self.stamped.extend(other.stamped);
+        self.fresh.extend(other.fresh);
         self.rules.extend(other.rules);
         self.untracked |= other.untracked;
     }
@@ -216,6 +490,11 @@ pub(super) static WALKS: super::path_counter::PathCounter = super::path_counter:
 pub(super) static FILE_STATS: super::path_counter::PathCounter =
     super::path_counter::PathCounter::new();
 
+/// Test-only count of full entry clones/re-hashes executed inside `refresh_fresh_paths`.
+#[cfg(test)]
+pub(super) static FRESH_REHASHES: super::path_counter::PathCounter =
+    super::path_counter::PathCounter::new();
+
 /// The directories a fingerprint walk covers whole: the server's root when
 /// the scope sits inside it, else the scope's root and the server's.
 pub(in super::super) fn walked_roots(root: &Path, server: Option<&Path>) -> Vec<PathBuf> {
@@ -262,31 +541,21 @@ fn walked_fingerprint(
             read.rules
                 .extend(octocode_engine::search::walk::external_ignore_inputs_with(
                     dir,
-                    scope.global_ignore,
+                    scope.global_ignore.clone(),
                 ));
         }
     }
-    let mut entries = lines.into_inner().ok()?;
+    Some(fingerprint_entries(lines.into_inner().ok()?))
+}
+
+fn fingerprint_entries(mut entries: Vec<Entry>) -> Fingerprint {
+    // A path cannot contain NUL, so pair order equals the byte order of
+    // path + NUL + stamp, including when one path is another's prefix.
     entries.sort_unstable();
     // A file both walks reach is one entry.
     entries.dedup();
-    // The digest of the lines joined by newlines, hashed without the join.
-    let mut hasher = octocode_engine::digest::HashWriter::default();
-    for (index, line) in entries.iter().enumerate() {
-        if index > 0 {
-            hasher.update(b"\n");
-        }
-        hasher.update(line.as_bytes());
-    }
-    let digest = hex::encode(hasher.finalize());
-    let stamps = entries
-        .into_iter()
-        .filter_map(|line| {
-            let (path, stamp) = line.split_once('\u{0}')?;
-            Some((path.to_owned(), stamp.to_owned()))
-        })
-        .collect::<BTreeMap<_, _>>();
-    Some((digest, Arc::new(stamps)))
+    let digest = digest_entries(entries.iter().map(|(path, stamp)| (path, stamp)));
+    (digest, Arc::new(entries.into_iter().collect()))
 }
 
 /// Whether `before` and `after`, two stamps of the file at `path` from walks
@@ -307,61 +576,21 @@ pub(in super::super) fn same_file(
     }
     match (hashed.is_empty(), hash.is_empty()) {
         (false, false) => hashed == hash,
-        (false, true) => source_digest(path, None, stopped).is_some_and(|hash| hash == hashed),
+        (false, true) => octocode_engine::digest::stamped_sha256(path, None, stopped)
+            .is_some_and(|hash| hash == hashed),
         (true, _) => true,
     }
 }
 
-/// Hash a regular source without a size cutoff or a whole-file allocation.
-/// The opened file must retain its identity and metadata throughout the read.
-fn source_digest(
-    path: &Path,
-    expected: Option<octocode_engine::stamp::SourceStamp>,
-    stopped: &(dyn Fn() -> bool + Sync),
-) -> Option<String> {
-    use std::io::Read;
-
-    if stopped() {
-        return None;
-    }
-    let (mut file, metadata) = octocode_engine::text::open_regular(path).ok()?;
-    let before = octocode_engine::stamp::cache_stamp(&metadata)?;
-    if expected.is_some_and(|expected| expected != before) {
-        return None;
-    }
-    let mut hash = octocode_engine::digest::HashWriter::default();
-    let mut buffer = vec![0; 64 * 1024].into_boxed_slice();
-    loop {
-        if stopped() {
-            return None;
-        }
-        let length = match file.read(&mut buffer) {
-            Ok(length) => length,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return None,
-        };
-        if length == 0 {
-            break;
-        }
-        hash.update(&buffer[..length]);
-    }
-    let after = octocode_engine::stamp::cache_stamp(&file.metadata().ok()?)?;
-    let current = std::fs::symlink_metadata(path).ok()?;
-    (before == after
-        && current.is_file()
-        && octocode_engine::stamp::cache_stamp(&current) == Some(before))
-    .then(|| hex::encode(hash.finalize()))
-}
-
-/// Whether any file of a walk was last written after `started`: a page
-/// that began then may have read it before the write, so a revision built
-/// from this walk cannot prove the page's rows. A file's last write is the
-/// later of its mtime and ctime. A timestamp of whole seconds comes from a
-/// coarse clock, where a write after `started` can carry a time before it:
+/// Whether any of a walk's file `stamps` was last written after `started`:
+/// a page that began then may have read it before the write, so a revision
+/// built from this walk cannot prove the page's rows. A file's last write is
+/// the later of its mtime and ctime. A timestamp of whole seconds comes from
+/// a coarse clock, where a write after `started` can carry a time before it:
 /// the write must then be its [`SourceStamp::settle_for`](octocode_engine::stamp::SourceStamp::settle_for) window older than
 /// `started`, as for any settled stamp. A stamp that does not parse proves nothing.
-pub(in super::super) fn written_since(
-    entries: &BTreeMap<String, String>,
+pub(in super::super) fn written_since<'a>(
+    stamps: impl IntoIterator<Item = &'a str>,
     started: SystemTime,
 ) -> bool {
     let Some(started_ns) = started
@@ -371,7 +600,7 @@ pub(in super::super) fn written_since(
     else {
         return true;
     };
-    entries.values().any(|stamp| {
+    stamps.into_iter().any(|stamp| {
         let mut fields = stamp.split('\u{0}').skip(1).map(str::parse::<u64>);
         let (Some(Ok(modified_ns)), Some(Ok(changed_ns))) = (fields.next(), fields.next()) else {
             return true;
@@ -383,6 +612,16 @@ pub(in super::super) fn written_since(
         };
         !stamp.settled_by(started_ns)
     })
+}
+
+/// The key of `path`'s entry in a fingerprint of the scope `root`: its path
+/// relative to the root, or the whole path for a file outside it (one the
+/// server root's walk reached).
+pub(in super::super) fn entry_key(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// A stamp's metadata and its content hash (empty for a settled file).
@@ -404,7 +643,7 @@ fn walk_lines(
     policy: octocode_engine::types::IgnorePolicy,
     observed: SystemTime,
     stopped: &(dyn Fn() -> bool + Sync),
-    lines: &Mutex<Vec<String>>,
+    lines: &Mutex<Vec<Entry>>,
     read: &Mutex<Read>,
 ) -> bool {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -415,7 +654,7 @@ fn walk_lines(
         .collect::<Vec<_>>();
     let abandoned = AtomicBool::new(false);
     let unloaded = (scope.cargo_caches_unloaded && scope.server_root == Some(dir))
-        .then(|| octocode_engine::lsp::workspace::UnloadedCargoCaches::of(dir))
+        .then(|| octocode_lsp::workspace::UnloadedCargoCaches::of(dir))
         .flatten();
     let stamp = Stamp {
         scope,
@@ -425,7 +664,7 @@ fn walk_lines(
         stopped,
     };
     // Both walks keep the default prune and the credential exclusions.
-    octocode_tools_shared::pruned_walk_under(dir, true, [], (policy, scope.global_ignore))
+    octocode_tools_shared::pruned_walk_under(dir, true, [], (policy, scope.global_ignore.clone()))
         .build_parallel()
         .run(|| {
             // Each walker thread keeps its own lines and reads, merged once
@@ -455,11 +694,10 @@ fn walk_lines(
                         .as_ref()
                         .is_some_and(|unloaded| unloaded.contains(entry.path()))
                 {
-                    local.read.watched.push(
-                        entry
-                            .path()
-                            .join(octocode_engine::lsp::workspace::CACHEDIR_TAG),
-                    );
+                    local
+                        .read
+                        .watched
+                        .push(entry.path().join(octocode_lsp::workspace::CACHEDIR_TAG));
                     return ignore::WalkState::Skip;
                 }
                 match stamp.line(&entry, &mut local.read) {
@@ -479,9 +717,9 @@ fn walk_lines(
 /// One walker thread's lines and reads, added to the walk's shared ones when
 /// the thread's visitor is dropped.
 struct Local<'a> {
-    lines: Vec<String>,
+    lines: Vec<Entry>,
     read: Read,
-    into: (&'a Mutex<Vec<String>>, &'a Mutex<Read>),
+    into: (&'a Mutex<Vec<Entry>>, &'a Mutex<Read>),
     abandoned: &'a std::sync::atomic::AtomicBool,
 }
 
@@ -514,9 +752,9 @@ impl Stamp<'_> {
     /// mtime, and the content hash of a file modified near `observed`; an
     /// entered directory is recorded in `read`. `Err` when a file could not
     /// be stamped: the fingerprint is abandoned.
-    fn line(&self, entry: &ignore::DirEntry, read: &mut Read) -> Result<Option<String>, ()> {
+    fn line(&self, entry: &ignore::DirEntry, read: &mut Read) -> Result<Option<Entry>, ()> {
         if entry.file_type().is_some_and(|kind| kind.is_dir()) {
-            read.enter(entry.path(), self.dir, self.scope.global_ignore);
+            read.enter(entry.path(), self.dir, self.scope.global_ignore.clone());
             return Ok(None);
         }
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {
@@ -544,21 +782,17 @@ impl Stamp<'_> {
                 .duration_since(time)
                 .is_ok_and(|age| age >= FRESH_MTIME)
         });
+        let rel = entry_key(self.scope.root, path);
         let content = if fresh {
-            source_digest(path, Some(stamp), self.stopped).ok_or(())?
+            let hash = octocode_engine::digest::stamped_sha256(path, Some(stamp), self.stopped)
+                .ok_or(())?;
+            read.fresh.push((path.to_path_buf(), rel.clone()));
+            hash
         } else {
+            read.stamped.push((path.to_path_buf(), stamp));
             String::new()
         };
-        read.stamped.push((path.to_path_buf(), stamp));
-        let relative = path.strip_prefix(self.scope.root).unwrap_or(path);
-        Ok(Some(format!(
-            "{}\u{0}{}\u{0}{}\u{0}{}\u{0}{}\u{0}{content}",
-            relative.to_string_lossy(),
-            stamp.size,
-            stamp.modified_ns,
-            stamp.changed_ns,
-            stamp.inode,
-        )))
+        Ok(Some((rel, encode_stamp(stamp, &content))))
     }
 }
 

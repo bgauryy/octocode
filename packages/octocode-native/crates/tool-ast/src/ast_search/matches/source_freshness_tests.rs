@@ -4,17 +4,12 @@ use octocode_test_support::json_fixture;
 use serde_json::Value;
 use serde_json::json;
 
-fn run_row(
-    row: &Value,
-    paths: &PathPolicy,
-    security: &octocode_runtime_base::security::ContentSecurity,
-) -> Value {
+fn run_row(row: &Value, paths: &PathPolicy) -> Value {
     let query = serde_json::from_value(row.clone()).expect("canonical match");
     super::super::execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         paths,
-        security,
         &octocode_runtime_base::execution::cancel::NeverCancel,
         Some(1),
     )
@@ -48,16 +43,16 @@ fn copied_match_pages_reject_same_count_source_edits() {
                 let root = Fixture::new();
                 let file = root.0.join("source.ts");
                 std::fs::write(&file, original).expect("source");
-                let (paths, security) = simple_policy(&root.0);
+                let (paths, _) = simple_policy(&root.0);
                 let scope = if directory {
                     root.0.as_path()
                 } else {
                     file.as_path()
                 };
-                let first = run_row(&query(scope, rule), &paths, &security);
+                let first = run_row(&query(scope, rule), &paths);
                 let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
                 assert!(next.is_object(), "{first}");
-                let copied = run_row(&next, &paths, &security);
+                let copied = run_row(&next, &paths);
                 assert_eq!(copied["files"][0]["matches"][0]["value"], "target(\"v1\")");
                 SCANS.evict(
                     octocode_runtime_base::test_support::pinned_snapshot(&first)
@@ -77,7 +72,7 @@ fn copied_match_pages_reject_same_count_source_edits() {
                         .set_times(std::fs::FileTimes::new().set_modified(modified))
                         .expect("restore mtime");
                 }
-                let changed = run_row(&next, &paths, &security);
+                let changed = run_row(&next, &paths);
                 assert_eq!(
                     changed["errorCode"], "staleSnapshot",
                     "rule={rule}, directory={directory}: {changed}"
@@ -94,14 +89,14 @@ fn same_runtime_match_memo_rejects_restored_mtime_edits() {
             let root = Fixture::new();
             let file = root.0.join("source.ts");
             std::fs::write(&file, "target(\"v0\");\ntarget(\"v1\");\n").expect("source");
-            let (paths, security) = simple_policy(&root.0);
+            let (paths, _) = simple_policy(&root.0);
             octocode_engine::stamp::settle_written_so_far();
             let scope = if directory {
                 root.0.as_path()
             } else {
                 file.as_path()
             };
-            let first = run_row(&query(scope, rule), &paths, &security);
+            let first = run_row(&query(scope, rule), &paths);
             let snapshot = octocode_runtime_base::test_support::pinned_snapshot(&first)
                 .as_str()
                 .expect("snapshot");
@@ -109,7 +104,7 @@ fn same_runtime_match_memo_rejects_restored_mtime_edits() {
                 assert!(SCANS.holds(snapshot), "settled scan must exercise the memo");
             }
             let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
-            let copied = run_row(&next, &paths, &security);
+            let copied = run_row(&next, &paths);
             assert_eq!(copied["files"][0]["matches"][0]["value"], "target(\"v1\")");
             let modified = std::fs::metadata(&file)
                 .expect("metadata")
@@ -122,7 +117,7 @@ fn same_runtime_match_memo_rejects_restored_mtime_edits() {
                 .expect("open")
                 .set_times(std::fs::FileTimes::new().set_modified(modified))
                 .expect("restore mtime");
-            let changed = run_row(&next, &paths, &security);
+            let changed = run_row(&next, &paths);
             assert_eq!(
                 changed["errorCode"], "staleSnapshot",
                 "rule={rule}, directory={directory}: {changed}"
@@ -157,20 +152,20 @@ fn a_test_scoped_match_follows_a_parent_outside_its_scope() {
         for scope in ["src/sub", "src/sub/a.rs"] {
             let root = Fixture::new();
             let parent = module_beside_its_parent(&root, before);
-            let (paths, security) = simple_policy(&root.0);
+            let (paths, _) = simple_policy(&root.0);
             let row = json!({"operation":"match","path":root.0.join(scope),"rule":{"pattern":"$E.unwrap()"},"testCode":test_code});
-            let first = run_row(&row, &paths, &security);
+            let first = run_row(&row, &paths);
             let snapshot = octocode_runtime_base::test_support::pinned_snapshot(&first)
                 .as_str()
                 .expect("snapshot");
             let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
-            let second = run_row(&next, &paths, &security);
+            let second = run_row(&next, &paths);
             assert!(
                 second.get("errorCode").is_none(),
                 "{test_code} {scope}: {second}"
             );
             std::fs::write(&parent, after).expect("edit");
-            let third = run_row(&next, &paths, &security);
+            let third = run_row(&next, &paths);
             assert_eq!(
                 third["errorCode"], "staleSnapshot",
                 "{test_code} {scope}: {third}"
@@ -187,12 +182,12 @@ fn a_match_with_no_test_code_filter_keeps_its_scan() {
     for test_code in [None, Some("include")] {
         let root = Fixture::new();
         let parent = module_beside_its_parent(&root, OPEN);
-        let (paths, security) = simple_policy(&root.0);
+        let (paths, _) = simple_policy(&root.0);
         let mut row = json!({"operation":"match","path":root.0.join("src/sub"),"rule":{"pattern":"$E.unwrap()"}});
         if let Some(test_code) = test_code {
             row["testCode"] = json!(test_code);
         }
-        let first = run_row(&row, &paths, &security);
+        let first = run_row(&row, &paths);
         let snapshot = octocode_runtime_base::test_support::pinned_snapshot(&first)
             .as_str()
             .expect("snapshot");
@@ -201,7 +196,7 @@ fn a_match_with_no_test_code_filter_keeps_its_scan() {
         }
         std::fs::write(&parent, GATED).expect("gate");
         let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
-        let second = run_row(&next, &paths, &security);
+        let second = run_row(&next, &paths);
         assert!(second.get("errorCode").is_none(), "{test_code:?}: {second}");
         if cfg!(unix) {
             assert!(SCANS.holds(snapshot), "{test_code:?}");

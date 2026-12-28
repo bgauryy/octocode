@@ -358,7 +358,7 @@ fn graph_queries_answer_the_shared_algorithm_cases() {
                 "operation": "path", "target": format!("app/{}", step["from"].as_str().expect("from")), "to": format!("app/{}", step["to"].as_str().expect("to")), "direction": "out", "edges": ["imports"],
             }));
             let found = (out["found"] == true).then(|| {
-                out["path"]
+                out["hops"]
                     .as_array()
                     .expect("hops")
                     .iter()
@@ -391,4 +391,187 @@ fn graph_queries_answer_the_shared_algorithm_cases() {
             assert_eq!(Value::Object(found), reach["depths"], "{name}: reach {out}");
         }
     }
+}
+
+/// Thirty concurrent `graphQuery` rows on the same `(snapshot, scope)` share
+/// a single coalesced freshness check instead of running 30 concurrent
+/// full-repo walks, and debounce `last-read` lease renewals (`< 1 s`).
+#[test]
+fn thirty_concurrent_graph_queries_share_one_freshness_check_and_debounce_lease() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    const CONCURRENT: usize = 30;
+    let dir = Fixture::new();
+    dir.write("app/a.ts", "export function a() { return 1; }\n");
+    dir.write(
+        "app/b.ts",
+        "import { a } from './a';\nexport function b() { return a(); }\n",
+    );
+    let built = call(
+        &dir.0,
+        ToolId::GraphBuild,
+        json_fixture(r#"{"path": "app"}"#),
+    );
+    let graph_id = built["graph"].as_str().expect("graph id").to_owned();
+    let home = dir.0.join(".octocode/graph");
+    let snap_dir = home.join(&graph_id);
+    // Remove `scopeProof` to force the full freshness path (as on Windows or
+    // unsettled Unix builds) and verify only 1 check runs across all 30 callers.
+    let manifest_path = snap_dir.join(MANIFEST_FILE);
+    let mut manifest: Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).expect("read manifest"))
+            .expect("parse manifest");
+    manifest
+        .as_object_mut()
+        .expect("manifest object")
+        .remove("scopeProof");
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec(&manifest).expect("encode manifest"),
+    )
+    .expect("write manifest");
+
+    let start_barrier = Arc::new(Barrier::new(CONCURRENT));
+    let leader_entered = Arc::new(AtomicUsize::new(0));
+    let checks_for_target = Arc::new(AtomicUsize::new(0));
+    let release_leader = Arc::new(Barrier::new(2));
+
+    // Guard restores the hooks even on panic.
+    struct HookReset;
+    impl Drop for HookReset {
+        fn drop(&mut self) {
+            *crate::ast_graph::store::FRESHNESS_FLIGHT_HOOK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            *crate::ast_graph::store::SNAPSHOT_CHANGES_HOOK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+    }
+    let _reset = HookReset;
+    {
+        let target_id = graph_id.clone();
+        let leader_entered = Arc::clone(&leader_entered);
+        let release_leader = Arc::clone(&release_leader);
+        *crate::ast_graph::store::FRESHNESS_FLIGHT_HOOK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(Arc::new(move |id: &str| {
+                if id == target_id && leader_entered.fetch_add(1, Ordering::AcqRel) == 0 {
+                    release_leader.wait();
+                }
+            }));
+    }
+    {
+        let target_id = graph_id.clone();
+        let checks_for_target = Arc::clone(&checks_for_target);
+        *crate::ast_graph::store::SNAPSHOT_CHANGES_HOOK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(Arc::new(move |id: &str| {
+                if id == target_id {
+                    checks_for_target.fetch_add(1, Ordering::AcqRel);
+                }
+            }));
+    }
+    let snapshots = Arc::new(SnapshotReads::new("concurrent-freshness-policy".into()));
+    let paths = workspace_policy(&dir.0);
+    let request = octocode_runtime_base::contracts::validate_built_query(
+        ToolId::GraphQuery.as_str(),
+        json!({"operation": "stats", "path": "app", "graph": graph_id}),
+    )
+    .expect("valid query");
+
+    let results = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(CONCURRENT);
+        for _ in 0..CONCURRENT {
+            let start_barrier = Arc::clone(&start_barrier);
+            let snapshots = Arc::clone(&snapshots);
+            let paths = &paths;
+            let request = request.clone();
+            handles.push(scope.spawn(move || {
+                start_barrier.wait();
+                execute_query(&request, paths, &context(), None, Some(snapshots), None)
+                    .expect("query")
+            }));
+        }
+        // Wait briefly for all 29 followers to join the leader's in-flight
+        // freshness check before releasing the leader.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while leader_entered.load(Ordering::Acquire) == 0 && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        release_leader.wait();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("worker"))
+            .collect::<Vec<_>>()
+    });
+
+    assert_eq!(results.len(), CONCURRENT);
+    for res in &results {
+        assert_eq!(res.status, None, "{}", res.data);
+        assert_eq!(res.data["counts"], results[0].data["counts"]);
+    }
+    assert_eq!(
+        leader_entered.load(Ordering::Acquire),
+        1,
+        "all 30 concurrent queries must coalesce into 1 freshness flight"
+    );
+    let checks_delta = checks_for_target.load(Ordering::Acquire);
+    assert_eq!(
+        checks_delta, 1,
+        "30 concurrent graphQuery calls should run 1 freshness check, got {checks_delta}"
+    );
+    assert!(
+        snap_dir
+            .join(crate::ast_graph::store::snapshots::READ_LEASE_FILE)
+            .is_file()
+    );
+    for _ in 0..5 {
+        let res = execute_query(
+            &request,
+            &paths,
+            &context(),
+            None,
+            Some(Arc::clone(&snapshots)),
+            None,
+        )
+        .expect("query");
+        assert_eq!(res.status, None, "{}", res.data);
+    }
+}
+
+// Exercise lease coalescing independently of query scheduling. The OS can
+// take longer than the debounce window to schedule a single query.
+#[test]
+fn concurrent_readers_write_one_lease_per_window_and_repair_a_missing_marker() {
+    use crate::ast_graph::store::snapshots::{LEASE_DEBOUNCE, READ_LEASE_FILE, renew_lease_at};
+    let dir = Fixture::new();
+    let now = std::time::Instant::now();
+    let readers = 30;
+    let barrier = std::sync::Barrier::new(readers);
+    let writes = std::thread::scope(|scope| {
+        let jobs = (0..readers)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    renew_lease_at(&dir.0, now).expect("renew")
+                })
+            })
+            .collect::<Vec<_>>();
+        jobs.into_iter()
+            .map(|job| usize::from(job.join().expect("reader")))
+            .sum::<usize>()
+    });
+    assert_eq!(writes, 1);
+    for _ in 0..5 {
+        assert!(!renew_lease_at(&dir.0, now + LEASE_DEBOUNCE / 2).expect("debounce"));
+    }
+    let expiry = now + LEASE_DEBOUNCE;
+    assert!(renew_lease_at(&dir.0, expiry).expect("expired"));
+    std::fs::remove_file(dir.0.join(READ_LEASE_FILE)).expect("remove marker");
+    assert!(renew_lease_at(&dir.0, expiry).expect("restore"));
 }

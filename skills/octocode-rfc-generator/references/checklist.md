@@ -10,6 +10,7 @@ Ask only what could change the decision or plan; explain an omission only where 
 - Current state: source or test showing the problem; revisions, environment, affected callers?
 - Prerequisites: access, tools, data, owner decisions or other work the first task needs, each with its check?
 - Entities and flows: what the change creates, reads or changes, where it lives, its states; the current flow traced from source, not recalled?
+- Can a reviewer follow each critical flow from trigger through the owning modules to the result its acceptance check observes?
 - Contracts: consumers, stored data, errors, defaults, permissions, compatibility; the owner of each boundary?
 - Agent-facing text: instruction sections, role files, tool descriptions or promptGuidelines changed; owning file and pinning test?
 - Failure: partial failure, cancellation, retry, duplicate work; what cannot roll back?

@@ -40,7 +40,7 @@ fn json_interned_without_a_value_matches_the_value_route() {
         checked += 1;
     };
     for (file, source) in sources {
-        let facts = octocode_engine::signatures::extract_graph_facts(source, file).expect("facts");
+        let facts = octocode_syntax::signatures::extract_graph_facts(source, file).expect("facts");
         for declaration in &facts.declarations {
             check(&both_routes::Of(&declaration.test_identity));
             check(&both_routes::Of(&declaration.parse_assessment));
@@ -159,10 +159,10 @@ fn same_name_repeats_on_one_line_get_unique_keys_in_linear_work() {
     assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), repeats);
 }
 
-/// A linkage ratio is a share, not a measurement: it keeps 4 significant
-/// digits, each within rounding of linked / eligible.
+/// A linkage ratio is a share, not a measurement: it keeps the output
+/// protocol's 3 fraction digits, each within rounding of linked / eligible.
 #[test]
-fn a_linkage_ratio_keeps_four_significant_digits() {
+fn a_linkage_ratio_keeps_three_fraction_digits() {
     for linked in 1..40_u64 {
         for missed in 0..40_u64 {
             let stats = CallStats {
@@ -175,11 +175,12 @@ fn a_linkage_ratio_keeps_four_significant_digits() {
             let ratio = linkage["ratio"].as_f64().expect("ratio");
             let exact = linked as f64 / (linked + missed) as f64;
             assert_eq!(
-                format!("{ratio:.3e}").parse::<f64>().ok(),
+                format!("{ratio:.3}").parse::<f64>().ok(),
                 Some(ratio),
                 "{linkage}"
             );
-            assert!((ratio - exact).abs() <= exact * 5e-4, "{linkage}");
+            // Half a step at most (1/16 = 0.0625 rounds to 0.063), plus float slack.
+            assert!((ratio - exact).abs() <= 5e-4 + 1e-12, "{linkage}");
         }
     }
 }

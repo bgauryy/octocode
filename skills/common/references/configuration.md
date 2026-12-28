@@ -3,7 +3,7 @@ Load when a skill needs an Octocode setting or provider credential.
 
 ## Inspect without exposing secrets
 
-Use the task's selected CLI: prefer the built local Octocode CLI when available, otherwise an installed `octocode-mcp` or `npx -y octocode-mcp`. Examples use this checkout's CLI; substitute the selected CLI. From another workspace, invoke the local CLI by its absolute path so relative inputs keep their meaning.
+Use the task's selected CLI: prefer the built local Octocode CLI when available, otherwise an installed `octocode-mcp` or `npx -y @octocodeai/octocode-mcp`. Examples use this checkout's CLI; substitute the selected CLI. From another workspace, invoke the local CLI by its absolute path so relative inputs keep their meaning.
 
 ```bash
 node packages/octocode-mcp/dist/index.js config home          # the actual Octocode home; do not hard-code it

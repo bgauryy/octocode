@@ -1,3 +1,4 @@
+#![cfg(feature = "http")]
 //! Fixtures shared by the crate's unit tests.
 use crate::http::{ClientPolicy, Proxy, client};
 

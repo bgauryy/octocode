@@ -27,7 +27,9 @@ pub(super) enum Verdict {
 /// before the page's cut.
 enum Left {
     Rule(Skipped, bool),
+    Pruned(Option<std::fs::FileType>),
     Symlink,
+    DepthCut,
 }
 
 pub(super) struct StreamJudge<'a> {
@@ -75,6 +77,12 @@ impl<'a> StreamJudge<'a> {
                 Left::Rule(skipped, is_dir) => {
                     report_left_out(&**self.filter, skipped, &path, is_dir);
                 }
+                Left::Pruned(file_type) => {
+                    let _ = self.filter.allows_entry(&path, file_type);
+                }
+                Left::DepthCut => {
+                    self.state().depth_cut_dirs.fetch_add(1, Ordering::Relaxed);
+                }
                 Left::Symlink => self.filter.skipped_symlink(&path),
             }
         }
@@ -82,6 +90,20 @@ impl<'a> StreamJudge<'a> {
 
     fn state(&self) -> &CollectState {
         self.scope.state
+    }
+
+    pub(super) fn prunes(&self, path: &Path, is_dir: bool) -> bool {
+        self.scope.selection.prunes(path, is_dir)
+    }
+
+    pub(super) fn note_left_rule(&mut self, path: PathBuf, skipped: Skipped, is_dir: bool) {
+        self.left
+            .push((self.emitted, path, Left::Rule(skipped, is_dir)));
+    }
+
+    pub(super) fn note_left_pruned(&mut self, path: PathBuf, file_type: Option<std::fs::FileType>) {
+        self.left
+            .push((self.emitted, path, Left::Pruned(file_type)));
     }
 }
 
@@ -139,7 +161,10 @@ impl Judge for StreamJudge<'_> {
             };
         }
         if is_dir {
-            self.scope.note_depth_cut(entry, true);
+            if self.scope.depth_cut(entry, true) {
+                self.left
+                    .push((self.emitted, entry.path.to_path_buf(), Left::DepthCut));
+            }
             return Step::Enter;
         }
         if entry.file_type.is_some_and(|kind| kind.is_file()) {

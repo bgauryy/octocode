@@ -33,12 +33,21 @@ fn locked_secret(root: &std::path::Path) -> Option<std::path::PathBuf> {
     lock_dir(&hidden).then_some(hidden)
 }
 
+/// File bytes with the NUL past the first block (the sniff's
+/// [`octocode_engine::text::SNIFF_BYTES`]), as in a text file with one stray
+/// NUL; a NUL inside the first block makes a file binary and skipped.
+fn late_nul(before: &str, after: &str) -> Vec<u8> {
+    let filler = "filler line\n".repeat(octocode_engine::text::SNIFF_BYTES / 12 + 1);
+    format!("{before}\n{filler}\0{after}\n").into_bytes()
+}
+
 #[test]
 fn binary_prefix_matches_mark_a_search_partial_and_terminal() {
     // Matches before the NUL do not prove the rest of the file was
     // searched: the cut is a coverage limit no continuation can lift.
+    let late = String::from_utf8(late_nul("foo", "foo")).expect("text");
     let body = search_fixture(
-        &[("bin.dat", "foo\u{0}foo\n"), ("a.txt", "foo\n")],
+        &[("bin.dat", late.as_str()), ("a.txt", "foo\n")],
         ls_query(
             serde_json::json!({"matchString": ["foo".to_string()]}),
             None,
@@ -153,7 +162,7 @@ fn a_nul_keeps_the_matches_before_it_and_warns() {
     let root = tempfile::tempdir().expect("fixture directory");
     fs::write(
         root.path().join("mixed.txt"),
-        b"alpha before\0alpha after\nalpha before\n",
+        late_nul("alpha before", "alpha after"),
     )
     .expect("fixture");
     let result = search_root(
@@ -185,11 +194,15 @@ fn every_text_cut_file_is_named_grouped_by_directory() {
     for index in 0..8 {
         fs::write(
             root.path().join(format!("deep/dir/mixed{index}.txt")),
-            b"alpha before\0alpha after\n",
+            late_nul("alpha before", "alpha after"),
         )
         .expect("fixture");
     }
-    fs::write(root.path().join("top.txt"), b"alpha before\0alpha after\n").expect("fixture");
+    fs::write(
+        root.path().join("top.txt"),
+        late_nul("alpha before", "alpha after"),
+    )
+    .expect("fixture");
     let result = search_root(
         root.path(),
         serde_json::json!({"matchString": ["alpha".to_string()], "regexEngine": "literal"}),
@@ -223,12 +236,12 @@ fn many_text_cut_files_are_a_count_by_extension() {
         fs::write(
             root.path()
                 .join(format!("deps/libcrate_with_a_long_name_{index:03}.rlib")),
-            b"alpha before\0alpha after\n",
+            late_nul("alpha before", "alpha after"),
         )
         .expect("fixture");
     }
     let request = ls_query(
-        serde_json::json!({"path": root.path(), "matchString": ["alpha"], "regexEngine": "literal", "view": "files", "defaultExcludes": false, "sort": {"by": "path", "order": "asc"}}),
+        serde_json::json!({"path": root.path(), "matchString": ["alpha"], "regexEngine": "literal", "view": "files", "includeIgnored": true, "sort": {"by": "path", "order": "asc"}}),
         None,
     );
     let (policy, security) = policy_for(root.path());

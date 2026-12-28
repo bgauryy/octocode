@@ -41,6 +41,32 @@
 use super::super::classify::Roles;
 use std::collections::HashMap;
 
+/// A snapshot read that failed: the file is corrupt, truncated, of another
+/// format version, or a reference in it is invalid. Its text is the message
+/// a query reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FormatError(String);
+
+impl std::fmt::Display for FormatError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FormatError {}
+
+impl From<String> for FormatError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
+impl From<&str> for FormatError {
+    fn from(message: &str) -> Self {
+        Self(message.to_owned())
+    }
+}
+
 pub(crate) mod arguments;
 mod blocks;
 mod evidence;
@@ -62,7 +88,7 @@ use reader::*;
 use sections::*;
 pub(crate) use selective::SnapshotReader;
 #[cfg(test)]
-pub(crate) use selective::full_validation;
+pub(crate) use selective::{full_validation, reads_during, topology_decodes_during};
 pub(crate) use strings::Strings;
 #[cfg(test)]
 pub(crate) use writer::encode_for_publish;
@@ -203,6 +229,16 @@ impl EdgeKind {
             5 => Self::Passes,
             _ => return None,
         })
+    }
+    /// An edge a name binding resolves (a call, a use of a declaration, an
+    /// inheritance, a value passed): its confidence states how surely the
+    /// binding names the target. Imports resolve a module path and contains
+    /// a declaration, so theirs is structural.
+    pub(crate) fn is_binding(self) -> bool {
+        matches!(
+            self,
+            Self::Calls | Self::Uses | Self::Inherits | Self::Passes
+        )
     }
     pub(crate) fn parse(value: &str) -> Option<Self> {
         Some(match value {
@@ -356,6 +392,10 @@ pub(crate) struct DeclarationRec {
     pub params: u32,
     pub returns: u32,
 }
+
+const _: () = assert!(std::mem::size_of::<NodeRec>() == 32);
+const _: () = assert!(std::mem::size_of::<EdgeRec>() == 20);
+const _: () = assert!(std::mem::size_of::<DeclarationRec>() == 52);
 
 /// The rows whose strings the build's secret scan replaced, by row index: a
 /// query flags a row from what the build did, not from the text it shows (a

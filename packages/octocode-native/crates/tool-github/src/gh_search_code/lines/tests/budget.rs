@@ -26,16 +26,15 @@ fn parallel_scans_keep_page_order() {
     assert_eq!(
         scan_all(
             &files,
-            &Listing {
-                keywords: &keywords,
-                goal: "",
-                window: Window::default()
-            },
+            &Listing::new(&keywords, &[], "", Window::default()),
             &Passthrough,
             &test_context()
         )
-        .unwrap(),
-        serial
+        .unwrap()
+        .iter()
+        .map(SharedHits::as_ref)
+        .collect::<Vec<_>>(),
+        serial.iter().collect::<Vec<_>>()
     );
     assert!(matches!(serial[1], FileHits::Unmatched));
     assert!(matches!(serial[5], FileHits::Lines { best: 6, .. }));
@@ -263,11 +262,7 @@ fn stopped_scan_all_propagates_errors_instead_of_unavailable_hits() {
     context.budget.cancellation.cancel();
     let result = scan_all(
         &[(b"needle", "a.rs")],
-        &Listing {
-            keywords: &["needle".into()],
-            goal: "",
-            window: Window::default(),
-        },
+        &Listing::new(&["needle".into()], &[], "", Window::default()),
         &Passthrough,
         &context,
     );
@@ -276,11 +271,7 @@ fn stopped_scan_all_propagates_errors_instead_of_unavailable_hits() {
     context.budget.deadline = std::time::Instant::now();
     let result = scan_all(
         &[],
-        &Listing {
-            keywords: &[],
-            goal: "",
-            window: Window::default(),
-        },
+        &Listing::new(&[], &[], "", Window::default()),
         &Passthrough,
         &context,
     );
@@ -310,16 +301,47 @@ fn a_panicking_scan_is_disclosed_as_a_panic_not_an_unreadable_file() {
     let keywords = ["needle".to_owned()];
     let out = scan_all(
         &files,
-        &Listing {
-            keywords: &keywords,
-            goal: "",
-            window: Window::default(),
-        },
+        &Listing::new(&keywords, &[], "", Window::default()),
         &PanicOn("boom"),
         &test_context(),
     )
     .unwrap();
-    assert!(matches!(out[0], FileHits::Lines { .. }), "{out:?}");
-    assert_eq!(out[1], FileHits::Panicked);
-    assert!(matches!(out[2], FileHits::Lines { .. }), "{out:?}");
+    assert!(matches!(*out[0], FileHits::Lines { .. }), "{out:?}");
+    assert_eq!(*out[1], FileHits::Panicked);
+    assert!(matches!(*out[2], FileHits::Lines { .. }), "{out:?}");
+}
+
+#[test]
+fn prepares_terms_once_across_parallel_scans_and_later_arrivals() {
+    let keywords = ["Required".to_owned()];
+    let alternatives = ["a+b".to_owned(), "OTHER".to_owned()];
+    let listing = Listing::new(&keywords, &alternatives, "", Window::default());
+    let files: &[(&[u8], &str)] = &[
+        (b"A+B", "a.txt"),
+        (b"aaab", "b.txt"),
+        (b"REQUIRED", "c.txt"),
+        ("é other".as_bytes(), "d.txt"),
+    ];
+    let hits: Vec<_> = files
+        .chunks(3)
+        .flat_map(|batch| scan_all(batch, &listing, &Passthrough, &test_context()).unwrap())
+        .collect();
+    assert!(matches!(
+        hits.iter()
+            .map(SharedHits::as_ref)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        [
+            FileHits::Lines { .. },
+            FileHits::Unmatched,
+            FileHits::Lines { .. },
+            FileHits::Lines { .. }
+        ]
+    ));
+    assert_eq!(
+        listing
+            .preparations
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
 }

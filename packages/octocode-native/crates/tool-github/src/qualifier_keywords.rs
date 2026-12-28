@@ -1,6 +1,6 @@
 //! Keywords spelled as GitHub search qualifiers (`language:rust`,
 //! `stars:>1000`, `author:ada`). A keyword matches text, so such a keyword
-//! finds nothing a field would: the empty answer names the field that
+//! does not find what the field would: the answer names the field that
 //! carries the qualifier.
 
 /// A search qualifier and how the tool's own fields spell it.
@@ -113,3 +113,39 @@ pub(crate) fn set_range(field: &str, value: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// Check each named field against the exact query row (the listing omits
+/// rarely sent fields it still admits), including alternatives produced only
+/// by certain qualifier values.
+#[cfg(test)]
+pub(crate) fn assert_declared(tool: &str, qualifiers: &[Qualifier]) {
+    let catalog = octocode_runtime_base::contracts::cli_presentation().expect("presentation");
+    let entry = catalog["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|row| row["name"] == tool)
+        .expect("entry");
+    let row = &entry["views"]["query"]["querySchema"];
+    for qualifier in qualifiers {
+        for name in qualifier.names {
+            for value in ["x", "a/b", "sponsorable", ">5", "true"] {
+                let hint = (qualifier.field)(value);
+                let fields = hint
+                    .split("set `")
+                    .skip(1)
+                    .flat_map(|part| part.split(" and `"));
+                let mut found = false;
+                for part in fields {
+                    let (field, _) = part.split_once('`').expect("field delimiter");
+                    let node = field
+                        .split('.')
+                        .fold(row, |node, key| &node["properties"][key]);
+                    assert!(!node.is_null(), "{tool} {name}: {hint}");
+                    found = true;
+                }
+                assert!(found, "{tool} {name} has no field: {hint}");
+            }
+        }
+    }
+}

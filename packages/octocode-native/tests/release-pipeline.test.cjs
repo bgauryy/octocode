@@ -77,15 +77,23 @@ test('maxGlibc compares versions numerically and ignores other names', () => {
   assert.equal(maxGlibc(['GCC_3.0']), null);
 });
 
+// Both generated JSON documents carry the contract fingerprint. The version
+// command can also embed the raw digest, which is not another document.
+function embedded(version, fingerprint) {
+  return Buffer.from(`${version} ${fingerprint} ${JSON.stringify({ fingerprint, instructions: {} })} ${JSON.stringify({ tools: [], fingerprint })}`);
+}
+
 test('identityChecks hold a gnu binary to the glibc floor and the embedded identity', t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'octocode-identity-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: platformPackageName('linux-x64-gnu'), version: '9.8.7' }));
-  const stamp = Buffer.from('octocode-mcp 9.8.7 fingerprint-abc');
+  const stamp = embedded('9.8.7', 'fingerprint-abc');
   const failing = () => identityChecks(dir, 'fingerprint-abc').filter(check => !check.ok).map(check => check.name);
 
   writeFileSync(path.join(dir, 'octocode-mcp'), Buffer.concat([elf({ needs: ['GLIBC_2.17', 'GLIBC_2.28'] }), stamp]), { mode: 0o755 });
   assert.deepEqual(failing(), []);
+  writeFileSync(path.join(dir, 'octocode-mcp'), Buffer.concat([elf({ needs: ['GLIBC_2.28'] }), stamp, stamp]));
+  assert.deepEqual(failing(), ['embeddedFingerprint']);
   writeFileSync(path.join(dir, 'octocode-mcp'), Buffer.concat([elf({ needs: ['GLIBC_2.28', 'GLIBC_2.34'] }), stamp]));
   assert.deepEqual(failing(), ['libc']);
   writeFileSync(path.join(dir, 'octocode-mcp'), elf({ machine: 183, needs: ['GLIBC_2.17'] }));
@@ -98,7 +106,7 @@ test('identityChecks accept a static musl binary and reject a glibc one', t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'octocode-identity-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: platformPackageName('linux-x64-musl'), version: '1.0.0' }));
-  const stamp = Buffer.from('1.0.0 fp');
+  const stamp = embedded('1.0.0', 'fp');
   writeFileSync(path.join(dir, 'octocode-mcp'), Buffer.concat([elf({ interpreter: null }), stamp]), { mode: 0o755 });
   assert.ok(identityChecks(dir, 'fp').every(check => check.ok));
   writeFileSync(path.join(dir, 'octocode-mcp'), Buffer.concat([elf({ needs: ['GLIBC_2.17'] }), stamp]));
@@ -110,9 +118,9 @@ test('identityChecks refuse a debug build that carries the right version and fin
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: platformPackageName('linux-x64-musl'), version: '1.0.0' }));
   const failing = () => identityChecks(dir, 'fp').filter(check => !check.ok).map(check => check.name);
-  writeFileSync(path.join(dir, 'octocode-mcp'), Buffer.concat([elf({ interpreter: null }), Buffer.from(`1.0.0 fp ${DEBUG_BUILD_MARKER}: slice index`)]), { mode: 0o755 });
+  writeFileSync(path.join(dir, 'octocode-mcp'), Buffer.concat([elf({ interpreter: null }), embedded('1.0.0', 'fp'), Buffer.from(DEBUG_BUILD_MARKER)]), { mode: 0o755 });
   assert.deepEqual(failing(), ['releaseProfile']);
-  writeFileSync(path.join(dir, 'octocode-mcp'), Buffer.concat([elf({ interpreter: null }), Buffer.from('1.0.0 fp')]), { mode: 0o755 });
+  writeFileSync(path.join(dir, 'octocode-mcp'), Buffer.concat([elf({ interpreter: null }), embedded('1.0.0', 'fp')]), { mode: 0o755 });
   assert.deepEqual(failing(), []);
 });
 

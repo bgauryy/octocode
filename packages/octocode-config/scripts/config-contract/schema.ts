@@ -87,6 +87,7 @@ const field = z.discriminatedUnion('type', [
 const toolPresetSelector = z.strictObject({
   section: z.string().min(1).optional(),
   family: z.string().min(1).optional(),
+  names: uniqueStrings(z.string().min(1)).optional(),
 });
 export type ToolPresetSelector = z.input<typeof toolPresetSelector>;
 

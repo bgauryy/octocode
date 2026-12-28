@@ -18,6 +18,9 @@ pub(crate) struct ExportResolver<'a> {
     /// file → name → resolution; call sites repeat the same imports. Keyed
     /// in two levels so a hit is looked up by borrowed strings.
     pub(crate) memo: std::cell::RefCell<HashMap<String, HashMap<String, Resolved>>>,
+    /// file → name → resolution for wildcard (`from m import *`) imports that
+    /// honor `__all__` / export visibility.
+    pub(crate) star_memo: std::cell::RefCell<HashMap<String, HashMap<String, Resolved>>>,
 }
 
 impl ExportResolver<'_> {
@@ -26,18 +29,29 @@ impl ExportResolver<'_> {
         (resolved.targets, resolved.hopped)
     }
 
+    pub(crate) fn exported_star(&self, file: &str, name: &str) -> (Vec<u32>, bool) {
+        let resolved = self.resolved_star(file, name);
+        (resolved.targets, resolved.hopped)
+    }
+
     pub(crate) fn resolved(&self, file: &str, name: &str) -> Resolved {
-        if let Some(hit) = self
-            .memo
-            .borrow()
-            .get(file)
-            .and_then(|names| names.get(name))
-        {
+        self.resolved_mode(file, name, false)
+    }
+
+    /// Declarations `file` exposes to a wildcard (`import-glob`) import under
+    /// `name`: for Python, honors `__all__` (via `index.exports`, including
+    /// listed `_name`s) and leaves unlisted top-level definitions private.
+    pub(crate) fn resolved_star(&self, file: &str, name: &str) -> Resolved {
+        self.resolved_mode(file, name, true)
+    }
+
+    fn resolved_mode(&self, file: &str, name: &str, star: bool) -> Resolved {
+        let memo = if star { &self.star_memo } else { &self.memo };
+        if let Some(hit) = memo.borrow().get(file).and_then(|names| names.get(name)) {
             return hit.clone();
         }
-        let result = self.exported_uncached(file, name);
-        self.memo
-            .borrow_mut()
+        let result = self.exported_uncached(file, name, star);
+        memo.borrow_mut()
             .entry(file.to_owned())
             .or_default()
             .insert(name.to_owned(), result.clone());
@@ -45,16 +59,16 @@ impl ExportResolver<'_> {
     }
 
     /// Declarations `file` exports under `name`, following named and star
-    /// re-exports. Visiting each (file, name) once bounds cycles without
-    /// silently dropping a target behind a long barrel chain.
-    fn exported_uncached(&self, file: &str, name: &str) -> Resolved {
-        let mut pending = vec![(file.to_owned(), name.to_owned(), 0usize)];
+    /// re-exports. Visiting each `(file, name, star)` once bounds cycles
+    /// without silently dropping a target behind a long barrel chain.
+    fn exported_uncached(&self, file: &str, name: &str, initial_star: bool) -> Resolved {
+        let mut pending = vec![(file.to_owned(), name.to_owned(), 0usize, initial_star)];
         let mut seen = BTreeSet::new();
         let mut found = Vec::new();
         let mut hopped = false;
         let mut uncertain = false;
-        while let Some((file, name, depth)) = pending.pop() {
-            if !seen.insert((file.clone(), name.clone())) {
+        while let Some((file, name, depth, star)) = pending.pop() {
+            if !seen.insert((file.clone(), name.clone(), star)) {
                 continue;
             }
             if let Some(ids) = self
@@ -76,9 +90,20 @@ impl ExportResolver<'_> {
                 let linker = crate::ast_graph::linking::Linker::of_read(&file, &facts.language);
                 let rust = linker == crate::ast_graph::linking::Linker::Rust;
                 // A Python module attribute is any top-level definition or a
-                // name its imports bind, as a Rust `use` binds one.
+                // name its imports bind, as a Rust `use` binds one. A wildcard
+                // (`from m import *`) respects `index.exports` (`__all__` when
+                // present, else non-underscore top-level definitions), while
+                // explicit `from m import helper` reaches any top-level decl.
                 let python = linker == crate::ast_graph::linking::Linker::Python;
-                if rust || python {
+                if python && star {
+                    if facts
+                        .declarations
+                        .iter()
+                        .any(|decl| decl.name == name && decl.parent.is_none())
+                    {
+                        continue;
+                    }
+                } else if rust || python {
                     let local = facts
                         .declarations
                         .iter()
@@ -101,7 +126,12 @@ impl ExportResolver<'_> {
                 for reexport in facts.reexports.iter().filter(|r| r.local_name == name) {
                     explicit = true;
                     if let Some(target) = &reexport.target {
-                        pending.push((target.clone(), reexport.imported_name.clone(), depth + 1));
+                        pending.push((
+                            target.clone(),
+                            reexport.imported_name.clone(),
+                            depth + 1,
+                            false,
+                        ));
                     } else {
                         uncertain = true;
                     }
@@ -115,34 +145,35 @@ impl ExportResolver<'_> {
                 // reaches what `a`'s `use b::f;` (or `use b::*;`) names; that
                 // the path compiles is the proof the binding is visible.
                 if rust || python {
-                    let named = facts
-                        .imports
-                        .iter()
-                        .filter(|import| {
-                            import.imported_name != "*"
-                                && import.local_name.as_deref() == Some(name.as_str())
-                        })
-                        .collect::<Vec<_>>();
-                    if !named.is_empty() {
-                        for import in named {
-                            if let Some(target) = &import.target {
-                                pending.push((
-                                    target.clone(),
-                                    import.imported_name.clone(),
-                                    depth + 1,
-                                ));
-                            } else {
-                                uncertain = true;
+                    if !(python && star && name.starts_with('_')) {
+                        let named = facts
+                            .imports
+                            .iter()
+                            .filter(|import| {
+                                import.imported_name != "*"
+                                    && import.local_name.as_deref() == Some(name.as_str())
+                            })
+                            .collect::<Vec<_>>();
+                        if !named.is_empty() {
+                            for import in named {
+                                if let Some(target) = &import.target {
+                                    pending.push((
+                                        target.clone(),
+                                        import.imported_name.clone(),
+                                        depth + 1,
+                                        false,
+                                    ));
+                                } else {
+                                    uncertain = true;
+                                }
                             }
+                            continue;
                         }
-                        continue;
                     }
                     for import in &facts.imports {
-                        if import.imported_name == "*"
-                            && (rust || python_star(import) && !name.starts_with('_'))
-                        {
+                        if import.imported_name == "*" && (rust || python_star(import)) {
                             if let Some(target) = &import.target {
-                                pending.push((target.clone(), name.clone(), depth + 1));
+                                pending.push((target.clone(), name.clone(), depth + 1, python));
                             } else {
                                 uncertain = true;
                             }
@@ -154,7 +185,7 @@ impl ExportResolver<'_> {
             }
             if name != "default" {
                 for target in self.star_targets.get(file.as_str()).into_iter().flatten() {
-                    pending.push(((*target).to_owned(), name.clone(), depth + 1));
+                    pending.push(((*target).to_owned(), name.clone(), depth + 1, star));
                 }
             }
         }
@@ -210,6 +241,18 @@ pub(crate) struct WrittenImport<'a> {
     pub(crate) alias: Option<&'a str>,
 }
 
+/// A Python or Rust import by the place it is written in: it binds in the
+/// function, class or inline module that holds it.
+pub(crate) struct ScopedImport<'a> {
+    /// The name it binds (`*`: every name of the module).
+    pub(crate) local: &'a str,
+    pub(crate) specifier: &'a str,
+    pub(crate) target: Option<&'a str>,
+    pub(crate) line: u32,
+    /// The declaration whose body holds it, found once.
+    pub(super) scope: std::cell::OnceCell<Option<u32>>,
+}
+
 /// Per-file import bindings, built once so each call site is O(1).
 pub(crate) struct FileBindings<'a> {
     /// Local name → `(target file, name exported there)` for linked imports.
@@ -245,20 +288,25 @@ pub(crate) struct FileBindings<'a> {
     /// `static a.b.C.*`, `Acme.Util`), each with the declaration whose body
     /// holds it (`None` at file level) and its alias (C# `using H = …`).
     pub(crate) written_imports: Vec<WrittenImport<'a>>,
+    /// Python and Rust imports: the languages that write them in any body.
+    pub(crate) scoped_imports: Vec<ScopedImport<'a>>,
 }
 
 impl<'a> FileBindings<'a> {
     pub(crate) fn new(facts: &'a FileFacts, language: &str) -> Self {
+        let script = matches!(language, "shellscript" | "powershell" | "php");
         let mut bindings = Self {
-            named: HashMap::new(),
-            modules: HashMap::new(),
+            named: HashMap::default(),
+            modules: HashMap::default(),
             wildcards: Vec::new(),
-            unknown_wildcard: false,
-            unknown: HashSet::new(),
+            // The executing directory and prior script loads are unknown.
+            // A literal relative load is evidence, but only medium confidence.
+            unknown_wildcard: script,
+            unknown: HashSet::default(),
             star_public_only: language == "python",
-            strict_names: HashSet::new(),
-            commonjs_locals: HashSet::new(),
-            commonjs_modules: HashMap::new(),
+            strict_names: HashSet::default(),
+            commonjs_locals: HashSet::default(),
+            commonjs_modules: HashMap::default(),
             scoped_requires: Vec::new(),
             written_imports: if matches!(language, "scala" | "java" | "csharp") {
                 facts
@@ -268,6 +316,24 @@ impl<'a> FileBindings<'a> {
                         specifier: import.specifier.as_str(),
                         scope: import.scope_id.as_deref(),
                         alias: import.local_name.as_deref(),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            scoped_imports: if matches!(language, "python" | "rust") {
+                facts
+                    .imports
+                    .iter()
+                    .map(|import| ScopedImport {
+                        local: import
+                            .local_name
+                            .as_deref()
+                            .unwrap_or(&import.imported_name),
+                        specifier: &import.specifier,
+                        target: import.target.as_deref(),
+                        line: import.line,
+                        scope: std::cell::OnceCell::new(),
                     })
                     .collect()
             } else {
@@ -286,7 +352,8 @@ impl<'a> FileBindings<'a> {
         for import in &facts.imports {
             // Rust globs and Java static globs bind the target's names
             // directly, unlike JS namespace imports.
-            if (matches!(language, "rust" | "java" | "go") && import.imported_name == "*")
+            if ((script || matches!(language, "rust" | "java" | "go"))
+                && import.imported_name == "*")
                 || (language == "python" && python_star(import))
             {
                 if let Some(target) = import.target.as_deref() {
@@ -454,5 +521,9 @@ pub(crate) struct ScopedRequire<'a> {
 /// Whether the graph links `language`'s imports to files, so an unlinked one is
 /// a gap; Scala and C# imports are not linked at all.
 fn links_imports(language: &str) -> bool {
-    matches!(ecosystem(language), "npm" | "pypi" | "cargo" | "go") || language == "java"
+    matches!(ecosystem(language), "npm" | "pypi" | "cargo" | "go")
+        || matches!(
+            language,
+            "java" | "kotlin" | "php" | "shellscript" | "powershell"
+        )
 }

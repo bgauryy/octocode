@@ -2,10 +2,7 @@
 //! edges, and resume points.
 
 use super::nodes::{NodeKeys, builtin_name, is_builtin_lib_declaration};
-use super::{
-    Expansion, HierarchyEdge, HierarchySource, HierarchyWalk, MAX_HIERARCHY_FAN_OUT,
-    MAX_HIERARCHY_NODES, Resume,
-};
+use super::{Expansion, HierarchyBounds, HierarchyEdge, HierarchySource, HierarchyWalk, Resume};
 use crate::lsp_search::cancellable;
 use crate::lsp_search::failure::LspFailure;
 use crate::lsp_search::render::into_items;
@@ -15,8 +12,9 @@ use octocode_runtime_base::policy::path::PathPolicy;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-/// Concurrent expansion requests per level.
-const LEVEL_CONCURRENCY: usize = 4;
+/// Concurrent expansion requests per level for servers that support parallel
+/// read requests.
+pub(super) const LEVEL_CONCURRENCY: usize = 4;
 
 /// Breadth-first walk from `roots` up to `depth` levels (at least one; the
 /// walk ends sooner where the hierarchy does). Cancellation is checked before every level and
@@ -51,20 +49,35 @@ pub(in crate::lsp_search) struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
+    #[cfg(test)]
     pub(in crate::lsp_search) fn new(
         paths: &'a PathPolicy,
         roots: &[Value],
         expansion: Expansion,
         depth: u32,
     ) -> Self {
+        Self::with_bounds(paths, roots, expansion, depth, HierarchyBounds::default())
+    }
+
+    pub(in crate::lsp_search) fn with_bounds(
+        paths: &'a PathPolicy,
+        roots: &[Value],
+        expansion: Expansion,
+        depth: u32,
+        bounds: HierarchyBounds,
+    ) -> Self {
         let depth = depth.max(1);
         Self {
-            walker: Walker::new(paths, roots, depth),
+            walker: Walker::new(paths, roots, depth, bounds),
             paths,
             expansion,
             frontier: roots.to_vec(),
             level: 1,
         }
+    }
+
+    pub(in crate::lsp_search) fn bounds(&self) -> HierarchyBounds {
+        self.walker.walk.bounds
     }
 
     /// Expand `nodes` at `level`; returns the nodes the next level expands.
@@ -80,10 +93,11 @@ impl<'a> Walk<'a> {
         let requests = nodes
             .iter()
             .map(|node| source.expand(expansion, node.clone()));
+        let concurrency = source.concurrency().max(1);
         let responses = cancellable(
             cancel,
             futures_util::stream::iter(requests)
-                .buffered(LEVEL_CONCURRENCY)
+                .buffered(concurrency)
                 .collect::<Vec<_>>(),
         )
         .await?;
@@ -170,6 +184,31 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
+    /// Add `calls` (`{from, fromRanges}`) of the anchor the server's own
+    /// level-1 answer left out: they join level 1, and expand at the next.
+    pub(in crate::lsp_search) fn join(&mut self, calls: Vec<Value>) {
+        let mut next = Vec::new();
+        self.walker
+            .expand(self.expansion, 1, &Value::Null, calls, &mut next);
+        self.level = self.level.max(2);
+        self.frontier.extend(next);
+    }
+
+    /// The level-1 results' call sites, each raw range under its file URI.
+    pub(in crate::lsp_search) fn first_level_sites(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.walker
+            .walk
+            .edges
+            .iter()
+            .filter(|edge| edge.level == 1)
+            .flat_map(|edge| {
+                let uri = edge.node.get("uri").and_then(Value::as_str);
+                edge.sites
+                    .iter()
+                    .filter_map(move |range| Some((uri?, range)))
+            })
+    }
+
     /// Canonical files of the level-1 results: the files the server's own
     /// answer covers.
     pub(in crate::lsp_search) fn answered_files(&self) -> HashSet<String> {
@@ -222,12 +261,15 @@ struct Walker<'a> {
 }
 
 impl<'a> Walker<'a> {
-    fn new(paths: &'a PathPolicy, roots: &[Value], depth: u32) -> Self {
+    fn new(paths: &'a PathPolicy, roots: &[Value], depth: u32, bounds: HierarchyBounds) -> Self {
         let mut keys = NodeKeys::new(paths);
         let seen = roots.iter().map(|root| keys.key(root)).collect();
         Self {
             keys,
-            walk: HierarchyWalk::default(),
+            walk: HierarchyWalk {
+                bounds,
+                ..HierarchyWalk::default()
+            },
             seen,
             edge_index: HashMap::new(),
             resumed: HashSet::new(),
@@ -266,7 +308,7 @@ impl<'a> Walker<'a> {
         let fan_out = if level == 1 {
             usize::MAX
         } else {
-            MAX_HIERARCHY_FAN_OUT
+            self.walk.bounds.max_fan_out
         };
         if results.len() > fan_out {
             self.walk.fan_out_capped.push(
@@ -304,6 +346,9 @@ impl<'a> Walker<'a> {
         }
         if !self.keys.authorized(result) {
             self.walk.out_of_policy += 1;
+            if let Some(uri) = node.get("uri").and_then(Value::as_str) {
+                self.walk.withheld_files.insert(uri.to_owned());
+            }
             // The item's name is the server's own answer, not source read
             // from outside the policy: naming it tells which item is
             // missing, and where it lies stays unsaid.
@@ -347,7 +392,7 @@ impl<'a> Walker<'a> {
             return;
         }
         let is_new = !self.seen.contains(&node_key);
-        let full = self.seen.len() >= MAX_HIERARCHY_NODES;
+        let full = self.seen.len() >= self.walk.bounds.max_nodes;
         if is_new && full && level > 1 {
             self.walk.dropped_edges += 1;
             self.resume(

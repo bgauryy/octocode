@@ -1,3 +1,4 @@
+use super::batch::RowsPage;
 use super::{ChannelRun, execute_ordinary_queries};
 use crate::runtime::tool_output::ToolOutputOf;
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError};
@@ -19,6 +20,7 @@ impl ChannelRun {
                 } else {
                     Vec::new()
                 },
+                echoes_dropped: self.fresh,
             };
         }
     }
@@ -84,15 +86,13 @@ impl ChannelRun {
         judged: &JudgedLeaves,
         context: &ExecutionContext,
     ) -> Result<(Sanitized, Value), ExecutionError> {
-        let envelope = rows::envelope(self.id, rows);
-        let before = rows::placeholders_per_row(&envelope);
-        // The rows' own text: a lead or an error that repeats a request
-        // value repeats it as the caller sent it.
         let own = octocode_runtime_base::security::Admitted::of(&self.queries);
-        let mut structured = self.dispatcher.security.seal_judged(
-            envelope,
+        let structured = rows::seal(
+            self.id,
+            rows,
             judged,
             &own,
+            &self.dispatcher.security,
             octocode_runtime_base::security::Pii {
                 emails: self.output.redact_emails && self.id.is_github(),
                 uuids: self.output.redact_uuid,
@@ -100,10 +100,6 @@ impl ChannelRun {
             || context.check(),
         )?;
         let response_query = self.response_query.clone();
-        structured.edit(|structured| {
-            rows::warn_redacted_rows(structured, &before);
-            Ok::<_, ExecutionError>(())
-        })?;
         Ok((structured, response_query))
     }
 
@@ -136,9 +132,16 @@ impl ChannelRun {
     ) -> Result<EvaluatedRows, ExecutionError> {
         let (id, queries, dispatcher) = (self.id, &self.queries, &self.dispatcher);
         if self.clasify {
+            // The call's goal, stated once beside `queries`, which a saved
+            // call keeps for its cursor (`publish`).
+            let goal = self
+                .response_query
+                .get("mainGoal")
+                .and_then(serde_json::Value::as_str);
             let receipts = octocode_tool_clasify::clasify::call(
                 &dispatcher.evaluator,
                 queries,
+                goal,
                 dispatcher,
                 context,
                 octocode_tool_clasify::clasify::sections::Runtime {
@@ -154,20 +157,36 @@ impl ChannelRun {
                 continues_page: false,
             });
         }
-        let response_page = self
+        let asked = self
             .options
             .response_chars
             .unwrap_or(self.output.auto_page_chars);
+        // A host that keeps no saved work resumes no row walk, but it serves
+        // a reply whole beside the notice that says so
+        // ([`ChannelRun::remember_page`]): its rows read the automatic page
+        // at least, so a smaller `responseChars` cuts display pages of it
+        // (served whole there), never row walks it could not resume.
+        let response_page = if self.can_resume {
+            asked
+        } else {
+            asked.max(self.output.auto_page_chars)
+        };
         // Rows sized to their share of the response page (source reads, list
         // pages) fit beside what the envelope publishes besides them.
-        let response_page = match response_page {
+        let beside_rows = |page: usize| match page {
             0 => 0,
             page => page.saturating_sub(beside).max(1),
         };
-        // Source reads fit their share of the response page, the caller's or
-        // the automatic.
-        let evaluated =
-            execute_ordinary_queries(id, queries, Some(response_page), dispatcher, context)?;
+        let evaluated = execute_ordinary_queries(
+            id,
+            queries,
+            RowsPage {
+                page: Some(beside_rows(response_page)),
+                echoes_dropped: self.page_shape.echoes_dropped,
+            },
+            dispatcher,
+            context,
+        )?;
         let mut rows = Vec::with_capacity(queries.len());
         let mut judged = Vec::with_capacity(queries.len());
         let mut failure = None;

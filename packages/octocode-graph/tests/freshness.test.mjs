@@ -45,3 +45,33 @@ test('disk checks disclose unverified freshness and every out-of-range witness',
   const problems=D.files[0].check.problems;
   for (const n of [...claims,30]) assert.ok(problems.some(text => text.startsWith(`line ${n} `)), `missing line ${n}`);
 });
+
+test('a stale check must describe its pinned snapshot, even on the first page', async () => {
+  const run = async (_, { queries }) => ({
+    results: queries.map((q, i) => answer(q.graph === 'b' ? 'replacement' : q.graph, i)),
+  });
+  const result = await chunkFreshness(chunks, datas, { jobs: 2, graphBatch: 3, run });
+  assert.match(result.get('b').reason, /snapshot/i);
+  assert.equal(result.get('a').files[0].file, 'a/file.rs');
+  assert.equal(result.get('c').files[0].file, 'c/file.rs');
+});
+
+test('a native stale result without file rows cannot certify freshness', async () => {
+  const run = async (_, { queries }) => ({
+    results: queries.map((q, index) => ({
+      index, data: { graph: { id: q.graph }, rows: [], fresh: false, analysisCurrent: true },
+    })),
+  });
+  const result = await chunkFreshness(chunks, datas, { jobs: 1, graphBatch: 3, run });
+  for (const c of chunks) assert.ok(result.get(c.id).reason);
+});
+
+test('a native analysis change forces a rebuild even with unchanged sources', async () => {
+  const run = async (_, { queries }) => ({
+    results: queries.map((q, index) => ({
+      index, data: { graph: { id: q.graph }, rows: [], fresh: false, analysisCurrent: false },
+    })),
+  });
+  const result = await chunkFreshness(chunks, datas, { jobs: 1, graphBatch: 3, run });
+  for (const c of chunks) assert.match(result.get(c.id).reason, /analysis/);
+});

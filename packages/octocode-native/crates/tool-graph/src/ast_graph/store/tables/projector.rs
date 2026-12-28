@@ -69,11 +69,17 @@ impl<'a> Projector<'a> {
             .filter(|d| d.code == DiagnosticCode::ScanSkip && !built.nodes.contains_key(&d.file))
             .map(|d| d.file.as_str())
             .collect::<BTreeSet<_>>();
+        let mut strings = Interner::default();
+        let derivation_version = strings.id(&format!(
+            "graph-analysis:{}/facts:{}",
+            super::super::super::ANALYSIS_VERSION,
+            octocode_syntax::signatures::GRAPH_FACTS_SCHEMA_VERSION,
+        ));
         let mut projector = Self {
             sources,
             built,
             workspace,
-            strings: Interner::default(),
+            strings,
             nodes: Vec::new(),
             edges: Vec::new(),
             witnesses: Vec::new(),
@@ -81,10 +87,11 @@ impl<'a> Projector<'a> {
             unextracted: BTreeMap::new(),
             declarations: Vec::new(),
             file_nodes: BTreeMap::new(),
-            roles: HashMap::new(),
+            roles: HashMap::default(),
             languages,
             unparsed,
             test_code: root_test_code(&built.root)?,
+            derivation_version,
         };
         let mut all_files = built.nodes.keys().map(String::as_str).collect::<Vec<_>>();
         all_files.extend(projector.unparsed.iter().copied());
@@ -138,7 +145,11 @@ impl<'a> Projector<'a> {
         self.roles.get(file).is_some_and(|r| r & mask != 0)
     }
 
-    pub(super) fn push(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal edge+witness constructor avoiding intermediate projection strings and duplicate provenance"
+    )]
+    pub(super) fn push_with_witness(
         &mut self,
         src: u32,
         dst: u32,
@@ -146,6 +157,10 @@ impl<'a> Projector<'a> {
         confidence: Confidence,
         detail: &str,
         line: u32,
+        occurrence: u32,
+        provenance: ProvenanceRec,
+        argument: u32,
+        import_kind: u32,
     ) {
         let test = self.test_evidence(src, line);
         let detail = self.strings.id(detail);
@@ -158,20 +173,33 @@ impl<'a> Projector<'a> {
             line,
             test,
         };
+        self.witnesses.push(WitnessRec {
+            argument,
+            edge,
+            occurrence,
+            provenance,
+            import_kind,
+        });
+        self.edges.push(edge);
+    }
+
+    pub(super) fn push(
+        &mut self,
+        src: u32,
+        dst: u32,
+        kind: EdgeKind,
+        confidence: Confidence,
+        detail: &str,
+        line: u32,
+    ) {
         // This ordinal distinguishes repeated sites on the same source line.
-        // Calls replace it with the extractor's source occurrence id below.
         let occurrence = self
             .strings
             .id(&format!("projection:{}", self.witnesses.len()));
         let provenance = self.provenance(src, None);
-        self.witnesses.push(WitnessRec {
-            argument: NONE,
-            edge,
-            occurrence,
-            provenance,
-            import_kind: NONE,
-        });
-        self.edges.push(edge);
+        self.push_with_witness(
+            src, dst, kind, confidence, detail, line, occurrence, provenance, NONE, NONE,
+        );
     }
 
     pub(super) fn provenance(
@@ -193,11 +221,7 @@ impl<'a> Projector<'a> {
             source_start: range.map_or(NONE, |r| r.start_byte),
             source_end: range.map_or(NONE, |r| r.end_byte),
             source_origin,
-            derivation_version: self.strings.id(&format!(
-                "graph-analysis:{}/facts:{}",
-                super::super::super::ANALYSIS_VERSION,
-                octocode_engine::signatures::GRAPH_FACTS_SCHEMA_VERSION,
-            )),
+            derivation_version: self.derivation_version,
         }
     }
 
@@ -215,6 +239,7 @@ impl<'a> Projector<'a> {
             symbols.indexes.insert(file.as_str(), index);
         }
         self.c_definitions(&mut symbols);
+        self.overload_stubs(&mut symbols);
         symbols
     }
 
@@ -261,9 +286,9 @@ impl<'a> Projector<'a> {
         // serves as a unique-name call target.
         let unique_target = !self.has_role(file, ROLE_NOT_AUTHORED | ROLE_DECLARATION);
         let mut index = FileIndex {
-            decl_nodes: HashMap::new(),
-            by_name: HashMap::new(),
-            exports: HashMap::new(),
+            decl_nodes: HashMap::default(),
+            by_name: HashMap::default(),
+            exports: HashMap::default(),
         };
         for (decl, key) in ordered.iter().zip(&keys) {
             let id = octocode_engine::num::saturating_u32(self.nodes.len());
@@ -344,7 +369,8 @@ impl<'a> Projector<'a> {
                     .or_default()
                     .push(id);
             }
-            if decl.exported && owner.is_none() {
+            let is_js_ts = matches!(self.lang(file), "javascript" | "typescript" | "tsx");
+            if decl.exported && owner.is_none() && is_module_export(decl, &by_id, is_js_ts) {
                 for public in decl.public_names() {
                     index.exports.entry(public.as_str()).or_default().push(id);
                 }
@@ -373,6 +399,34 @@ impl<'a> Projector<'a> {
         }
         index
     }
+}
+
+/// Whether `decl` sits at module scope (`decl.parent.is_none()`), inside
+/// transparent `namespace` containers only, or is an explicitly exported
+/// JS/TS CommonJS/UMD factory inner function: nested members such as Rust
+/// `pub enum` variants or `pub trait` items keep `FLAG_EXPORTED` on their own
+/// symbol node without polluting module `exports` or shadowing `pub use`.
+fn is_module_export(
+    decl: &Declaration,
+    by_id: &HashMap<&str, &Declaration>,
+    is_js_ts: bool,
+) -> bool {
+    if !decl.exported_as.is_empty() {
+        return true;
+    }
+    let mut seen = BTreeSet::from([decl.id.as_str()]);
+    let mut parent = decl.parent.as_deref();
+    while let Some(id) = parent.filter(|id| seen.insert(id)) {
+        match by_id.get(id) {
+            Some(container)
+                if container.kind == "namespace" || (is_js_ts && container.kind == "function") =>
+            {
+                parent = container.parent.as_deref();
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 #[cfg(test)]

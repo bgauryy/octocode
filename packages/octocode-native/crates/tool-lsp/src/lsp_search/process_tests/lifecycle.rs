@@ -65,7 +65,7 @@ fn initial_indexing_returns_partial_then_retries_on_the_same_server() {
     // The startup settle is the window in which the client reads the
     // server's `begin` progress; a zero cap races the hover past it.
     let pool = LspClientPool::new(LspPoolOptions {
-        client: octocode_engine::lsp::client::LspClientOptions {
+        client: octocode_lsp::client::LspClientOptions {
             settle_cap: Some(std::time::Duration::from_secs(1)),
         },
         ..LspPoolOptions::default()
@@ -90,15 +90,19 @@ fn initial_indexing_returns_partial_then_retries_on_the_same_server() {
         ))
         .expect("indexing row");
     assert_row_contract(ToolId::LspSearch, &first);
-    assert_eq!(first["status"], "empty", "{first}");
-    assert_eq!(first["category"], "languageServerIndexing", "{first}");
+    assert_eq!(first["lsp"]["level"], "syntax", "{first}");
+    assert_eq!(first["lsp"]["source"], "native-graph-facts", "{first}");
+    assert_eq!(
+        first["partialReasons"],
+        serde_json::json!(["languageServerIndexing"]),
+        "{first}"
+    );
     assert!(
-        first["reason"]
+        first["lsp"]["fellBackFrom"]["reason"]
             .as_str()
             .is_some_and(|reason| reason.contains("still indexing")),
         "{first}"
     );
-    assert_eq!(first["lsp"]["serverAvailable"], true, "{first}");
     // The server is not ready: the row names the one still indexing.
     assert_eq!(
         first["lsp"]["receipt"],
@@ -201,7 +205,7 @@ fn an_outline_lease_leaves_project_readiness_for_the_semantic_request() {
             client: FAKE_SERVER_CLIENT,
             ..Default::default()
         });
-        let octocode_engine::lsp::pool::Acquired::Leased(outline, _outline_lease) = pool
+        let octocode_lsp::pool::Acquired::Leased(outline, _outline_lease) = pool
             .acquire_initialized(config.clone(), None)
             .await
             .expect("handshake")
@@ -275,7 +279,8 @@ fn prewarm_frees_its_key_when_the_file_is_not_opened() {
     }
     let (_dir, root, script) = fixture();
     let large = root.join("large.ts");
-    std::fs::write(&large, "x".repeat(2 * 1024 * 1024 + 1)).expect("large source");
+    let over_cap = usize::try_from(octocode_lsp::MAX_LSP_SOURCE_BYTES).expect("limit") + 1;
+    std::fs::write(&large, "x".repeat(over_cap)).expect("large source");
     tokio::runtime::Runtime::new().expect("rt").block_on(async {
         let pool = fake_server_pool();
         let config = config(&root, &script, None);
@@ -293,6 +298,16 @@ fn prewarm_frees_its_key_when_the_file_is_not_opened() {
             crate::lsp_search::prewarm::warm(&pool, config.clone(), file(root.join("a.ts"))).await
         );
         assert_eq!(pool.len(), 1, "every warm reused one pooled server");
+        let warmed = pool
+            .started(&config)
+            .await
+            .expect("pool key")
+            .expect("the warmed server");
+        assert_eq!(
+            warmed.launch(),
+            octocode_lsp::client::Launch::Prewarm,
+            "a prewarm start downloads nothing"
+        );
         pool.clear_all().await;
     });
 }
@@ -332,7 +347,7 @@ fn a_tsgo_that_fails_to_start_falls_back_to_tsserver_and_says_so() {
     let (_dir, root, script) = fixture();
     let missing = root.join("no-such-tsgo");
     let path = root.join("a.ts").to_string_lossy().into_owned();
-    let uri = octocode_engine::lsp::uri::path_to_uri(&path).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&path).expect("uri");
     let query: crate::lsp_search::LspSearchQuery = serde_json::from_value(json!({
         "operation":"hover", "path":uri, "symbolName":"a", "line":1
     }))
@@ -342,6 +357,7 @@ fn a_tsgo_that_fails_to_start_falls_back_to_tsserver_and_says_so() {
         uri: uri.clone(),
         root_only: false,
         config: config(&root, &missing, None),
+        pool_key: None,
         fallback: crate::lsp_search::page::Fallback::known(fallback),
         root_note: None,
         config_notes: Vec::new(),
@@ -390,4 +406,67 @@ fn a_tsgo_that_fails_to_start_falls_back_to_tsserver_and_says_so() {
         drop(again);
         pool.clear_all().await;
     });
+}
+
+/// A launcher may exist while its toolchain is missing. Its failed handshake
+/// must not become a clean diagnostics answer, and repeated queries must use
+/// the pool's startup backoff instead of repeatedly launching it.
+#[test]
+fn missing_toolchain_is_not_clean_diagnostics_and_start_is_bounded() {
+    let (_dir, root, script) = fixture();
+    crate::lsp_search::tests::write_executable(
+        &script,
+        "#!/bin/sh\necho launch >> \"$(dirname \"$0\")/launches\"\necho 'toolchain missing; install the toolchain' >&2\nexit 1\n",
+    );
+    let execution = execution_config(&root, &script, "plaintext");
+    let pool = fake_server_pool();
+    let paths = octocode_runtime_base::test_support::workspace_policy(&root);
+    let runtime = tokio::runtime::Runtime::new().expect("rt");
+    let started = Instant::now();
+    for _ in 0..4 {
+        let query = serde_json::from_value(serde_json::json!({
+            "operation": "diagnostic", "path": root.join("a.ts").to_string_lossy()
+        }))
+        .expect("query");
+        let row = runtime
+            .block_on(crate::lsp_search::execute(
+                query,
+                &octocode_runtime_base::execution::cancel::NeverCancel,
+                &pool,
+                &paths,
+                &execution,
+                None,
+                crate::lsp_search::test_answers(),
+            ))
+            .expect("row");
+        assert_row_contract(ToolId::LspSearch, &row);
+        assert_eq!(row["isPartial"], true, "{row}");
+        assert_eq!(row["lsp"]["level"], "syntax", "{row}");
+        assert_eq!(row["lsp"]["fellBackFrom"]["level"], "server", "{row}");
+        assert!(row.get("diagnostics").is_none(), "{row}");
+        assert_eq!(
+            row["lsp"]["receipt"]["command"],
+            script.to_string_lossy().as_ref(),
+            "{row}"
+        );
+        assert!(row.to_string().contains("install the toolchain"), "{row}");
+    }
+    // Each launch past the first waited its backoff out, so however slow the
+    // machine, the waits they add up to fit in the time the queries took.
+    let took = started.elapsed();
+    let launches = std::fs::read_to_string(root.join("launches"))
+        .expect("launches")
+        .lines()
+        .count();
+    let waited: Duration = (1..launches)
+        .map(|failures| {
+            octocode_lsp::pool::restart_backoff_delay(u32::try_from(failures).expect("few"))
+        })
+        .sum();
+    assert!(launches > 0, "the launcher never ran");
+    assert!(
+        waited <= took,
+        "{launches} launches in {took:?} skip a backoff of {waited:?}"
+    );
+    runtime.block_on(pool.clear_all());
 }

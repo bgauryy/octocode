@@ -56,10 +56,13 @@ fn deeply_nested_symbols_page_every_alias_and_preserve_required_identity() {
             "selectionByteRange":{"startByte":2,"endByte":4}});
     }
     let data = json!({"symbols":[symbol]});
-    assert_row_contract(ToolId::AstSearch, &data);
-    let plan = PreparedRows::new(vec![json!({"index":0,"data":data})], ToolId::AstSearch)
-        .plan(700, &Cancellation::new())
-        .expect("valid plan");
+    assert_row_contract(ToolId::StructureSearch, &data);
+    let plan = PreparedRows::new(
+        vec![json!({"index":0,"data":data})],
+        ToolId::StructureSearch,
+    )
+    .plan(700, &Cancellation::new())
+    .expect("valid plan");
     assert!(
         plan.total_pages > 2,
         "deep aliases must be independently pageable"
@@ -70,7 +73,7 @@ fn deeply_nested_symbols_page_every_alias_and_preserve_required_identity() {
             .build_page(page, &[None], &Cancellation::new())
             .expect("valid build_page")
         {
-            assert_part_contract(ToolId::AstSearch, &row);
+            assert_part_contract(ToolId::StructureSearch, &row);
             collect_symbols(&row["data"]["symbols"], &mut seen_aliases, &mut seen_leaves);
         }
     }

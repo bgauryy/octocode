@@ -233,8 +233,15 @@ const virtualClock: FlowDefinition = {
   name: 'virtual-clock',
   area: 'emulation',
   description:
-    'Fast-forward page timers (setTimeout, setInterval, requestAnimationFrame) and Date.now() deterministically with Chromium virtual time.',
+    'Fast-forward page timers (setTimeout, setInterval, requestAnimationFrame) and Date.now() deterministically with Chromium virtual time. Chrome keeps the tab on virtual time until it closes: pass url for a throwaway tab, or omit it to advance the selected tab (its state stays, and so does the paused clock).',
+  ownTab: 'url',
   params: {
+    url: {
+      type: 'string',
+      pattern: '^https?://',
+      description:
+        "Page to open in the flow's own tab, closed after the run; omit to advance the selected tab, which stays on virtual time",
+    },
     budget: {
       type: 'number',
       required: true,
@@ -288,7 +295,7 @@ const virtualClock: FlowDefinition = {
   },
   expects: [
     'Timers, animation frames and Date.now() advance by budget virtual milliseconds and pause once Emulation.virtualTimeBudgetExpired fires; saved/virtual-time.json records virtualTimeTicksBase',
-    FRAGMENT,
+    'Virtual time outlives the CDP connection and cannot return to real time. With url the flow opens and closes its own tab (splice plan.steps into one run to read results there); without url the selected tab stays on virtual time, so later timer-dependent work belongs in another tab',
   ],
 };
 

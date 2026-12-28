@@ -12,7 +12,7 @@ mod tests;
 mod walk;
 
 pub use credentials::withheld_text_by_default;
-pub use messages::{repeated_folder_note, repeated_folder_warning};
+pub use messages::{RESOLVED_AGAINST_WORKSPACE, repeated_folder_note};
 pub use walk::DiscoveryWalk;
 
 #[derive(Clone, Debug, Default)]
@@ -31,9 +31,6 @@ pub struct PathPolicyConfig {
     /// The user's home, used for `~` expansion, `~/` redaction and
     /// `include_home`; `None` turns all three off (the runtime always sets it).
     pub home_dir: Option<PathBuf>,
-    /// `security.credentialFiles: allow`: credential file names are not
-    /// withheld, except [`Self::octocode_home`] and files directly in `home_dir`.
-    pub allow_credential_files: bool,
     /// Holds Octocode's own credentials, whatever the setting.
     pub octocode_home: Option<PathBuf>,
     /// The global ignore rules the call's walks apply, resolved from the
@@ -45,18 +42,6 @@ pub struct PathPolicyConfig {
 pub struct ValidatedPath {
     pub canonical: PathBuf,
     pub display: String,
-}
-
-/// A path validated as the caller meant it ([`PathPolicy::validate_meant`]).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MeantPath {
-    /// The path read.
-    pub path: ValidatedPath,
-    /// The missing path the request named, as a message shows it, when it
-    /// repeats a run of its folders and `path` is the one that exists
-    /// without the repeat; the row that reads it warns so
-    /// ([`repeated_folder_warning`]). `None`: the path was read as asked.
-    pub repeated: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -74,11 +59,8 @@ pub struct PathPolicy {
     /// `/private/var`), so canonical paths still display workspace-relative.
     workspace_real: Option<PathBuf>,
     home_dir: Option<PathBuf>,
-    allow_credential_files: bool,
     /// The Octocode home, lexical and resolved.
     octocode_home: Vec<PathBuf>,
-    /// The user's home, lexical and resolved.
-    home_forms: Vec<PathBuf>,
     global_ignore: octocode_engine::search::walk::GlobalIgnore,
 }
 
@@ -119,7 +101,6 @@ impl PathPolicy {
                 .collect()
         };
         let octocode_home = forms(config.octocode_home);
-        let home_forms = forms(home.clone());
         Ok(Self {
             roots,
             closed_roots: Vec::new(),
@@ -128,16 +109,14 @@ impl PathPolicy {
             workspace_root,
             workspace_real,
             home_dir: home,
-            allow_credential_files: config.allow_credential_files,
             octocode_home,
-            home_forms,
             global_ignore: config.global_ignore,
         })
     }
 
     /// The global ignore rules every walk of this call applies.
     pub fn global_ignore(&self) -> octocode_engine::search::walk::GlobalIgnore {
-        self.global_ignore
+        self.global_ignore.clone()
     }
 
     /// This policy with `root` closed: nothing under it is read, even inside
@@ -158,42 +137,34 @@ impl PathPolicy {
         self.validate_impl(input.as_ref(), Access::Read)
     }
 
-    /// [`Self::validate`] for the root a local tool searches or lists: a
-    /// missing path that repeats a run of its own folders (a row's path
-    /// joined onto the folder it already names, `repo/repo/src`) is read as
-    /// the one path that exists without the repeat, and says so
-    /// ([`MeantPath::repeated`]). A path that exists is read as asked, so a
-    /// real `a/a` folder never changes; a missing path with no such reading
-    /// keeps its error.
-    pub fn validate_meant(&self, input: impl AsRef<Path>) -> Result<MeantPath, PolicyError> {
+    /// [`Self::validate`] with the metadata of the validated path, which the
+    /// check read: the canonical path's own entry (`lstat`), so a caller that
+    /// needs its kind or stamp stats nothing again. A read still opens the
+    /// path itself, refusing a link or special file put there since.
+    pub fn validate_with_metadata(
+        &self,
+        input: impl AsRef<Path>,
+    ) -> Result<(ValidatedPath, std::fs::Metadata), PolicyError> {
         let input = input.as_ref();
-        let error = match self.validate(input) {
-            Ok(path) => {
-                return Ok(MeantPath {
-                    path,
-                    repeated: None,
-                });
-            }
-            Err(error) => error,
+        let (validated, meta) = self.validated(input, Access::Read)?;
+        let meta = match meta {
+            Ok(meta) => meta,
+            Err(error) => return Err(self.io_error(error, &validated.canonical)),
         };
-        let meant = (error.code == PolicyErrorCode::NotFound)
-            .then(|| self.entry_without_repeated_run(&self.expand_and_resolve(input)))
-            .flatten()
-            .and_then(|meant| self.validate(meant).ok());
-        match meant {
-            Some(path) => Ok(MeantPath {
-                path,
-                repeated: Some(
-                    error
-                        .safe_path
-                        .unwrap_or_else(|| input.to_string_lossy().into_owned()),
-                ),
-            }),
-            None => Err(error),
-        }
+        Ok((validated, meta))
     }
 
     fn validate_impl(&self, input: &Path, access: Access) -> Result<ValidatedPath, PolicyError> {
+        self.validated(input, access)
+            .map(|(validated, _)| validated)
+    }
+
+    /// The validated path and what one stat of its canonical path read.
+    fn validated(
+        &self,
+        input: &Path,
+        access: Access,
+    ) -> Result<(ValidatedPath, std::io::Result<std::fs::Metadata>), PolicyError> {
         if input.as_os_str().is_empty() || input.to_string_lossy().trim().is_empty() {
             return Err(PolicyError::new(
                 PolicyErrorCode::EmptyPath,
@@ -217,7 +188,7 @@ impl PathPolicy {
                     )
                     .with_path(self.display_requested(input, &absolute)));
                 }
-                if ambiguous_redacted_name(&absolute) {
+                if self.ambiguous_redacted_name(&absolute) {
                     return Err(PolicyError::new(
                         PolicyErrorCode::NotFound,
                         format!(
@@ -237,7 +208,7 @@ impl PathPolicy {
     /// that name" answer, asked of the policy itself so no caller reads the
     /// answer's wording.
     pub fn names_several_entries(&self, input: &Path) -> bool {
-        ambiguous_redacted_name(&self.expand_and_resolve(input))
+        self.ambiguous_redacted_name(&self.expand_and_resolve(input))
     }
 
     pub fn allowed_roots(&self) -> Vec<PathBuf> {
@@ -264,7 +235,7 @@ impl PathPolicy {
         lexical: &Path,
         real: PathBuf,
         access: Access,
-    ) -> Result<ValidatedPath, PolicyError> {
+    ) -> Result<(ValidatedPath, std::io::Result<std::fs::Metadata>), PolicyError> {
         if !self.admits(access, &real) {
             let lexical_allowed = self.admits(access, lexical);
             let (code, message) = if lexical_allowed {
@@ -288,14 +259,23 @@ impl PathPolicy {
             );
         }
         // Read time re-checks with the kind on disk (fail-closed when unknown).
-        if self.withholds(lexical, EntryKind::stat(lexical)) {
+        // `real` holds no link, so its own entry is the one both names lead
+        // to: one `lstat` reads it. A link put there since canonicalization
+        // is followed, as a stat of either name would.
+        let entry = std::fs::symlink_metadata(&real);
+        let followed = match &entry {
+            Ok(meta) if meta.file_type().is_symlink() => Some(std::fs::metadata(&real)),
+            _ => None,
+        };
+        let kind = EntryKind::of(followed.as_ref().unwrap_or(&entry));
+        if self.withholds(lexical, kind) {
             return Err(PolicyError::new(
                 PolicyErrorCode::IgnoredPath,
                 withheld_message(&self.redact(lexical), lexical),
             )
             .with_path(self.redact(lexical)));
         }
-        if self.withholds(&real, EntryKind::stat(&real)) {
+        if self.withholds(&real, kind) {
             // Named by the link the caller asked for, never by the target.
             return Err(PolicyError::new(
                 PolicyErrorCode::IgnoredPath,
@@ -303,25 +283,107 @@ impl PathPolicy {
             )
             .with_path(self.redact(lexical)));
         }
-        if access == Access::RegularFile
-            && !std::fs::metadata(&real)
-                .map_err(|error| self.io_error(error, &real))?
-                .is_file()
-        {
-            return Err(PolicyError::new(
-                PolicyErrorCode::NotRegular,
-                format!("Path is not a regular file: {}", self.redact(&real)),
-            )
-            .with_path(self.redact(&real)));
-        }
-        Ok(ValidatedPath {
-            canonical: real.clone(),
-            display: self.redact(&real),
-        })
+        let meta = if access == Access::RegularFile {
+            let meta = followed
+                .unwrap_or(entry)
+                .map_err(|error| self.io_error(error, &real))?;
+            if !meta.is_file() {
+                return Err(PolicyError::new(
+                    PolicyErrorCode::NotRegular,
+                    format!("Path is not a regular file: {}", self.redact(&real)),
+                )
+                .with_path(self.redact(&real)));
+            }
+            Ok(meta)
+        } else {
+            entry
+        };
+        Ok((
+            ValidatedPath {
+                canonical: real.clone(),
+                display: self.redact(&real),
+            },
+            meta,
+        ))
+    }
+
+    pub(super) fn is_closed(&self, path: &Path) -> bool {
+        within(&self.closed_roots, path)
     }
 
     fn allowed(&self, path: &Path) -> bool {
-        within(&self.roots, path) && !within(&self.closed_roots, path)
+        within(&self.roots, path) && !self.is_closed(path)
+    }
+
+    /// Whether `dir` may be listed when resolving a redacted filename
+    /// component: it must resolve inside the allowed roots (and outside
+    /// closed roots) and must not be a withheld directory.
+    fn may_list_for_redacted(&self, dir: &Path) -> bool {
+        let Ok(real) = std::fs::canonicalize(dir) else {
+            return false;
+        };
+        self.allowed(&real)
+            && !self.withholds(dir, EntryKind::Dir)
+            && !self.withholds(&real, EntryKind::Dir)
+    }
+
+    /// Whether a component of `path` that holds a redaction placeholder, and
+    /// names no entry as sent, is the shown name of several entries inside an
+    /// allowed, non-withheld directory.
+    fn ambiguous_redacted_name(&self, path: &Path) -> bool {
+        let placeholders = octocode_security::placeholder_regex();
+        let mut at = PathBuf::new();
+        for part in path.components() {
+            let name = part.as_os_str().to_string_lossy();
+            let shown = at.join(part.as_os_str());
+            if placeholders.is_match(&name) && shown.symlink_metadata().is_err() {
+                return self.may_list_for_redacted(&at) && redacted_name_matches(&at, &name) > 1;
+            }
+            at = shown;
+        }
+        false
+    }
+
+    /// `path` with each component that holds a redaction placeholder resolved
+    /// to the entry it stands for, only inside allowed non-withheld directories.
+    fn resolve_redacted_names(&self, path: PathBuf) -> PathBuf {
+        let placeholders = octocode_security::placeholder_regex();
+        if !path
+            .components()
+            .any(|part| placeholders.is_match(&part.as_os_str().to_string_lossy()))
+        {
+            return path;
+        }
+        let mut resolved = PathBuf::new();
+        for part in path.components() {
+            let name = part.as_os_str().to_string_lossy();
+            let shown = resolved.join(part.as_os_str());
+            if !placeholders.is_match(&name) || shown.symlink_metadata().is_ok() {
+                resolved = shown;
+                continue;
+            }
+            if !self.may_list_for_redacted(&resolved) {
+                resolved = shown;
+                continue;
+            }
+            let mut named = std::fs::read_dir(&resolved)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.file_name())
+                .filter(|entry| {
+                    let entry = entry.to_string_lossy();
+                    octocode_security::sanitizer::sanitize_leaf(&entry)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|redacted| redacted == name)
+                });
+            resolved = match (named.next(), named.next()) {
+                (Some(only), None) => resolved.join(only),
+                _ => shown,
+            };
+        }
+        resolved
     }
 
     /// Whether `access` admits `path`: an output may also lie under an
@@ -349,7 +411,7 @@ impl PathPolicy {
             Some(root) if path.is_relative() => lexical(&root.join(path)),
             _ => absolutize(path),
         };
-        resolve_redacted_names(resolved)
+        self.resolve_redacted_names(resolved)
     }
 
     /// The top of the tree `path` lies in, where a search widened from it
@@ -492,22 +554,6 @@ enum Access {
     Output,
 }
 
-/// Whether a component of `path` that holds a redaction placeholder, and names
-/// no entry as sent, is the shown name of several entries.
-fn ambiguous_redacted_name(path: &Path) -> bool {
-    let placeholders = octocode_engine::security::placeholder_regex();
-    let mut at = PathBuf::new();
-    for part in path.components() {
-        let name = part.as_os_str().to_string_lossy();
-        let shown = at.join(part.as_os_str());
-        if placeholders.is_match(&name) && shown.symlink_metadata().is_err() {
-            return redacted_name_matches(&at, &name) > 1;
-        }
-        at = shown;
-    }
-    false
-}
-
 /// The entries of `dir` whose redacted name is `shown`.
 fn redacted_name_matches(dir: &Path, shown: &str) -> usize {
     std::fs::read_dir(dir)
@@ -516,54 +562,12 @@ fn redacted_name_matches(dir: &Path, shown: &str) -> usize {
         .flatten()
         .filter(|entry| {
             let entry = entry.file_name().to_string_lossy().into_owned();
-            octocode_engine::security::sanitizer::sanitize_leaf(&entry)
+            octocode_security::sanitizer::sanitize_leaf(&entry)
                 .ok()
                 .flatten()
                 .is_some_and(|redacted| redacted == shown)
         })
         .count()
-}
-
-/// `path` with each component that holds a redaction placeholder resolved to
-/// the entry it stands for: a listing shows a file named after a credential
-/// with the placeholder in its place (`deploy-[REDACTED-GITHUBTOKENS].txt`),
-/// and that shown name is what a caller sends back. The entry is the one
-/// sibling whose redacted name equals the component; with none, or several,
-/// the component stays as sent and the path is an ordinary missing one.
-fn resolve_redacted_names(path: PathBuf) -> PathBuf {
-    let placeholders = octocode_engine::security::placeholder_regex();
-    if !path
-        .components()
-        .any(|part| placeholders.is_match(&part.as_os_str().to_string_lossy()))
-    {
-        return path;
-    }
-    let mut resolved = PathBuf::new();
-    for part in path.components() {
-        let name = part.as_os_str().to_string_lossy();
-        let shown = resolved.join(part.as_os_str());
-        if !placeholders.is_match(&name) || shown.symlink_metadata().is_ok() {
-            resolved = shown;
-            continue;
-        }
-        let mut named = std::fs::read_dir(&resolved)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.file_name())
-            .filter(|entry| {
-                let entry = entry.to_string_lossy();
-                octocode_engine::security::sanitizer::sanitize_leaf(&entry)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|redacted| redacted == name)
-            });
-        resolved = match (named.next(), named.next()) {
-            (Some(only), None) => resolved.join(only),
-            _ => shown,
-        };
-    }
-    resolved
 }
 
 fn within(roots: &[PathBuf], path: &Path) -> bool {

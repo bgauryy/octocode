@@ -282,3 +282,33 @@ fn oversized_source_line_chunks_continue_past_a_paged_chunk() {
     }
     assert!(next_line > 2_001, "walked past two chunks: {next_line}");
 }
+
+/// Minifying needs the whole file: a compact read of a source past the
+/// whole-file ceiling (the view the default minify setting states on a read
+/// that leaves it out) is served as its exact window, as any source too
+/// large to lex is, never refused. An outline still is.
+#[test]
+fn a_compact_read_past_the_ceiling_serves_the_exact_window() {
+    let temp = Fixture::new();
+    let dir = temp.0.clone();
+    let (path, lines) = big_log(&dir, payload_line);
+    for fields in [
+        json_fixture(r#"{"view": "compact"}"#),
+        serde_json::json!({"view": "compact", "ranges": [{"startLine": lines, "endLine": lines}]}),
+        json_fixture(r#"{"view": "compact", "matchString": ["line 7 "]}"#),
+    ] {
+        let exact = {
+            let mut fields = fields.clone();
+            fields["view"] = serde_json::json!("content");
+            fetch(&qj(&path, fields), &Paths(dir.clone()))
+        };
+        let row = fetch(&qj(&path, fields.clone()), &Paths(dir.clone()));
+        assert_eq!(row.error_code, None, "{fields}: {row:?}");
+        assert_eq!(row.view, None, "{fields}: served exact");
+        assert_eq!(row.content, exact.content, "{fields}");
+        assert!(
+            row.content.as_deref().is_some_and(|c| !c.is_empty()),
+            "{fields}"
+        );
+    }
+}

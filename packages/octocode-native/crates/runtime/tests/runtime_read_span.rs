@@ -29,19 +29,27 @@ fn records(output: &Value, asked: &[String]) -> Vec<(String, usize, String)> {
                 .into_owned();
             row["data"]["content"]
                 .as_str()
+                .map(|content| {
+                    if content.starts_with('[')
+                        && let Some((_, body)) = content.split_once("\n--\n")
+                    {
+                        body
+                    } else {
+                        content
+                    }
+                })
                 .into_iter()
                 .flat_map(str::lines)
                 .filter_map(move |line| {
                     if line == "--" {
                         return None;
                     }
-                    let (number, text) = line
-                        .split_once('\t')
+                    let row = octocode_runtime_base::response::numbered::numbered_row(line)
                         .unwrap_or_else(|| panic!("unnumbered source: {line:?}"));
                     Some((
                         file.clone(),
-                        number.parse().expect("line number"),
-                        text.to_owned(),
+                        usize::try_from(row.line).expect("line number"),
+                        row.text.to_owned(),
                     ))
                 })
         })
@@ -228,7 +236,8 @@ async fn match_context_is_explicit_and_block_selects_the_whole_declaration() {
             (1..=21).collect(),
         ),
     ] {
-        let mut query = json!({"path":path});
+        // Context lines as the source has them: exact text.
+        let mut query = json!({"path":path,"view":"content"});
         query
             .as_object_mut()
             .expect("row")

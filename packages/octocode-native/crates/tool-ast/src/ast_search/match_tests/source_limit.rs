@@ -18,7 +18,7 @@ fn narrowed(out: &Value) -> Value {
         .as_array()
         .into_iter()
         .flatten()
-        .find(|lead| lead["tool"] == "astSearch")
+        .find(|lead| lead["tool"] == "structureSearch")
         .map_or(Value::Null, |lead| lead["input"]["queries"][0].clone())
 }
 

@@ -245,7 +245,9 @@ fn symbol_rows_state_their_path_symbol_name_kind_and_line() {
         ask(root, "hubs", None, |o| o.edges = vec!["calls".into()]),
     ];
     for out in &answers {
-        let rows = out.value["rows"].as_array().unwrap();
+        // A symbol row names its file and name: its own `path` and
+        // `symbolName`, or its id's (`path#name`), as an agent reads them.
+        let rows = crate::ast_graph::test_support::stated_rows(&out.value);
         let mut symbols = rows
             .iter()
             .filter(|row| row.get("symbolName").is_some())
@@ -670,7 +672,7 @@ fn every_edge_kind_leads_its_symbol_rows_and_only_them() {
             let out = ask(root, "deps", Some(target), |o| {
                 o.edges = vec![name.into()];
             });
-            let rows = out.value["rows"].as_array().cloned().unwrap_or_default();
+            let rows = crate::ast_graph::test_support::stated_rows(&out.value);
             listed += rows.len();
             for row in &rows {
                 assert_eq!(row["edge"], name, "{row}");
@@ -717,8 +719,8 @@ fn stats_calls_lead_ranks_the_most_called_symbols() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|row| row.get("symbolName").is_some()),
-        "{}",
+            .all(|row| row["id"].as_str().is_some_and(|id| id.contains('#'))),
+        "every hub is a symbol, named by its id: {}",
         hubs.value
     );
     let details = ask(root, "stats", None, |o| o.view = Some("details".into()));
@@ -856,11 +858,11 @@ fn a_connection_states_its_strongest_import_kind_and_every_occurrence() {
                 .unwrap_or_else(|| panic!("{name} {op}: {}", out.value));
             let via = row["via"].as_str().expect("via");
             assert_eq!(erased(via), !value, "{name} {op}: via {via}: {}", out.value);
-            assert_eq!(row["sites"], occurrences, "{name} {op}: {}", out.value);
+            assert_eq!(row["siteCount"], occurrences, "{name} {op}: {}", out.value);
         }
 
         let path = ask(root, "path", Some("a.ts"), |o| o.to = Some("b.ts".into()));
-        let hop = &path.value["path"][1];
+        let hop = &path.value["hops"][1];
         let via = hop["via"]
             .as_str()
             .unwrap_or_else(|| panic!("{name}: {}", path.value));
@@ -949,7 +951,7 @@ fn hubs_and_find_count_a_connection_once_and_every_occurrence() {
             .find(|row| row["id"] == "app/b.ts")
             .unwrap_or_else(|| panic!("{name} hubs: {}", hubs.value));
         assert_eq!(hub["fanIn"], 1, "{name} hubs: {}", hubs.value);
-        assert_eq!(hub["sites"], occurrences, "{name} hubs: {}", hubs.value);
+        assert_eq!(hub["siteCount"], occurrences, "{name} hubs: {}", hubs.value);
         for field in ["via", "typesOnly", "edge"] {
             assert!(hub.get(field).is_none(), "{name} hubs: {}", hubs.value);
         }
@@ -961,7 +963,7 @@ fn hubs_and_find_count_a_connection_once_and_every_occurrence() {
             .iter()
             .find(|row| row["id"] == "app/b.ts")
             .unwrap_or_else(|| panic!("{name} find: {}", found.value));
-        for field in ["via", "typesOnly", "edge", "sites"] {
+        for field in ["via", "typesOnly", "edge", "siteCount"] {
             assert!(hit.get(field).is_none(), "{name} find: {}", found.value);
         }
     }

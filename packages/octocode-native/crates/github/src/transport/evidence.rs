@@ -28,7 +28,10 @@ impl AnswerBody {
     }
 
     pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.0).unwrap_or_default()
+        // SAFETY: every value holds UTF-8: `from_utf8` checks its bytes, the
+        // `String` and `&str` conversions (and so deserialization) take a
+        // string's, the default is empty, and the bytes are never changed.
+        unsafe { std::str::from_utf8_unchecked(&self.0) }
     }
 
     pub fn as_bytes(&self) -> &[u8] {
@@ -150,12 +153,35 @@ pub(super) fn request_key(spec: &RequestSpec) -> String {
         HttpMethod::Head => "HEAD",
         HttpMethod::Post => "POST",
     };
-    let mut headers = spec.headers.iter().collect::<Vec<_>>();
+    use std::fmt::Write;
+    let headers = header_digest(&spec.headers);
+    let mut key = format!("{method} {}\nheaders-sha256:{headers}\n", spec.url);
+    if let Some(body) = &spec.body {
+        // The fmt::Write implementation for String is infallible.
+        let _ = write!(key, "{body}");
+    }
+    if let Some(file) = &spec.file {
+        key.push('\n');
+        key.push_str(file);
+    }
+    key
+}
+
+// Only the identity of an empty set is shared across requests. No URL,
+// body, user-supplied header or credential enters this process-wide cell.
+fn header_digest(headers: &HeaderMap) -> std::borrow::Cow<'static, str> {
+    const DOMAIN: &[u8] = b"octocode-request-headers-v1";
+    static EMPTY: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| hex::encode(Sha256::digest(DOMAIN)));
+    if headers.is_empty() {
+        return std::borrow::Cow::Borrowed(&EMPTY);
+    }
+    let mut headers = headers.iter().collect::<Vec<_>>();
     // Header names are canonical already. Stable sorting preserves repeated
     // values' order while making different names' insertion order irrelevant.
     headers.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
     let mut digest = Sha256::new();
-    digest.update(b"octocode-request-headers-v1");
+    digest.update(DOMAIN);
     for (name, value) in headers {
         let name = name.as_str().as_bytes();
         let value = value.as_bytes();
@@ -164,21 +190,7 @@ pub(super) fn request_key(spec: &RequestSpec) -> String {
         digest.update((value.len() as u64).to_le_bytes());
         digest.update(value);
     }
-    let headers = hex::encode(digest.finalize());
-    let body = spec
-        .body
-        .as_ref()
-        .map(ToString::to_string)
-        .unwrap_or_default();
-    let file = spec
-        .file
-        .as_deref()
-        .map(|file| format!("\n{file}"))
-        .unwrap_or_default();
-    format!(
-        "{method} {}\nheaders-sha256:{headers}\n{body}{file}",
-        spec.url
-    )
+    std::borrow::Cow::Owned(hex::encode(digest.finalize()))
 }
 
 /// The file a request reads when its URL names none, from its [`request_key`].
@@ -228,6 +240,12 @@ pub(super) fn answer_of(request: &str, page: &ResponsePage) -> Option<ProviderAn
     })
 }
 
+/// The fact naming when the answer to `request` (a request key) that
+/// answered without asking was observed: it travels with that answer.
+fn reused_note(request: &str) -> String {
+    format!("reusedAt:{request}")
+}
+
 struct Recorded {
     request: Arc<str>,
     answer: Result<ResponsePage, ProviderError>,
@@ -250,6 +268,9 @@ pub(crate) struct Journal {
     saved_requests: Mutex<HashMap<String, usize>>,
     recorded: Mutex<RecordedPages>,
     notes: Mutex<BTreeMap<String, String>>,
+    /// When each answer this request used without asking was observed, by
+    /// request key: this request's own uses, never what it resumed.
+    reused: Mutex<BTreeMap<String, u64>>,
 }
 
 impl Journal {
@@ -267,6 +288,7 @@ impl Journal {
             saved: Some(saved),
             saved_requests: Mutex::new(saved_requests),
             recorded: Mutex::default(),
+            reused: Mutex::default(),
         }
     }
 
@@ -284,13 +306,21 @@ impl Journal {
     /// Whether a saved answer answers `spec`: [`Self::replay`] sends nothing
     /// to the provider for it.
     pub(crate) fn answers(&self, spec: &RequestSpec) -> bool {
-        self.saved_answer(&request_key(spec)).is_some()
+        self.saved.is_some() && self.saved_answer(&request_key(spec)).is_some()
     }
 
     /// The saved answer to `spec`, recorded again as this request's own.
     pub(crate) fn replay(&self, spec: &RequestSpec) -> Option<Result<ResponsePage, ProviderError>> {
+        self.saved.as_ref()?;
         let request = request_key(spec);
         let answer = self.saved_answer(&request)?;
+        // A replayed answer is as old as the reuse that first answered it.
+        if let Some(observed) = self
+            .note(&reused_note(&request))
+            .and_then(|observed| observed.parse().ok())
+        {
+            self.use_reused(&request, observed);
+        }
         if let Some(error) = &answer.not_found {
             self.push(request, Err(error.clone()));
             return Some(Err(error.clone()));
@@ -305,22 +335,28 @@ impl Journal {
     /// its caller stores itself ([`RequestSpec::kept_by_caller`]) is not
     /// recorded: the caller's copy is its only store.
     pub(crate) fn record_page(&self, spec: &RequestSpec, page: &ResponsePage) {
+        self.record_response(spec, page, false);
+    }
+
+    /// An origin response clears any older reuse timestamp. Derive the
+    /// identity once, even if both the journal and freshness need it.
+    pub(super) fn record_response(&self, spec: &RequestSpec, page: &ResponsePage, asked: bool) {
+        if spec.kept_by_caller && !asked {
+            return;
+        }
+        let key = request_key(spec);
+        if asked {
+            self.record_answered_now(&key);
+        }
         if !spec.kept_by_caller {
-            self.push(request_key(spec), Ok(page.clone()));
+            self.push(key, Ok(page.clone()));
         }
     }
 
-    /// Record GitHub's answer to `spec`: a page, or a definitive not-found
-    /// (any other failure may answer differently when asked again). A page
-    /// its caller stores itself is left out, as in [`Self::record_page`]; a
-    /// not-found holds no body and is recorded.
-    pub(crate) fn record(&self, spec: &RequestSpec, answer: &Result<ResponsePage, ProviderError>) {
-        let recorded = match answer {
-            Ok(_) => !spec.kept_by_caller,
-            Err(error) => error.kind == ProviderErrorKind::NotFound,
-        };
-        if recorded {
-            self.push(request_key(spec), answer.clone());
+    /// Only a definitive miss travels in continuation evidence.
+    pub(super) fn record_missing(&self, spec: &RequestSpec, error: &ProviderError) {
+        if error.kind == ProviderErrorKind::NotFound {
+            self.push(request_key(spec), Err(error.clone()));
         }
     }
 
@@ -372,6 +408,45 @@ impl Journal {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(name);
+    }
+
+    /// The answer to `request` (a request key), observed at `observed_ms`,
+    /// answered this request without asking: its continuation's replay of
+    /// that answer states the same moment ([`Self::replay`]).
+    pub(crate) fn record_reused(&self, request: &str, observed_ms: u64) {
+        let oldest = self.use_reused(request, observed_ms);
+        self.set_note(reused_note(request), oldest.to_string());
+    }
+
+    /// The origin answered `request` just now: no reuse is stated for it,
+    /// here or in a continuation.
+    pub(crate) fn record_answered_now(&self, request: &str) {
+        self.reused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(request);
+        self.remove_note(&reused_note(request));
+    }
+
+    /// When the oldest answer this request used without asking was observed.
+    pub(crate) fn reused_since(&self) -> Option<u64> {
+        self.reused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .min()
+            .copied()
+    }
+
+    /// Count `request`'s answer, observed at `observed_ms`, among this
+    /// request's own reuses; returns the oldest moment it holds for it.
+    fn use_reused(&self, request: &str, observed_ms: u64) -> u64 {
+        let mut reused = self.reused.lock().unwrap_or_else(PoisonError::into_inner);
+        let oldest = reused
+            .get(request)
+            .map_or(observed_ms, |&known| known.min(observed_ms));
+        reused.insert(request.to_owned(), oldest);
+        oldest
     }
 
     /// What this request observed so far: its text answers (a cookie is

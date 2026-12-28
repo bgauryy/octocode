@@ -116,6 +116,7 @@ async fn same_name_functions_outside_visibility_are_out_of_reach() {
     );
     assert_eq!(row["coverage"]["textOnlyFiles"], 0, "{row}");
     assert_eq!(row["coverage"]["outOfReachFiles"], 3, "{row}");
+    assert!(row.get("notices").is_none(), "{row}");
 }
 
 /// A method's reach is its type's too: an inherent method of a
@@ -324,11 +325,6 @@ async fn a_local_binding_reaches_only_its_scope() {
     assert_eq!(scope.text_only_files("value"), Some(Vec::new()));
     let out = scope.out_of_reach("value").expect("out of reach");
     assert_eq!(out.files, 1, "{out:?}");
-    assert!(
-        out.bound
-            .contains("local binding reaches only lines 1-3 of"),
-        "{out:?}"
-    );
     let query = serde_json::from_value(json!({
         "operation": "references", "path": path, "symbolName": "value", "line": 1
     }))
@@ -582,15 +578,16 @@ async fn a_bounded_check_reads_only_the_module_and_counts_the_rest() {
     let out = bounded_agrees(&root, "page_of", (&anchor, 0, 14), &[&anchor, &run], 4).await;
     assert_eq!(out, (0, 4));
     // The row keeps `outOfReachFiles` for what it read and counts the
-    // unread files apart, with the bound in its notice.
+    // unread files apart, and states no notice.
     let scope = checked_in_reach(&root, "page_of", (&anchor, 0, 14), &[&anchor, &run]).await;
     let mut row = json_fixture(r#"{"operation": "callers"}"#);
     crate::lsp_search::failure::record_text_only(&mut row, &scope, "page_of", 1);
     assert!(row["coverage"].get("outOfReachFiles").is_none(), "{row}");
     assert_eq!(row["coverage"]["unreadOutOfReach"], 4, "{row}");
+    // A count of files that cannot reference the name is no gap: it says
+    // no warning.
     assert!(
-        row.to_string()
-            .contains("coverage.unreadOutOfReach: files outside the reach of `page_of` (pub(super) reaches only module"),
+        row.get("notices").is_none() && row.get("warnings").is_none(),
         "{row}"
     );
 }

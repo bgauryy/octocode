@@ -124,6 +124,7 @@ pub const UNKNOWN_CONFIG_CODE: &str = "unknown_or_future_config";
 /// Diagnostic code of a tool-list entry no tool has.
 pub(crate) const UNKNOWN_TOOL_NAME_CODE: &str = "unknown_tool_name";
 pub(crate) const PRESET_OVERRIDE_CODE: &str = "preset_overrides_setting";
+pub(crate) const EMPTY_TOOLS_ENABLED_CODE: &str = "empty_tools_enabled";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ConfigDiagnostic {
@@ -267,7 +268,7 @@ pub struct ConfigOutput {
     pub project_config_path: Option<PathBuf>,
 }
 impl ConfigOutput {
-    pub(crate) fn effective_env(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub fn effective_env(&self) -> impl Iterator<Item = (&str, &str)> {
         self.effective_env
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))

@@ -38,7 +38,12 @@ fn public_hierarchy_node(node: &Value) -> Value {
     } else if let Some(name) = node.get("name") {
         public.insert("symbolName".into(), name.clone());
     }
-    public.insert("kind".into(), json!(symbol_kind_name(node.get("kind"))));
+    let kind = symbol_kind_name(node.get("kind"));
+    let kind = match node.get("uri").and_then(Value::as_str) {
+        Some(uri) => crate::lsp_search::render::kind_in(kind, uri),
+        None => kind,
+    };
+    public.insert("kind".into(), json!(kind));
     if let Some(detail) = node
         .get("detail")
         .and_then(Value::as_str)
@@ -81,7 +86,7 @@ pub(super) fn public_via(node: &Value) -> Value {
 }
 
 /// The public row of one walk edge. `narrowed` is the incoming edge's
-/// class caller narrowed by [`ClassFacts::narrow`](super::caller_names::ClassFacts::narrow); the walk itself keeps
+/// class caller narrowed by [`FileFacts::narrow`](super::caller_names::FileFacts::narrow); the walk itself keeps
 /// the server's item.
 pub(in crate::lsp_search) fn public_edge(
     expansion: Expansion,

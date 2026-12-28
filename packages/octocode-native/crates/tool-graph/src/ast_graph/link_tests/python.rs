@@ -11,6 +11,41 @@ const UTIL: (&str, &str) = (
 );
 
 #[test]
+fn python_targets_link_imported_receiver_and_index_unless_shadowed() {
+    let temp = fixture(&[
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/util.py",
+            "def factory(): return {}\ndef key(): return 'abc'\n",
+        ),
+        (
+            "pkg/core.py",
+            "from .util import factory, key as k
+def read(x): return factory()[k()]
+def write(x): factory()[k()] = x
+def update(x): factory()[k()] += x
+def store(x): x[k()] = factory()
+def prop(x): factory().attr = k()
+def delete(x): del factory()[k()]
+def shadow(x, k): x[k()] = 0
+",
+        ),
+    ]);
+    let root = ingested(&temp);
+    for caller in ["read", "write", "update", "store", "prop", "delete"] {
+        assert_eq!(
+            call_edges(root, &format!("pkg/core.py#{caller}")),
+            [
+                edge("pkg/util.py#factory", "import", "high"),
+                edge("pkg/util.py#key", "import", "high"),
+            ],
+            "{caller}"
+        );
+    }
+    assert!(call_edges(root, "pkg/core.py#shadow").is_empty());
+}
+
+#[test]
 fn python_relative_absolute_and_aliased_imports_bind_module_names() {
     let temp = fixture(&[
         ("pkg/__init__.py", ""),
@@ -291,4 +326,38 @@ fn a_lookalike_guard_stays_a_runtime_import() {
     ] {
         assert_eq!(guarded_cycle_runtime(&guard), true, "{guard}");
     }
+}
+
+/// `from m import *` honors `__all__` (including listed `_name`s, while
+/// excluding unlisted public definitions), whereas explicit `from m import helper`
+/// continues to resolve any module attribute.
+#[test]
+fn python_star_import_honors_dunder_all_including_underscore_names() {
+    let temp = fixture(&[
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/mod_all.py",
+            "__all__ = ['public_fn', '_exported_priv']\n\ndef public_fn():\n    return 1\n\ndef _exported_priv():\n    return 2\n\ndef unlisted_helper():\n    return 3\n",
+        ),
+        (
+            "pkg/star_user.py",
+            "from pkg.mod_all import *\n\ndef run():\n    public_fn()\n    _exported_priv()\n    unlisted_helper()\n",
+        ),
+        (
+            "pkg/explicit_user.py",
+            "from pkg.mod_all import unlisted_helper\n\ndef run():\n    unlisted_helper()\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    assert_eq!(
+        call_edges(root, "pkg/star_user.py#run"),
+        [
+            edge("pkg/mod_all.py#_exported_priv", "import-glob", "high"),
+            edge("pkg/mod_all.py#public_fn", "import-glob", "high"),
+        ]
+    );
+    assert_eq!(
+        call_edges(root, "pkg/explicit_user.py#run"),
+        [edge("pkg/mod_all.py#unlisted_helper", "import", "high")]
+    );
 }

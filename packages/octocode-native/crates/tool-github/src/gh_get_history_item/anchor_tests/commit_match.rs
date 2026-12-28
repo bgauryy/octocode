@@ -56,7 +56,7 @@ async fn commit_match_string_that_removes_every_file_says_so() {
     let out = read(
         &server,
         json!({"operation":"commit","owner":"o","repo":"r","ref":HEAD,
-            "include":["src/**"],"matchString":["zzqx"]}),
+            "include":["src/**"],"pathRegex":"[.]rs$","matchString":["zzqx"]}),
     )
     .await;
     assert_eq!(out["files"], json!([]), "{out}");
@@ -78,6 +78,7 @@ async fn commit_match_string_that_removes_every_file_says_so() {
     assert_eq!(lead["tool"], "ghGetHistoryItem", "{out}");
     let query = &lead["input"]["queries"][0];
     assert!(query.get("matchString").is_none(), "{query}");
+    assert_eq!(query["pathRegex"], "[.]rs$", "{query}");
     assert_eq!(query["include"], json_fixture(r#"["src/**"]"#), "{query}");
     assert_eq!(query["ref"], HEAD, "{query}");
     assert_eq!(query["sections"], json_fixture(r#"["files"]"#), "{query}");
@@ -247,7 +248,7 @@ async fn commit_match_string_lists_patchless_files_as_unsearched() {
     raw["files"] = json!([changed_file("src/a.rs"), {
         "filename":"src/b.rs","status":"modified","additions":1,"deletions":1,
         "patch":"@@ -1 +1 @@\n-x\n+y"}, {
-        "filename":"src/big.rs","status":"modified","additions":900,"deletions":3,"sha":"9"}]);
+        "filename":"src/big.rs","previous_filename":"src/old.rs","status":"renamed","additions":900,"deletions":3,"sha":"9"}]);
     mount_json(
         &server,
         format!("/api/v3/repos/o/r/commits/{HEAD}"),
@@ -290,6 +291,11 @@ async fn commit_match_string_lists_patchless_files_as_unsearched() {
     assert_eq!(search["path"], "src/big.rs", "{out}");
     assert_eq!(search["ref"], HEAD, "{out}");
     assert_eq!(search["matchString"], json_fixture(r#"["new"]"#), "{out}");
+
+    let parent_search = &out["next"]["searchUnpatchedFile"]["input"]["queries"][1];
+    assert_eq!(parent_search["path"], "src/old.rs", "{out}");
+    assert_eq!(parent_search["ref"], BASE, "{out}");
+    assert_eq!(parent_search["matchString"], search["matchString"], "{out}");
 
     // A literal no searched patch holds, beside an unsearched file, is no
     // empty answer: the unsearched file may hold it.
@@ -338,6 +344,13 @@ async fn commit_match_string_withheld_file_is_no_partial_and_no_lead() {
                 "patch": "@@ -1 +1 @@\n-A=1\n+needle=2"
             },
             {
+                "filename": "public.txt",
+                "previous_filename": ".env",
+                "status": "renamed",
+                "deletions": 1,
+                "sha": "9"
+            },
+            {
                 "filename": "src/a.rs",
                 "status": "modified",
                 "additions": 1,
@@ -361,7 +374,7 @@ async fn commit_match_string_withheld_file_is_no_partial_and_no_lead() {
     .await;
     assert_eq!(
         out["unsearchedFiles"],
-        json_fixture(r#"["!withheld .env"]"#),
+        json_fixture(r#"["!withheld .env","!withheld public.txt"]"#),
         "{out}"
     );
     assert!(out.get("isPartial").is_none(), "{out}");

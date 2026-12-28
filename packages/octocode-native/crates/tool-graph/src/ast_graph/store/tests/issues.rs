@@ -656,35 +656,41 @@ fn by_detector_reconciles_with_the_listed_total_through_the_filter() {
         "{}",
         filtered.value
     );
-    let notes = |out: &GraphOutput| out.value["summary"]["notes"].to_string();
-    assert!(
-        notes(&filtered).contains("byDetector"),
-        "{}",
-        filtered.value
-    );
-    assert!(!notes(&all).contains("byDetector"), "{}", all.value);
-    // A warning names the call, by its tier, that lists what the filter hid.
+    // One sentence states the filter: it says why byDetector differs from the
+    // total and names the call, by its tier, that lists what the filter hid.
+    let stating = |out: &GraphOutput| -> Vec<String> {
+        [&out.value["warnings"], &out.value["summary"]["notes"]]
+            .into_iter()
+            .flat_map(|list| list.as_array().into_iter().flatten())
+            .map(Value::to_string)
+            .filter(|text| text.contains("minTier"))
+            .collect()
+    };
     let lowest = filtered.value["related"]
         .as_array()
         .into_iter()
         .flatten()
         .find_map(|lead| lead["input"]["queries"][0]["minTier"].as_u64())
         .expect("the hidden-tier call");
+    let stated = stating(&filtered);
+    assert_eq!(stated.len(), 1, "{stated:?}");
     assert!(
-        filtered.value["warnings"]
-            .to_string()
-            .contains(&format!("graphQuery call with minTier {lowest} lists them")),
-        "{}",
-        filtered.value
+        stated[0].contains("byDetector")
+            && stated[0].contains(&format!("graphQuery call with minTier {lowest}")),
+        "{stated:?}"
     );
-    // The hidden count is stated once: `hiddenBelowTier`, never again on a note.
-    let restated = filtered.value["summary"]["notes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|note| note.get("hidden").is_some())
-        .count();
-    assert_eq!(restated, 0, "{}", filtered.value["summary"]);
+    assert_eq!(stating(&all), Vec::<String>::new(), "{}", all.value);
+    // What only `minScore` hides no tier lists: the sentence says so.
+    let scored = ask(dir.0.as_path(), "issues", None, |o| {
+        o.min_tier = Some(0);
+        o.min_score = Some(1.0);
+    });
+    let stated = stating(&scored);
+    assert_eq!(stated.len(), 1, "{}", scored.value);
+    assert!(
+        stated[0].contains("minScore") && !stated[0].contains("related"),
+        "{stated:?}"
+    );
 }
 
 /// The wider build the missing-manifest lead offers rebuilds the snapshot's
@@ -976,7 +982,8 @@ fn answers_name_files_and_symbol_ids_from_the_workspace() {
         found.value
     );
     assert_eq!(
-        found.value["rows"][0]["path"], "app/src/lib.ts",
+        crate::ast_graph::test_support::stated_rows(&found.value)[0]["path"],
+        "app/src/lib.ts",
         "{}",
         found.value
     );

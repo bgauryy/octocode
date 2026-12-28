@@ -14,16 +14,48 @@ use super::{
 use crate::budget::{CircuitCause, GitHubResource, now_ms, rate_limited_error};
 use crate::{ProviderError, ProviderErrorKind, RateLimit};
 
-/// Whether a GraphQL document holds a mutation operation: an operation keyword
-/// outside any selection, arguments, comment or string.
+/// Whether a GraphQL document holds a non-read operation (`mutation` or
+/// `subscription`): an operation keyword as the first token of a top-level
+/// definition outside comments, strings and block strings.
 fn holds_mutation(document: &str) -> bool {
     let mut depth = 0usize;
+    let mut at_definition_start = true;
     let mut chars = document.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
         match c {
+            ',' | '\u{feff}' => {}
+            c if c.is_whitespace() => {}
             '#' => {
                 for (_, skipped) in chars.by_ref() {
-                    if skipped == '\n' {
+                    if matches!(skipped, '\n' | '\r') {
+                        break;
+                    }
+                }
+            }
+            '"' if document
+                .get(at..)
+                .is_some_and(|rest| rest.starts_with("\"\"\"")) =>
+            {
+                // At depth 0 a string or block string can only be a description
+                // before a definition, so `at_definition_start` stays unchanged.
+                chars.next();
+                chars.next();
+                while let Some((inner_at, skipped)) = chars.next() {
+                    if skipped == '\\'
+                        && document
+                            .get(inner_at..)
+                            .is_some_and(|rest| rest.starts_with("\\\"\"\""))
+                    {
+                        chars.next();
+                        chars.next();
+                        chars.next();
+                    } else if skipped == '"'
+                        && document
+                            .get(inner_at..)
+                            .is_some_and(|rest| rest.starts_with("\"\"\""))
+                    {
+                        chars.next();
+                        chars.next();
                         break;
                     }
                 }
@@ -39,25 +71,53 @@ fn holds_mutation(document: &str) -> bool {
                     }
                 }
             }
-            '{' | '(' | '[' => depth += 1,
-            '}' | ')' | ']' => depth = depth.saturating_sub(1),
-            c if depth == 0 && (c.is_alphabetic() || c == '_') => {
+            '{' | '(' | '[' => {
+                at_definition_start = false;
+                depth += 1;
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    at_definition_start = true;
+                }
+            }
+            ')' | ']' => {
+                depth = depth.saturating_sub(1);
+            }
+            c if c.is_ascii_alphabetic() || c == '_' => {
                 let mut end = at + c.len_utf8();
                 while let Some(&(next, word)) = chars.peek() {
-                    if !(word.is_alphanumeric() || word == '_') {
+                    if !(word.is_ascii_alphanumeric() || word == '_') {
                         break;
                     }
                     end = next + word.len_utf8();
                     chars.next();
                 }
-                if &document[at..end] == "mutation" {
-                    return true;
+                if depth == 0 && at_definition_start {
+                    if matches!(document.get(at..end), Some("mutation" | "subscription")) {
+                        return true;
+                    }
+                    at_definition_start = false;
                 }
             }
-            _ => {}
+            _ => {
+                if depth == 0 {
+                    at_definition_start = false;
+                }
+            }
         }
     }
     false
+}
+
+/// Parse an HTTP page into a [`GraphQlPage`], carrying the origin's reuse
+/// restriction (`no-store`, `Vary: *`) onto the parsed envelope.
+fn parse_graphql_page(page: &ResponsePage) -> Result<GraphQlPage, ProviderError> {
+    let mut parsed: GraphQlPage = serde_json::from_slice(&page.body).map_err(|_| {
+        ProviderError::new(ProviderErrorKind::Decode, "invalid GitHub GraphQL response")
+    })?;
+    parsed.restricted = page.forbids_reuse();
+    Ok(parsed)
 }
 
 impl GitHubTransport {
@@ -86,6 +146,61 @@ impl GitHubTransport {
             .await
     }
 
+    /// Share identical concurrent reads of mutable issue state without
+    /// extending its lifetime or persisting it as a reusable answer.
+    pub async fn execute_live_graphql(
+        &self,
+        query: &str,
+        variables: Value,
+        context: &RequestContext,
+    ) -> Result<GraphQlPage, ProviderError> {
+        let mut spec = self.graphql_spec(query, variables)?;
+        spec.sharing = super::GraphQlSharing::Concurrent;
+        self.graphql(spec, context).await
+    }
+
+    pub(crate) async fn execute_listing_graphql(
+        &self,
+        query: &str,
+        variables: Value,
+        context: &RequestContext,
+    ) -> Result<GraphQlPage, ProviderError> {
+        let mut spec = self.graphql_spec(query, variables)?;
+        spec.sharing = super::GraphQlSharing::Listing;
+        self.graphql(spec, context).await
+    }
+
+    /// [`Self::execute_graphql`] for a read that is part of a search's answer
+    /// (repositories counted by a query, facts of the pull requests a search
+    /// page lists): its answer is kept and answers the same read again,
+    /// unasked, for the search window ([`super::SEARCH_REUSE_WINDOW`]),
+    /// disclosed by when it was observed, as a REST search's answer does.
+    pub async fn execute_search_graphql(
+        &self,
+        query: &str,
+        variables: Value,
+        context: &RequestContext,
+    ) -> Result<GraphQlPage, ProviderError> {
+        self.graphql(
+            self.graphql_spec(query, variables)?.reading_search(),
+            context,
+        )
+        .await
+    }
+
+    /// Whether a batch can leave this PR to its individual read without
+    /// sending it. Probe the exact document, variables and credential the
+    /// read uses, retaining the transport's normal freshness checks.
+    pub fn answers_pull_request_unasked(
+        &self,
+        query: &str,
+        variables: &Value,
+        context: &RequestContext,
+    ) -> bool {
+        self.graphql_spec(query, variables.clone())
+            .is_ok_and(|spec| self.answers_unasked(&spec.reading_pull_request(), context))
+    }
+
     /// [`Self::execute_graphql`] for a read of one pull request: a kept answer
     /// stands for as long as GitHub says that pull request's REST read stands,
     /// disclosed by when it was observed.
@@ -103,7 +218,8 @@ impl GitHubTransport {
         if let Some(memo) = context.ref_memo()
             && let Some(body) = spec.body.as_ref().map(ToString::to_string)
             && let Some(page) = memo.pull_request(&body).await
-            && let Ok(parsed) = serde_json::from_slice::<GraphQlPage>(&page.body)
+            && let Ok(parsed) = parse_graphql_page(&page)
+            && !parsed.has_limit_error()
         {
             memo.adopt_waits(context);
             let page = super::execute::joined(&spec, page, context);
@@ -131,8 +247,9 @@ impl GitHubTransport {
         complete: impl Fn(&GraphQlPage) -> bool,
     ) -> Result<GraphQlPage, ProviderError> {
         let spec = self.graphql_spec(query, variables)?.reading_objects();
-        let (page, fresh) = self.graphql_uncoordinated(spec.clone(), context).await?;
+        let (page, fresh) = self.graphql_uncoordinated(&spec, context).await?;
         if let Some(raw) = fresh
+            && page.errors.is_empty()
             && complete(&page)
         {
             self.keep(&spec, &raw, context);
@@ -155,13 +272,17 @@ impl GitHubTransport {
             if let Some(page) = fill.answer.clone() {
                 drop(fill);
                 let page = super::execute::joined(&spec, page, context);
-                return serde_json::from_slice(&page.body).map_err(|_| {
-                    ProviderError::new(ProviderErrorKind::Decode, "invalid GitHub GraphQL response")
-                });
+                let parsed = parse_graphql_page(&page).inspect_err(|_| {
+                    context.journal.forget(&spec);
+                })?;
+                if !parsed.errors.is_empty() {
+                    context.journal.forget(&spec);
+                }
+                return Ok(parsed);
             }
             if !fill.started {
                 fill.started = true;
-                let result = self.graphql_uncoordinated(spec.clone(), context).await;
+                let result = self.graphql_uncoordinated(&spec, context).await;
                 if let Ok((_, Some(raw))) = &result
                     && self.shares_in_flight(&spec, raw)
                 {
@@ -171,17 +292,17 @@ impl GitHubTransport {
                 return result.map(|(page, _)| page);
             }
         }
-        self.graphql_uncoordinated(spec, context)
+        self.graphql_uncoordinated(&spec, context)
             .await
             .map(|(page, _)| page)
     }
 
     /// [`Self::graphql`] outside any fill, with GitHub's page when it sent
-    /// it just now and it holds no `errors[]` (what a waiting identical read
-    /// may take).
+    /// it just now and its errors (if any) are all `NOT_FOUND` (what a waiting
+    /// identical read may take).
     async fn graphql_uncoordinated(
         &self,
-        spec: RequestSpec,
+        spec: &RequestSpec,
         context: &RequestContext,
     ) -> Result<(GraphQlPage, Option<ResponsePage>), ProviderError> {
         // One physical-attempt budget for the whole operation: HTTP retries
@@ -192,18 +313,17 @@ impl GitHubTransport {
             let Obtained {
                 page, from_origin, ..
             } = self
-                .execute_counted(spec.clone(), context, &mut attempt, &mut Vec::new())
+                .execute_counted(spec, context, &mut attempt, &mut Vec::new())
                 .await?;
-            let parsed: GraphQlPage = serde_json::from_slice(&page.body).map_err(|_| {
-                context.journal.forget(&spec);
-                ProviderError::new(ProviderErrorKind::Decode, "invalid GitHub GraphQL response")
+            let parsed = parse_graphql_page(&page).inspect_err(|_| {
+                context.journal.forget(spec);
             })?;
             // An answer with errors is a failure a later ask may not repeat:
             // it is never evidence a continuation replays, or kept.
             if !parsed.errors.is_empty() {
-                context.journal.forget(&spec);
-            } else if from_origin && spec.reads_pull_request {
-                self.keep(&spec, &page, context);
+                context.journal.forget(spec);
+            } else if from_origin && spec.cacheable_graphql() {
+                self.keep(spec, &page, context);
             }
             // Before the primary check: a secondary limit's `type` can say
             // RATE_LIMITED too, and it blocks the whole key, not one bucket.
@@ -264,14 +384,17 @@ impl GitHubTransport {
                     },
                 ));
             }
-            if parsed.errors.iter().any(GraphQlError::is_transient) {
-                // Octokit plugin-retry treats this GraphQL failure as a 500.
+            if parsed.errors.iter().any(GraphQlError::is_transient) && !parsed.has_unfaulted_data()
+            {
+                // Octokit plugin-retry treats a data-less GraphQL failure as a 500;
+                // when another alias already answered, keep the partial page instead
+                // of re-sending the whole document.
                 if attempt + 1 < self.retry.max_attempts {
                     let delay = self.retry.backoff().next_delay(u32::from(attempt));
                     if context
                         .waits
                         .timed(
-                            octocode_contract_base::ClientWaitKind::RetryAfter,
+                            crate::budget::ClientWaitKind::Retry,
                             pause(delay, context.budget.deadline, &context.budget.cancellation),
                         )
                         .await
@@ -285,8 +408,10 @@ impl GitHubTransport {
                     }
                 }
             }
-            let fresh = (from_origin && parsed.errors.is_empty()).then_some(page);
-            return Ok((parsed, fresh));
+            let shareable = from_origin
+                && (parsed.errors.is_empty()
+                    || parsed.errors.iter().all(GraphQlError::is_not_found));
+            return Ok((parsed, shareable.then_some(page)));
         }
     }
 }

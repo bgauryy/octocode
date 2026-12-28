@@ -1,0 +1,205 @@
+{
+  "mode": "all",
+  "sha256": "68fea367e3812cea20ae1aadcaee569fc744de6c9301ca1999566c50e4f8c431",
+  "closed": true,
+  "checks": [
+    {
+      "surface": "cli",
+      "parser": "bash",
+      "feature": "capability",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "bash",
+      "feature": "single and directory",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "bash",
+      "feature": "overlap",
+      "pass": true
+    },
+    {
+      "surface": "mcp",
+      "parser": "bash",
+      "feature": "single and directory",
+      "pass": true
+    },
+    {
+      "surface": "mcp",
+      "parser": "bash",
+      "feature": "overlap",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "bash",
+      "feature": "graphBuild",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "bash",
+      "feature": "graph overlap",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "php",
+      "feature": "capability",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "php",
+      "feature": "single and directory",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "php",
+      "feature": "overlap",
+      "pass": true
+    },
+    {
+      "surface": "mcp",
+      "parser": "php",
+      "feature": "single and directory",
+      "pass": true
+    },
+    {
+      "surface": "mcp",
+      "parser": "php",
+      "feature": "overlap",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "php",
+      "feature": "graphBuild",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "php",
+      "feature": "graph overlap",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "kotlin",
+      "feature": "capability",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "kotlin",
+      "feature": "single and directory",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "kotlin",
+      "feature": "overlap",
+      "pass": true
+    },
+    {
+      "surface": "mcp",
+      "parser": "kotlin",
+      "feature": "single and directory",
+      "pass": true
+    },
+    {
+      "surface": "mcp",
+      "parser": "kotlin",
+      "feature": "overlap",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "kotlin",
+      "feature": "graphBuild",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "kotlin",
+      "feature": "graph overlap",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "powershell",
+      "feature": "capability",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "powershell",
+      "feature": "single and directory",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "powershell",
+      "feature": "overlap",
+      "pass": true
+    },
+    {
+      "surface": "mcp",
+      "parser": "powershell",
+      "feature": "single and directory",
+      "pass": true
+    },
+    {
+      "surface": "mcp",
+      "parser": "powershell",
+      "feature": "overlap",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "powershell",
+      "feature": "graphBuild",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "powershell",
+      "feature": "graph overlap",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "unknown",
+      "feature": "single",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "unknown",
+      "feature": "globs",
+      "pass": true
+    },
+    {
+      "surface": "mcp",
+      "parser": "unknown",
+      "feature": "single",
+      "pass": true
+    },
+    {
+      "surface": "mcp",
+      "parser": "unknown",
+      "feature": "globs",
+      "pass": true
+    },
+    {
+      "surface": "cli",
+      "parser": "unknown",
+      "feature": "graphBuild",
+      "pass": true
+    }
+  ]
+}

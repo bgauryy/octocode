@@ -1,0 +1,47 @@
+{
+  "native": "20.4.0+9b50d904",
+  "sha256": "50f71bd01c5864e086b1fd2678f2ca2b33fbdf44a6670c2fe1913f29d4465cf1",
+  "platform": "macOS-26.5.2-arm64-arm-64bit",
+  "python": "3.12.13",
+  "node": "v26.4.0",
+  "graph": "0.1.0",
+  "revision": "79f2146db9bb5099ad27c18d39443a0c8116756d",
+  "inputs": {
+    "tsx": {
+      "files": 16,
+      "sha256": "e5fb0795c4de40848c062afee65fb6abab37a9cb55e68417a99359cc76a32ecd"
+    },
+    "python": {
+      "files": 48,
+      "sha256": "799d7fcc72f1e2be39869159fde0ad98b98466b96665bb379bf8e3fb0834ea77"
+    },
+    "go": {
+      "files": 52,
+      "sha256": "56e1006ee93980f09b7e49a5475b6bfe569186baf1b6a3265ce8c51651b3115b"
+    },
+    "rust": {
+      "files": 41,
+      "sha256": "b4f54959f6419b641c35125ec12982dc8187a43e26493ca2f75ac522d810d873"
+    },
+    "java": {
+      "files": 53,
+      "sha256": "ee32bc9992a90d6d8ec267d91982d190e6a54085bc8a8d330b009e67adb76361"
+    },
+    "cpp": {
+      "files": 50,
+      "sha256": "b4628b273d99a49f031293a4ce04a409f4ce34ace930f832a50cf18daee6f082"
+    },
+    "fastapi": {
+      "files": 55,
+      "sha256": "08f5a45cc586e55c5ecbf29ecd475f1ded52901a53f928f29de7bc10e1f5f0ce"
+    },
+    "requests": {
+      "files": 19,
+      "sha256": "3d79fd94c4e06bcaf8145849667f829e6d950fd619be76c558ef57eb14f481ce"
+    },
+    "flask": {
+      "files": 24,
+      "sha256": "24c08b19b7e55617478407b7bb399cfe419b56fbd73382f237a89f854118a8a4"
+    }
+  }
+}

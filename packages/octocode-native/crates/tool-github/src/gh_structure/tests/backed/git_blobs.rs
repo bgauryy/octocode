@@ -2,6 +2,11 @@
 //! the same files, bytes, skips and manifest, in a request or two instead of
 //! one read per file. The remote is a local bare repository; the REST path
 //! is the mock server.
+use crate::gh_git::blobs::BlobSource;
+use crate::gh_git::{
+    GitConfig, GitError, GitOutput, GitRunControl, GitRunRequest, GitRunner, GitSetup, SystemGit,
+};
+use crate::gh_shared::test_support::{mock_endpoint, one_shot_provider};
 use crate::gh_structure::materialize::{MaterializeOutcome, Snapshot, materialize_tree};
 use crate::gh_structure::{EntryKind, TreeEntry};
 use octocode_github::{CredentialSource, RequestContext, ResolvedCredential};
@@ -10,11 +15,6 @@ use octocode_runtime_base::execution::cancel::{CancellationCheck, NeverCancel};
 use octocode_runtime_base::policy::path::{PathPolicy, PathPolicyConfig};
 use octocode_runtime_base::test_support::Fixture;
 use octocode_test_support::json_fixture;
-use octocode_tools_shared::gh_git::blobs::BlobSource;
-use octocode_tools_shared::gh_git::{
-    GitConfig, GitError, GitOutput, GitRunControl, GitRunRequest, GitRunner, GitSetup, SystemGit,
-};
-use octocode_tools_shared::gh_shared::test_support::{mock_endpoint, one_shot_provider};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -219,6 +219,8 @@ struct Call {
     stdin: Option<Vec<u8>>,
 }
 
+type BeforeFetch = dyn Fn(usize, &mut Instant) + Send + Sync;
+
 /// The system git, its GitHub URL answered by the local remote, recording
 /// each call.
 struct FixtureGit {
@@ -228,7 +230,7 @@ struct FixtureGit {
     /// A fetch asks for an id the remote does not have: a server that refuses.
     refuse_fetch: bool,
     /// Runs before each blob fetch, numbered from 1.
-    before_fetch: Option<Box<dyn Fn(usize) + Send + Sync>>,
+    before_fetch: Option<Box<BeforeFetch>>,
 }
 
 impl FixtureGit {
@@ -256,7 +258,12 @@ impl FixtureGit {
             .collect()
     }
 
-    fn prepared<'a>(&self, request: &GitRunRequest<'a>) -> GitRunRequest<'a> {
+    fn prepared<'a, 'b>(
+        &self,
+        request: &GitRunRequest<'a>,
+        control: &GitRunControl<'b>,
+    ) -> (GitRunRequest<'a>, GitRunControl<'b>) {
+        let mut control = GitRunControl { ..*control };
         let call = Call {
             label: request.label.clone(),
             args: request
@@ -278,7 +285,7 @@ impl FixtureGit {
         };
         let fetching = request.label == "fetch blobs";
         if fetching && let Some(before) = &self.before_fetch {
-            before(number);
+            before(number, &mut control.deadline);
         }
         let args: Vec<OsString> = request
             .args
@@ -292,7 +299,7 @@ impl FixtureGit {
                 }
             })
             .collect();
-        GitRunRequest {
+        let request = GitRunRequest {
             args,
             timeout: request.timeout,
             label: request.label.clone(),
@@ -303,7 +310,8 @@ impl FixtureGit {
             } else {
                 request.stdin
             },
-        }
+        };
+        (request, control)
     }
 }
 
@@ -313,7 +321,8 @@ impl GitRunner for FixtureGit {
         request: &GitRunRequest<'_>,
         control: &GitRunControl<'_>,
     ) -> Result<GitOutput, GitError> {
-        self.system.run(&self.prepared(request), control)
+        let (request, control) = self.prepared(request, control);
+        self.system.run(&request, &control)
     }
 
     fn run_nul_records(
@@ -322,8 +331,8 @@ impl GitRunner for FixtureGit {
         control: &GitRunControl<'_>,
         record: &mut (dyn FnMut(&[u8]) -> Result<(), GitError> + Send),
     ) -> Result<GitOutput, GitError> {
-        self.system
-            .run_nul_records(&self.prepared(request), control, record)
+        let (request, control) = self.prepared(request, control);
+        self.system.run_nul_records(&request, &control, record)
     }
 
     fn run_stream(
@@ -332,8 +341,8 @@ impl GitRunner for FixtureGit {
         control: &GitRunControl<'_>,
         sink: &mut (dyn FnMut(&[u8]) -> Result<(), GitError> + Send),
     ) -> Result<GitOutput, GitError> {
-        self.system
-            .run_stream(&self.prepared(request), control, sink)
+        let (request, control) = self.prepared(request, control);
+        self.system.run_stream(&request, &control, sink)
     }
 }
 
@@ -802,21 +811,14 @@ async fn a_stopped_wave_resumes_at_its_first_entry() {
 
     let home = Fixture::new();
     let mut slow = FixtureGit::new(&remote);
-    // The second transfer starts after this call's git deadline.
-    slow.before_fetch = Some(Box::new(|number| {
+    // Expire only the second transfer, independent of git setup and machine load.
+    slow.before_fetch = Some(Box::new(|number, deadline| {
         if number == 2 {
-            std::thread::sleep(Duration::from_millis(1500));
+            *deadline = Instant::now();
         }
     }));
     let slow = Arc::new(slow);
-    let short = source(
-        &home.0,
-        &server,
-        slow.clone(),
-        None,
-        Duration::from_millis(1200),
-        Arc::new(NeverCancel),
-    );
+    let short = git_source(&home.0, &server, &slow);
     let first = materialize(&server, &remote, &home.0, Some(&short), 0)
         .await
         .unwrap()
@@ -865,7 +867,7 @@ async fn the_throwaway_store_never_outlives_the_call() {
     let flag = Arc::new(AtomicBool::new(false));
     let mut cancelling = FixtureGit::new(&remote);
     let raised = flag.clone();
-    cancelling.before_fetch = Some(Box::new(move |_| raised.store(true, Ordering::SeqCst)));
+    cancelling.before_fetch = Some(Box::new(move |_, _| raised.store(true, Ordering::SeqCst)));
     let blobs = source(
         &home.0,
         &server,
@@ -876,8 +878,7 @@ async fn the_throwaway_store_never_outlives_the_call() {
     );
     let error = materialize(&server, &remote, &home.0, Some(&blobs), 0)
         .await
-        .err()
-        .expect("a cancelled call fails");
+        .expect_err("a cancelled call fails");
     assert_eq!(error.kind, octocode_github::ProviderErrorKind::Cancelled);
     assert!(leftover_stores(&home.0).is_empty(), "after cancel");
 
@@ -977,7 +978,7 @@ fn symlinks_and_submodules_are_not_files_and_directories_carry_no_blob_id() {
     let listing = crate::gh_structure::Listing {
         owner: "octo",
         repo: "demo",
-        branch: "main",
+        commit_sha: "main",
         root: "",
         max_depth: 5,
     };

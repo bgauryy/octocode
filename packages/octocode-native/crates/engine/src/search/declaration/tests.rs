@@ -84,6 +84,39 @@ fn typed_member_and_receiver_declarations_are_declarations() {
     }
 }
 
+/// A line tells its declaration's name by the word its head introduces, or
+/// as its one identifier; beside another word the name could be, it does not.
+#[test]
+fn a_line_tells_the_name_only_when_no_other_word_could_be_it() {
+    for (line, name) in [
+        ("pub(crate) fn merge<T>(a: T) -> T {", "merge"),
+        ("export default class Merge extends Base {", "Merge"),
+        ("impl Config {", "Config"),
+        ("func (r *T) Merge(x int) {", "Merge"),
+        ("public static <T> T merge(T a) {", "merge"),
+        ("const $get = helper;", "$get"),
+        ("fn größe_λ() {", "größe_λ"),
+        ("  inner() {", "inner"),
+        ("  Red,", "Red"),
+        ("## Design notes", "Design notes"),
+    ] {
+        assert!(tells_name(line, name), "{line}");
+    }
+    for (line, name) in [
+        ("impl Display for Config {", "Config"),
+        ("typedef struct Foo Bar;", "Bar"),
+        ("export { foo as bar };", "bar"),
+        ("other(inner: string) {}", "other"),
+        ("const alpha = 1, beta = 2;", "beta"),
+        ("const [state, setState] = useState(0);", "state"),
+        ("fn merge_all() {", "merge"),
+        ("export default () => {", "anonymous"),
+        ("fn () {", ""),
+    ] {
+        assert!(!tells_name(line, name), "{line}");
+    }
+}
+
 /// A search that is a declaration head names its last word; the walk that
 /// marks a hit line `declaration` decides, so modifiers, annotations, `mut`
 /// and a Go receiver lead to the name as they do on a source line.

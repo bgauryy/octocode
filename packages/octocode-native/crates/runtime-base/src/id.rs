@@ -68,7 +68,53 @@ pub fn error_code_of(data: &serde_json::Value) -> Option<octocode_contract_types
         .and_then(error_codes::parse)
 }
 
+/// What hides a value of a source that is secret only by its context (a
+/// credential's name beside it, the lines of a key block) in a tool's rows.
+/// The output gate judges every text of every row on its own either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceMasking {
+    /// Nothing more: the rows show no file's text, or only text the tool cut
+    /// from a source it judged whole.
+    OutputGate,
+    /// The tool matches files as written: every file its row cites is judged
+    /// whole, and the row shows none of what those judgments hide.
+    CitedFiles,
+}
+
 impl ToolId {
+    /// How a row of this tool for `operation` hides what only its source's
+    /// context makes secret. Every tool states its own: no wildcard arm.
+    #[must_use]
+    pub fn source_masking(self, operation: Option<&str>) -> SourceMasking {
+        match self {
+            Self::StructureSearch if self.lists_entries(operation) => SourceMasking::OutputGate,
+            Self::StructureSearch | Self::LspSearch => SourceMasking::CitedFiles,
+            Self::GraphBuild
+            | Self::GraphQuery
+            | Self::Clasify
+            | Self::GhSearchRepo
+            | Self::GhSearchCode
+            | Self::GhStructure
+            | Self::GhGetFileContent
+            | Self::GhSearchHistory
+            | Self::GhGetHistoryItem
+            | Self::ArtifactSearch
+            | Self::GhCloneRepo
+            | Self::LocalSearch
+            | Self::LocalFetch
+            | Self::SecurityCheck => SourceMasking::OutputGate,
+        }
+    }
+
+    /// Whether a row for `operation` lists files and folders, no source text.
+    fn lists_entries(self, operation: Option<&str>) -> bool {
+        match self {
+            Self::GhStructure => true,
+            Self::StructureSearch => matches!(operation, Some("tree" | "files")),
+            _ => false,
+        }
+    }
+
     /// Resolve a wire name to its identity, or `None` for an unknown tool.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
@@ -128,13 +174,21 @@ impl ToolId {
         matches!(self, Self::LocalFetch | Self::GhGetFileContent)
     }
 
-    /// Query field that can supply this top-level output field as an echo.
-    /// Repository search retains the owner its provider returned as identity.
-    /// A file read pinned by ref can recover its matching commit from that ref.
+    /// Query field that can supply this top-level output field as an echo:
+    /// a row leaves out a field equal to its request's (the reading rule
+    /// takes it from the request), as every tool does for its owner, repo
+    /// and path. A file read pinned by ref can recover its matching commit
+    /// from that ref. A listing (a repository's, or a structureSearch row of
+    /// `operation` tree or files) names every entry from its `path`, so a
+    /// reply states it: an entry copied with it opens without the request.
     #[must_use]
-    pub fn echo_query_field(self, output_field: &str) -> Option<&str> {
+    pub fn echo_query_field<'a>(
+        self,
+        output_field: &'a str,
+        operation: Option<&str>,
+    ) -> Option<&'a str> {
         match (self, output_field) {
-            (Self::GhSearchRepo, "owner") => None,
+            (_, "path") if self.lists_entries(operation) => None,
             (Self::GhGetFileContent, "commitSha") => Some("ref"),
             _ => Some(output_field),
         }

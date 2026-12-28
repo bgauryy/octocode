@@ -5,7 +5,7 @@ use crate::runtime::row_indices::RowOrigin;
 use octocode_runtime_base::contracts;
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError};
 use octocode_runtime_base::response::{
-    continuations, cursor::Cursor, outcome::ToolOutcome, read_share,
+    continuations, cursor::Cursor, outcome::ToolOutcome, pages, read_share,
 };
 use octocode_runtime_base::security::Sanitized;
 use serde_json::{Value, json};
@@ -34,19 +34,23 @@ impl ChannelRun {
         if pending.is_empty() {
             return Ok(());
         }
-        let identity = self
-            .dispatcher
-            .github_access
-            .identity()
-            .map_err(|()| ExecutionError::WorkerFailed)?;
-        if let Some(expected) = &identity {
-            let current = self.dispatcher.github_response_identity(context);
-            context.check()?;
-            if !current.as_ref().is_ok_and(|current| current == expected) {
-                return Err(ExecutionError::WorkerFailed);
+        // What the call read of GitHub answers later pages for the one
+        // identity that read it, while that identity is still the call's. A
+        // token GitHub refused, or two in one call, leave none: the rows are
+        // served all the same, and what continues them asks again.
+        match self.dispatcher.github_access.identity() {
+            Ok(Some(observed)) => {
+                let current = self.dispatcher.github_response_identity(context);
+                context.check()?;
+                if current.is_ok_and(|current| current == observed) {
+                    pending.bind_github_identity(Some(observed));
+                } else {
+                    pending.disown_evidence(Some(observed));
+                }
             }
+            Ok(None) => pending.bind_github_identity(None),
+            Err(()) => pending.disown_evidence(None),
         }
-        pending.bind_github_identity(identity);
         self.retain_cursors(pending, context)
     }
 
@@ -66,6 +70,16 @@ impl ChannelRun {
                     && let Some(chars) = self.response_query.get("responseChars")
                 {
                     input["responseChars"] = chars.clone();
+                }
+                // A continuation is the same call's work: its saved call
+                // keeps the call's brief, which its cursor restores (clasify's
+                // judge reads the goal on every page).
+                if target == self.id {
+                    for field in contracts::BRIEF_FIELDS {
+                        if let Some(brief) = self.response_query.get(field) {
+                            input[field] = brief.clone();
+                        }
+                    }
                 }
                 // The call's own tool continuations own what its rows
                 // observed, taken once when the first is issued.
@@ -123,13 +137,19 @@ impl ChannelRun {
     /// the row's last part (`row_pages`, `take_enclosing_walks`).
     ///
     /// `true` when it measured the envelope and left it as it is because it
-    /// fits one page, so the stage need not measure it again
+    /// fits one `page` (the call's automatic page,
+    /// unless the caller sized it), so the stage need not measure it again
     /// ([`octocode_runtime_base::response::page_model::ResponsePageOptions::fits_page`]).
+    /// A fresh request's reply fits as its first page publishes it, without
+    /// the fields that repeat `queries`
+    /// ([`octocode_runtime_base::response::pages::drop_echoes`]): the echoes
+    /// that page drops never split it.
     pub(super) fn hoist_walks(
         &self,
         structured: &mut Sanitized,
         pending: &mut Pending,
-        continues_page: bool,
+        (continues_page, page): (bool, usize),
+        queries: &[Value],
     ) -> Result<bool, contracts::ContractValidationError> {
         let mut walks = continuations::linear_walks(self.id, structured)?;
         walks.retain(|walk| {
@@ -144,18 +164,34 @@ impl ChannelRun {
             structured.edit(|output| {
                 continuations::hoist(output, &walks, self.id, &token);
             });
+            if handles.len() > 1 {
+                pending.forget_unnamed(&handles, structured);
+            }
         }
-        if continues_page || together {
-            return Ok(false);
-        }
-        let budget = self
-            .options
-            .response_chars
-            .unwrap_or(self.output.auto_page_chars);
+        let budget = self.options.response_chars.unwrap_or(page);
         if budget == 0 {
             return Ok(false);
         }
-        Ok(!self.options.pages(structured, self.output.auto_page_chars))
+        let units = std::cell::OnceCell::new();
+        let units = || *units.get_or_init(|| json_units(structured));
+        if !self.options.pages_measured(page, units) {
+            // Rows that continue leave the measure to the stage.
+            return Ok(!(continues_page || together));
+        }
+        if !self.fresh || self.options.paging {
+            return Ok(false);
+        }
+        // The rows filled the page with the room their echoes leave
+        // (`execute_ordinary_queries`): the page holds them as published.
+        Ok(!self.options.pages_measured(page, || {
+            units().saturating_sub(self.echo_units(structured, queries))
+        }))
+    }
+
+    /// The units a fresh request's first page leaves out of `structured`:
+    /// the fields that repeat its `queries` ([`pages::drop_echoes`]).
+    fn echo_units(&self, structured: &Value, queries: &[Value]) -> usize {
+        pages::echo_units(self.id, structured, queries, &self.row_indices)
     }
 
     /// Every read of a section plan restarts its idle lifetime: a page read
@@ -194,7 +230,7 @@ impl ChannelRun {
                 self.response_query.clone(),
                 SavedWork::ResponsePage {
                     cursor,
-                    shape: self.page_shape.clone(),
+                    shape: Box::new(self.page_shape.clone()),
                     index,
                     rows,
                 },
@@ -206,4 +242,9 @@ impl ChannelRun {
             Ok(())
         })
     }
+}
+
+/// `structured`'s UTF-16 size as a page measures it.
+fn json_units(structured: &Value) -> usize {
+    octocode_engine::json_size::utf16_units(structured).unwrap_or(0)
 }

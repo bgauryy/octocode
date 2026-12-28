@@ -36,6 +36,9 @@ pub(in super::super) struct ReadDigest {
     len: u64,
     /// The read reached the end of the file.
     eof: bool,
+    /// Precomputed whole-file digest seeded from an in-place judge/index pass
+    /// so [`Self::finish`] returns directly without copying or re-hashing.
+    seeded: Option<ReadBytes>,
 }
 
 /// The digest of a whole read of one file.
@@ -74,6 +77,22 @@ impl ReadDigest {
         self.utf16 = false;
         self.len = 0;
         self.eof = false;
+        self.seeded = None;
+    }
+
+    /// Seed an already-computed whole-file SHA-256 digest without buffering or
+    /// hashing the source bytes again.
+    pub(super) fn seed_hashed(&mut self, size: u64, digest: [u8; 32], lines: Option<u32>) {
+        self.restart();
+        if self.started {
+            self.seeded = Some(ReadBytes {
+                size,
+                digest,
+                lines,
+            });
+            self.len = size;
+            self.eof = true;
+        }
     }
 
     /// The read's next `bytes`.
@@ -102,6 +121,17 @@ impl ReadDigest {
         self.eof = true;
     }
 
+    /// Whole, non-UTF16 bytes buffered in memory when the read reached EOF
+    /// within [`HELD_BYTES`].
+    pub(in super::super) fn unhashed_whole(&self, expected_len: u64) -> Option<&[u8]> {
+        (self.eof
+            && !self.utf16
+            && self.hasher.is_none()
+            && self.len == expected_len
+            && self.held.len() as u64 == expected_len)
+            .then_some(self.held.as_slice())
+    }
+
     /// The digest of the read's bytes, and of the file's bytes after them
     /// when the read stopped before its end (read on from where it stopped,
     /// so the digest covers the whole file as this read took it). `None`
@@ -113,8 +143,15 @@ impl ReadDigest {
         cancelled: Option<&(dyn Fn() -> bool + Sync)>,
     ) -> Option<ReadBytes> {
         use std::io::{Read, Seek, SeekFrom};
-        if !std::mem::take(&mut self.started) {
+        let started = std::mem::take(&mut self.started);
+        if !started || !self.wanted {
+            self.held.clear();
+            self.seeded = None;
             return None;
+        }
+        if let Some(seeded) = self.seeded.take() {
+            self.held.clear();
+            return Some(seeded);
         }
         let mut hasher = self.hasher.take().unwrap_or_default();
         hasher.update(&self.held);

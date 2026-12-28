@@ -29,7 +29,10 @@ pub(super) fn note_empty(
         return;
     }
     let causes = seen.unproven(walk);
-    let Some(disclosure) = octocode_tools_shared::leads::skipped::unsearched(&causes) else {
+    let Some(disclosure) = octocode_tools_shared::leads::skipped::unsearched(
+        octocode_runtime_base::id::ToolId::StructureSearch,
+        &causes,
+    ) else {
         return;
     };
     let lead = octocode_tools_shared::leads::skipped::lead(
@@ -56,7 +59,7 @@ pub(super) fn note_path_in_name_regex(out: &mut Value, query: &impl serde::Seria
     }
 }
 
-pub(super) const PATH_IN_NAME_REGEX: &str = "nameRegex holds a `/`, and it matches an entry's name, which never holds one: a pattern that needs a `/` lists nothing. Keep the name part in nameRegex and select directories with include (a path glob).";
+pub(super) const PATH_IN_NAME_REGEX: &str = "nameRegex holds a `/`, and it matches an entry's name, which never holds one: a pattern that needs a `/` lists nothing. Keep the name part in nameRegex and use pathRegex for relative paths or include for globs.";
 
 /// An empty listing that skipped nothing worth lifting (no `includeSkipped`)
 /// and filtered by name, else by metadata, leads to the same listing without
@@ -94,7 +97,8 @@ pub(super) fn broaden_empty<Q: Listing>(
     if dropped.is_empty() {
         return Ok(());
     }
-    let mut changes = json!({"page": 1, "snapshot": null, "walkOffset": null, "scanOffset": null});
+    let mut changes =
+        json!({"rowOffset": null, "snapshot": null, "walkOffset": null, "scanOffset": null});
     for field in &dropped {
         changes[*field] = Value::Null;
     }
@@ -142,14 +146,19 @@ pub(super) fn deepen_empty<Q: Listing>(
     }
     let mut row = octocode_runtime_base::response::result::query_row(
         query,
-        &["maxDepth", "page", "snapshot", "scanOffset", "walkOffset"],
+        &[
+            "maxDepth",
+            "rowOffset",
+            "snapshot",
+            "scanOffset",
+            "walkOffset",
+        ],
     );
     let bound = octocode_runtime_base::response::result::query_value(query)["maxDepth"].clone();
     if !bound.is_u64() {
         return Ok(());
     }
     row["operation"] = json!("files");
-    row["page"] = json!(1);
     let deeper: octocode_contract_types::StructureSearchQueryFiles = serde_json::from_value(row)
         .map_err(|error| {
             ToolError::new(
@@ -187,19 +196,25 @@ impl FilterProbe {
         include: &[String],
         extensions: &[String],
         name_regex: Option<&str>,
+        path_regex: Option<&str>,
     ) -> Result<Self, ToolError> {
-        octocode_engine::search::fs_query::NameFilter::new(root, include, extensions, name_regex)
-            .map(|filter| Self {
-                filter,
-                by_name: !include.is_empty() || !extensions.is_empty() || name_regex.is_some(),
-            })
-            .map_err(|error| {
-                let code = match error.kind() {
-                    octocode_engine::error::ErrorKind::InvalidPattern => ErrorCode::InvalidPattern,
-                    _ => ErrorCode::InvalidGlob,
-                };
-                ToolError::new(code, error.to_string())
-            })
+        octocode_engine::search::fs_query::NameFilter::new(
+            root, include, extensions, name_regex, path_regex,
+        )
+        .map(|filter| Self {
+            filter,
+            by_name: !include.is_empty()
+                || !extensions.is_empty()
+                || name_regex.is_some()
+                || path_regex.is_some(),
+        })
+        .map_err(|error| {
+            let code = match error.kind() {
+                octocode_engine::error::ErrorKind::InvalidPattern => ErrorCode::InvalidPattern,
+                _ => ErrorCode::InvalidGlob,
+            };
+            ToolError::new(code, error.to_string())
+        })
     }
 
     /// A directory, or a link to one (the walk follows none), may hold

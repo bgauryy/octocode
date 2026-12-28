@@ -4,6 +4,25 @@ const PY: &str = "import os\n\ndef first(a):\n    x = 1\n    return a\n\n\ndef s
 
 mod recovery;
 
+#[test]
+fn broad_matches_resolve_overlapping_and_tied_owners_in_one_pass() {
+    let spans = [(6, 8), (1, 10), (5, 7), (7, 7), (14, 18), (14, 18)];
+    let hits: Vec<_> = (1..=20).collect();
+    let reads = std::cell::Cell::new(0);
+    let owners = hit_owners(&spans, &hits, |&span| {
+        reads.set(reads.get() + 1);
+        span
+    });
+    for (&hit, owner) in hits.iter().zip(owners) {
+        let expected = declarations::innermost_by(&spans, hit, |&span| span);
+        assert_eq!(
+            owner.map(std::ptr::from_ref),
+            expected.map(std::ptr::from_ref)
+        );
+    }
+    assert!(reads.get() <= spans.len(), "{} lookups", reads.get());
+}
+
 /// The lines a block widens up over are comments in the file's own
 /// grammar, attributes and decorators: a Python `#` comment leads its
 /// def, a Rust line that merely starts with `--` does not lead its fn.
@@ -453,6 +472,24 @@ fn a_call_site_inside_a_returned_declaration_is_not_named() {
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
+#[test]
+fn call_site_context_that_already_shows_the_caller_needs_no_widening() {
+    let source = PY.replace("return 1", "return first(1)");
+    let mut warnings = vec![];
+    let caller = LineRange { start: 8, end: 11 };
+    let windows = widen_matches(
+        &source,
+        "m.py",
+        &[3, 10],
+        vec![LineRange { start: 1, end: 4 }, caller.clone()],
+        &mut warnings,
+        &mut vec![],
+        &mut NextCalls::default(),
+    );
+    assert_eq!(windows[1], caller);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
 /// A call-site hit keeps its window when a declaration hit exists; the
 /// widened declaration is named.
 #[test]
@@ -656,7 +693,8 @@ fn a_block_with_no_outline_and_no_edge_leads_to_the_rest_of_the_file() {
 /// The block a no-outline file's hit widens to: its window's end line.
 fn indented_block_end(source: &str, path: &str, hit: usize) -> usize {
     let mut warnings = vec![];
-    let windows = widen_matches(
+    // Exercise the fallback even in builds that have a parser for this file.
+    let windows = no_outline(
         source,
         path,
         &[hit],
@@ -665,7 +703,6 @@ fn indented_block_end(source: &str, path: &str, hit: usize) -> usize {
             end: hit,
         }],
         &mut warnings,
-        &mut vec![],
         &mut NextCalls::default(),
     );
     assert!(warnings[0].contains("estimate"), "{warnings:?}");
@@ -677,8 +714,25 @@ fn indented_block_end(source: &str, path: &str, hit: usize) -> usize {
 #[test]
 fn an_allman_brace_block_runs_to_its_closing_brace() {
     let php = "<?php\nclass Str\n{\n    public static function slug($title)\n    {\n        $title = trim($title);\n\n        return $title;\n    }\n\n    public static function other()\n    {\n        return 1;\n    }\n}\n";
-    assert_eq!(indented_block_end(php, "src/Str.php", 4), 9);
-    assert_eq!(indented_block_end(php, "src/Str.php", 2), 15);
+    for (start, end) in [(4, 9), (2, 15)] {
+        let path = "src/Str.php";
+        assert_eq!(indented_block_end(php, path, start), end);
+        let mut warnings = vec![];
+        let windows = widen_matches(
+            php,
+            path,
+            &[start],
+            vec![LineRange { start, end: start }],
+            &mut warnings,
+            &mut vec![],
+            &mut NextCalls::default(),
+        );
+        assert_eq!(windows, [LineRange { start, end }]);
+        assert_eq!(
+            warnings.iter().any(|w| w.contains("estimate")),
+            Blocks::of(php, path).is_none()
+        );
+    }
     let cs = "namespace A\n{\n    class B\n    {\n        void M()\n        {\n            Go();\n        }\n    }\n}\n";
     assert_eq!(indented_block_end(cs, "src/B.zig", 5), 8);
 }
@@ -706,4 +760,210 @@ fn an_else_chain_stays_one_block() {
 fn a_one_line_declaration_does_not_swallow_the_next_brace_block() {
     let php = "class A\n{\n    function a() { return 1; }\n    function b() {\n        return 2;\n    }\n}\n";
     assert_eq!(indented_block_end(php, "src/A.php", 3), 3);
+}
+
+/// A range sent without `endLine` with `block:true` reads the declaration or
+/// section enclosing its first line, not the file's rest (a Markdown read
+/// at line 163 returned 120 lines to the end instead of its 14-line
+/// section); one no declaration encloses reads on to the file's end, as
+/// asked. No reply names the internal end of an open range.
+#[test]
+fn an_open_range_block_reads_its_declaration_not_the_file() {
+    let read = |path: &str, content: &str, start: usize| {
+        let query: octocode_contract_types::LocalFetchQuery =
+            serde_json::from_value(serde_json::json!({
+                "path": path, "ranges": [{"startLine": start}], "block": true
+            }))
+            .expect("query");
+        let ext = crate::source_view::extraction::extract(&query, content, &[]).expect("read");
+        let open = local_fetch_query::OPEN_END.to_string();
+        assert!(
+            ext.warnings
+                .iter()
+                .chain(&ext.clips)
+                .all(|warning| !warning.contains(&open)),
+            "{:?} {:?}",
+            ext.warnings,
+            ext.clips
+        );
+        (ext.start, ext.end)
+    };
+    assert_eq!(read("m.py", PY, 4), (Some(3), Some(5)));
+    assert_eq!(read("m.py", PY, 1), (Some(1), Some(PY.lines().count())));
+    let md = "Title\n=====\n\nIntro.\n\nSection A\n---------\n\nText a.\n\n# Next\n\nbody\n";
+    assert_eq!(read("README.md", md, 7), (Some(6), Some(10)));
+    let rb = "class App\n  def route(verb)\n    verb\n  end\nend\n";
+    assert_eq!(read("lib/app.rb", rb, 2), (Some(2), Some(4)));
+}
+
+/// A match on a declaration's doc comment with `block:true` reads the
+/// declaration below it, docs included, as a `ranges` block read of that
+/// line does; it is the declaration's head, so it widens beside other heads.
+#[test]
+fn a_doc_comment_hit_reads_the_declaration_below() {
+    let ts = "export class K {\n  /**\n   * Adds.\n   */\n  add(a: number) {\n    return a;\n  }\n\n  other() {\n    return 0;\n  }\n}\n";
+    for hits in [vec![3], vec![3, 9]] {
+        let windows = hits
+            .iter()
+            .map(|&hit| LineRange {
+                start: hit,
+                end: hit,
+            })
+            .collect();
+        let mut blocks = vec![];
+        let mut warnings = vec![];
+        let widened = widen_matches(
+            ts,
+            "k.ts",
+            &hits,
+            windows,
+            &mut warnings,
+            &mut blocks,
+            &mut NextCalls::default(),
+        );
+        assert_eq!(widened[0], LineRange { start: 2, end: 7 }, "{hits:?}");
+        assert_eq!(blocks[0].symbol_name, "add", "{hits:?}");
+        assert_eq!(blocks[0].doc_start_line, Some(2), "{hits:?}");
+        assert!(warnings.is_empty(), "{hits:?}: {warnings:?}");
+    }
+}
+
+/// A doc comment naming the declaration a read asks for is a mention, not a
+/// head: only the named declaration is read whole. Alone it still reads its own.
+#[test]
+fn a_doc_comment_mention_keeps_its_window_beside_the_named_declaration() {
+    let ts = "/** Uses parseThing to work. */\nfunction other() {\n  const a = 1;\n  return a;\n}\n\nfunction parseThing() {\n  const b = 2;\n  return b;\n}\n";
+    let read = |hits: &[usize]| {
+        let windows = hits
+            .iter()
+            .map(|&hit| LineRange {
+                start: hit,
+                end: hit,
+            })
+            .collect();
+        let (mut blocks, mut warnings) = (vec![], vec![]);
+        let widened = widen_matches(
+            ts,
+            "doc.ts",
+            hits,
+            windows,
+            &mut warnings,
+            &mut blocks,
+            &mut NextCalls::default(),
+        );
+        let names: Vec<String> = blocks.into_iter().map(|block| block.symbol_name).collect();
+        (widened, names, warnings)
+    };
+    let (widened, names, warnings) = read(&[1, 7]);
+    assert_eq!(widened[0], LineRange { start: 1, end: 1 });
+    assert_eq!(widened[1], LineRange { start: 7, end: 10 });
+    assert_eq!(names, ["parseThing"]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let (widened, names, warnings) = read(&[1]);
+    assert_eq!(widened[0].end, 5);
+    assert_eq!(names, ["other"]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// A statement-level call whose last argument is a function (a test, a
+/// route, a registered accessor) is a declaration: a block read inside it
+/// reads the call, named by its first string argument.
+#[test]
+fn a_callback_call_is_a_block() {
+    let js = "describe('suite', () => {\n  it('adds', () => {\n    expect(1).toBe(1);\n  });\n});\n\ndefineGetter(req, 'protocol', function protocol() {\n  var proto = this.connection.encrypted;\n  return proto;\n});\n";
+    let mut blocks = vec![];
+    let widened = widen_ranges(
+        js,
+        "test/a.test.js",
+        vec![
+            LineRange { start: 3, end: 3 },
+            LineRange { start: 8, end: 8 },
+        ],
+        &mut vec![],
+        &mut blocks,
+        &mut NextCalls::default(),
+    );
+    assert_eq!(
+        widened,
+        [
+            LineRange { start: 2, end: 4 },
+            LineRange { start: 7, end: 10 }
+        ]
+    );
+    let names: Vec<&str> = blocks
+        .iter()
+        .map(|block| block.symbol_name.as_str())
+        .collect();
+    assert_eq!(names, ["adds", "protocol"]);
+}
+
+/// A container with a field, a one-line method and a method with a body, in
+/// each language: the block of a member is the member as written, never the
+/// container around it.
+const MEMBERS: &[(&str, &str)] = &[
+    (
+        "m.ts",
+        "class Model {\n  private size = 1;\n  /** Reads it. */\n  get(): number { return this.size; }\n  grow(): void {\n    const step = 2;\n    this.size += step;\n  }\n}\n",
+    ),
+    (
+        "m.rs",
+        "impl Model {\n    const SIZE: u8 = 1;\n    /// Reads it.\n    fn get(&self) -> u8 { self.size }\n    fn grow(&mut self) {\n        const STEP: u8 = 2;\n        self.size += STEP;\n    }\n}\n",
+    ),
+];
+
+/// The block a `ranges` read from `line` on alone, and a match read of a hit
+/// there, return.
+fn blocks_at(path: &str, source: &str, line: usize) -> [LineRange; 2] {
+    let mut ranges = widen_ranges(
+        source,
+        path,
+        vec![LineRange {
+            start: line,
+            end: super::local_fetch_query::OPEN_END,
+        }],
+        &mut vec![],
+        &mut vec![],
+        &mut NextCalls::default(),
+    );
+    let mut matches = widen_matches(
+        source,
+        path,
+        &[line],
+        vec![LineRange {
+            start: line,
+            end: line,
+        }],
+        &mut vec![],
+        &mut vec![],
+        &mut NextCalls::default(),
+    );
+    [ranges.remove(0), matches.remove(0)]
+}
+
+#[test]
+fn a_one_line_member_is_its_own_block_not_its_whole_container() {
+    for (path, source) in MEMBERS {
+        for (line, block) in [
+            // The field, the documented method from its doc line and from
+            // its name line.
+            (2, (2, 2)),
+            (3, (3, 4)),
+            (4, (3, 4)),
+            // A constant local to a body is read with the body it is in, and
+            // the container's head still reads the container.
+            (6, (5, 8)),
+            (7, (5, 8)),
+            (1, (1, 9)),
+        ] {
+            let expected = LineRange {
+                start: block.0,
+                end: block.1,
+            };
+            assert_eq!(
+                blocks_at(path, source, line),
+                [expected.clone(), expected],
+                "{path}:{line}"
+            );
+        }
+    }
 }

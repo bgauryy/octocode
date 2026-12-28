@@ -1,4 +1,6 @@
-import { flagsFromJsonSchema } from './json-schema-flags.js';
+import { stripVTControlCharacters as stripAnsi } from 'node:util';
+import { constraints, descriptionExample, descriptionText, toolSummary } from './presentation.js';
+import { objectProperties } from './json-schema-flags.js';
 import {
   commandJsonSchema,
   parseCommandInput,
@@ -7,32 +9,22 @@ import {
   type Flag,
   type JsonSchema,
   type ToolAnnotations,
-} from './spec.js';
+} from './runtime-spec.js';
 import { asSchema, deref, schemaList } from './json-schema.js';
 import { aligned, outlineLines } from './schema-outline.js';
 import { shellWord, usagePattern } from './usage.js';
 
-const ANSI = /\u001b\[[0-9;]*m/g;
+export { stripAnsi };
 
-export function stripAnsi(text: string): string {
-  return text.replace(ANSI, '');
-}
-
-function typeWord(kind: Flag['kind'] | Flag['itemKind'] | undefined): string {
-  if (kind === 'integer') return 'int';
-  if (kind === 'enum') return 'string';
-  return kind ?? 'json';
-}
-
-function flagHead(flag: Flag, dashed: boolean): string {
-  const name = dashed ? `--${flag.name}` : flag.name;
+function flagHead(flag: Flag): string {
+  const name = `--${flag.name}`;
   if (flag.presence) return name;
   if (flag.kind === 'array') {
     const item = flag.itemKind === 'integer' ? 'int' : flag.itemKind === 'boolean' ? 'bool' : (flag.itemKind ?? 'json');
     return `${name} ${item === 'bool' ? 'bools' : `${item}s`}`;
   }
-  if (flag.kind === 'boolean') return `${name} boolean`;
-  return `${name} ${typeWord(flag.kind)}`;
+  const type = flag.kind === 'integer' ? 'int' : flag.kind === 'enum' ? 'string' : flag.kind;
+  return `${name} ${type}`;
 }
 
 function flagTail(flag: Flag): string {
@@ -47,16 +39,12 @@ function flagTail(flag: Flag): string {
   else if (flag.hasDefault) parts.push(`(default ${JSON.stringify(flag.defaultValue)})`);
   return parts.join(' ');
 }
-function flagValueSchema(flag: Flag, root: JsonSchema): JsonSchema | undefined {
-  if (flag.kind !== 'json') return undefined;
-  if (flag.property === 'input') return root;
-  return asSchema(asSchema(root.properties)?.[flag.property]);
-}
 
 function sampleJson(schema: JsonSchema, root: JsonSchema, ancestors: ReadonlySet<JsonSchema> = new Set()): unknown {
   const resolved = deref(root, schema);
   if (ancestors.has(resolved)) return {};
   const seen = new Set(ancestors).add(resolved);
+  if (Array.isArray(resolved.examples) && resolved.examples.length) return resolved.examples[0];
   if (resolved.const !== undefined) return resolved.const;
   if (Object.prototype.hasOwnProperty.call(resolved, 'default') && resolved.type !== 'object' && resolved.type !== 'array') {
     return resolved.default;
@@ -68,7 +56,7 @@ function sampleJson(schema: JsonSchema, root: JsonSchema, ancestors: ReadonlySet
     const { allOf: _allOf, ...merged } = resolved;
     for (const member of members) {
       const part = schemaList(member.anyOf)[0] ?? schemaList(member.oneOf)[0] ?? member;
-      merged.properties = { ...(asSchema(merged.properties) ?? {}), ...(asSchema(part.properties) ?? {}) };
+      merged.properties = { ...asSchema(merged.properties), ...asSchema(part.properties) };
       merged.required = [...new Set([...(Array.isArray(merged.required) ? merged.required : []), ...(Array.isArray(part.required) ? part.required : [])])];
     }
     return sampleJson(merged, root, seen);
@@ -78,7 +66,7 @@ function sampleJson(schema: JsonSchema, root: JsonSchema, ancestors: ReadonlySet
     if (!asSchema(resolved.properties) && !asSchema(alternative.properties)) return sampleJson(alternative, root, seen);
     const { anyOf: _anyOf, oneOf: _oneOf, ...base } = resolved;
     return sampleJson({ ...base, ...alternative,
-      properties: { ...(asSchema(base.properties) ?? {}), ...(asSchema(alternative.properties) ?? {}) },
+      properties: { ...asSchema(base.properties), ...asSchema(alternative.properties) },
       required: [...new Set([...(Array.isArray(base.required) ? base.required : []), ...(Array.isArray(alternative.required) ? alternative.required : [])])],
     }, root, seen);
   }
@@ -110,27 +98,51 @@ function shellJson(value: unknown): string {
   return `"${json.replace(/(["\\$`])/g, '\\$&')}"`;
 }
 
-function exampleOf(spec: CliSpec, command: CliCommand, root: JsonSchema): string | undefined {
-  const candidates = Array.isArray(root.examples) ? root.examples : [sampleJson(root, root)];
-  let input: Record<string, unknown> | undefined;
-  for (const candidate of candidates) {
-    try {
-      input = parseCommandInput(command, command.flags.length === 1 && command.flags[0]?.property === 'input' ? { input: candidate } : candidate as Record<string, unknown>);
-      break;
-    } catch { /* Unsupported constraints must never produce an invalid example. */ }
-  }
-  if (input === undefined) return undefined;
-  const parts = [`${spec.name} ${command.name}`];
-  for (const flag of command.flags) {
-    const value = input[flag.property];
-    if (value === undefined) continue;
-    const token = (item: unknown) => typeof item === 'string' ? (item === 'value' ? '"value"' : shellWord(item)) : typeof item === 'object' ? shellJson(item) : String(item);
-    if (flag.presence) { if (value === true) parts.push(`--${flag.name}`); }
-    else if (flag.kind === 'array' && Array.isArray(value)) for (const item of value) parts.push(`--${flag.name} ${token(item)}`);
-    else parts.push(`--${flag.name} ${flag.kind === 'json' ? shellJson(value) : token(value)}`);
-  }
-  return parts.join(' ');
+function invocation(spec: CliSpec): string {
+  return spec.invocation?.length ? spec.invocation.map(shellWord).join(' ') : shellWord(spec.name);
 }
+
+function exampleOf(spec: CliSpec, command: CliCommand, root: JsonSchema, description: string) {
+  const described = descriptionExample(description);
+  const candidates: unknown[] = Array.isArray(root.examples) ? [...root.examples] : [];
+  if (described) candidates.push(described.input);
+  if (!Array.isArray(root.examples)) candidates.push(sampleJson(root, root));
+  const wrapped = !objectProperties(root);
+  for (const candidate of candidates) {
+    const input: JsonSchema | undefined = wrapped ? { input: candidate } : asSchema(candidate);
+    if (!input || Object.keys(input).some(key => !command.flags.some(flag => flag.property === key))) continue;
+    // Validate the values the caller can actually supply. Zod may transform or
+    // default them, so the parsed result must never be used to spell the flags.
+    try {
+      parseCommandInput(command, input);
+    } catch {
+      continue;
+    }
+    const parts = [invocation(spec), command.name];
+    for (const flag of command.flags) {
+      const value = input[flag.property];
+      if (value === undefined) continue;
+      const name = `--${flag.name}`;
+      if (flag.presence) {
+        if (value === true) parts.push(name);
+        continue;
+      }
+      const json = flag.kind === 'json' || (Array.isArray(value) &&
+        (!value.length || value.some(item => typeof item === 'string' && item.startsWith('['))));
+      if (json) {
+        parts.push(name, shellJson(value));
+        continue;
+      }
+      for (const item of Array.isArray(value) ? value : [value]) {
+        const token = item === 'value' ? '"value"' : shellWord(String(item));
+        parts.push(name + (token.startsWith('-') ? '=' : ' ') + token);
+      }
+    }
+    return { text: parts.join(' '), line: candidate === described?.input ? described?.line : undefined };
+  }
+  return undefined;
+}
+
 export interface CommandHelpJson {
   name: string;
   description: string;
@@ -154,24 +166,21 @@ function finish(text: string): string {
 }
 
 /** One aligned line per flag, each partial flag followed by its schema outline. */
-function flagLines(flags: readonly Flag[], root: JsonSchema, dashed: boolean): string[] {
+function flagLines(flags: readonly Flag[], root: JsonSchema): string[] {
   if (flags.length === 0) return ['      (none)'];
+  const properties = objectProperties(root);
   const rows = flags.map(flag => {
-    const shown = dashed ? flag : { ...flag, name: flag.property };
+    const schema = properties ? asSchema(properties[flag.property]) ?? {} : root;
+    // Conditional branches may define the same input property with different shapes.
+    const nested = flag.property === 'input' && (root.oneOf || root.anyOf) ? root : schema;
     return {
-      head: flagHead(shown, dashed),
-      tail: flagTail(shown),
-      nested: flag.partial ? outlineLines(flagValueSchema(flag, root) ?? {}, root, '') : [],
+      head: flagHead(flag),
+      tail: [flagTail(flag), constraints(schema)].filter(Boolean).join(' '),
+      children: flag.partial ? outlineLines(nested, root, '') : [],
     };
   });
-  const rendered = aligned(rows.map(row => ({ head: row.head, tail: row.tail })), '      ');
-  return rows.flatMap((row, index) => [rendered[index] ?? '', ...row.nested]);
-}
-
-function outputLines(schema: JsonSchema): string[] {
-  const built = flagsFromJsonSchema(schema);
-  if (built.flags.length === 1 && built.flags[0]?.property === 'input') return ['      json'];
-  return flagLines(built.flags, schema, false);
+  const rendered = aligned(rows, '      ');
+  return rows.flatMap((row, index) => [rendered[index] ?? '', ...row.children]);
 }
 
 function hintLines(annotations: ToolAnnotations | undefined): string[] {
@@ -184,14 +193,14 @@ function hintLines(annotations: ToolAnnotations | undefined): string[] {
   return lines;
 }
 
-function sentence(text: string): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  const end = flat.search(/[.!?](\s|$)/);
-  return end === -1 ? flat : flat.slice(0, end + 1);
+function commandDescription(command: CliCommand): string {
+  if (command.description.trim()) return command.description;
+  const schema = commandJsonSchema(command);
+  return typeof schema.description === 'string' ? schema.description : '';
 }
 
 function commandIndexLine(command: CliCommand, width = command.name.length + 1): string {
-  const blurb = sentence(command.description);
+  const blurb = toolSummary(commandDescription(command));
   const label = command.title && command.title !== command.name ? command.title : '';
   const detail = label && blurb && label !== blurb ? `${label} — ${blurb}` : (blurb || label);
   const name = `${command.name}:`.padEnd(width);
@@ -205,15 +214,23 @@ function commandLines(commands: readonly CliCommand[]): string[] {
 
 export function commandHelp(spec: CliSpec, command: CliCommand): string {
   const root = commandJsonSchema(command);
-  const usage = usagePattern(spec.name, command.name, command.flags);
-  const lines = [command.description];
-  if (command.title && command.title !== command.description) lines.push('', command.title);
-  lines.push('', 'USAGE', `  ${usage}`, '', 'FLAGS', ...flagLines(command.flags, root, true));
-  if (command.outputSchema) lines.push('', 'OUTPUT', ...outputLines(command.outputSchema));
+  const usage = usagePattern(invocation(spec), command.name, command.flags, 88);
+  const prose = descriptionText(commandDescription(command));
+  const example = exampleOf(spec, command, root, prose);
+  const lead = example?.line ? prose.split('\n').filter(line => line !== example.line).join('\n').trim() : prose;
+  const lines = lead ? [lead] : [];
+  if (command.title && command.title !== lead) lines.push(command.title);
+  lines.push('', 'USAGE', `  ${usage}`);
+  if (example) lines.push('', 'EXAMPLES', `  $ ${example.text}`);
+  lines.push('', 'FLAGS', ...flagLines(command.flags, root));
+  if (command.outputSchema) {
+    const output = command.outputSchema;
+    lines.push('', 'OUTPUT');
+    if (typeof output.description === 'string' && output.properties) lines.push(`  ${output.description}`);
+    lines.push(...outlineLines(output, output, '', { depth: 6, ancestors: new Set() }));
+  }
   const hints = hintLines(command.annotations);
   if (hints.length > 0) lines.push('', 'HINTS', ...hints.map(hint => `  ${hint}`));
-  const example = exampleOf(spec, command, root);
-  if (example) lines.push('', 'EXAMPLES', `  $ ${example}`);
   return finish(lines.join('\n'));
 }
 
@@ -222,7 +239,7 @@ export function commandHelpJson(spec: CliSpec, command: CliCommand): CommandHelp
   return {
     name: command.mcpName ?? command.name,
     description: command.description,
-    usage: usagePattern(spec.name, command.name, command.flags),
+    usage: usagePattern(invocation(spec), command.name, command.flags),
     flags: command.flags,
     schema,
     inputSchema: schema,
@@ -237,7 +254,7 @@ function overviewLines(spec: CliSpec): string[] {
     spec.instructions,
     '',
     'USAGE',
-    `  ${spec.name} <command> [flags]`,
+    `  ${invocation(spec)} <command> [flags]`,
     '',
     'COMMANDS',
     ...commandLines(spec.commands),
@@ -260,12 +277,12 @@ export function rootHelp(spec: CliSpec): string {
       { head: '--no-input', tail: 'Do not read stdin' },
       { head: '--no-color', tail: 'Strip color' },
     ], '      '),
-    '',
-    'EXAMPLES',
-    `  $ ${spec.name} <command> --help`,
+    ...(spec.commands[0]
+      ? ['', 'EXAMPLES', `  $ ${invocation(spec)} ${spec.commands[0].name} --help`]
+      : []),
     '',
     'LEARN MORE',
-    `  Use '${spec.name} <command> --help' for more information about a command.`,
+    `  Use '${invocation(spec)} <command> --help' for more information about a command.`,
   ];
   return finish(lines.join('\n'));
 }

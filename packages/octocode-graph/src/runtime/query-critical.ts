@@ -37,7 +37,7 @@ const more = (form: string, shown: number, ranked: number) =>
   ranked > shown ? `; \`critical ${form} all\` ranks all ${ranked}` : '';
 
 // The production call graph between functions, weighted like file edges: call sites × binding evidence.
-export function callGraph(I: QueryIndex) {
+export function callGraph(I: QueryIndex, endpoints: string[] = []) {
   const calls = (I.D.calls ?? []).filter(
     c =>
       (I.tests || !c.test) &&
@@ -45,7 +45,10 @@ export function callGraph(I: QueryIndex) {
       c.source.includes('#') &&
       c.target.includes('#')
   );
-  const ids = [...new Set(calls.flatMap(c => [c.source, c.target]))];
+  // A region may name an isolated declaration. Keep rankings limited to linked symbols.
+  const vertices = new Set(calls.flatMap(c => [c.source, c.target]));
+  for (const id of endpoints) vertices.add(id);
+  const ids = [...vertices];
   const edges = calls.map(c => ({
     source: c.source,
     target: c.target,

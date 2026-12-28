@@ -84,8 +84,8 @@ async fn a_long_token_line_pages_without_a_raw_fragment_and_exactly_once() {
     runtime.close().await;
     assert!(pages > 2, "the line spans several pages ({pages})");
     assert_eq!(delivered.matches(MARKER).count(), 1_200, "{pages} pages");
-    // The view numbers each diff line (`1\t+…`); the rest is the patch.
-    let numbered = format!("@@ -1,0 +1,1 @@\n1\t{line}");
+    // The view numbers each diff line (`1 +…`); the rest is the patch.
+    let numbered = format!("@@ -1,0 +1,1 @@\n1 {line}");
     assert_eq!(
         delivered.replace(MARKER, &secret()),
         numbered,

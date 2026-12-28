@@ -239,6 +239,56 @@ fn an_include_missing_leading_directories_names_the_directory_holding_it_first()
             "{warning}"
         );
     }
+    // A cut list says how many directories there are; a whole one needs not.
+    let dirs = files
+        .iter()
+        .map(|file| {
+            let name = file["filename"].as_str().expect("name");
+            name.rsplit_once('/').map_or("", |(dir, _)| dir)
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let cut = warning("nowhere/*.py");
+    let shown = cut.split("changed directories: ").nth(1).expect("list");
+    let shown = shown.split(", ").count();
+    assert!(shown < dirs, "{cut}");
+    assert!(
+        cut.contains(&format!("{shown} of {dirs} changed directories")),
+        "{cut}"
+    );
     // Leading segments shared outrank the same segments deeper down.
     assert_eq!(first_dir(&warning("tests/click/*.py")), "tests/");
+}
+
+/// A `fileStatus` scope that matched no changed file names `fileStatus`,
+/// never an `include` the read did not send, and the statuses the files hold.
+#[test]
+fn a_status_only_scope_that_matched_nothing_names_the_status_filter() {
+    let files = ["src/a.rs", "src/b.rs", "docs/c.md"]
+        .into_iter()
+        .map(|name| json!({"filename": name, "status": "modified", "additions": 1, "deletions": 1}))
+        .collect::<Vec<_>>();
+    let warning = |scope: &str| {
+        let query = HistoryItemRequest::from_row(json_fixture(&format!(
+            r#"{{"operation": "compare", "owner": "o", "repo": "r", "baseRef": "a",
+                "headRef": "b", "sections": ["files"], {scope}}}"#
+        )))
+        .expect("query");
+        let scope = FileScope::from_query(&query)
+            .expect("scope")
+            .expect("a scope");
+        empty_scope_warning(&files, Some(&scope), &query, true).expect("warning")
+    };
+    let status = warning(r#""fileStatus": ["removed"]"#);
+    assert!(
+        status.starts_with("fileStatus matched 0 of 3 changed files"),
+        "{status}"
+    );
+    assert!(!status.contains("include"), "{status}");
+    assert!(status.contains("modified"), "{status}");
+    let both = warning(r#""include": ["lib/*.rs"], "fileStatus": ["modified"]"#);
+    assert!(
+        both.starts_with("include and fileStatus matched 0 of 3 changed files"),
+        "{both}"
+    );
 }

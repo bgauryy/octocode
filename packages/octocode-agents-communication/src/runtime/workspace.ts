@@ -1,7 +1,7 @@
 /** Repository coordination identity without a Git executable or environment overrides. */
 import { spawnSync } from 'node:child_process';
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs';
-import { dirname, isAbsolute, join, sep } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, sep } from 'node:path';
 import { execute, type Database } from './database.js';
 import { ValidationError } from './errors.js';
 import { isDirectory, isFile, lexists, realpath } from './paths.js';
@@ -28,10 +28,27 @@ export function metadataPath(path: string, prefix = ''): string {
   return realpath(isAbsolute(value) ? value : dirname(path) + sep + value, true);
 }
 
-/** The Git common directory of the enclosing repository, else the workspace itself. */
+/** The absolute directories of GIT_CEILING_DIRECTORIES, as Git reads it: the search never enters or passes one. */
+function ceilingDirectories(): Set<string> {
+  const ceilings = new Set<string>();
+  for (const entry of (process.env.GIT_CEILING_DIRECTORIES ?? '').split(delimiter)) {
+    if (!isAbsolute(entry)) continue;
+    ceilings.add(entry);
+    try {
+      ceilings.add(realpath(entry));
+    } catch {
+      // a ceiling that does not exist cannot match a real directory
+    }
+  }
+  return ceilings;
+}
+
+/** The Git common directory of the enclosing repository, else the workspace itself. The walk up stops at a GIT_CEILING_DIRECTORIES entry. */
 export function coordinationScope(workspace: string): string {
   const resolved = realpath(workspace);
+  const ceilings = ceilingDirectories();
   for (let root = resolved; ; root = dirname(root)) {
+    if (ceilings.has(root)) return resolved;
     const marker = join(root, '.git');
     if (lexists(marker)) {
       const gitdir = isDirectory(marker) ? realpath(marker, true) : metadataPath(marker, 'gitdir:');

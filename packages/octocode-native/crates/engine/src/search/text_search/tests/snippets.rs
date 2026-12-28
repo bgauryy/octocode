@@ -37,19 +37,18 @@ fn deferred_lines_preserve_complete_values_and_every_anchor_rank_digest() {
         "x".repeat(100_000)
     );
     t.write("dense.rs", &body);
-    for (context, only, unique, multiline) in [
-        (0, false, false, false),
-        (2, false, false, false),
-        (0, true, false, false),
-        (0, true, true, false),
-        (0, false, false, true),
+    for (context, only, multiline) in [
+        (0, false, false),
+        (2, false, false),
+        (0, true, false),
+        (0, false, true),
     ] {
         let mut options = opts(t.path(), "needle");
         options.context = crate::types::SearchContext::symmetric(context);
-        options.output = match (only, unique) {
-            (false, _) => SearchOutput::Lines,
-            (true, false) => SearchOutput::Spans(SpanValues::Every),
-            (true, true) => SearchOutput::Spans(SpanValues::Counted),
+        options.output = if only {
+            SearchOutput::Spans
+        } else {
+            SearchOutput::Lines
         };
         options.multiline = Some(multiline);
         options.values = SourceValues::Hashed;
@@ -69,8 +68,7 @@ fn deferred_lines_preserve_complete_values_and_every_anchor_rank_digest() {
                         a.byte_offset,
                         a.match_len,
                         a.rank,
-                        a.value_digest,
-                        a.count
+                        a.value_digest
                     ),
                     (
                         b.line,
@@ -78,8 +76,7 @@ fn deferred_lines_preserve_complete_values_and_every_anchor_rank_digest() {
                         b.byte_offset,
                         b.match_len,
                         b.rank,
-                        b.value_digest,
-                        b.count
+                        b.value_digest
                     )
                 );
                 if context == 0 && !only && !multiline {
@@ -186,7 +183,7 @@ fn complete_long_spans_preserve_distinct_same_line_offsets() {
     t.write("spans.txt", format!("{first} {second}\n"));
     let mut options = opts(t.path(), "é+|界+");
     options.syntax = PatternSyntax::Regex;
-    options.output = SearchOutput::Spans(SpanValues::Every);
+    options.output = SearchOutput::Spans;
     let result = search(options).expect("spans");
     let hits = &result.files[0].matches;
     assert_eq!(hits.len(), 2);

@@ -38,7 +38,7 @@ async fn incoming_walk_answers_level_one_before_importer_roots_join() {
     let (_dir, root, paths) = temp_workspace();
     let file = root.join("a.ts");
     std::fs::write(&file, "x\n").expect("file");
-    let uri = octocode_engine::lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
     let mut graph = graph(&[
         ("target", &["a", "b"]),
         ("importer", &["c", "a"]),
@@ -203,11 +203,13 @@ fn a_page_past_the_end_or_of_another_answer_never_skips_rows() {
     changed.pop();
     let stale = items_payload(&next, "symbols", serde_json::json!(changed), 600);
     assert_eq!(stale["errorCode"], "staleSnapshot", "{stale}");
-    // A page past the end is out of range, not a clamped repeat.
+    // The page number only labels a walk pinned to the rows it has left:
+    // any number serves those rows, never a skip or a repeat.
     let past = requery(&next, json_fixture(r#"{"page": 99}"#));
     let row = items_payload(&past, "symbols", serde_json::json!(items), 600);
-    assert_eq!(row["pagination"]["outOfRange"], true, "{row}");
-    assert_eq!(row["matches"], serde_json::json!([]), "{row}");
+    let resumed = items_payload(&next, "symbols", serde_json::json!(items), 600);
+    assert_eq!(row["matches"], resumed["matches"], "{row}");
+    assert_eq!(row["pagination"], resumed["pagination"], "{row}");
 }
 
 /// A later page whose snapshot is another answer's is a stale snapshot with
@@ -280,9 +282,6 @@ fn caller_pages_fill_the_budget_with_compact_rows() {
     for call in 0.. {
         assert!(call < 100, "the walk must end");
         let row = with_next(&q, call_items_payload(&q, &items, None, budget, &paths));
-        let chars = octocode_engine::json_size::utf16_units(&row["files"]).unwrap_or(0);
-        assert!(chars <= budget, "page {call} is {chars} chars");
-        fills.push(chars);
         seen.extend(
             row["files"]
                 .as_array()
@@ -291,6 +290,14 @@ fn caller_pages_fill_the_budget_with_compact_rows() {
                 .flat_map(|file| file["matches"].as_array().into_iter().flatten())
                 .map(|call| call["symbolName"].as_str().expect("name").to_owned()),
         );
+        let mut stated = row.as_object().expect("row object").clone();
+        octocode_runtime_base::response::hoist::apply_on(
+            octocode_runtime_base::id::ToolId::LspSearch,
+            &mut stated,
+        );
+        let chars = octocode_engine::json_size::utf16_units(&stated["files"]).unwrap_or(0);
+        assert!(chars <= budget, "page {call} is {chars} chars");
+        fills.push(chars);
         let Some(next) = row.pointer("/next/nextPage/input/queries/0") else {
             break;
         };

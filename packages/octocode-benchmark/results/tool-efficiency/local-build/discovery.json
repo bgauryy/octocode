@@ -1,0 +1,62 @@
+[
+  {
+    "summaries": [
+      1164,
+      278
+    ],
+    "discovery": [
+      566,
+      128
+    ],
+    "instructionsStart": [
+      610,
+      138
+    ],
+    "contracts": [
+      44099,
+      10850
+    ],
+    "guide": [
+      2650,
+      642
+    ],
+    "routes": [
+      684,
+      140
+    ],
+    "catalog": {
+      "structureSearch": "List local paths by name, size, date or type (tree, files)",
+      "artifactSearch": "Find packages: operation:\"search\" + keywords"
+    }
+  },
+  {
+    "summaries": [
+      1247,
+      297
+    ],
+    "discovery": [
+      594,
+      133
+    ],
+    "instructionsStart": [
+      630,
+      142
+    ],
+    "contracts": [
+      43186,
+      10697
+    ],
+    "guide": [
+      4813,
+      1145
+    ],
+    "routes": [
+      732,
+      150
+    ],
+    "catalog": {
+      "structureSearch": "Find paths, syntax or symbols",
+      "artifactSearch": "Packages by ecosystem: operation:\"resolve\" + packageName or operation:\"search\" + keywords"
+    }
+  }
+]

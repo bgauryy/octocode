@@ -51,7 +51,14 @@ fn every_client_config_path_follows_its_documented_location() {
             &format!("{storage}/rooveterinaryinc.roo-cline/settings/mcp_settings.json"),
         ),
         ("vscode-continue", "/h/.continue/mcpServers/octocode.json"),
-        ("zed", "/c/zed/settings.json"),
+        (
+            "zed",
+            if cfg!(windows) {
+                "/as/Zed/settings.json"
+            } else {
+                "/c/zed/settings.json"
+            },
+        ),
         ("opencode", "/c/opencode/opencode.json"),
         ("gemini-cli", "/h/.gemini/settings.json"),
         ("kiro", "/h/.kiro/settings/mcp.json"),
@@ -203,4 +210,17 @@ fn a_stdio_client_has_only_its_user_file() {
     assert_eq!(client.server_keys(), ["mcpServers", "octocode"]);
     assert!(!client.config_dir_overridden());
     assert_eq!((client.home)(&dirs(None)), PathBuf::from("/c/example.json"));
+}
+
+#[test]
+fn zed_uses_appdata_on_windows_and_xdg_config_on_unix() {
+    let d = dirs(None);
+    assert_eq!(
+        zed_settings_path(&d, true),
+        PathBuf::from("/as/Zed/settings.json")
+    );
+    assert_eq!(
+        zed_settings_path(&d, false),
+        PathBuf::from("/c/zed/settings.json")
+    );
 }

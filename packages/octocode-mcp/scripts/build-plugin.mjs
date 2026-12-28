@@ -63,7 +63,7 @@ export function buildPlugin({ packageRoot, label, writeHostFiles }) {
     mcpServer: {
       type: 'stdio',
       command: 'npx',
-      args: ['-y', `octocode-mcp@${mcp.version}`],
+      args: ['-y', `@octocodeai/octocode-mcp@${mcp.version}`],
       env: { [LOCAL_TOOLS_ENV]: 'true' },
     },
   });

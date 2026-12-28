@@ -1,6 +1,6 @@
-//! Every lead astSearch hands out validates against the contract and runs
+//! Every lead structureSearch hands out validates against the contract and runs
 //! without an error: a hint that loops into another error is a bug.
-use super::{AstSearchQuery, execute_ast};
+use super::{CodeShape, execute_ast};
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_runtime_base::test_support::{Fixture, simple_policy};
 use octocode_test_support::json_fixture;
@@ -10,7 +10,7 @@ fn leads(out: &Value) -> Vec<(String, Value)> {
     octocode_runtime_base::test_support::checks::leads(out)
         .into_iter()
         .filter_map(|lead| {
-            if lead.tool == "astSearch" {
+            if lead.tool == "structureSearch" {
                 Some((lead.name, lead.query))
             } else {
                 octocode_runtime_base::contracts::validate_saved(&lead.tool, lead.query)
@@ -24,22 +24,21 @@ fn leads(out: &Value) -> Vec<(String, Value)> {
 /// Runs `row`, then follows every lead it names (and theirs) to `depth`,
 /// asserting each validates and succeeds. Returns the calls it ran.
 fn follow(root: &std::path::Path, row: Value, depth: usize) -> usize {
-    let (paths, security) = simple_policy(root);
+    let (paths, _) = simple_policy(root);
     let mut pending = vec![("start".to_owned(), json!({"queries":[row]}))];
     let mut ran = 0;
     for _ in 0..=depth {
         let mut next_pending = Vec::new();
         for (name, input) in pending.drain(..) {
-            octocode_runtime_base::contracts::validate_saved("astSearch", input.clone())
+            octocode_runtime_base::contracts::validate_saved("structureSearch", input.clone())
                 .unwrap_or_else(|error| panic!("lead {name} invalid {input}: {:?}", error.issues));
             for row in input["queries"].as_array().expect("rows") {
-                let query: AstSearchQuery = serde_json::from_value(row.clone()).expect("typed row");
+                let query: CodeShape = serde_json::from_value(row.clone()).expect("typed row");
                 ran += 1;
                 match execute_ast(
                     octocode_runtime_base::test_support::BUILD_IDENTITY,
                     &query,
                     &paths,
-                    &security,
                     &NeverCancel,
                     None,
                 ) {
@@ -89,8 +88,8 @@ fn per_file_inference_covers_more_grammars_than_a_repair_batch() {
     ] {
         std::fs::write(root.0.join(name), source).expect("source");
     }
-    let (paths, security) = simple_policy(&root.0);
-    let query: AstSearchQuery = serde_json::from_value(
+    let (paths, _) = simple_policy(&root.0);
+    let query: CodeShape = serde_json::from_value(
         json!({"operation":"match","path":root.0,"rule":{"pattern":"hit($A)"}}),
     )
     .expect("row");
@@ -98,7 +97,6 @@ fn per_file_inference_covers_more_grammars_than_a_repair_batch() {
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         &paths,
-        &security,
         &NeverCancel,
         None,
     )
@@ -108,7 +106,7 @@ fn per_file_inference_covers_more_grammars_than_a_repair_batch() {
     assert!(out["next"].get("repair").is_none(), "{out}");
 }
 
-/// A battery of real astSearch calls: every lead any of them hands out (page,
+/// A battery of real structureSearch calls: every lead any of them hands out (page,
 /// scan, capture, syntax-tree and text leads, to three hops) validates and
 /// runs without error.
 #[test]
@@ -168,15 +166,14 @@ fn leads_over_skipped_files_validate_and_find_them() {
     assert!(ran >= 2, "the empty call and its lead both ran");
 }
 
-/// Runs one astSearch row and returns its (first) result value.
+/// Runs one structureSearch row and returns its (first) result value.
 fn run(root: &std::path::Path, row: Value) -> Value {
-    let (paths, security) = simple_policy(root);
-    let query: AstSearchQuery = serde_json::from_value(row).expect("typed row");
+    let (paths, _) = simple_policy(root);
+    let query: CodeShape = serde_json::from_value(row).expect("typed row");
     execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         &paths,
-        &security,
         &NeverCancel,
         None,
     )
@@ -281,11 +278,10 @@ fn other() -> u8 { 1 }
     );
     assert_eq!(out["status"], "empty", "{out}");
     assert!(out["next"].get("viewSyntax").is_none(), "{out}");
-    let broaden = &octocode_runtime_base::test_support::checks::related_call(
-        &out,
-        "astSearch",
-        |_| true,
-    )["input"]["queries"][0];
+    let broaden =
+        &octocode_runtime_base::test_support::checks::related_call(&out, "structureSearch", |_| {
+            true
+        })["input"]["queries"][0];
     assert_eq!(
         broaden["rule"],
         json_fixture(r#"{"kind": "function_item"}"#),
@@ -309,10 +305,11 @@ fn an_empty_declaration_match_leads_to_a_tree_of_that_kind() {
         json!({"operation":"match","path":root.0,"rule":{"pattern":"fn $N() -> u128 { $$$ }"}}),
     );
     assert_eq!(out["status"], "empty", "{out}");
-    let tree =
-        &octocode_runtime_base::test_support::checks::related_call(&out, "astSearch", |input| {
-            input["queries"][0]["operation"] == "syntaxTree"
-        })["input"]["queries"][0];
+    let tree = &octocode_runtime_base::test_support::checks::related_call(
+        &out,
+        "structureSearch",
+        |input| input["queries"][0]["operation"] == "syntaxTree",
+    )["input"]["queries"][0];
     assert!(
         tree["path"]
             .as_str()
@@ -342,7 +339,7 @@ fn a_match_with_hits_counts_its_skipped_paths_and_an_empty_one_leads_to_them() {
     assert_eq!(empty["status"], "empty", "{empty}");
     let lead = &super::test_rows::skipped_call(&empty)
         .unwrap_or_else(|| panic!("missing skipped-scope lead: {empty}"));
-    assert_eq!(lead["tool"], "astSearch", "{empty}");
+    assert_eq!(lead["tool"], "structureSearch", "{empty}");
     let retry = &lead["input"]["queries"][0];
     assert_eq!(retry["defaultExcludes"], json!(false), "{empty}");
     let found = run(&root.0, retry.clone());
@@ -462,10 +459,11 @@ fn an_empty_match_says_its_lead_walks_everything_the_causes_hide() {
     let warnings = out["hints"].to_string();
     // The hint names the lead as the response carries it: the related[]
     // request, by the flags it sets (related[] rows carry no name).
-    let lead =
-        &octocode_runtime_base::test_support::checks::related_call(&out, "astSearch", |input| {
-            input["queries"][0].get("defaultExcludes").is_some()
-        })["input"]["queries"][0];
+    let lead = &octocode_runtime_base::test_support::checks::related_call(
+        &out,
+        "structureSearch",
+        |input| input["queries"][0].get("defaultExcludes").is_some(),
+    )["input"]["queries"][0];
     let flags = ["includeIgnored", "includeHidden", "defaultExcludes"]
         .into_iter()
         .filter_map(|field| Some(format!("{field}:{}", lead.get(field)?)))
@@ -473,4 +471,45 @@ fn an_empty_match_says_its_lead_walks_everything_the_causes_hide() {
         .join(", ");
     assert!(!flags.is_empty(), "{out}");
     assert!(warnings.contains(&format!("({flags})")), "{flags}: {out}");
+}
+
+/// An empty page's tree lead opens the line a reader compares the pattern
+/// with: the place the page's own note names, else the line of code that
+/// spells the most of the pattern, never a comment that names it first.
+#[test]
+fn an_empty_match_leads_to_the_tree_of_the_line_its_note_names() {
+    let root = Fixture::new();
+    root.write(
+        "a.rs",
+        "/// Runs `take` on a `Pool`, as `Pool::take` says.
+// take(1) is how to take.
+pub struct Pool;
+impl Pool {
+    pub fn take(&self, n: u32) -> u32 { n }
+}
+fn caller(pool: &Pool) -> u32 {
+    pool.take(3)
+}
+",
+    );
+    let line = |row: Value| {
+        let out = run(&root.0, row);
+        assert_eq!(out["status"], "empty", "{out}");
+        let (_, call) = leads(&out)
+            .into_iter()
+            .find(|(_, call)| call["queries"][0]["operation"] == "syntaxTree")
+            .unwrap_or_else(|| panic!("a tree: {out}"));
+        (call["queries"][0]["line"].as_u64(), out)
+    };
+    for path in [root.0.clone(), root.0.join("a.rs")] {
+        let query =
+            |pattern: &str| json!({"operation":"match","path":path,"rule":{"pattern":pattern}});
+        // The note counts the call with a receiver, at line 8.
+        let (tree, out) = line(query("take($A)"));
+        assert_eq!(tree, Some(8), "{out}");
+        assert!(out["hints"].to_string().contains('8'), "{out}");
+        // No longer spelling: the first line of code that spells it.
+        let (tree, out) = line(query("take($A, $B)"));
+        assert_eq!(tree, Some(5), "{out}");
+    }
 }

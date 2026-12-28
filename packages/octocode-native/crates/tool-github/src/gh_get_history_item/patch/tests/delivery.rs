@@ -99,7 +99,7 @@ fn binary_files_are_reported_once_and_never_block_the_cursor() {
         file("b.rs", &"b".repeat(10)),
         json_fixture(r#"{"filename": "tail.bin", "status": "added"}"#),
     ];
-    let (calls, patches, patchless) = follow_commit_page(&files, Some(page_for_window(1)));
+    let (calls, patches, patchless) = follow_commit_page(&files, Some(1));
     assert_eq!(calls, 20);
     assert_eq!(patchless, ["logo.png", "tail.bin"]);
     assert_eq!(patches["a.rs"], "a".repeat(10));
@@ -151,11 +151,8 @@ fn an_empty_file_is_a_complete_change() {
     )
     .compact();
     let row = &page.rows[0];
-    assert_eq!(
-        (row["additions"].clone(), row["deletions"].clone()),
-        (json!(0), json!(0)),
-        "{row}"
-    );
+    // Its counts (0/0) are evidence: GitHub sent them and an empty patch.
+    assert_eq!(row["change"], "A +0 -0", "{row}");
     for flag in ["isPartial", "terminalLimit", "patchUnavailable"] {
         assert!(row.get(flag).is_none(), "{flag}: {row}");
     }
@@ -204,7 +201,10 @@ fn patch_pages_emit_no_placeholder_rows_and_compact_headers() {
     ];
     let page = shape_patch_page(
         files.clone(),
-        &with_window(patch_request(json_fixture(r#"{"offset": 0}"#)), 10),
+        &with_window(
+            patch_request(json_fixture(r#"{"offset": 0}"#)),
+            header(&files[0]) + 10,
+        ),
     );
     assert_eq!(page.rows.len(), 1, "{:?}", page.rows);
     assert_eq!(page.unfinished, ["b.rs", "c.rs"]);
@@ -214,9 +214,12 @@ fn patch_pages_emit_no_placeholder_rows_and_compact_headers() {
     let _ = shape_pr_files(
         &mut row,
         &mut pagination,
-        files,
+        files.clone(),
         WindowState::COMPLETE,
-        &with_window(patch_request(json_fixture(r#"{"offset": 0}"#)), 15),
+        &with_window(
+            patch_request(json_fixture(r#"{"offset": 0}"#)),
+            header(&files[0]) + 15,
+        ),
         true,
         None,
     );
@@ -228,9 +231,7 @@ fn patch_pages_emit_no_placeholder_rows_and_compact_headers() {
             r#"[
                 {
                     "path": "a.rs",
-                    "status": "modified",
-                    "additions": 2,
-                    "deletions": 1,
+                    "change": "M +2 -1",
                     "patch": "AAAAAAAAAA"
                 }
             ]"#
@@ -239,7 +240,7 @@ fn patch_pages_emit_no_placeholder_rows_and_compact_headers() {
     assert_eq!(pagination["patches"]["nextOffset"], 10);
 }
 
-/// Commit rows use the PR header (`path`, `status`, `additions`, `deletions`), and a
+/// Commit rows use the PR header (`path`, `change`), and a
 /// commit's `files` scope takes paths and globs like a PR's.
 #[test]
 fn commit_rows_are_compact_and_files_scope_them() {
@@ -262,9 +263,7 @@ fn commit_rows_are_compact_and_files_scope_them() {
         vec![json_fixture(
             r#"{
                 "path": "src/a.rs",
-                "status": "added",
-                "additions": 3,
-                "deletions": 0,
+                "change": "A +3 -0",
                 "patch": "+a"
             }"#
         )]

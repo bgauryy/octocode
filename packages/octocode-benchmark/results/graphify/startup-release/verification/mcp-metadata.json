@@ -1,0 +1,76 @@
+{
+  "package": {
+    "before": "ba9fb6c7efe2a5f8e9cadcea25305375300cba36f1335baeb19ef1da49c2d784",
+    "after": "85270cc080233312bf8482f783752f38a4ef605dea679c45be277540c3f8b653"
+  },
+  "native": {
+    "before": "59457c54af74e1e431cf320c52a7cd3d6ef90e838f3453161232abc2b2a079f5",
+    "after": "3cb6f58d61a8880a33e1f55a7848422c81a5c8acad7f36a74085b4882f090d10"
+  },
+  "inputs": {
+    "files": 55,
+    "sha256": "08f5a45cc586e55c5ecbf29ecd475f1ded52901a53f928f29de7bc10e1f5f0ce"
+  },
+  "versions": {
+    "mcp": "2.4.1",
+    "tiktoken": "0.14.0",
+    "graphifyy": "0.9.137"
+  },
+  "prompts": {
+    "q1": "how does authentication work",
+    "q2": "what is the main entry point",
+    "q3": "how are errors handled",
+    "q4": "what connects the data layer to the api",
+    "q5": "what are the core abstractions",
+    "lookup": "solve_dependencies",
+    "about": "solve_dependencies",
+    "callers": "solve_dependencies"
+  },
+  "server_usage": {
+    "before": {
+      "exit": 0,
+      "user_s": 1.48,
+      "system_s": 0.27,
+      "max_rss_bytes": 167854080
+    },
+    "after": {
+      "exit": 0,
+      "user_s": 1.47,
+      "system_s": 0.31,
+      "max_rss_bytes": 180158464
+    },
+    "graphify": {
+      "exit": 0,
+      "user_s": 1.82,
+      "system_s": 0.24,
+      "max_rss_bytes": 111951872
+    }
+  },
+  "startup_ms": {
+    "before": 204.336,
+    "after": 161.996,
+    "graphify": 3748.61
+  },
+  "caller_sites": [
+    [
+      "fastapi/dependencies/utils.py",
+      816
+    ],
+    [
+      "fastapi/routing.py",
+      536
+    ],
+    [
+      "fastapi/routing.py",
+      855
+    ],
+    [
+      "fastapi/routing.py",
+      2555
+    ],
+    [
+      "fastapi/routing.py",
+      2942
+    ]
+  ]
+}

@@ -176,7 +176,10 @@ async fn a_go_walk_past_the_deadline_names_the_walk() {
     assert_eq!(error.code, ErrorCode::Timeout);
     assert!(error.message.contains("page 2 of 3"), "{error:?}");
     assert!(
-        error.hints.iter().any(|hint| hint.contains("nextPage")),
+        error
+            .hints
+            .iter()
+            .any(|hint| hint.contains("next cursor") && !hint.contains("nextPage")),
         "{error:?}"
     );
     // A page read by its own cursor is one request: the plain timeout.

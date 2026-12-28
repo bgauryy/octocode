@@ -4,7 +4,7 @@
 // (../contract.generated.d.ts); these types describe what this package derives and saves from them.
 import type { Load } from '../loads.ts';
 import type { BytesEvidence, BytesMethod } from './package-bytes.ts';
-import type { Relation } from '../relations.ts';
+import type { Observation } from '../relations.ts';
 
 /** Graph binding confidence, as graphQuery states it. */
 export type Confidence = 'high' | 'medium' | 'low';
@@ -191,7 +191,14 @@ export interface WorkspaceExternals {
 }
 
 export interface Coverage extends Partial {
+  /** When LSP was requested: `unavailable` if no probe was answered, `partial` if some were not (lsp.ts markCoverage). */
+  lsp?: 'unavailable' | 'partial';
+  scopes?: string[];
   bindingScope?: 'repository' | 'partitioned';
+  /** true when `--prod` excluded test, benchmark and fixture files from ingestion. */
+  prod?: boolean;
+  /** Maximum root-relative directory depth included when `--max-depth` was set. */
+  maxDepth?: number;
   files: number;
   imports: number;
   calls: number;
@@ -263,6 +270,8 @@ export interface Chunk {
 
 /** A chunk as data.json records it. */
 export interface ChunkRow extends Chunk {
+  /** The native query pin for retained snapshots. Frozen copies have no reusable path. */
+  native?: { path: string; graph: string };
   built: boolean;
 }
 
@@ -393,6 +402,16 @@ export interface CallStats {
   total?: number;
   scope?: string;
   unanswered?: UnansweredProbe[];
+  /** Languages whose probing stopped after the first batch failed systemically (lsp.ts systemicReason). */
+  stopped?: StoppedLanguage[];
+}
+
+/** A language the LSP pass stopped probing: why, how many probes it skipped, and what to do. */
+export interface StoppedLanguage {
+  language: string;
+  reason: string;
+  skipped: number;
+  action: string;
 }
 
 export interface Verification {
@@ -411,7 +430,7 @@ export interface Enrichment {
   baseSha256: string;
   kinds: string[];
   providers: Record<string, unknown>[];
-  relations: Relation[];
+  relations: Observation[];
 }
 
 /** The stitched data.json (and stitched.json, its checkpoint before LSP, checks and final metrics). */
@@ -423,7 +442,7 @@ export interface GraphData extends Omit<
   hubFiles?: string[];
   chunks?: ChunkRow[];
   /** Delivery groups over the shared semantic snapshot, not independent graphs. */
-  exportPartitions?: Pick<Chunk, 'id' | 'path' | 'files'>[];
+  exportPartitions?: Pick<Chunk, 'id' | 'path' | 'files' | 'exclude'>[];
   uncoveredFiles?: string[];
   legends?: Record<string, string[]>;
   callStats?: CallStats;
@@ -452,8 +471,18 @@ export type LspMode = 'smart' | 'all' | 'off';
 export interface RunOptions {
   jobs: number;
   ingestJobs: number;
+  /** Disjoint directories relative to the repository. Absent for a normal build. */
+  scopes?: string[];
+  /** Refuse an oversized source inventory before starting native graph ingestion. */
+  maxFiles?: number;
+  /** Maximum root-relative directory depth to include (1 = top-level files, 2 = one subdir deep). */
+  maxDepth?: number;
   lsp: LspMode;
   whole: boolean;
+  /** true: build each package partition as its own parallel native snapshot (stitched across packages). */
+  partitioned?: boolean;
+  /** true: exclude conventional test, benchmark and fixture directories and files before ingestion. */
+  prod?: boolean;
   exclude: string[];
   /** A single source file, relative to the root, when the input was a file. */
   file?: string;

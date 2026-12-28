@@ -7,7 +7,7 @@ use serde_json::json;
 fn payload_and_tool_errors_share_failure_classification() {
     for code in [
         ErrorCode::ClassificationRateLimited,
-        ErrorCode::ClassificationProviderError,
+        ErrorCode::ClassificationProviderUnavailable,
         ErrorCode::NotFound,
     ] {
         let payload = DomainResult::payload(json!({"errorCode":code}), Some("error"));
@@ -145,9 +145,9 @@ fn typed_shape_mismatch_is_invalid_input_for_every_local_tool() {
         (ToolId::LocalSearch, json!({"path": path, "matchString": 5})),
         (
             ToolId::StructureSearch,
-            json!({"operation": "syntaxTree", "path": path}),
+            json!({"operation": "tree", "path": 5}),
         ),
-        (ToolId::AstSearch, json!({"path": path})),
+        (ToolId::StructureSearch, json!({"path": path})),
     ] {
         let row = execute_local(
             tool,
@@ -163,6 +163,8 @@ fn typed_shape_mismatch_is_invalid_input_for_every_local_tool() {
                 clasify: false,
                 graph_rows: None,
                 graph_snapshots: None,
+                local_index: None,
+                saved_outlines: None,
             },
         )
         .unwrap_or_else(|_| panic!("{tool} returns a row"));
@@ -209,6 +211,8 @@ fn a_non_local_tool_is_a_routing_error() {
                 clasify: false,
                 graph_rows: None,
                 graph_snapshots: None,
+                local_index: None,
+                saved_outlines: None,
             },
         );
         assert!(

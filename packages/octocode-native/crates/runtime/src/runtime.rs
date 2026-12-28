@@ -12,6 +12,6 @@ mod maintenance;
 mod row_indices;
 pub(crate) mod tool_output;
 
-pub use auth::{AuthStatus, LoginPlan, LoginTarget, Verification};
-pub use engine::{Channel, HostOptions, RuntimeError, ToolRuntime};
+pub use auth::{AuthStatus, LoginPlan, LoginTarget, SignedInHost, Verification, clean_actor_label};
+pub use engine::{Channel, HostLifetime, HostOptions, RuntimeError, ToolRuntime};
 pub use octocode_runtime_base::response::result::ErrorClass;

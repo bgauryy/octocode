@@ -223,10 +223,18 @@ async fn gh_full_content_pages_stay_under_the_configured_window_and_cover_the_fi
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let text = source_with_comments_and_blank_lines();
     let total = text.lines().count();
-    for window in [support::FIXTURE_LIMITS.auto_page_chars, 40_000] {
+    let row = json!({"owner":"a","repo":"b","path":"src/big.rs","ref":sha,"view":"content"});
+    let shared = json!({"owner":"a","repo":"b","ref":sha,
+        "queries":[{"path":"src/big.rs","view":"content"}]});
+    for (window, start) in [
+        (
+            support::FIXTURE_LIMITS.auto_page_chars,
+            support::envelope(row),
+        ),
+        (support::FIXTURE_LIMITS.auto_page_chars, shared.clone()),
+        (40_000, shared),
+    ] {
         let (_server, _workspace, runtime) = big_file_runtime(&text, sha, window).await;
-        let start =
-            support::envelope(json!({"owner":"a","repo":"b","path":"src/big.rs","ref":sha,}));
         let walk = support::walk(&runtime, "ghGetFileContent", start, |output| {
             // Per-call provider metadata rides outside the page measure.
             let chars =
@@ -252,16 +260,20 @@ async fn gh_full_content_pages_stay_under_the_configured_window_and_cover_the_fi
         })
         .await;
         assert!(walk.queries.len() > 1, "one page held the whole file");
+        // The walk is one window over the whole file: the numbers it skips
+        // are its empty lines.
+        let lines = support::window_lines(walk.rows.iter().map(String::as_str), Some(1..=total));
+        let numbers = lines.iter().map(|(number, _)| *number).collect::<Vec<_>>();
+        assert_eq!(
+            numbers,
+            (1..=total).collect::<Vec<_>>(),
+            "every line once, in order, at window {window}"
+        );
         let mut joined = String::new();
-        for (index, record) in walk.rows.iter().enumerate() {
-            let (number, line) = record
-                .split_once('\t')
-                .unwrap_or_else(|| panic!("unnumbered record {record:?}"));
-            assert_eq!(number.parse::<usize>().ok(), Some(index + 1), "{record:?}");
+        for (_, line) in &lines {
             joined.push_str(line);
             joined.push('\n');
         }
-        assert_eq!(walk.rows.len(), total, "every line once at window {window}");
         assert!(joined == text, "byte-for-byte source at window {window}");
         for continuation in &walk.queries[1..] {
             support::assert_cursor_only(continuation);

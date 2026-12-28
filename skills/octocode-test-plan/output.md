@@ -46,4 +46,4 @@ Judgment checks the script cannot make:
 - Setup names variables without secrets; fixtures, dependencies and cleanup are explicit; cases do not duplicate the same risk at the same level.
 - Success criteria cover P0, regressions and evidence; an executor with only the plan/repository can run case one.
 
-After delivery, follow the [HTML offer](references/presentation.md#html-delivery). Use [report commands](references/report-output.md#render-and-retrieve) for accepted rendering or `--manifest` discovery with [render-report.mjs](scripts/render-report.mjs).
+[Validate the final report](references/report-output.md#render-and-retrieve). Use [HTML](references/presentation.md#html-delivery) on request or acceptance. [Renderer](scripts/render-report.mjs) also supports `--manifest`.

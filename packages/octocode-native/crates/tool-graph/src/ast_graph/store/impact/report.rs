@@ -192,28 +192,34 @@ pub(super) fn impact_row(
     if r.package_depth > 0 {
         row["packageDistance"] = json!(r.package_depth);
     }
-    let via = match r.via {
-        Some(Via {
-            from: member,
-            kind: EdgeKind::Contains,
-            detail: NONE,
-            ..
-        }) if t.nodes[member as usize].kind == NodeKind::Symbol
-            && t.nodes[member as usize].file == id =>
+    let mut via = r.via;
+    let mut guard = 0usize;
+    while let Some(Via {
+        from: member,
+        kind: EdgeKind::Contains,
+        detail: NONE,
+        ..
+    }) = via
+    {
+        if guard >= reach.len()
+            || t.nodes[member as usize].kind != NodeKind::Symbol
+            || t.nodes[member as usize].file != id
         {
-            reach[member as usize]
-                .and_then(|member| member.via)
-                .or(r.via)
+            break;
         }
-        via => via,
-    };
+        let Some(next) = reach[member as usize].and_then(|member| member.via) else {
+            break;
+        };
+        via = Some(next);
+        guard += 1;
+    }
+    // The edge that reached a row, as every graphQuery row states it: its
+    // kind in `edge` and its detail in `via`. A changed file (risk changed)
+    // and a file a changed config manifest reached (`config`) state none.
     match via {
         None => {
             if let Some((_, config)) = r.config.and_then(|index| global.get(index)) {
-                row["via"] = json!("config");
                 row["config"] = json!(config);
-            } else {
-                row["via"] = json!("changed");
             }
         }
         Some(Via {
@@ -226,11 +232,10 @@ pub(super) fn impact_row(
                 row["edgeLine"] = json!(line);
             }
             row["from"] = json!(key(from));
-            row["via"] = json!(if detail == NONE {
-                kind.as_str().to_owned()
-            } else {
-                format!("{}:{}", kind.as_str(), t.str(detail))
-            });
+            row["edge"] = json!(kind.as_str());
+            if detail != NONE {
+                row["via"] = json!(t.str(detail));
+            }
         }
     }
     if r.types_only {

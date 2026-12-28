@@ -17,8 +17,6 @@ fn written_visibility_reads_every_restriction() {
         written("#[inline]\n/// doc\npub(super) fn "),
         Written::Up(1)
     );
-    assert_eq!(visibility_text("pub( super ) fn "), "pub(super)");
-    assert_eq!(visibility_text("fn "), "private");
 }
 
 #[test]

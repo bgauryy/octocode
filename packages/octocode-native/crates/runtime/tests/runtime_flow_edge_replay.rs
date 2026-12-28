@@ -67,10 +67,7 @@ async fn emitted_local_calls_are_strict_and_replay_without_input_rewriting() {
     }
     let runtime = workspace.runtime(&[]);
     let seeds = [
-        (
-            "localSearch",
-            json_fixture(r#"{"path": "src", "matchString": ["helper"]}"#),
-        ),
+        ("localSearch", json!({"rgCommand": "rg -i helper src"})),
         (
             "structureSearch",
             json_fixture(r#"{"operation": "files", "path": "src"}"#),
@@ -80,11 +77,11 @@ async fn emitted_local_calls_are_strict_and_replay_without_input_rewriting() {
             json_fixture(r#"{"operation": "tree", "path": "src/lib.rs"}"#),
         ),
         (
-            "astSearch",
+            "structureSearch",
             json_fixture(r#"{"operation": "syntaxTree", "path": "src/lib.rs"}"#),
         ),
         (
-            "astSearch",
+            "structureSearch",
             json_fixture(
                 r#"{
                     "operation": "match",
@@ -94,7 +91,7 @@ async fn emitted_local_calls_are_strict_and_replay_without_input_rewriting() {
             ),
         ),
         (
-            "astSearch",
+            "structureSearch",
             json_fixture(
                 r#"{
                     "operation": "symbols",

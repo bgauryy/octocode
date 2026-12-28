@@ -1,9 +1,10 @@
 //! `materialize`: write a listing's whole selection under the Octocode home.
 use super::*;
-use octocode_tools_shared::gh_git::blobs::BlobSource;
+use crate::gh_git::blobs::BlobSource;
 use std::path::{Path, PathBuf};
 
 mod blobs;
+mod links;
 mod snapshot;
 use blobs::{Blobs, Fetched, wave_len};
 use snapshot::{FileIdentity, Store};
@@ -21,6 +22,7 @@ pub(super) async fn materialize_page(
     scope: &Scope,
     commit_sha: &str,
     selection: &[TreeEntry],
+    unwritten: &[String],
     home: &Path,
     blobs: Option<&BlobSource>,
     context: &RequestContext,
@@ -39,19 +41,29 @@ pub(super) async fn materialize_page(
     let Some(outcome) =
         materialize_tree(provider, &snapshot, selection, offset, &scope.path, context).await?
     else {
+        // Nothing selected to write, yet folders below the depth may hold
+        // what the globs keep: the row still says they were not written.
+        if offset == 0 && !unwritten.is_empty() {
+            value["calls"]["expandDepth"] = expand_depth(query, scope, commit_sha, &unwritten[0])?;
+            octocode_runtime_base::response::paging::mark_partial(
+                value,
+                octocode_runtime_base::response::paging::PartialReason::MaterializeDepth,
+                &[],
+            );
+        }
         return Ok(None);
     };
-    // A read that failed leaves text unwritten: repeating the materialize
-    // from this call's own offset reads it again (what the snapshot already
-    // holds is not read twice).
+    // Always advance unfinished walks. A fresh request can also offer one
+    // replay for transient reads. Its explicit offset (even zero) keeps
+    // another failure from issuing the same cursor indefinitely.
+    let replay = outcome.retryable && query.materialize_offset.is_none();
     let resume = outcome
         .next_offset
-        .or_else(|| outcome.retryable.then_some(offset))
+        .or_else(|| replay.then_some(offset))
         .map(|offset| MaterializeResume { offset });
     // Folders at the listing's depth are listed, not written: `location.skipped`
     // names each (`<path>/`), so a local search below them is not mistaken
     // for absence, and `expandDepth` writes them.
-    let unwritten = unwritten_folders(selection, scope);
     if let Some(first) = unwritten.first() {
         value["calls"]["expandDepth"] = expand_depth(query, scope, commit_sha, first)?;
     }
@@ -61,7 +73,11 @@ pub(super) async fn materialize_page(
             .as_object_mut()
             .map(|location| location.entry("skipped").or_insert_with(|| json!([])));
         if let Some(Value::Array(skipped)) = skipped {
-            skipped.extend(unwritten.iter().map(|folder| json!(format!("{folder}/"))));
+            skipped.extend(
+                unwritten
+                    .iter()
+                    .map(|folder| json!(format!("{}/", relative(folder, &scope.path)))),
+            );
         }
     }
     // The checkout is complete when this listing wrote everything it can name
@@ -84,19 +100,6 @@ pub(super) async fn materialize_page(
     Ok(resume)
 }
 
-/// Listed folders at the listing's depth: their contents were not listed,
-/// so a materialize did not write them.
-pub(super) fn unwritten_folders<'a>(entries: &'a [TreeEntry], scope: &Scope) -> Vec<&'a str> {
-    entries
-        .iter()
-        .filter(|entry| {
-            entry.kind == EntryKind::Dir
-                && relative(&entry.path, &scope.path).split('/').count() >= scope.depth
-        })
-        .map(|entry| entry.path.as_str())
-        .collect()
-}
-
 /// The materialize that writes what a depth-bounded one left out: the same
 /// listing at the deepest `maxDepth`, from its first page, pinned to the
 /// commit; at that depth already, the first unwritten folder itself.
@@ -115,7 +118,7 @@ pub(super) fn expand_depth(
             )?),
             ..query.clone()
         },
-        &["page", "materializeOffset"],
+        &["rowOffset", "materializeOffset"],
     );
     let deepest = max_listing_depth();
     next["maxDepth"] = json!(deepest);
@@ -133,7 +136,7 @@ pub(super) struct MaterializeResume {
 }
 
 /// A materialized checkout that misses files the listing names leaves the
-/// row partial until `next.continueMaterialize` writes the rest.
+/// row partial even when there is no further work to offer.
 pub(super) fn mark_materialize_partial(value: &mut Value) {
     if value.get("location").is_none() {
         return;
@@ -168,6 +171,7 @@ pub(super) fn state_checkout_partial_once(value: &mut Value) {
     }
 }
 
+#[derive(Debug)]
 pub(super) struct MaterializeOutcome {
     pub(super) location: Value,
     pub(super) next_offset: Option<usize>,
@@ -192,7 +196,7 @@ pub(super) struct Snapshot<'a> {
 /// a layout change never shares a path with another writer's files. A `v4`
 /// snapshot may hold a link's target bytes under the link's name (its walk
 /// read a link the Contents API types `file`), so none is read again.
-pub(super) const MATERIALIZE_LAYOUT: [&str; 3] = ["tmp", "materialize", "v5"];
+pub(super) const MATERIALIZE_LAYOUT: [&str; 3] = ["tmp", "materialize", "trees"];
 
 /// How deep each snapshot sits under [`materialize_root`]:
 /// `owner/repo/commit`.
@@ -204,6 +208,63 @@ pub fn materialize_root(home: &Path) -> PathBuf {
     MATERIALIZE_LAYOUT
         .iter()
         .fold(home.to_path_buf(), |path, segment| path.join(segment))
+}
+
+/// Offer a bounded local copy to the provider for verification against
+/// its own authenticated tree. A missing or modified copy is a normal miss.
+pub async fn reuse_snapshot(
+    home: &Path,
+    provider: &GitHubProvider,
+    group: &octocode_github::FilesAtCommit<'_>,
+    context: &RequestContext,
+    memo: &octocode_github::RefMemo,
+) -> Vec<String> {
+    use octocode_runtime_base::private_file::{BeneathDir, read_limited};
+    let mut reused = Vec::new();
+    if !octocode_github::is_full_sha(group.commit)
+        || [group.owner, group.repo]
+            .iter()
+            .any(|s| !crate::gh_shared::is_repo_relative(s) || s.contains('/'))
+    {
+        return reused;
+    }
+    let root = materialize_root(home)
+        .join(group.owner)
+        .join(group.repo)
+        .join(group.commit);
+    for path in group.paths {
+        if !crate::gh_shared::is_repo_relative(path)
+            || provider.has_pinned_body(group.owner, group.repo, path, group.commit, context)
+            || context.budget.check().is_err()
+        {
+            continue;
+        }
+        let file = root.join(path);
+        let boundary = home.to_owned();
+        let limit = context.budget.max_body_bytes as u64;
+        let Ok(Some(text)) = tokio::task::spawn_blocking(move || {
+            let dir = BeneathDir::open(&boundary, file.parent()?).ok()?;
+            let source = dir.open_file(file.file_name()?).ok()?;
+            String::from_utf8(read_limited(source, limit).ok()?).ok()
+        })
+        .await
+        else {
+            continue;
+        };
+        let request = octocode_github::ContentRequest {
+            owner: group.owner.to_owned(),
+            repo: group.repo.to_owned(),
+            path: path.clone(),
+            reference: Some(group.commit.to_owned()),
+        };
+        if provider
+            .reuse_snapshot_file(&request, text, context, memo)
+            .await
+        {
+            reused.push(path.clone());
+        }
+    }
+    reused
 }
 
 /// Write `entries[offset..]` under the locked, content-verified snapshot,
@@ -273,10 +334,22 @@ pub(super) async fn materialize_tree(
             }
         }
     }
+    let has_more = writer.cursor < entries.len();
+    // A link is judged against the whole selection, once all of it is walked.
+    if !has_more {
+        links::write_links(
+            provider,
+            snapshot,
+            &store,
+            entries,
+            &mut writer.skips,
+            context,
+        )
+        .await?;
+    }
     store
         .record(std::mem::take(&mut writer.recorded), &writer.skips)
         .await?;
-    let has_more = writer.cursor < entries.len();
     let local = if listed.is_empty() {
         root.clone()
     } else {
@@ -292,14 +365,23 @@ pub(super) async fn materialize_tree(
     let mut warnings = writer.skips.warnings();
     warnings.extend(writer.stopped.take());
     if !writer.skips.is_empty() {
-        location["skipped"] = json!(writer.skips.paths());
+        // Named from the listed directory, as the listing names its entries.
+        location["skipped"] = json!(
+            writer
+                .skips
+                .paths()
+                .iter()
+                .map(|path| relative(path, listed))
+                .chain(writer.skips.links.iter().map(|link| link.shown(listed)))
+                .collect::<Vec<_>>()
+        );
     }
     Ok(Some(MaterializeOutcome {
         location,
         next_offset: has_more.then_some(writer.cursor),
         warnings,
         gap: writer.skips.leaves_a_gap(),
-        retryable: !writer.skips.unreadable.is_empty(),
+        retryable: writer.skips.retryable,
     }))
 }
 
@@ -318,12 +400,15 @@ async fn acquire_wave(
     use futures_util::StreamExt as _;
     let mut acquired: Vec<Option<Acquired>> = futures_util::stream::iter(wave)
         .map(|entry| async move {
-            if entry.kind != EntryKind::File {
+            if entry.kind == EntryKind::Dir {
                 return Some(Acquired::NotAFile);
             }
-            // A credential-named file is withheld before any request.
+            // A credential-named file or link is withheld before any request.
             if octocode_runtime_base::policy::discovery::is_sensitive_repository_file(&entry.path) {
                 return Some(Acquired::Withheld);
+            }
+            if entry.kind == EntryKind::Link {
+                return Some(Acquired::NotAFile);
             }
             // Past what this call may read, by its listed size: asking
             // would spend a request on the same refusal.
@@ -331,7 +416,7 @@ async fn acquire_wave(
                 return Some(Acquired::Oversized);
             }
             // A file this snapshot already holds is not read again.
-            if octocode_tools_shared::gh_shared::is_repo_relative(&entry.path)
+            if crate::gh_shared::is_repo_relative(&entry.path)
                 && let Some(identity) = store.kept(snapshot.root, &entry.path).await
             {
                 return Some(Acquired::Kept(identity));
@@ -341,10 +426,17 @@ async fn acquire_wave(
         .buffered(read_concurrency(provider))
         .collect()
         .await;
+    // A link's blob is its text: it comes with the files of its wave, for the
+    // links written once the walk ends.
+    let reads_link = |entry: &TreeEntry, held: &Option<Acquired>| {
+        entry.kind == EntryKind::Link
+            && matches!(held, Some(Acquired::NotAFile))
+            && store.link_text(&entry.path).is_none()
+    };
     let mut wanted: Vec<String> = wave
         .iter()
         .zip(&acquired)
-        .filter(|(_, held)| held.is_none())
+        .filter(|(entry, held)| held.is_none() || reads_link(entry, held))
         .filter_map(|(entry, _)| entry.oid.clone())
         .collect();
     wanted.sort_unstable();
@@ -353,6 +445,13 @@ async fn acquire_wave(
         .wave(snapshot.owner, snapshot.repo, wanted, read_limit)
         .await;
     for (entry, held) in wave.iter().zip(&mut acquired) {
+        if reads_link(entry, held)
+            && let (Ok(fetched), Some(oid)) = (&fetched, &entry.oid)
+            && let Some(Fetched::Bytes(bytes)) = fetched.get(oid)
+            && let Some(text) = link_text(bytes)
+        {
+            store.note_link(entry.path.clone(), text);
+        }
         let (None, Some(oid)) = (&held, &entry.oid) else {
             continue;
         };
@@ -385,7 +484,7 @@ fn git_read(
         resolved_ref: commit.to_owned(),
         blob: Some(oid.to_owned()),
     };
-    octocode_tools_shared::gh_shared::text::admit_read(&read)?;
+    crate::gh_shared::text::admit_read(&read)?;
     Ok(read)
 }
 
@@ -410,7 +509,7 @@ async fn rest_read(
         )
         .await
         .and_then(|read| {
-            octocode_tools_shared::gh_shared::text::admit_read(&read)?;
+            crate::gh_shared::text::admit_read(&read)?;
             Ok(read)
         });
     Acquired::Read(read)

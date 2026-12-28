@@ -40,7 +40,7 @@ async fn a_paged_outside_read_keeps_one_relative_identity_from_cli_to_mcp() {
     for repeats in [100, 500] {
         let long_line = "words 漢🙂 ".repeat(repeats);
         let file = outside.write(relative, format!("first\n{long_line}\nlast\n"));
-        let mut input = json!({"queries":[{"path":file}],"responseChars":budget});
+        let mut input = json!({"queries":[{"path":file,"view":"content"}],"responseChars":budget});
         let mut content = String::new();
         let mut pages = 0;
         loop {
@@ -71,7 +71,12 @@ async fn a_paged_outside_read_keeps_one_relative_identity_from_cli_to_mcp() {
             input = next.clone();
         }
         assert!(pages > 1);
-        assert_eq!(content, format!("1\tfirst\n2\t{long_line}\n3\tlast\n"));
+        assert_eq!(
+            content,
+            octocode_runtime_base::response::numbered::fixture_rows(&format!(
+                "1\tfirst\n2\t{long_line}\n3\tlast\n"
+            ))
+        );
     }
     runtime.close().await;
 }
@@ -100,11 +105,15 @@ async fn local_evidence_paths_name_one_stated_root_on_both_channels() {
             ("structureSearch", json!({"operation":"files","path":scope})),
             (
                 "localSearch",
-                json!({"path":scope,"matchString":["evidence"]}),
+                json!({"rgCommand": format!("rg -i evidence '{}'", scope.display())}),
             ),
-            ("astSearch", json!({"operation":"symbols","path":scope})),
+            (
+                "structureSearch",
+                json!({"operation":"symbols","path":scope}),
+            ),
             ("localFetch", json!({"path":scope.join("lib.rs")})),
         ] {
+            let listing = query["operation"] == "files";
             let input = json!({"queries":[query]});
             let cli = invoke(&runtime, Channel::Cli, tool, input.clone()).await;
             let mcp = invoke(&runtime, Channel::Mcp, tool, input).await;
@@ -125,12 +134,20 @@ async fn local_evidence_paths_name_one_stated_root_on_both_channels() {
                         assert_eq!(path, &json!(expected_file), "{data}");
                     }
                 }
-                // Outside the workspace the listed path is the request's own,
-                // an echo the response drops.
-                "structureSearch" => match data.get("path") {
-                    Some(path) => assert_eq!(path, &json!(prefix), "{data}"),
-                    None => assert!(root.is_some(), "{data}"),
-                },
+                // A listing names no entry from a `path` of its own: it
+                // states none, and every entry is a row path under the
+                // listed folder (outside the workspace, from the row's root).
+                "structureSearch" if listing => {
+                    assert!(data.get("path").is_none(), "{data}");
+                    for path in crate::support::listed_paths(data) {
+                        assert!(
+                            root.is_some()
+                                || prefix == "."
+                                || path.starts_with(&format!("{prefix}/")),
+                            "{path}: {data}"
+                        );
+                    }
+                }
                 _ => assert_eq!(data["files"][0]["path"], expected_file, "{data}"),
             }
             let skipped = data["skippedPaths"]["entries"].as_array();
@@ -144,6 +161,13 @@ async fn local_evidence_paths_name_one_stated_root_on_both_channels() {
                 assert!(!skipped.is_empty(), "{data}");
                 for entry in skipped {
                     let path = entry["path"].as_str().expect("skipped path");
+                    // A listing names what it skipped from its `path`, as
+                    // it names its entries.
+                    let path = match (tool, path) {
+                        ("structureSearch", ".") => prefix.to_owned(),
+                        ("structureSearch", own) => format!("{prefix}/{own}"),
+                        (_, path) => path.to_owned(),
+                    };
                     assert!(
                         path == prefix || path.starts_with(&format!("{prefix}/")),
                         "{entry}"
@@ -179,16 +203,12 @@ async fn saved_local_pages_keep_relative_evidence_and_complete_the_same_scope_on
             let page = invoke(&runtime, channel, "structureSearch", input).await;
             for row in page["results"].as_array().expect("rows") {
                 let data = &row["data"];
-                for group in data["files"].as_array().expect("file groups") {
-                    assert_eq!(group["dir"], "nested/source");
-                    for entry in group["files"].as_array().expect("entries") {
-                        let entry = entry.as_str().expect("entry text");
-                        let name = entry.rsplit_once(" (").map_or(entry, |(name, _)| name);
-                        assert!(
-                            entries.insert(format!("nested/source/{name}")),
-                            "duplicate: {entry}"
-                        );
-                    }
+                // Entries are row paths, under the listed folder; the row
+                // states no path of its own.
+                assert!(data.get("path").is_none(), "{data}");
+                for path in crate::support::listed_paths(data) {
+                    assert!(path.starts_with("nested/source/"), "{path}: {data}");
+                    assert!(entries.insert(path.clone()), "duplicate: {path}");
                 }
                 if let Some(next) = data.get("next").and_then(Value::as_object) {
                     for call in next.values() {
@@ -201,7 +221,8 @@ async fn saved_local_pages_keep_relative_evidence_and_complete_the_same_scope_on
                 pending.push(next.clone());
             }
         }
-        assert!(seen.len() > 2, "walk expansion and saved pages both ran");
+        // `limit` sizes the first page; the rest fills later pages.
+        assert!(seen.len() >= 2, "walk expansion and saved pages both ran");
         assert_eq!(entries, expected);
     }
     runtime.close().await;
@@ -278,7 +299,7 @@ async fn rows_join_their_stated_root_and_emitted_calls_run_unchanged() {
         for (tool, query) in [
             (
                 "localSearch",
-                json!({"path":source,"matchString":["evidence"],"limit":1}),
+                json!({"rgCommand": format!("rg -i evidence '{}'", source.display())}),
             ),
             (
                 "structureSearch",
@@ -286,7 +307,7 @@ async fn rows_join_their_stated_root_and_emitted_calls_run_unchanged() {
             ),
             (
                 "localSearch",
-                json!({"path":source,"matchString":["absent_term_zz"]}),
+                json!({"rgCommand": format!("rg -i absent_term_zz '{}'", source.display())}),
             ),
             ("localFetch", json!({"path":source.join("missing.rs")})),
         ] {
@@ -298,7 +319,11 @@ async fn rows_join_their_stated_root_and_emitted_calls_run_unchanged() {
             for call in emitted_calls(&output) {
                 let target = call["tool"].as_str().expect("call tool");
                 if !inside {
-                    for row in call["input"]["queries"].as_array().into_iter().flatten() {
+                    let run = octocode_runtime_base::contracts::input_as_run(
+                        target,
+                        call["input"].clone(),
+                    );
+                    for row in run["queries"].as_array().into_iter().flatten() {
                         if let Some(path) = row["path"].as_str() {
                             assert!(std::path::Path::new(path).is_absolute(), "{call}");
                         }

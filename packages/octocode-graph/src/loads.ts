@@ -39,6 +39,7 @@ const KINDS: Record<string, Load> = {
   'java-same-package': 'compile',
   'c-include': 'compile',
   'namespace-use': 'compile',
+  'scala-import': 'compile',
   'crate-path': 'compile',
   'rust-include-data': 'data',
 };

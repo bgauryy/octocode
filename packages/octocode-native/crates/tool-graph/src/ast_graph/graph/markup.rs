@@ -3,9 +3,9 @@
 //! the scan counts them and each import of a scanned file is recorded against
 //! that file: a `dependents` answer states it and is never silently empty.
 use super::*;
-use octocode_engine::signatures::markup::{MarkupScripts, markup_scripts};
 use octocode_engine::text::{Decoding, extension_of, read_regular};
 use octocode_engine::types::FileSystemEntry;
+use octocode_syntax::signatures::markup::{MarkupScripts, markup_scripts};
 
 /// The scripts of one walked markup file, read whole within `max_bytes` (the
 /// build's memory bound, as for every scanned source). A file the scan cannot

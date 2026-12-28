@@ -168,11 +168,11 @@ fn plan_3_type_qualified_calls_and_scoped_disambiguation_link() {
         |o| o.confidence = Some("medium".into()),
     );
     assert!(
-        callees.value["rows"]
-            .as_array()
-            .unwrap()
+        crate::ast_graph::test_support::stated_rows(&callees.value)
             .iter()
-            .all(|row| row["confidence"] == "medium")
+            .all(|row| row["confidence"] == "medium"),
+        "{}",
+        callees.value
     );
     let strong = ask(
         dir.0.as_path(),

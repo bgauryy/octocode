@@ -1,10 +1,11 @@
 //! The release tag of a version from the repository's own tag list: the
 //! tags no candidate shape spells (`rel/2.14.1`, `release-1.4.0`), found by
 //! the version they end with. What a tag's prefix names decides whose
-//! release it is: `<name>@` names one package, this one or another;
+//! release it is: `<name>@` and `<name>==` name one package, this one or
+//! another;
 //! `<name>-v`, `<name>_v` and `<dir>/<dir>/v` name another package only when
 //! the repository holds a package of that name; this package's own name
-//! before a `-` or `_` names it; any other prefix (`rel/`, `release-`,
+//! before a `-`, `_` or `/` names it; any other prefix (`rel/`, `release-`,
 //! `log4j-`) names none.
 use super::{ArtifactItem, CheckFailure, ReleaseTag, ReleaseTags, names_version};
 use crate::artifact::TagAbsence;
@@ -58,6 +59,10 @@ pub(crate) enum TagSearch {
         cause: CheckFailure,
         shapes_checked: bool,
     },
+    /// Only a tag that names no package names the version, in a repository
+    /// that may hold several, and its commit does not show it to be this
+    /// package's release: the tag, and what its commit says.
+    Unproven(String),
 }
 
 impl TagSearch {
@@ -65,7 +70,9 @@ impl TagSearch {
     pub(crate) fn found(self) -> Option<ReleaseTag> {
         match self {
             Self::Found(release) | Self::Named { release, .. } => Some(release),
-            Self::Unchecked | Self::Unnamed { .. } | Self::Unlisted { .. } => None,
+            Self::Unchecked | Self::Unnamed { .. } | Self::Unlisted { .. } | Self::Unproven(_) => {
+                None
+            }
         }
     }
 
@@ -114,6 +121,9 @@ impl TagSearch {
                     TagAbsence::Unchecked(cause)
                 });
             }
+            Self::Unproven(said) => {
+                artifact.tag_absence = Some(TagAbsence::Unproven(said.clone()));
+            }
             Self::Unchecked | Self::Found(_) | Self::Unnamed { .. } => {}
         }
     }
@@ -121,21 +131,39 @@ impl TagSearch {
 
 /// The names a package goes by in its repository's tags: the stems its own
 /// candidate tags use ([`super::tag_stems`]), or, for a package that is its
-/// repository, its own and the repository's name; and its directory.
+/// repository, its own and the repository's name; each of them without the
+/// owner's and the repository's name before it (`providers-sqlite` for
+/// `apache-airflow-providers-sqlite` in `apache/airflow`); and its directory.
 pub(super) struct OwnNames {
     keys: Vec<String>,
     directory: Option<String>,
 }
 
 impl OwnNames {
-    pub(super) fn new(repo: &str, package: &str, directory: Option<&str>) -> Self {
+    pub(super) fn new(owner: &str, repo: &str, package: &str, directory: Option<&str>) -> Self {
         let mut names = super::tag_stems(repo, package, directory);
         if names.is_empty() {
             let unscoped = package.rsplit('/').next().unwrap_or(package);
             names = vec![package.to_owned(), unscoped.to_owned(), repo.to_owned()];
         }
+        let mut keys: Vec<String> = Vec::new();
+        for name in names.iter().map(|name| key(name)) {
+            let mut inside = name.as_str();
+            for outer in [key(owner), key(repo)] {
+                inside = inside
+                    .strip_prefix(outer.as_str())
+                    .and_then(|rest| rest.strip_prefix('-'))
+                    .filter(|rest| !rest.is_empty())
+                    .unwrap_or(inside);
+            }
+            for name in [inside.to_owned(), name.clone()] {
+                if !keys.contains(&name) {
+                    keys.push(name);
+                }
+            }
+        }
         Self {
-            keys: names.iter().map(|name| key(name)).collect(),
+            keys,
             directory: directory
                 .map(|directory| directory.trim_matches('/'))
                 .filter(|directory| !directory.is_empty())
@@ -163,8 +191,8 @@ fn key(name: &str) -> String {
 enum Scope {
     /// A package-scoped prefix naming this package.
     Own,
-    /// `<name>@` naming another package: the `@` form is package grammar,
-    /// no repository-wide release spelling.
+    /// `<name>@` or `<name>==` naming another package: package grammar, no
+    /// repository-wide release spelling.
     Foreign,
     /// A package's shape (`<stem>-v`, `<stem>_v`, a path of more than one
     /// segment) whose stem is none of this package's names. The shape is
@@ -178,11 +206,15 @@ enum Scope {
 
 /// The package-scoped shapes are those a package's own candidate tags take
 /// (`<name>@`, `<name>-v`) and a module path's (`<dir>/<dir>/v`, a path of
-/// more than one segment); one of this package's names before a `-` or `_`
-/// (`grep-searcher-`, `ignore_`) is its own too. Any other prefix
-/// (`release-`, `rel/`) names no package.
+/// more than one segment); one of this package's names before a `-`, `_` or
+/// `/` (`grep-searcher-`, `ignore_`, `core/v`) is its own too. Any other
+/// prefix (`release-`, `rel/`) names no package.
 fn scope_of(prefix: &str, own: &OwnNames) -> Scope {
-    if let Some(name) = prefix.strip_suffix('@').filter(|name| !name.is_empty()) {
+    if let Some(name) = prefix
+        .strip_suffix('@')
+        .or_else(|| prefix.strip_suffix("=="))
+        .filter(|name| !name.is_empty())
+    {
         return if own.owns(name) {
             Scope::Own
         } else {
@@ -190,7 +222,8 @@ fn scope_of(prefix: &str, own: &OwnNames) -> Scope {
         };
     }
     if prefix
-        .strip_suffix(['-', '_'])
+        .strip_suffix(['-', '_', '/'])
+        .or_else(|| prefix.strip_suffix("/v"))
         .is_some_and(|name| !name.is_empty() && own.owns(name))
     {
         return Scope::Own;
@@ -210,6 +243,12 @@ fn scope_of(prefix: &str, own: &OwnNames) -> Scope {
         Some(name) if own.owns(name) => Scope::Own,
         Some(name) => Scope::Stem(name.to_owned()),
     }
+}
+
+/// Whether `tag`, which names `version`, names this package.
+pub(super) fn names_package(tag: &str, version: &str, own: &OwnNames) -> bool {
+    tag.strip_suffix(version)
+        .is_some_and(|prefix| scope_of(prefix, own) == Scope::Own)
 }
 
 /// A tag naming the version, resolved to its commit; `stem` when its prefix

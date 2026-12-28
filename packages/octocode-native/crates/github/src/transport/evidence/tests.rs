@@ -155,3 +155,20 @@ fn a_body_is_a_shared_json_string() {
     assert_eq!(answer.body.as_bytes().as_ptr(), page.body.as_ptr());
     assert_eq!(page_of(&answer).body.as_ptr(), page.body.as_ptr());
 }
+
+#[test]
+fn headerless_keys_keep_the_existing_wire_identity() {
+    let url = Url::parse("https://api.github.com/graphql").unwrap();
+    let digest = hex::encode(Sha256::digest(b"octocode-request-headers-v1"));
+    let body = serde_json::json!({"query": "one\ntwo","variables": {"a": ["é", 3]}});
+    let mut spec = RequestSpec::graphql(url.clone(), body.clone());
+    spec.file = Some("src/name\nfile".into());
+    assert_eq!(
+        request_key(&spec),
+        format!("POST {url}\nheaders-sha256:{digest}\n{body}\nsrc/name\nfile")
+    );
+    assert_eq!(
+        request_key(&RequestSpec::get(url.clone())),
+        format!("GET {url}\nheaders-sha256:{digest}\n")
+    );
+}

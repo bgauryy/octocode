@@ -1,7 +1,7 @@
 //! A listing walk is bounded by time: a walk out of budget returns what it
 //! scanned, names where it stopped, and leads to narrower scopes, never an
 //! empty or whole-looking page.
-use super::super::{StructureSearchQuery, execute_structure_within};
+use super::super::execute_structure_within;
 use super::{WINDOW, related, run, with_window};
 use octocode_runtime_base::execution::cancel::{CancellationCheck, NeverCancel};
 use octocode_runtime_base::id::ToolId;
@@ -36,7 +36,8 @@ fn within_checked(
     cancel: &dyn CancellationCheck,
 ) -> Value {
     let (paths, security) = simple_policy(root);
-    let query: StructureSearchQuery = serde_json::from_value(query).expect("typed row");
+    let query: octocode_tools_shared::structure_rows::ListingRow =
+        serde_json::from_value(query).expect("typed row");
     // Only `Slow` spends the budget: real time, which a loaded machine
     // stretches, does not move the walk clock.
     let _frozen = octocode_engine::scan_budget::freeze_walk_clock();
@@ -197,7 +198,7 @@ fn follow_outputs(
             .map(|next| next["input"]["queries"][0].clone());
         assert!(
             next.as_ref()
-                .is_none_or(|query| query.get("page").is_none()),
+                .is_none_or(|query| query.get("rowOffset").is_none()),
             "a fixture window is one page: {out}"
         );
         resumed.push(

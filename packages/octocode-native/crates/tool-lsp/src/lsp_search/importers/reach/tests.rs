@@ -220,12 +220,12 @@ async fn split_sets_aside_unreached_candidates() {
     let policy = octocode_runtime_base::test_support::workspace_policy(&root);
     let cancel = &octocode_runtime_base::execution::cancel::NeverCancel;
     let candidates = vec![importer.clone(), local.clone()];
-    let (kept, unreached) = split_reachable(candidates.clone(), None, &policy, cancel)
+    let (kept, unreached) = split_reachable(candidates.clone(), None, &policy, None, cancel)
         .await
         .expect("split");
     assert_eq!((kept, unreached), (candidates.clone(), Vec::new()));
     let module = AnchorModule::of(&anchor, ANCHOR, "errorMessage").map(Arc::new);
-    let (kept, unreached) = split_reachable(candidates, module, &policy, cancel)
+    let (kept, unreached) = split_reachable(candidates, module, &policy, None, cancel)
         .await
         .expect("split");
     assert_eq!((kept, unreached), (vec![importer], vec![local]));
@@ -376,7 +376,7 @@ async fn a_bare_specifier_is_placed_by_the_project() {
     };
     let mut sorted = candidates.clone();
     sorted.sort();
-    let (kept, unreached) = split_reachable(sorted, Some(Arc::new(module)), &policy, cancel)
+    let (kept, unreached) = split_reachable(sorted, Some(Arc::new(module)), &policy, None, cancel)
         .await
         .expect("split");
     assert_eq!((kept, unreached), (expected(true), expected(false)));
@@ -577,4 +577,30 @@ fn one_compiled_member_pattern_judges_every_file_and_binding() {
     ));
     assert!(reads_member_of("load().errorMessage", "api", reads));
     assert!(!reads_member_of("api.errorMessages(e)", "api", reads));
+}
+
+#[tokio::test]
+async fn split_reachable_filters_beyond_two_thousand_candidates_deterministically() {
+    let (_dir, root) = fixture();
+    let anchor = write(&root, "anchor.ts", ANCHOR);
+    let _other = write(&root, "other.ts", ANCHOR);
+    let module = Arc::new(AnchorModule::of(&anchor, ANCHOR, "errorMessage").expect("anchor"));
+    let mut candidates = Vec::with_capacity(2_200);
+    for index in 0..2_200 {
+        let name = format!("candidates/c{index:04}.ts");
+        let body = if index == 2_150 {
+            "import { errorMessage } from '../anchor.ts';\nerrorMessage(1);\n"
+        } else {
+            "import { errorMessage } from '../other.ts';\nerrorMessage(1);\n"
+        };
+        candidates.push(write(&root, &name, body));
+    }
+    let policy = octocode_runtime_base::test_support::workspace_policy(&root);
+    let cancel = octocode_runtime_base::execution::cancel::NeverCancel;
+    let (kept, unreached) = split_reachable(candidates, Some(module), &policy, None, &cancel)
+        .await
+        .expect("split");
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].ends_with("c2150.ts"), "{kept:?}");
+    assert_eq!(unreached.len(), 2_199);
 }

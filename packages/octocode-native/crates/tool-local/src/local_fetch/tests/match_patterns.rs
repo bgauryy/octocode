@@ -39,7 +39,7 @@ fn match_case_defaults_to_smart_case() {
     }
 }
 
-/// `regex:"pcre2"` (localSearch's engine for lookaround/backreferences)
+/// `regexEngine:"pcre2"` (localSearch's engine for lookaround/backreferences)
 /// matches in original byte coordinates, and a multiline match keeps every
 /// source line it touches.
 #[test]

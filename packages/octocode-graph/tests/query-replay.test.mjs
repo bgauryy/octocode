@@ -4,7 +4,7 @@ import { runQuery } from '../src/runtime/query-api.ts';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tempDir } from './test-tmp.mjs';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import {
@@ -39,11 +39,17 @@ test('a live search-sidecar edit invalidates both execution replay and the searc
         unread: [],
       })
     );
+  // An editor restoring mtimes can change the evidence without changing
+  // the path, inode, length or mtime. An old cursor must still go stale.
+  const sidecar = join(home, SEARCH_INDEX);
+  const stamp = new Date('2026-01-01T00:00:00Z');
   write('needle');
+  utimesSync(sidecar, stamp, stamp);
   withSearchIndex(D, path, { cache: { home, log: () => {} } });
   const first = runQuery(D, 'search needle --tokens 500');
   assert.ok(first.next?.query);
-  write('unrelated');
+  write('absent');
+  utimesSync(sidecar, stamp, stamp);
   const next = runQuery(D, first.next.query);
   assert.equal(next.ok, false);
   assert.match(next.error, /stale/);
@@ -146,4 +152,58 @@ test('reattaching search evidence invalidates replay instead of returning an ear
   const next = runQuery(D, first.next.query);
   assert.equal(next.ok, false);
   assert.match(next.error, /stale/);
+});
+
+test('a small explicit page and its transport share a snapshot digest, including on repeat reads', async () => {
+  const { mapDelivery } = await import('../src/runtime/query-delivery.ts');
+  let serializations = 0;
+  const D = {
+    section: '/fixture',
+    files: [{ id: 'f.ts', toJSON() { serializations++; return { id: this.id }; } }],
+    imports: [], symbols: [], calls: [],
+  };
+  const query = () => mapDelivery(runQuery(D, 'search f --tokens 2000'), full => ({ ...full, freshness: { status: 'ok' } }));
+  assert.ok(query().ok);
+  assert.ok(query().ok);
+  assert.equal(serializations, 1);
+});
+
+test('discovery refuses an older detail or full search after in-memory sidecar replacement', () => {
+  const D = { section: '/fixture', files: [{ id: 'f.ts' }], imports: [], symbols: [], calls: [] };
+  const attach = word => attachSearchIndex(D, {
+    version: SIDECAR_VERSION, symbols: [], docs: { 'f.ts': word }, unread: [],
+  });
+  attach('needle');
+  const first = runQuery(D, 'search needle --discovery');
+  assert.equal(first.ok, true);
+  attach('different');
+  for (const text of [first.next.full, first.rows[0].detail]) {
+    const result = runQuery(D, text);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /stale/);
+  }
+});
+
+test('a repeated fresh search preserves an identical disk receipt and repairs damaged evidence', async () => {
+  const { statSync } = await import('node:fs');
+  const { attachDiskQueryReplay } = await import('../src/runtime/query-replay-store.ts');
+  const home = tempDir('query-duplicate');
+  const D = {
+    section: home,
+    files: Array.from({ length: 80 }, (_, i) => ({ id: `needle${i}.ts` })),
+    calls: [], imports: [], symbols: [],
+  };
+  attachDiskQueryReplay(D, undefined, { home, log: () => {} });
+  const search = () => runQuery(D, 'search needle --tokens 500');
+  const first = search();
+  assert.ok(first.next?.query);
+  const file = join(home, readdirSync(home, { recursive: true }).find(f => f.endsWith('.json.gz')));
+  const before = statSync(file);
+  assert.deepEqual(search(), first);
+  assert.equal(statSync(file).ino, before.ino);
+  const entry = JSON.parse(gunzipSync(readFileSync(file)));
+  entry.value.full.rows = [];
+  writeFileSync(file, gzipSync(JSON.stringify(entry)));
+  assert.deepEqual(search(), first);
+  assert.ok(JSON.parse(gunzipSync(readFileSync(file))).value.full.rows.length);
 });

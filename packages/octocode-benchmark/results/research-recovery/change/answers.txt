@@ -1,0 +1,95 @@
+## Astra earlier MCP G01
+
+### Release provenance
+
+The published npm package [`p-limit@7.3.3`](https://www.npmjs.com/package/p-limit/v/7.3.3) resolves to [sindresorhus/p-limit](https://github.com/sindresorhus/p-limit). Its [verified `v7.3.3` tag](https://api.github.com/repos/sindresorhus/p-limit/commits/refs%2Ftags%2Fv7.3.3) points to release commit [`4d4ec71803d8736567249c3dde06ea82795ae7c7`](https://github.com/sindresorhus/p-limit/commit/4d4ec71803d8736567249c3dde06ea82795ae7c7).
+
+### Behavior in 7.3.3
+
+**The original iterator error escapes**, not a subsequent mapper error. `limit.map()` rejects with that exact error object.
+
+Already scheduled work is **not cancelled**. Active and queued mappers continue under the concurrency limit. The implementation attaches a no-op rejection handler to each scheduled promise, preventing unhandled rejections, then rethrows the iterator error without waiting for those promises to settle. [Source: `index.js` lines 106–126](https://github.com/sindresorhus/p-limit/blob/4d4ec71803d8736567249c3dde06ea82795ae7c7/index.js#L106-L126).
+
+### Fix and regression test
+
+- **Fixing commit:** [`9df0d27f82ab3cb6d7e1087f5bda94ce911d33ca`](https://github.com/sindresorhus/p-limit/commit/9df0d27f82ab3cb6d7e1087f5bda94ce911d33ca) — “Fix unhandled rejections in `limit.map()` when the iterable throws.” This is distinct from the release commit.
+- **Linked issue:** [#110](https://github.com/sindresorhus/p-limit/issues/110), explicitly referenced by `Fixes #110` in the fixing commit.
+- **Regression test:** [`map does not leave unhandled rejections when the iterable throws`](https://github.com/sindresorhus/p-limit/blob/4d4ec71803d8736567249c3dde06ea82795ae7c7/test.js#L298-L318). With concurrency 1, the iterator yields three values before throwing. Each mapper subsequently rejects. The test asserts exact iterator-error identity using `{is: error}`, waits for the queue to drain, and asserts both `activeCount` and `pendingCount` are zero. AVA would fail on any unhandled rejection.
+
+The behavior is verified from the pinned source and regression assertions, not an independent runtime execution.
+
+## Astra earlier MCP G10
+
+### Published source
+
+The [npm provenance attestation for `@changesets/cli@2.29.7`](https://registry.npmjs.org/-/npm/v1/attestations/@changesets%2Fcli@2.29.7) identifies:
+
+- **Repository:** [`changesets/changesets`](https://github.com/changesets/changesets)
+- **Commit:** [`8c065c4313e06e13ce48d6681aa9a253d69f655f`](https://github.com/changesets/changesets/commit/8c065c4313e06e13ce48d6681aa9a253d69f655f)
+- **Subdirectory:** [`packages/cli`](https://github.com/changesets/changesets/tree/8c065c4313e06e13ce48d6681aa9a253d69f655f/packages/cli), confirmed by the [pinned manifest, lines 2–8](https://github.com/changesets/changesets/blob/8c065c4313e06e13ce48d6681aa9a253d69f655f/packages/cli/package.json#L2-L8), which declares the matching package name, version and repository path.
+
+### Executable resolution
+
+| Step | Resolution | Evidence |
+|---|---|---|
+| Installed command | `changeset` → `bin.js` | [package.json:5–7](https://github.com/changesets/changesets/blob/8c065c4313e06e13ce48d6681aa9a253d69f655f/packages/cli/package.json#L5-L7) |
+| First require | `require("./");` | [bin.js:1–4](https://github.com/changesets/changesets/blob/8c065c4313e06e13ce48d6681aa9a253d69f655f/packages/cli/bin.js#L1-L4) |
+| CommonJS entry | `dist/changesets-cli.cjs.js` via `main` | [package.json:16](https://github.com/changesets/changesets/blob/8c065c4313e06e13ce48d6681aa9a253d69f655f/packages/cli/package.json#L16) |
+
+### Is the built target in Git?
+
+**No.** The [complete package-directory listing at that commit](https://github.com/changesets/changesets/tree/8c065c4313e06e13ce48d6681aa9a253d69f655f/packages/cli) contains no `dist/` directory, so `packages/cli/dist/changesets-cli.cjs.js` is absent from that Git tree.
+
+The manifest nevertheless [includes `dist` in its publication files list](https://github.com/changesets/changesets/blob/8c065c4313e06e13ce48d6681aa9a253d69f655f/packages/cli/package.json#L9-L15). The absence finding applies **only to the tracked Git tree at the specified commit**, not to the published npm tarball, whose contents were not independently inspected.
+
+## Astra earlier MCP G16
+
+### Published source
+
+The [npm provenance attestation for `@biomejs/biome@2.2.3`](https://registry.npmjs.org/-/npm/v1/attestations/@biomejs%2Fbiome@2.2.3) identifies:
+
+- **Repository:** [`biomejs/biome`](https://github.com/biomejs/biome)
+- **Commit:** [`daa4a66e7971800a5e15024f5b5535d072087ac9`](https://github.com/biomejs/biome/commit/daa4a66e7971800a5e15024f5b5535d072087ac9)
+- **Package directory:** [`packages/@biomejs/biome`](https://github.com/biomejs/biome/tree/daa4a66e7971800a5e15024f5b5535d072087ac9/packages/@biomejs/biome)
+
+The [pinned manifest, lines 2–12](https://github.com/biomejs/biome/blob/daa4a66e7971800a5e15024f5b5535d072087ac9/packages/@biomejs/biome/package.json#L2-L12), confirms the version, directory and `biome` command pointing to the Node.js launcher `bin/biome`.
+
+### Linux arm64 executable selection
+
+| Scenario | Executable selected |
+|---|---|
+| Linux arm64, non-musl | `@biomejs/cli-linux-arm64/biome` |
+| `ldd --version` fails with `musl` in stderr | `@biomejs/cli-linux-arm64-musl/biome` |
+| Resolvable `BIOME_BINARY` is set | The custom executable |
+
+The launcher catches the failed `ldd` invocation, checks `err.stderr` for `musl`, and selects the musl-specific binary. Both native packages are pinned to `2.2.3` as optional dependencies. A truthy `BIOME_BINARY` takes precedence through short-circuit evaluation, **skipping even the libc detection**.
+
+Sources: [launcher lines 5–43](https://github.com/biomejs/biome/blob/daa4a66e7971800a5e15024f5b5535d072087ac9/packages/@biomejs/biome/bin/biome#L5-L43) · [manifest lines 48–57](https://github.com/biomejs/biome/blob/daa4a66e7971800a5e15024f5b5535d072087ac9/packages/@biomejs/biome/package.json#L48-L57).
+
+### Child environment and exit status
+
+- **Package manager:** `NODE_PACKAGE_MANAGER=pnpm/10.4.1`. The detector takes the first space-delimited token of `npm_config_user_agent`, retaining the version. [Launcher lines 87–95](https://github.com/biomejs/biome/blob/daa4a66e7971800a5e15024f5b5535d072087ac9/packages/@biomejs/biome/bin/biome#L87-L95).
+- **Execution:** `spawnSync` runs `require.resolve(binPath)` with forwarded CLI arguments, inherited stdio, `shell: false`, and the augmented environment. This applies equally to the custom executable. [Launcher lines 45–62](https://github.com/biomejs/biome/blob/daa4a66e7971800a5e15024f5b5535d072087ac9/packages/@biomejs/biome/bin/biome#L45-L62).
+- **Exit status:** A normal child exit of **7** makes the launcher exit with **7**, because it assigns `process.exitCode = result.status`. A spawn error is separately thrown. [Launcher lines 64–68](https://github.com/biomejs/biome/blob/daa4a66e7971800a5e15024f5b5535d072087ac9/packages/@biomejs/biome/bin/biome#L64-L68).
+
+These outcomes follow directly from the pinned launcher source; they were not independently runtime-tested.
+
+## Sol earlier MCP G01
+
+- **Published source:** npm’s [`p-limit@7.3.3`](https://www.npmjs.com/package/p-limit/v/7.3.3) maps to [`sindresorhus/p-limit`](https://github.com/sindresorhus/p-limit). The [`v7.3.3` tag](https://api.github.com/repos/sindresorhus/p-limit/commits/refs%2Ftags%2Fv7.3.3) resolves to release commit [`4d4ec71803d8736567249c3dde06ea82795ae7c7`](https://github.com/sindresorhus/p-limit/commit/4d4ec71803d8736567249c3dde06ea82795ae7c7), which only bumps `package.json` from `7.3.2` to `7.3.3`.
+- **Behavior in 7.3.3:** `limit.map()` rejects with the **original iterator error**, not a mapper error, and does not wait for scheduled work to finish. Already scheduled mappers still run under the concurrency limit; their results are discarded, and any rejections are caught so they don’t become unhandled. The [release source](https://github.com/sindresorhus/p-limit/blob/4d4ec71803d8736567249c3dde06ea82795ae7c7/index.js#L106-L125) attaches a rejection handler to each scheduled promise before rethrowing the iterator error.
+- **Fix and regression:** The release commit’s parent, [`9df0d27f82ab3cb6d7e1087f5bda94ce911d33ca`](https://github.com/sindresorhus/p-limit/commit/9df0d27f82ab3cb6d7e1087f5bda94ce911d33ca), is the actual fix and closes [issue #110](https://github.com/sindresorhus/p-limit/issues/110). The regression test [“map does not leave unhandled rejections when the iterable throws”](https://github.com/sindresorhus/p-limit/blob/9df0d27f82ab3cb6d7e1087f5bda94ce911d33ca/test.js#L298-L318) asserts error identity with `{is: error}`, then drains the limiter and checks both counts are zero; AVA would fail on an unhandled rejection. A [companion test](https://github.com/sindresorhus/p-limit/blob/9df0d27f82ab3cb6d7e1087f5bda94ce911d33ca/test.js#L355-L379) verifies that no mapper has finished when `map()` rejects, but both scheduled mappers finish afterward.
+
+## Sol earlier MCP G10
+
+- **Source:** The [npm provenance attestation for `@changesets/cli@2.29.7`](https://registry.npmjs.org/-/npm/v1/attestations/@changesets%2Fcli@2.29.7) ties the release to `changesets/changesets` at commit [`8c065c4313e06e13ce48d6681aa9a253d69f655f`](https://github.com/changesets/changesets/commit/8c065c4313e06e13ce48d6681aa9a253d69f655f). The [manifest at that commit](https://github.com/changesets/changesets/blob/8c065c4313e06e13ce48d6681aa9a253d69f655f/packages/cli/package.json#L1-L8) identifies the package and version and points to the `packages/cli` subdirectory.
+- **Executable:** It installs **`changeset`** (singular), mapped to `bin.js` in the [manifest’s `bin` field](https://github.com/changesets/changesets/blob/8c065c4313e06e13ce48d6681aa9a253d69f655f/packages/cli/package.json#L5-L7). The [Node launcher](https://github.com/changesets/changesets/blob/8c065c4313e06e13ce48d6681aa9a253d69f655f/packages/cli/bin.js#L1-L4) first calls `require("./")`. That relative directory require reads the local manifest’s [`main`](https://github.com/changesets/changesets/blob/8c065c4313e06e13ce48d6681aa9a253d69f655f/packages/cli/package.json#L16-L17), which names `dist/changesets-cli.cjs.js`.
+- **Git tree:** No. The [commit-pinned `packages/cli` tree](https://github.com/changesets/changesets/tree/8c065c4313e06e13ce48d6681aa9a253d69f655f/packages/cli) has no `dist/` entry, and an exact lookup of `packages/cli/dist/changesets-cli.cjs.js` at that SHA returned “Path not found.” That proves the target is absent from **that Git snapshot**, not from the npm tarball or a built checkout. The [publish manifest lists `dist`](https://github.com/changesets/changesets/blob/8c065c4313e06e13ce48d6681aa9a253d69f655f/packages/cli/package.json#L9-L16), while [Git ignores `dist/`](https://github.com/changesets/changesets/blob/8c065c4313e06e13ce48d6681aa9a253d69f655f/.gitignore#L4); the tarball contents were not independently inspected.
+
+## Sol earlier MCP G16
+
+[Npm provenance for `@biomejs/biome@2.2.3`](https://registry.npmjs.org/-/npm/v1/attestations/@biomejs%2Fbiome@2.2.3) ties the release to `biomejs/biome` at commit [`daa4a66e7971800a5e15024f5b5535d072087ac9`](https://github.com/biomejs/biome/commit/daa4a66e7971800a5e15024f5b5535d072087ac9). The [manifest at that revision](https://github.com/biomejs/biome/blob/daa4a66e7971800a5e15024f5b5535d072087ac9/packages/@biomejs/biome/package.json#L1-L12) identifies the package directory as `packages/@biomejs/biome` and maps the `biome` command to the Node launcher `bin/biome`.
+
+- **Linux arm64, no override:** If `ldd --version` fails, the launcher checks the thrown error’s `stderr`. Finding `musl` selects `@biomejs/cli-linux-arm64-musl/biome`, not the non-musl binary. It resolves and spawns that executable, provided the [optional dependency](https://github.com/biomejs/biome/blob/daa4a66e7971800a5e15024f5b5535d072087ac9/packages/@biomejs/biome/package.json#L48-L56) is installed. [Detection and selection](https://github.com/biomejs/biome/blob/daa4a66e7971800a5e15024f5b5535d072087ac9/packages/@biomejs/biome/bin/biome#L5-L48)
+- **With `BIOME_BINARY`:** A nonempty override short-circuits platform selection, so `ldd` is not called. The launcher spawns the custom executable returned by `require.resolve`, forwarding the CLI arguments with inherited stdio and no shell. [Override and spawn](https://github.com/biomejs/biome/blob/daa4a66e7971800a5e15024f5b5535d072087ac9/packages/@biomejs/biome/bin/biome#L39-L60)
+- **Child environment and exit:** In either case, the launcher takes the [first space-delimited token](https://github.com/biomejs/biome/blob/daa4a66e7971800a5e15024f5b5535d072087ac9/packages/@biomejs/biome/bin/biome#L87-L95), so the child gets **`NODE_PACKAGE_MANAGER=pnpm/10.4.1`**. If the child exits normally with status **7**, the launcher copies that status to `process.exitCode` and exits with **7** too. [Environment and exit handling](https://github.com/biomejs/biome/blob/daa4a66e7971800a5e15024f5b5535d072087ac9/packages/@biomejs/biome/bin/biome#L53-L68)

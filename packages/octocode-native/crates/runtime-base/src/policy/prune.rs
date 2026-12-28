@@ -1,7 +1,7 @@
 //! The one directory-prune policy every local walk uses.
 //!
 //! Structure, text and AST walks (`structureSearch`, `localSearch`,
-//! `astSearch`) prune the same names: dependency/build output,
+//! `structureSearch`) prune the same names: dependency/build output,
 //! caches, VCS metadata, and credential stores. Tool-config directories such
 //! as `.github` or `.config` are not on the list: their workflows and scripts
 //! are real text and syntax, and they are dot directories, so the walk

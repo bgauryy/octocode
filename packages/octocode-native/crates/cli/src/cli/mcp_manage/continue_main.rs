@@ -1,5 +1,5 @@
 use super::super::mcp_clients::ClientSpec;
-use super::projection;
+use super::{names_npm_package, projection};
 use octocode_runtime_base::config::{config_revision, read_private_config};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -34,7 +34,7 @@ pub(super) fn inspect_continue_main(client: &ClientSpec, path: &Path) -> Value {
         Ok(root) => root,
         Err(error) => {
             row["status"] = json!("invalid");
-            row["error"] = json!(error);
+            row["error"] = json!(error.as_str());
             return row;
         }
     };
@@ -52,11 +52,8 @@ pub(super) fn inspect_continue_main(client: &ClientSpec, path: &Path) -> Value {
                     .get("args")
                     .and_then(Value::as_array)
                     .is_some_and(|args| {
-                        args.iter().any(|arg| {
-                            arg.as_str().is_some_and(|arg| {
-                                arg == "octocode-mcp" || arg.starts_with("octocode-mcp@")
-                            })
-                        })
+                        args.iter()
+                            .any(|arg| arg.as_str().is_some_and(names_npm_package))
                     })
                     || server
                         .get("name")

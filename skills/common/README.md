@@ -24,16 +24,20 @@ Shared Markdown under `references/` is discovered automatically. Link a shared p
 
 | Source | Installed copy | Consumer |
 |---|---|---|
+| `scripts/check-model.mjs` | Propositional counterexamples and pure Nash equilibria | Brainstorming and Hypothesis |
+| `scripts/search.mjs` | Search, page reader, asset fetcher, claim verifier and their library files | Brainstorming and Hypothesis, each with its own bundled `keys.mjs` |
 | `scripts/render-report.mjs` | `scripts/render-report.mjs` | Markdown report viewer |
-| `scripts/lib/report/*.mjs` | Same paths | Report viewer modules (Markdown engine, page views, collection, checks), shipped with the viewer |
+| `scripts/lib/report/*.mjs` | Bundled ESM in the same folder | Report viewer modules for Markdown, page views, collection and checks |
 | `references/report-output.md` | `references/report-output.md` | Shared report instructions |
 | `references/report-render.md` | Same path | Check a saved report, render it to HTML, find saved reports |
 | `references/configuration.md` | Same path | Config lookup, credentials, ownership |
 | `references/evidence.md` | Same path | Source vs runtime proof, absence, verification |
+| `references/scout.md` | Same path | Optional evidence ranking, provider approval, budget and exact verification |
+| `scripts/rank-sources.mjs`, `references/rank-sources.md` | Same paths | Offline examples, preview planning and resumable reading queues in Get Started, Research, Brainstorming and Workflows |
 | `references/mental-models.md` | Same path | Select thinking lenses and turn assumptions into distinguishing checks |
 | `references/writing-tells.md` | Same path | AI-writing tells, chat residue and placeholders: judge density in added text, repair the claim |
 | `references/protocol-catalog.md` | Same path | Common task, finding, handoff, and reporting protocols |
-| `references/poc.md` | Same path | Ask-first proof of concept: test a technical claim by a short run for working, timing and quality |
+| `references/poc.md` | Same path | Scoped proof of concept: test a technical claim by a short run for working, timing and quality |
 | `references/presentation.md` | Same path | Visual-first output, HTML offer |
 | `references/report-mermaid.md` | Same path | Diagram-family chooser |
 | `references/report-widgets.md` | Same path | `graph`/`chart` JSON contract |
@@ -43,11 +47,13 @@ Shared Markdown under `references/` is discovered automatically. Link a shared p
 | `scripts/lib/entrypoint.mjs` | `scripts/lib/entrypoint.mjs` | Symlink-safe script entry points |
 | `scripts/lib/fail.mjs` | `scripts/lib/fail.mjs` | Script JSON errors and exit status |
 
+Keep report modules readable in source skills. [Skill staging](../../packages/octocode-mcp/scripts/stage-skills.mjs) bundles them once for the CLI, native binary and both plugins. Each skill gets its own copy. The renderer, self-test and RFC tracer import `render.mjs`, `self-test.mjs`, `markdown.mjs` and `workspace.mjs`. Keep these entry paths stable. Browser views are serialized into HTML, so test a staged report in a browser after changing the bundler.
+
 The graph viewer consumes scan/model JSON; the report viewer consumes Markdown. They have distinct interaction models and each has one canonical template. Skill-specific status values, evidence requirements, and report sections remain in each skill's `output.md`.
 
 A skill whose scripts read API keys is its own private workspace: `skills/<skill>/package.json` depends on `@octocodeai/config` (`workspace:*`), lists what ships in `files`, and builds `src/*.mjs` into `scripts/` with [bundle-skill.mjs](bundle-skill.mjs) (`yarn build`; `yarn lint` fails on a stale bundle). Its `scripts/keys.mjs` carries `getKey` and the `list`/`get`/`set` CLI, so the installed skill needs no packages. `dev skills:check` runs each skill workspace's lint.
 
-Keep specialized methods with their owners: query recipes and classification decisions in Research; browser actions in Chrome DevTools; agent identity, delivery and sealed comparisons in Agentic; workflow roles and ledgers in Workflows. Similar words do not imply the same contract.
+Keep specialized methods with their owners: query recipes and source-specific classification in Research; browser actions in Chrome DevTools; agent identity, delivery and sealed comparisons in Agentic; workflow roles and ledgers in Workflows. Similar words do not imply the same contract.
 
 The report converter accepts Mermaid flows plus validated `graph` and `chart` JSON fences. It supplies shared controls, data tables, errors, export and themes; authors provide content only. Graphs load Cytoscape.js and charts load ECharts only when present. See [the input contract](references/report-widgets.md).
 

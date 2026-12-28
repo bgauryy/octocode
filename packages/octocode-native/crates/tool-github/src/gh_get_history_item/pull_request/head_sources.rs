@@ -9,8 +9,8 @@ use crate::gh_get_history_item::source::Source;
 use crate::gh_get_history_item::text::needle;
 use crate::gh_get_history_item::util::str_at;
 use crate::gh_get_history_item::window::Loaded;
+use crate::gh_shared::text::file_text;
 use octocode_github::{ContentRequest, GitHubProvider, RequestContext};
-use octocode_tools_shared::gh_shared::text::file_text;
 use serde_json::Value;
 
 /// The head text of every file on this page whose `matchString` hit runs

@@ -123,7 +123,8 @@ fn use_tree(
 /// Every absolute module path `code` (production code, no comments or
 /// literals) names from `module`: each `use` leaf (groups, `self`, `super`,
 /// aliases and globs included) and each inline path rooted at `crate`,
-/// `self`, `super` or a `use`-bound name.
+/// `self`, `super` or a `use`-bound name. The path of a visibility
+/// (`pub(in crate::a)`) says who may read an item, so it names nothing.
 pub(super) fn named_paths(code: &str, module: &[String]) -> Vec<Vec<String>> {
     let tokens = tokens(code);
     let mut bindings = BTreeMap::new();
@@ -156,7 +157,8 @@ pub(super) fn named_paths(code: &str, module: &[String]) -> Vec<Vec<String>> {
         let starts = !in_use[at]
             && is_ident(tokens[at])
             && tokens.get(at + 1) == Some(&"::")
-            && (at == 0 || tokens[at - 1] != "::");
+            && (at == 0 || tokens[at - 1] != "::")
+            && !tokens[..at].ends_with(&["(", "in"]);
         if !starts {
             at += 1;
             continue;
@@ -295,6 +297,7 @@ fn the_scanner_resolves_every_import_form() {
     let nothing = "// crate::lsp_search::ignored\n\
                    /* use super::clasify::x; */\n\
                    const S: &str = \"crate::clasify::y\";\n\
+                   pub(in crate::clasify) fn seen() {}\n\
                    #[cfg(test)]\nmod tests { use crate::clasify::t; }\n\
                    #[cfg(test)]\nfn helper() { super::clasify::z(); }\n";
     assert!(reached("local_search.rs", nothing).is_empty());

@@ -24,7 +24,7 @@ async fn invalid_inputs_preserve_caller_intent_by_rejecting_without_executable_r
         ),
         (
             "localFetch",
-            json_fixture(r#"{"queries": [{"path": "a.rs", "ranges": "1-2"}]}"#),
+            json_fixture(r#"{"queries": [{"path": "a.rs", "ranges": "line 1"}]}"#),
             "ranges",
         ),
         (
@@ -42,21 +42,21 @@ async fn invalid_inputs_preserve_caller_intent_by_rejecting_without_executable_r
             "localSearch",
             json_fixture(
                 r#"{
-                    "queries": [{"path": ".", "matchString": ["x"], "caseMode": "ignore"}]
+                    "queries": [{"rgCommand": "rg x", "caseMode": "ignore"}]
                 }"#,
             ),
             "caseMode",
         ),
         (
             "localSearch",
-            json_fixture(r#"{"queries": [{"path": ".", "matchstring": ["x"]}]}"#),
+            json_fixture(r#"{"queries": [{"rgCommand": "rg x", "matchstring": ["x"]}]}"#),
             "matchstring",
         ),
         (
             "localSearch",
             json_fixture(
                 r#"{
-                    "queries": [{"path": ".", "matchString": ["x"], "glob": "*.ts"}]
+                    "queries": [{"rgCommand": "rg x", "glob": "*.ts"}]
                 }"#,
             ),
             "glob",
@@ -120,7 +120,7 @@ async fn invalid_inputs_preserve_caller_intent_by_rejecting_without_executable_r
             "branch",
         ),
         (
-            "astSearch",
+            "structureSearch",
             json_fixture(
                 r#"{
                     "queries": [

@@ -1,6 +1,6 @@
 use super::super::ToolRuntime;
+use octocode_providers::github::GITHUB_LOGIN_COMMAND;
 use octocode_runtime_base::config::ENV_TOKEN_VARS;
-use octocode_runtime_base::providers::github::GITHUB_LOGIN_COMMAND;
 use serde_json::{Value, json};
 
 pub(super) fn status(runtime: &ToolRuntime, name: &str, github_auth: bool) -> Value {
@@ -50,7 +50,7 @@ pub(super) fn status(runtime: &ToolRuntime, name: &str, github_auth: bool) -> Va
             "Optional semantic classification and evidence routing",
         ));
     }
-    if name == "octocode-brainstorming" {
+    if matches!(name, "octocode-brainstorming" | "octocode-hypothesis") {
         optional.extend([
             (
                 "TAVILY_API_KEY",

@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -130,13 +131,15 @@ test('planRealProfile never creates a profile or shares a held data dir', () => 
   assert.equal(existsSync(join(data, 'Profile 9')), false);
 });
 
-// open-browser end to end with a browser-free stand-in named like the real executable.
-function fakeBrowser(name) {
-  const bin = join(root, 'bin', name);
-  mkdirSync(join(root, 'bin'), { recursive: true });
+// open-browser end to end with a browser-free stand-in named like the real executable; with
+// `versionDelayS` it answers --version that many seconds late, as a loaded machine can.
+function fakeBrowser(name, versionDelayS = 0) {
+  const dir = join(root, versionDelayS ? `bin-slow-${versionDelayS}` : 'bin');
+  const bin = join(dir, name);
+  mkdirSync(dir, { recursive: true });
   writeFileSync(
     bin,
-    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "${name} 154.0.8037.98"; exit 0; fi\nexec "${process.execPath}" "${FAKE}" "$@"\n`
+    `#!/bin/sh\nif [ "$1" = "--version" ]; then sleep ${versionDelayS}; echo "${name} 154.0.8037.98"; exit 0; fi\nexec "${process.execPath}" "${FAKE}" "$@"\n`
   );
   chmodSync(bin, 0o755);
   return bin;
@@ -161,8 +164,16 @@ function openBrowser(args, env) {
   };
 }
 
-const killPort = port =>
-  spawnSync('pkill', ['-f', `remote-debugging-port=${port}`]);
+/** The pid file a launched stand-in browser writes (FAKE_CHROME_PID_FILE), and its stop by that pid. */
+const pidFile = dir => join(dir, 'fake-chrome.pid');
+const stopBrowser = dir => {
+  if (!existsSync(pidFile(dir))) return;
+  try {
+    process.kill(Number(readFileSync(pidFile(dir), 'utf8')), 'SIGTERM');
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+  }
+};
 
 test(
   'open --profile launches the browser on its own data dir and cleanup leaves it intact',
@@ -170,7 +181,7 @@ test(
   async () => {
     const { dir, data } = home('launch');
     const port = await freePort();
-    const env = { HOME: dir };
+    const env = { HOME: dir, FAKE_CHROME_PID_FILE: pidFile(dir) };
     try {
       const opened = openBrowser(
         [
@@ -191,7 +202,7 @@ test(
       assert.notEqual(cleaned.json.status, 'CLEANED_UP');
       assert.equal(existsSync(join(data, 'Default', 'Preferences')), true);
     } finally {
-      killPort(port);
+      stopBrowser(dir);
     }
   }
 );
@@ -202,7 +213,7 @@ test(
   async () => {
     const { dir, data } = home('refuse');
     const port = await freePort();
-    const env = { HOME: dir };
+    const env = { HOME: dir, FAKE_CHROME_PID_FILE: pidFile(dir) };
     const chromium = fakeBrowser('Chromium');
     symlinkSync(`host-${process.pid}`, join(data, 'SingletonLock'));
     const held = openBrowser(
@@ -241,6 +252,33 @@ test(
     );
     assert.equal(headless.status, 1);
     assert.match(headless.json.message, /drop --headless/);
-    killPort(port);
+    stopBrowser(dir);
+  }
+);
+
+// R11-3: under a loaded verify run, the 136+ refusal above once came back as 'Profile "Default" not
+// found': the version probe gave up after a fixed 10 s, an unread version counts as one that allows
+// remote debugging, and the next check (this home has no Google Chrome profile) refused instead.
+// The probe waits for the browser's answer: the outcome no longer depends on how long it takes.
+test(
+  'open --profile refuses Google Chrome 136+ even when its --version answers slowly',
+  { skip: process.platform === 'win32', timeout: 120000 },
+  async () => {
+    const { dir } = home('slow-version');
+    const port = await freePort();
+    // Slower than the 10 s the probe used to allow.
+    const chrome = openBrowser(
+      [
+        '--port',
+        port,
+        '--profile',
+        'Default',
+        '--chromePath',
+        fakeBrowser('Google Chrome', 11),
+      ],
+      { HOME: dir }
+    );
+    assert.equal(chrome.status, 1, chrome.stderr);
+    assert.match(chrome.json.message, /136\+ ignores --remote-debugging-port/);
   }
 );

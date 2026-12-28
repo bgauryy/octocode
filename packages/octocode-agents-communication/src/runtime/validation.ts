@@ -80,9 +80,16 @@ export function checkSchema(schema: unknown): void {
   if (typeof schema.pattern === 'string') compilePattern(schema.pattern);
 }
 
+/** Canonical lowercase `8-4-4-4-12` UUID string once braces, hyphens and `urn:uuid:` are stripped, or null. */
+export function canonicalUuid(value: string): string | null {
+  const hex = value.replaceAll('urn:', '').replaceAll('uuid:', '').replace(/^[{}]+|[{}]+$/g, '').replaceAll('-', '').toLowerCase();
+  if (!/^[0-9a-f]{32}$/.test(hex)) return null;
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 /** UUID acceptance: 32 hex digits once braces, hyphens and a `urn:uuid:` prefix are removed. */
 export function isUuid(value: string): boolean {
-  return /^[0-9a-f]{32}$/i.test(value.replaceAll('urn:', '').replaceAll('uuid:', '').replace(/^[{}]+|[{}]+$/g, '').replaceAll('-', ''));
+  return canonicalUuid(value) !== null;
 }
 
 /** JSON equality in which a boolean never equals a number. */
@@ -162,7 +169,16 @@ export function validate(schema: Schema, value: unknown, location = ''): void {
   };
   if (has(schema, 'allOf') && !asArray(schema.allOf).every(matches)) fail('does not satisfy allOf');
   if (has(schema, 'anyOf') && !asArray(schema.anyOf).some(matches)) fail('does not satisfy anyOf');
-  if (has(schema, 'oneOf') && asArray(schema.oneOf).filter(matches).length !== 1) fail('must match exactly one alternative');
+  if (has(schema, 'oneOf') && asArray(schema.oneOf).filter(matches).length !== 1) {
+    // Only name fields when the alternatives are exactly single-key requirements.
+    const choices = asArray(schema.oneOf).map(branch => {
+      if (!isObject(branch) || Object.keys(branch).length !== 1) return undefined;
+      const keys = asArray(branch.required);
+      return keys.length === 1 && typeof keys[0] === 'string' ? keys[0] : undefined;
+    });
+    const hint = choices.length && choices.every(Boolean) ? `. Use one of ${choices.join(', ')} per object.` : '';
+    fail(`must match exactly one alternative${hint}`);
+  }
   if (has(schema, 'not') && matches(schema.not!)) fail('matches a forbidden alternative');
   if (has(schema, 'if')) {
     const branch = matches(schema.if!) ? 'then' : 'else';

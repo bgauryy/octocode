@@ -8,8 +8,8 @@ use super::super::scope::Scope;
 use super::is_incoming;
 use crate::lsp_search::lsp_search_query;
 use octocode_contract_types::LspSearchQuery;
-use octocode_engine::lsp::clangd_database::{clangd_config_sources, database_search};
-use octocode_engine::lsp::types::LspLanguageServerConfig;
+use octocode_lsp::clangd_database::{clangd_config_sources, database_search};
+use octocode_lsp::types::LspLanguageServerConfig;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -28,7 +28,7 @@ pub(in crate::lsp_search) fn annotate_compile_database(
     anchor_path: &str,
     scope: &Scope,
 ) {
-    if !octocode_engine::lsp::family::is_c_family(config.language_id.as_deref())
+    if !octocode_lsp::family::is_c_family(config.language_id.as_deref())
         || !row.is_object()
         || row.get("status").and_then(Value::as_str) == Some("error")
     {

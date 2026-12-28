@@ -42,15 +42,19 @@ impl DomainDispatcher {
         };
         let env = self.config.credential_env();
         let call = octocode_tool_packages::artifact_search::ArtifactCall {
-            deadline: octocode_runtime_base::execution::cancel::deadline_of(context),
+            deadline: registry_call_deadline(context, self.reply_budget),
             cancellation: context.cancellation.clone(),
             allow_private_registry: self.config.resolved.network.allow_private_registry,
             timeout: self.limits.network_timeout,
             max_retries: self.limits.max_retries,
-            answers: Some(&*self.provider_answers),
+            answers: self
+                .provider_answers
+                .as_deref()
+                .map(|answers| answers as &dyn octocode_github::SavedAnswers),
             tags: Some(&*tags),
             env: &env,
             share,
+            stats: Some(self.provider_stats.packages.clone()),
         };
         self.handle.block_on(async {
             Ok(registry_row(
@@ -77,6 +81,7 @@ impl DomainDispatcher {
                 &query,
                 &self.config.resolved.github.api_url,
                 self.limits.osv_api,
+                self.limits.deps_dev_api,
             );
             return Ok(registry_row(ToolId::SecurityCheck, row_query, answer));
         }
@@ -93,15 +98,20 @@ impl DomainDispatcher {
                 )),
             };
         let call = octocode_tool_packages::security_check::SecurityCall {
-            deadline: octocode_runtime_base::execution::cancel::deadline_of(context),
+            deadline: registry_call_deadline(context, self.reply_budget),
             cancellation: context.cancellation.clone(),
             timeout: self.limits.network_timeout,
             max_retries: self.limits.max_retries,
-            answers: Some(&*self.provider_answers),
+            answers: self
+                .provider_answers
+                .as_deref()
+                .map(|answers| answers as &dyn octocode_github::SavedAnswers),
             config: &self.config.resolved,
             github: Some(&*reader),
             osv_api: self.limits.osv_api,
+            deps_dev_api: self.limits.deps_dev_api,
             share,
+            stats: Some(self.provider_stats.packages.clone()),
         };
         self.handle.block_on(async {
             Ok(registry_row(
@@ -130,8 +140,11 @@ fn registry_row(tool: ToolId, query: &Value, answer: Result<Value, ArtifactError
                 error.code,
                 error.hints,
                 error.status,
-                None,
+                error.retryable,
             );
+            if let Some(seconds) = error.retry_after_seconds {
+                row.data["rateLimit"] = serde_json::json!({"retryAfterSeconds": seconds});
+            }
             if let Some(calls) = calls {
                 octocode_runtime_base::response::result::attach_calls(&mut row.data, *calls);
             }
@@ -139,6 +152,16 @@ fn registry_row(tool: ToolId, query: &Value, answer: Result<Value, ArtifactError
             row
         }
     }
+}
+
+fn registry_call_deadline(
+    context: &ExecutionContext,
+    reply_budget: Option<std::time::Duration>,
+) -> std::time::Instant {
+    context
+        .deadline
+        .or_else(|| reply_budget.and_then(|budget| std::time::Instant::now().checked_add(budget)))
+        .unwrap_or_else(|| octocode_runtime_base::execution::cancel::deadline_of(context))
 }
 
 #[cfg(test)]

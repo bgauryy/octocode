@@ -22,7 +22,7 @@ pub(in crate::cache) const REUSE_LOCK_WAIT: Duration = Duration::from_secs(1);
         reason = "Poll interval for a cancel during a lock wait, not a deadline or evidence limit"
     )
 )]
-const CANCEL_SLICE: Duration = Duration::from_millis(100);
+pub(in crate::cache) const CANCEL_SLICE: Duration = Duration::from_millis(100);
 
 /// How long a write waits for the store's lock, and who hears that it gave
 /// up: the choice its caller makes by what the write is for.
@@ -62,6 +62,18 @@ const STORE_BUSY: &str = "cache-store-busy";
 thread_local! {
     /// Directory scans [`Disk::trim`] ran on this thread.
     pub(in crate::cache) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The rescans [`Disk::rescan_later`] started from this thread, for a
+    /// test to wait on.
+    pub(in crate::cache) static RESCANS: std::cell::RefCell<Vec<std::thread::JoinHandle<()>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// Capacity reservations (one lock-held rewrite of the store's
+    /// accounting each) this thread made: the saved-answer tests of
+    /// `octocode-providers` count them per answer.
+    pub static RESERVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A conservative upper bound. Reserve before publishing; deletions and failed
@@ -81,17 +93,48 @@ pub(in crate::cache) struct StoreLock {
 }
 
 mod turn;
-use turn::{Turn, TurnHeld};
+use turn::{Turn, TurnError, TurnHeld};
+
+/// An entry written to its private temp file beside the path it will be
+/// published at ([`Disk::stage`]). Dropped unpublished, the temp file goes.
+pub(in crate::cache) struct StagedFile {
+    /// The temp file, until it is renamed into place.
+    tmp: Option<PathBuf>,
+    path: PathBuf,
+    size: u64,
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if let Some(tmp) = self.tmp.take() {
+            let _ = fs::remove_file(tmp);
+        }
+    }
+}
+
+#[cfg(test)]
+impl StagedFile {
+    /// The temp file, while unpublished: a test removes it to make its
+    /// rename fail.
+    pub(in crate::cache) fn temp(&self) -> Option<&Path> {
+        self.tmp.as_deref()
+    }
+}
 
 impl Disk {
-    /// The store's lock. This process's turn is waited for as long as the
-    /// write before it takes; the file lock up to `deadline`. Either wait ends
-    /// when the request this thread works for is cancelled
-    /// ([`octocode_engine::deep_stack::current_stop`]): a cancelled request
-    /// must not stay joined to a wait only the holder ends.
+    /// The store's lock. Both this process's turn and the file lock are waited
+    /// for up to `deadline`. Either wait ends when the request this thread
+    /// works for is cancelled ([`octocode_engine::deep_stack::current_stop`]):
+    /// a cancelled request must not stay joined to a wait only the holder ends.
     fn lock(&self, deadline: Instant) -> Result<StoreLock, NotLocked> {
+        octocode_io::atomic::create_private_dir_all(&self.dir)
+            .map_err(|error| NotLocked::Unavailable(Some(error.kind())))?;
+        self.lock_made(deadline)
+    }
+
+    /// [`Self::lock`] of a store whose directory the caller just made.
+    fn lock_made(&self, deadline: Instant) -> Result<StoreLock, NotLocked> {
         let unavailable = |error: io::Error| NotLocked::Unavailable(Some(error.kind()));
-        octocode_io::atomic::create_private_dir_all(&self.dir).map_err(unavailable)?;
         let file =
             crate::private_file::open_no_follow(&self.dir.join(LOCK), true).map_err(unavailable)?;
         let stop = octocode_engine::deep_stack::current_stop();
@@ -100,8 +143,11 @@ impl Disk {
                 .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
         };
         let turn = Turn::of(&self.dir)
-            .take(stopped)
-            .ok_or(NotLocked::Cancelled)?;
+            .take(deadline, stopped)
+            .map_err(|err| match err {
+                TurnError::Cancelled => NotLocked::Cancelled,
+                TurnError::Busy => NotLocked::Unavailable(None),
+            })?;
         loop {
             if stopped() {
                 return Err(NotLocked::Cancelled);
@@ -174,13 +220,70 @@ impl Disk {
         config: &CacheConfig,
         wait: Wait,
     ) -> Result<(), NotStored> {
+        let mut staged = self.stage(path, parts, config, wait)?;
+        self.publish_staged(&mut [&mut staged], config.disk_bytes, wait)
+    }
+
+    /// Write the entry `parts` make for `path` to a private sibling `.tmp`
+    /// file, before the store's lock is taken: payload writes never hold it.
+    /// [`Self::publish_staged`] admits and renames it; dropped unpublished,
+    /// the temp file goes.
+    pub(in crate::cache) fn stage(
+        &self,
+        path: &Path,
+        parts: [&[u8]; 2],
+        config: &CacheConfig,
+        wait: Wait,
+    ) -> Result<StagedFile, NotStored> {
         let Some(size) = parts[0].len().checked_add(parts[1].len()) else {
             return Err(NotStored::Refused);
         };
         if size as u64 > config.disk_bytes {
             return Err(NotStored::Refused);
         }
-        let lock = match self.lock(wait.deadline()) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.writes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Err(err) = octocode_io::atomic::create_private_dir_all(&self.dir) {
+            self.say_not_locked(Some(err.kind()), wait);
+            return Err(NotStored::Unlocked(Some(err.kind())));
+        }
+        let tmp_path = octocode_io::atomic::unique_sibling(path, "tmp")
+            .map_err(|err| NotStored::Failed(err.kind()))?;
+        let mut file = match octocode_io::atomic::create_new(&tmp_path, 0o600) {
+            Ok(file) => file,
+            Err(err) if refused_for_access(err.kind()) => {
+                self.say_not_locked(Some(err.kind()), wait);
+                return Err(NotStored::Unlocked(Some(err.kind())));
+            }
+            Err(err) => return Err(NotStored::Failed(err.kind())),
+        };
+        let staged = StagedFile {
+            tmp: Some(tmp_path),
+            path: path.to_path_buf(),
+            size: size as u64,
+        };
+        for part in parts {
+            if let Err(err) = file.write_all(part) {
+                return Err(NotStored::Failed(err.kind()));
+            }
+        }
+        Ok(staged)
+    }
+
+    /// Publish `staged`, entries of this store: one hold of its lock and one
+    /// reservation of the bytes they add admit them all (at most `budget`
+    /// in all, or none is published), then each is renamed into place in
+    /// order. A rename that fails stops there: the entries before it stay
+    /// published, and the reservation counts the rest until the next scan
+    /// ([`Self::reserve`] overcounts, never under).
+    pub(in crate::cache) fn publish_staged(
+        &self,
+        staged: &mut [&mut StagedFile],
+        budget: u64,
+        wait: Wait,
+    ) -> Result<(), NotStored> {
+        let lock = match self.lock_made(wait.deadline()) {
             Ok(lock) => lock,
             Err(NotLocked::Cancelled) => return Err(NotStored::Cancelled),
             Err(NotLocked::Unavailable(cause)) => {
@@ -188,26 +291,40 @@ impl Disk {
                 return Err(NotStored::Unlocked(cause));
             }
         };
-        let stored = self.publish_locked(path, parts, size as u64, config.disk_bytes);
+        let stored = self.publish_staged_locked(staged, budget);
         drop(lock);
+        let (stored, due) = match stored {
+            Ok(due) => (Ok(()), due),
+            Err(error) => (Err(error), None),
+        };
+        if let Some(budget) = due {
+            self.rescan_later(budget);
+        }
         stored
     }
 
-    fn publish_locked(
+    /// Reserve and rename; `Some(budget)` when the store's accounting is due
+    /// a rescan ([`Self::rescan_later`]).
+    fn publish_staged_locked(
         &self,
-        path: &Path,
-        parts: [&[u8]; 2],
-        size: u64,
+        staged: &mut [&mut StagedFile],
         budget: u64,
-    ) -> Result<(), NotStored> {
-        self.reserve(path, size, budget)?;
-        octocode_io::atomic::write_atomic_with(path, 0o600, false, |file| {
-            for part in parts {
-                file.write_all(part)?;
-            }
-            Ok(())
-        })
-        .map_err(|error| NotStored::Failed(error.kind()))
+    ) -> Result<Option<u64>, NotStored> {
+        let due = {
+            let entries = staged
+                .iter()
+                .map(|file| (file.path.as_path(), file.size))
+                .collect::<Vec<_>>();
+            self.reserve(&entries, budget)?
+        };
+        for file in staged.iter_mut() {
+            let Some(tmp) = file.tmp.as_deref() else {
+                return Err(NotStored::Refused);
+            };
+            fs::rename(tmp, &file.path).map_err(|error| NotStored::Failed(error.kind()))?;
+            file.tmp = None;
+        }
+        Ok(due.then_some(budget))
     }
 
     /// Link `from` as `to`, counted at its whole size: the budget does not
@@ -225,20 +342,24 @@ impl Disk {
             touch_file(&file, to);
             return true;
         }
-        let Some(_lock) = self.lock_to_write(Wait::Reuse) else {
+        let Some(lock) = self.lock_to_write(Wait::Reuse) else {
             return false;
         };
-        if self.reserve(to, source.len(), config.disk_bytes).is_err() {
+        let Ok(due) = self.reserve(&[(to, source.len())], config.disk_bytes) else {
             return false;
+        };
+        let linked = match fs::hard_link(from, to) {
+            Ok(()) => true,
+            Err(error) => error.kind() == io::ErrorKind::AlreadyExists,
+        };
+        drop(lock);
+        if due {
+            self.rescan_later(config.disk_bytes);
         }
-        match fs::hard_link(from, to) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(_) => return false,
-        }
-        crate::private_file::open_no_follow(to, false)
-            .map(|file| touch_file(&file, to))
-            .is_ok()
+        linked
+            && crate::private_file::open_no_follow(to, false)
+                .map(|file| touch_file(&file, to))
+                .is_ok()
     }
 
     /// The entry the lock file at `path` is named for ([`Disk::entry_lock`]).
@@ -251,18 +372,39 @@ impl Disk {
         Some(self.dir.join(format!("{stem}.{ENTRY_EXTENSION}")))
     }
 
-    /// Make room for an entry of `size` at `path`.
-    fn reserve(&self, path: &Path, size: u64, budget: u64) -> Result<(), NotStored> {
+    /// Make room for `entries`, each a `(path, size)` to be published, in
+    /// one rewrite of the store's accounting. True when the accounting it
+    /// admitted on is older than [`SCAN_INTERVAL`]: the writer then has a
+    /// rescan run after it releases the lock ([`Self::rescan_later`]), so
+    /// no request waits on a whole-directory scan the budget does not need.
+    /// Accounting that is missing, unreadable or over the budget is rescanned
+    /// here, before admission.
+    fn reserve(&self, entries: &[(&Path, u64)], budget: u64) -> Result<bool, NotStored> {
+        #[cfg(any(test, feature = "test-support"))]
+        RESERVATIONS.with(|reservations| reservations.set(reservations.get() + 1));
         let failed = |error: io::Error| NotStored::Failed(error.kind());
         let now = now_unix();
-        let mut capacity = match self.capacity() {
-            Some(capacity) if now.saturating_sub(capacity.scanned_at) < SCAN_INTERVAL => capacity,
-            _ => self.trim(budget, Some(path), now).map_err(failed)?,
+        let protected = entries.iter().map(|(path, _)| *path).collect::<Vec<_>>();
+        let (mut capacity, due) = match self.capacity() {
+            Some(capacity) => {
+                let due = now.saturating_sub(capacity.scanned_at) >= SCAN_INTERVAL;
+                (capacity, due)
+            }
+            None => (self.trim(budget, &protected, now).map_err(failed)?, false),
         };
-        let old_size = entry_size(path).map_err(failed)?;
-        // Reserve max(old,new) through the rename: a process crash must not leave the
-        // old, larger entry paired with a smaller reservation.
-        let growth = size.saturating_sub(old_size);
+        // The scan protects every path, so the entry there keeps its size
+        // through it. Reserve max(old,new) of each through its rename: a
+        // process crash must not leave an old, larger entry paired with a
+        // smaller reservation. Two entries of one path count it twice: over,
+        // never under.
+        let mut growth = 0_u64;
+        for (path, size) in entries {
+            let old_size = entry_size(path).map_err(failed)?;
+            growth = growth
+                .checked_add(size.saturating_sub(old_size))
+                .ok_or(NotStored::Refused)?;
+        }
+        let mut due = due;
         if capacity
             .used
             .checked_add(growth)
@@ -271,9 +413,9 @@ impl Disk {
             // Reconcile reader deletions and make headroom in one scan. Batch
             // eviction keeps a full cache from scanning on every insertion.
             let target = budget.saturating_sub(growth).saturating_sub(budget / 8);
-            capacity = self.trim(target, Some(path), now).map_err(failed)?;
+            capacity = self.trim(target, &protected, now).map_err(failed)?;
+            due = false;
         }
-        let growth = size.saturating_sub(entry_size(path).map_err(failed)?);
         capacity.used = capacity
             .used
             .checked_add(growth)
@@ -281,13 +423,71 @@ impl Disk {
         if capacity.used > budget {
             return Err(NotStored::Refused);
         }
-        self.save_capacity(&capacity).map_err(failed)
+        self.save_capacity(&capacity).map_err(failed)?;
+        Ok(due)
+    }
+
+    /// Rescan the store once its writer released the lock: one thread per
+    /// store directory in this process, taking the lock as any writer does
+    /// and skipping the scan when another process rescanned meanwhile.
+    fn rescan_later(&self, budget: u64) {
+        static SCANNING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+        let claim = |dir: &Path| {
+            let mut scanning = SCANNING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if scanning.iter().any(|held| held == dir) {
+                return false;
+            }
+            scanning.push(dir.to_path_buf());
+            true
+        };
+        let release = |dir: &Path| {
+            SCANNING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|held| held != dir);
+        };
+        if !claim(&self.dir) {
+            return;
+        }
+        let disk = Self::with_min_ttl(self.dir.clone(), self.min_ttl);
+        match std::thread::Builder::new()
+            .name("octocode-cache-scan".into())
+            .spawn(move || {
+                disk.rescan_if_due(budget);
+                release(&disk.dir);
+            }) {
+            #[cfg(test)]
+            Ok(scan) => RESCANS.with(|rescans| rescans.borrow_mut().push(scan)),
+            #[cfg(not(test))]
+            Ok(_) => {}
+            Err(_) => release(&self.dir),
+        }
+    }
+
+    /// The scan [`Self::rescan_later`] runs: under the store's lock, unless
+    /// the accounting is fresh again.
+    fn rescan_if_due(&self, budget: u64) {
+        let Ok(_lock) = self.lock_made(Instant::now() + REUSE_LOCK_WAIT) else {
+            return;
+        };
+        let now = now_unix();
+        if self
+            .capacity()
+            .is_some_and(|capacity| now.saturating_sub(capacity.scanned_at) < SCAN_INTERVAL)
+        {
+            return;
+        }
+        if let Ok(capacity) = self.trim(budget, &[], now) {
+            let _ = self.save_capacity(&capacity);
+        }
     }
 
     /// Reconcile the whole directory once, removing expired entries before
     /// oldest-first capacity eviction. A completed pass advances the scan
     /// time, so a stale backlog never forces each writer to rescan a live prefix.
-    fn trim(&self, budget: u64, protected: Option<&Path>, at: u64) -> io::Result<Capacity> {
+    fn trim(&self, budget: u64, protected: &[&Path], at: u64) -> io::Result<Capacity> {
         #[cfg(test)]
         SCANS.with(|scans| scans.set(scans.get() + 1));
         let now = SystemTime::now();
@@ -317,10 +517,7 @@ impl Disk {
             }
             let extension = path.extension().and_then(|ext| ext.to_str());
             // A store's other files (a plan's lock stays for good) ask nothing.
-            if !matches!(
-                extension,
-                Some(ENTRY_EXTENSION | LINK_EXTENSION | RETIRED_EXTENSION | "tmp")
-            ) {
+            if !matches!(extension, Some(ENTRY_EXTENSION | LINK_EXTENSION | "tmp")) {
                 continue;
             }
             let meta = match fs::symlink_metadata(&path) {
@@ -339,11 +536,18 @@ impl Disk {
                                 |ahead| ahead.duration() > crate::cache::CONTINUATION_IDLE,
                                 |age| age >= crate::cache::CONTINUATION_IDLE,
                             )
+                    } else if self.min_ttl.is_some_and(|floor| {
+                        meta.modified()
+                            .ok()
+                            .and_then(|modified| now.duration_since(modified).ok())
+                            .is_some_and(|age| age < floor)
+                    }) {
+                        false
                     } else {
                         expired(&path, unix_now)
                     }
                 };
-                if !meta.is_file() || (Some(path.as_path()) != protected && aged()) {
+                if !meta.is_file() || (!protected.contains(&path.as_path()) && aged()) {
                     match fs::remove_file(&path) {
                         Ok(()) => {
                             continue;
@@ -361,11 +565,10 @@ impl Disk {
                 if budget != u64::MAX {
                     files.push((meta.modified()?, meta.len(), path));
                 }
-            } else if extension == Some(RETIRED_EXTENSION)
-                || (extension == Some("tmp")
-                    && now
-                        .duration_since(meta.modified()?)
-                        .is_ok_and(|age| age > ORPHAN_TEMP_AGE))
+            } else if extension == Some("tmp")
+                && now
+                    .duration_since(meta.modified()?)
+                    .is_ok_and(|age| age > ORPHAN_TEMP_AGE)
             {
                 let _ = fs::remove_file(path);
             }
@@ -378,7 +581,7 @@ impl Disk {
                 if total <= budget {
                     break;
                 }
-                if Some(path.as_path()) == protected {
+                if protected.contains(&path.as_path()) {
                     continue;
                 }
                 match fs::remove_file(&path) {
@@ -417,7 +620,7 @@ impl Disk {
         let Ok(_lock) = self.lock(Instant::now() + REUSE_LOCK_WAIT) else {
             return;
         };
-        if let Ok(capacity) = self.trim(u64::MAX, None, now_unix()) {
+        if let Ok(capacity) = self.trim(u64::MAX, &[], now_unix()) {
             let _ = self.save_capacity(&capacity);
         }
     }
@@ -434,7 +637,7 @@ impl Disk {
         let Ok(_lock) = self.lock(Instant::now() + REUSE_LOCK_WAIT) else {
             return;
         };
-        if let Ok(capacity) = self.trim(budget, None, now_unix()) {
+        if let Ok(capacity) = self.trim(budget, &[], now_unix()) {
             let _ = self.save_capacity(&capacity);
         }
     }

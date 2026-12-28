@@ -1,6 +1,51 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
+#[test]
+fn queued_watcher_reads_close_admission_before_the_first_stat() {
+    use octocode_lsp::client::WatchQueue;
+    use std::sync::Arc;
+
+    let dir = octocode_runtime_base::test_support::Fixture::new();
+    let scope = scope::Scope::new(dir.0.to_string_lossy().into_owned(), vec!["*.rs".into()]);
+    let client = Arc::new(WatchQueue::default());
+    let other = Arc::new(WatchQueue::default());
+    let join = |queue: &Arc<WatchQueue>| queue.join(scope.walk_inputs());
+    let first = join(&client);
+    assert!(Arc::ptr_eq(&first, &join(&client)));
+    assert!(!Arc::ptr_eq(&first, &join(&other)), "different servers");
+    first.close();
+    let next = join(&client);
+    assert!(!Arc::ptr_eq(&first, &next), "capture already started");
+    drop(first);
+    assert!(Arc::ptr_eq(&next, &join(&client)), "unrelated completion");
+}
+
+#[tokio::test]
+async fn queued_watcher_reads_recheck_files_proved_before_the_lock() {
+    use octocode_engine::stamp::{Link, Proof};
+    let dir = octocode_runtime_base::test_support::Fixture::new();
+    let path = dir.0.join("watched.rs");
+    std::fs::write(&path, "before").expect("source");
+    let proof = || Proof::capture([path.clone()], Link::Itself, None).expect("stamp");
+    observation::with_observation(async {
+        let previous = proof();
+        assert!(observation::within(|| previous.holds()));
+        std::fs::write(&path, "first edit").expect("change");
+        observation::begin_capture();
+        assert!(!observation::within(|| previous.holds()));
+
+        // A worker from the previous phase can finish after lock acquisition.
+        let previous = proof();
+        let worker = observation::carried(|| previous.holds());
+        observation::begin_capture();
+        assert!(worker());
+        std::fs::write(&path, "a second edit").expect("change");
+        assert!(!observation::within(|| previous.holds()));
+    })
+    .await;
+}
+
 fn callers() -> LspSearchQuery {
     serde_json::from_value(json_fixture(
         r#"{

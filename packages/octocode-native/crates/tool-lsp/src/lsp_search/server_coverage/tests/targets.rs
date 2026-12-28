@@ -74,7 +74,7 @@ async fn row_asking(root: &Path, target: Option<&str>, asked: bool) -> Value {
     }
     let q = query(json!({"path": lib_path, "operation": "references",
         "symbolName": "write_atomic", "line": 2}));
-    let mut options = octocode_engine::lsp::config::rust_analyzer_headless_options();
+    let mut options = octocode_lsp::config::rust_analyzer_headless_options();
     if let Some(target) = target {
         options["cargo"]["target"] = json!(target);
     }

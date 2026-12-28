@@ -29,7 +29,28 @@ pub(super) struct OriginPool {
 #[derive(Debug, Default, Eq, PartialEq)]
 struct Sparse {
     origins: usize,
-    blocks: std::collections::BTreeMap<u32, (Vec<OriginIndex>, Vec<u8>)>,
+    blocks: std::collections::BTreeMap<u32, std::sync::Arc<OriginBlock>>,
+}
+
+/// One authenticated `SRCO` block, its entries checked structurally: every
+/// reader of the snapshot may share it.
+#[derive(Debug, Eq, PartialEq)]
+pub(in super::super) struct OriginBlock {
+    entries: Vec<OriginIndex>,
+    records: Vec<u8>,
+}
+
+impl OriginBlock {
+    /// The bytes it holds.
+    pub(in super::super) fn weight(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(
+                self.entries
+                    .len()
+                    .saturating_mul(std::mem::size_of::<OriginIndex>()),
+            )
+            .saturating_add(self.records.len())
+    }
 }
 impl OriginPool {
     #[cfg(test)]
@@ -62,22 +83,26 @@ impl OriginPool {
     }
 
     fn block_of(sparse: &Sparse, reference: u32) -> Option<(&[OriginIndex], &[u8], usize)> {
-        let (first, (entries, records)) = sparse.blocks.range(..=reference).next_back()?;
+        let (first, block) = sparse.blocks.range(..=reference).next_back()?;
         let at = (reference - first) as usize;
-        (at < entries.len()).then_some((entries.as_slice(), records.as_slice(), at))
+        (at < block.entries.len()).then_some((
+            block.entries.as_slice(),
+            block.records.as_slice(),
+            at,
+        ))
     }
 
-    /// Admits one `SRCO` block body: `count` entries checked structurally
-    /// (each record is decoded and validated when read), then exactly their
-    /// records.
-    pub(super) fn insert_block(
-        &mut self,
+    /// One `SRCO` block body of `count` origins starting at `first`: its
+    /// entries checked structurally (each record is decoded and validated
+    /// when read), then exactly their records.
+    pub(super) fn read_block(
+        &self,
         first: u32,
         count: u32,
         body: &[u8],
         descriptors: &SourceDescriptors,
         cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
-    ) -> Result<(), SourceError> {
+    ) -> Result<OriginBlock, SourceError> {
         let origins = self.sparse.as_ref().map_or(0, |sparse| sparse.origins);
         if first as usize + count as usize > origins {
             return Err(invalid("graph source origin block exceeds the pool"));
@@ -91,10 +116,14 @@ impl OriginPool {
             .map_err(|_| invalid("truncated source origin records"))?
             .to_vec();
         input.finish()?;
+        Ok(OriginBlock { entries, records })
+    }
+
+    /// Admits a block [`Self::read_block`] returned for origins from `first`.
+    pub(super) fn insert_block(&mut self, first: u32, block: std::sync::Arc<OriginBlock>) {
         if let Some(sparse) = &mut self.sparse {
-            sparse.blocks.insert(first, (entries, records));
+            sparse.blocks.insert(first, block);
         }
-        Ok(())
     }
 
     pub(super) fn get(&self, reference: u32) -> Result<&OriginIndex, SourceError> {

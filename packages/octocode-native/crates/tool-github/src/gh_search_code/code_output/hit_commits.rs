@@ -40,16 +40,25 @@ pub(in crate::gh_search_code) fn index_commits(
     if requested_ref(query).is_some() {
         return;
     }
+    // Index each exact path once. A repository-wide result may carry
+    // the same path in several repositories, each with a different SHA.
+    let mut index = HashMap::with_capacity(found.len());
+    for hit in found {
+        if let Some((owner, repo)) = hit.repository.full_name.split_once('/') {
+            index
+                .entry((
+                    owner.to_ascii_lowercase(),
+                    repo.to_ascii_lowercase(),
+                    hit.path.as_str(),
+                ))
+                .or_insert(hit);
+        }
+    }
     let commit_of = |row: &serde_json::Map<String, Value>| {
         let (owner, repo) = row_repo(query, row)?;
         let path = row.get("path")?.as_str()?;
-        let full_name = format!("{owner}/{repo}");
-        found
-            .iter()
-            .find(|item| {
-                item.path == path && item.repository.full_name.eq_ignore_ascii_case(&full_name)
-            })
-            .and_then(|item| indexed_commit(&item.html_url))
+        let hit = index.get(&(owner.to_ascii_lowercase(), repo.to_ascii_lowercase(), path))?;
+        indexed_commit(&hit.html_url)
     };
     for row in items.iter_mut().filter_map(Value::as_object_mut) {
         if let Some(commit) = commit_of(row) {
@@ -67,8 +76,9 @@ pub(in crate::gh_search_code) fn requested_ref(query: &GhSearchCodeQuery) -> Opt
         .filter(|branch| !branch.is_empty())
 }
 
-/// The commit a ref search's hits are verified at, resolved alongside the
-/// index search. Default-branch searches use the index's commits instead.
+/// The commit a ref search's hits are verified at, resolved before the
+/// index search is sent (a ref that does not resolve spends no code search).
+/// Default-branch searches use the index's commits instead.
 pub(in crate::gh_search_code) async fn line_commit(
     provider: &octocode_github::GitHubProvider,
     query: &GhSearchCodeQuery,
@@ -195,9 +205,10 @@ async fn indexed_lines(
     let located = |row| locate(&indexed, row);
     let head = match query.repo.as_deref() {
         Some(repo)
-            if items
-                .iter()
-                .any(|row| located(row).is_none_or(|(.., commit, _)| commit.is_none())) =>
+            if items.iter().any(|row| {
+                located(row).is_none_or(|(.., commit, _)| commit.is_none())
+                    && !withheld_row(withholds, row)
+            }) =>
         {
             match provider
                 .resolve_reference(&query.owner, repo, None, context)

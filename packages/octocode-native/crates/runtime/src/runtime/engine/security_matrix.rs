@@ -82,20 +82,29 @@ fn a_credential_is_refused_or_redacted_by_the_tools_input_policy() {
     let home = tempfile::tempdir().expect("home");
     let runtime = runtime(home.path(), &[]);
     for tool in ToolId::ALL {
-        let found = examples(tool)
-            .into_iter()
-            .find_map(|base| free_text_field(tool, &base, TOKEN).map(|field| (base, field)));
+        let found = examples(tool).into_iter().find_map(|mut base| {
+            // Per-item evaluation now shows an array of evidence strings.
+            // Exercise an actual element without dropping the other items.
+            if base["content"][0].is_string() {
+                base["content"][0] = json!(TOKEN);
+                if is_valid(tool, &base) {
+                    return Some((base, "content".to_owned()));
+                }
+                return None;
+            }
+            let field = free_text_field(tool, &base, TOKEN)?;
+            base[&field] = json!(TOKEN);
+            Some((base, field))
+        });
         // A local tool whose only text is a path (graphBuild) holds no
         // field a credential is refused in: its path names a file here.
-        let Some((base, field)) = found else {
+        let Some((row, field)) = found else {
             assert!(
                 tool.is_local(),
                 "{tool:?}: no query text field accepts a token"
             );
             continue;
         };
-        let mut row = base.clone();
-        row[&field] = json!(TOKEN);
         let admitted = runtime.admit_queries(tool, &input(&row), false, false);
         let shown = payload_text(&admitted);
         assert!(
@@ -116,8 +125,11 @@ fn a_credential_is_refused_or_redacted_by_the_tools_input_policy() {
             let [query] = admitted.queries.as_slice() else {
                 panic!("{tool:?}: the evidence row is admitted once");
             };
+            let evidence = &checked[&field];
             assert!(
-                checked[&field]
+                evidence
+                    .get(0)
+                    .unwrap_or(evidence)
                     .as_str()
                     .is_some_and(|content| !content.contains(TOKEN)),
                 "{tool:?}.{field}: the gate must retain redacted text"
@@ -255,10 +267,11 @@ fn a_credential_in_an_error_never_leaves_any_tool() {
 }
 
 /// (d) Evidence that holds a credential (a local file a tool reads, lists
-/// or searches) reaches both channels redacted: the output gate runs on
-/// every row a call shapes, before paging, so no page or channel holds it.
-/// A token glued to the word before it (minified text, `Bearerghp_…`) is
-/// hidden as one standing alone.
+/// or searches, an inline snippet) reaches both channels redacted: the
+/// output gate runs on every row a call shapes, before paging, so no page or
+/// channel holds it. A token glued to the word before it (minified text,
+/// `Bearerghp_…`) is hidden as one standing alone. structureSearch code shape
+/// over a file hides it too ([`code_shape_hides_a_files_credential_on_both_channels`]).
 #[tokio::test]
 async fn a_credential_in_evidence_is_redacted_on_both_channels() {
     let home = tempfile::tempdir().expect("home");
@@ -274,10 +287,10 @@ async fn a_credential_in_evidence_is_redacted_on_both_channels() {
         ("localFetch", json!({"queries":[{"path": path}]})),
         (
             "localSearch",
-            json!({"queries":[{"path": path, "matchString": ["token"]}]}),
+            json!({"queries":[{"rgCommand": format!("rg -i token '{path}'")}]}),
         ),
         (
-            "astSearch",
+            "structureSearch",
             json!({"queries":[{
                 "operation":"match",
                 "content": format!("const token = \"{TOKEN}\";\n"),
@@ -300,9 +313,15 @@ async fn a_credential_in_evidence_is_redacted_on_both_channels() {
                 "{tool}: the evidence is read: {shown}"
             );
             assert!(!shown.contains(TOKEN), "{tool} {channel:?}: {shown}");
-            if tool == "astSearch" {
-                let evidence = &outcome.structured_content["results"][0]["data"]["files"][0]["matches"]
-                    [0]["value"];
+            if tool == "structureSearch" {
+                // The hit is its line-first string, read back as its row.
+                let hit =
+                    &outcome.structured_content["results"][0]["data"]["files"][0]["matches"][0];
+                let row = hit
+                    .as_str()
+                    .and_then(octocode_runtime_base::response::symbol_outline::hit_row)
+                    .unwrap_or_else(|| hit.clone());
+                let evidence = &row["value"];
                 assert!(
                     evidence.as_str().is_some_and(|text| {
                         text.starts_with("const token = ") && text.contains("[REDACTED")
@@ -313,6 +332,114 @@ async fn a_credential_in_evidence_is_redacted_on_both_channels() {
             let mcp = super::super::error::mcp_result(tool, Ok(outcome)).expect("mcp");
             assert!(
                 !mcp.text.contains(TOKEN),
+                "{tool} {channel:?}: {}",
+                mcp.text
+            );
+        }
+    }
+}
+
+/// (d') structureSearch code shape matches a readable file's text as written
+/// and hides a credential in it on both channels, as a read of the file
+/// does. The token is fake.
+#[tokio::test]
+async fn code_shape_hides_a_files_credential_on_both_channels() {
+    let home = tempfile::tempdir().expect("home");
+    let runtime = runtime(home.path(), &[]);
+    let file = home.path().join("leak.ts");
+    std::fs::write(&file, format!("const token = \"{TOKEN}\";\n")).expect("fixture");
+    let path = file.to_string_lossy().into_owned();
+    for (tool, input) in [
+        ("localFetch", json!({"queries":[{"path": path}]})),
+        (
+            "structureSearch",
+            json!({"queries":[{
+                "operation":"match",
+                "path": path,
+                "rule":{"pattern":"const token = $VALUE"},
+                "includeCaptures":true
+            }]}),
+        ),
+    ] {
+        for channel in [super::Channel::Cli, super::Channel::Mcp] {
+            let admission = runtime.admit("matrix".into()).expect("admit");
+            let outcome = runtime
+                .execute(admission, tool.into(), input.clone(), channel)
+                .await
+                .expect("call");
+            let shown = outcome.structured_content.to_string();
+            assert!(
+                !shown.contains(TOKEN) && shown.contains("[REDACTED-"),
+                "{tool} {channel:?}: {shown}"
+            );
+            let mcp = super::super::error::mcp_result(tool, Ok(outcome)).expect("mcp");
+            assert!(
+                !mcp.text.contains(TOKEN),
+                "{tool} {channel:?}: {}",
+                mcp.text
+            );
+        }
+    }
+}
+
+/// A call of `tool`, which masks the files it cites, whose row shows line 2
+/// of [`CONTEXT_SECRET`] at `path`. A tool newly declared to mask cited files
+/// states its call here.
+fn call_showing_line_two(tool: ToolId, path: &str) -> Value {
+    match tool {
+        ToolId::StructureSearch => json!({
+            "operation": "match", "path": path, "rule": {"kind": "string"}, "includeCaptures": true
+        }),
+        ToolId::LspSearch => json!({
+            "operation": "references", "path": path, "symbolName": "tail", "line": 1
+        }),
+        other => panic!("{other} masks the files it cites: state a call that shows their text"),
+    }
+}
+
+/// A value that only line 2's neighbour (the credential's name) makes secret.
+/// Fake.
+const CONTEXT_VALUE: &str = "Vq7Zr2Lm5Xv9Tn4Bw7Kp1Hs3DfGj8Yc6";
+
+/// (d'') Every tool declared to mask the files it cites
+/// ([`octocode_runtime_base::id::SourceMasking`]) hides, on both channels, a
+/// value its row shows without the context that makes it secret.
+#[tokio::test]
+async fn every_tool_that_masks_cited_files_hides_a_value_secret_by_context() {
+    use octocode_runtime_base::id::SourceMasking;
+    let line = format!("  \"{CONTEXT_VALUE}\" + tail;");
+    assert!(
+        ContentSecurity::new().sanitize_leaf(&line).is_none(),
+        "the output gate alone keeps the line: only its file tells"
+    );
+    let home = tempfile::tempdir().expect("home");
+    let runtime = runtime(home.path(), &[]);
+    let file = home.path().join("context.ts");
+    std::fs::write(
+        &file,
+        format!("const tail = String(1); const apiKey =\n{line}\nexport {{ apiKey }};\n"),
+    )
+    .expect("fixture");
+    let path = file.to_string_lossy().into_owned();
+    let masking = ToolId::ALL
+        .into_iter()
+        .filter(|tool| tool.source_masking(None) == SourceMasking::CitedFiles);
+    for tool in masking {
+        let input = json!({"queries": [call_showing_line_two(tool, &path)]});
+        for channel in [super::Channel::Cli, super::Channel::Mcp] {
+            let admission = runtime.admit("matrix".into()).expect("admit");
+            let outcome = runtime
+                .execute(admission, tool.as_str().into(), input.clone(), channel)
+                .await
+                .expect("call");
+            let shown = outcome.structured_content.to_string();
+            assert!(
+                !shown.contains(CONTEXT_VALUE) && shown.contains("[REDACTED-"),
+                "{tool} {channel:?}: {shown}"
+            );
+            let mcp = super::super::error::mcp_result(tool.as_str(), Ok(outcome)).expect("mcp");
+            assert!(
+                !mcp.text.contains(CONTEXT_VALUE),
                 "{tool} {channel:?}: {}",
                 mcp.text
             );

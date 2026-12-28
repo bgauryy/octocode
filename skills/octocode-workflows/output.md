@@ -32,4 +32,4 @@ Use the [shared header](references/report-output.md#report-header). Accepted `st
 
 Include `## Selection` or `## Completion`, `## Evidence`, and `## Limits`. The ledger may be linked, not copied. A saved handoff is a Handoff packet: current state and next action under `## Completion`, evidence anchors under `## Evidence`, blockers and constraints under `## Limits`, and the header's `next`.
 
-After delivery, follow the [HTML offer](references/presentation.md#html-delivery). Use [report commands](references/report-output.md#render-and-retrieve) for accepted rendering and `--manifest` discovery.
+[Validate the final report](references/report-output.md#render-and-retrieve). Use [HTML](references/presentation.md#html-delivery) on request or acceptance.

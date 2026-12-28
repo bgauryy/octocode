@@ -13,9 +13,9 @@ async fn tool_continuations_preserve_nonzero_indices_and_every_source_line() {
     let other = workspace.write("other.txt", "other source\n");
     let runtime = workspace.runtime(&[]);
     let mut pending = std::collections::VecDeque::from([json!({"queries":[
-        {"path":other},
+        {"path":other,"view":"content"},
         {"path":file,"bogus":true},
-        {"path":file}
+        {"path":file,"view":"content"}
     ],"responseChars":1200})]);
     let mut seen = std::collections::HashSet::new();
     let mut lines = Vec::new();
@@ -48,7 +48,12 @@ async fn tool_continuations_preserve_nonzero_indices_and_every_source_line() {
                         .as_str()
                         .expect("source content")
                         .lines()
-                        .map(|line| line.split_once('\t').expect("numbered source").1.to_owned()),
+                        .map(|line| {
+                            octocode_runtime_base::response::numbered::numbered_row(line)
+                                .expect("numbered source")
+                                .text
+                                .to_owned()
+                        }),
                 );
             }
             for call in row["data"]["next"]
@@ -140,9 +145,9 @@ async fn rejected_rows_and_admitted_evidence_keep_original_indices_across_pages(
     let runtime = workspace.runtime(&[]);
     for budget in [1000, 50_000] {
         let mut next = Some(json!({"queries":[
-            {"path":a,"matchString":["needle"]},
-            {"path":a,"matchString":["needle"],"bogusField":1},
-            {"path":c,"matchString":["needle"]}
+            {"rgCommand": format!("rg -i needle '{}'", a.display())},
+            {"rgCommand": format!("rg -i needle '{}'", a.display()),"bogusField":1},
+            {"rgCommand": format!("rg -i needle '{}'", c.display())}
         ],"responseChars":budget}));
         let mut evidence = Vec::new();
         let mut rejected = Vec::new();
@@ -159,6 +164,7 @@ async fn rejected_rows_and_admitted_evidence_keep_original_indices_across_pages(
                 .structured_content;
             octocode_runtime_base::contracts::validate_output("localSearch", &output)
                 .expect("page output contract");
+            let output = crate::support::hit_objects(&output);
             for row in output["results"].as_array().expect("indexed rows") {
                 let index = row["index"].as_u64().expect("original index");
                 if row["status"] == "error" {
@@ -194,6 +200,82 @@ async fn rejected_rows_and_admitted_evidence_keep_original_indices_across_pages(
                 .collect::<Vec<_>>()
         );
         assert_eq!(pages > 1, budget == 1000);
+    }
+    runtime.close().await;
+}
+
+/// A page read through a cursor names the request it continued
+/// (`ToolOutcome::continued`) with each row's own query at that row's
+/// index, whichever rows the page holds: a batch's rejected row, a row that
+/// finished on page 1 and rows that read on through one walk handle or a
+/// later response page. A reader of the page (the CLI's and MCP's text)
+/// reads each row by its query.
+#[tokio::test]
+async fn a_continued_request_names_each_row_its_own_query() {
+    let workspace = Workspace::new();
+    for n in 0..6 {
+        workspace.write(&format!("src/m{n}.rs"), "fn f() {}\nfn g() {}\n");
+    }
+    let docs = workspace.write("docs/a.txt", "notes\n");
+    let src = workspace.workspace.join("src");
+    let sent = json!([
+        {"operation": "tree", "path": docs.parent().expect("docs")},
+        {"operation": "files", "path": src, "bogus": true},
+        {"operation": "files", "path": src, "limit": 2},
+        {"operation": "match", "path": src, "rule": {"kind": "function_item"}, "limit": 2}
+    ]);
+    let runtime = workspace.runtime(&[]);
+    for budget in [None, Some(900)] {
+        let mut request = json!({"queries": sent});
+        if let Some(chars) = budget {
+            request["responseChars"] = json!(chars);
+        }
+        let mut pending = std::collections::VecDeque::from([request]);
+        let mut seen = std::collections::HashSet::new();
+        let mut continued_rows = std::collections::BTreeSet::new();
+        let mut calls = 0;
+        while let Some(input) = pending.pop_front() {
+            calls += 1;
+            assert!(calls < 100, "continuations terminate");
+            let outcome = runtime
+                .run(
+                    format!("continued-{calls}"),
+                    "structureSearch".into(),
+                    input.clone(),
+                )
+                .await
+                .expect("admitted rows execute");
+            let output = outcome.structured_content.clone().into_value();
+            for row in output["results"].as_array().expect("results") {
+                let index = row["index"].as_u64().expect("index");
+                let at = usize::try_from(index).expect("index");
+                if let Some(continued) = &outcome.continued {
+                    assert_eq!(
+                        continued["queries"][at]["operation"], sent[at]["operation"],
+                        "row {index} of {input} reads {continued}"
+                    );
+                    continued_rows.insert(index);
+                }
+                for call in row["data"]["next"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|next| next.values())
+                {
+                    if seen.insert(call["input"].to_string()) {
+                        pending.push_back(call["input"].clone());
+                    }
+                }
+            }
+            if let Some(next) = output.pointer("/next/input")
+                && seen.insert(next.to_string())
+            {
+                pending.push_back(next.clone());
+            }
+        }
+        assert!(
+            continued_rows.contains(&2) && continued_rows.contains(&3),
+            "both walks read on through a cursor ({budget:?}): {continued_rows:?}"
+        );
     }
     runtime.close().await;
 }

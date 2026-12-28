@@ -71,13 +71,13 @@ async fn search_of_a_missing_repository_is_not_found() {
         // the shared leads, labelled by the shared hint.
         assert_eq!(
             failure.hints,
-            [octocode_tools_shared::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()],
+            [crate::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()],
             "{row}"
         );
         let next = *failure.calls.expect("a recovery lead");
         assert_eq!(
             next,
-            octocode_tools_shared::gh_shared::repository_recovery(Some("o"), "missing"),
+            crate::gh_shared::repository_recovery(Some("o"), "missing"),
             "{row}"
         );
     }
@@ -133,7 +133,11 @@ async fn rename_lookup_runs_only_when_the_search_finds_nothing() {
     )
     .await
     .expect("search");
-    assert_eq!(data["pullRequests"][0]["number"], 7, "{data}");
+    assert_eq!(
+        crate::gh_search_history::lines::parse::row(&data, "pullRequests", 0)["number"],
+        7,
+        "{data}"
+    );
 
     let renamed = MockServer::builder().start().await;
     for (scope, items) in [("old/r", json!([])), ("new/r", json!([row]))] {
@@ -172,18 +176,22 @@ async fn rename_lookup_runs_only_when_the_search_finds_nothing() {
     )
     .await
     .expect("renamed search");
-    assert_eq!(data["pullRequests"][0]["number"], 7, "{data}");
+    assert_eq!(
+        crate::gh_search_history::lines::parse::row(&data, "pullRequests", 0)["number"],
+        7,
+        "{data}"
+    );
     // A static notice: the response says it once, not on every row.
     assert_eq!(
         data[octocode_runtime_base::contracts::envelope::NOTICES][0],
-        octocode_tools_shared::gh_shared::renamed_warning("old", "r", &("new".into(), "r".into())),
+        crate::gh_shared::renamed_warning("old", "r", &("new".into(), "r".into())),
         "one shared rename wording: {data}"
     );
     // The row is read under the canonical name: it states it.
     assert_eq!(
         (
-            &data["pullRequests"][0]["owner"],
-            &data["pullRequests"][0]["repo"]
+            &crate::gh_search_history::lines::parse::row(&data, "pullRequests", 0)["owner"],
+            &crate::gh_search_history::lines::parse::row(&data, "pullRequests", 0)["repo"]
         ),
         (&json!("new"), &json!("r")),
         "{data}"
@@ -316,10 +324,14 @@ async fn a_commit_listing_of_a_renamed_repository_names_the_canonical_repository
     )
     .await
     .expect("renamed listing");
-    assert_eq!(data["commits"][0]["commitSha"], "aaa", "{data}");
+    assert_eq!(
+        crate::gh_search_history::lines::parse::row(&data, "commits", 0)["commitSha"],
+        "aaa",
+        "{data}"
+    );
     assert_eq!(
         data[octocode_runtime_base::contracts::envelope::NOTICES],
-        json!([octocode_tools_shared::gh_shared::renamed_warning(
+        json!([crate::gh_shared::renamed_warning(
             "old",
             "r",
             &("new".into(), "r".into())
@@ -334,31 +346,104 @@ async fn a_commit_listing_of_a_renamed_repository_names_the_canonical_repository
     );
 }
 
-/// Keywords are ANDed literals: a bare `OR`/`NOT` would be searched as a
-/// word and silently empty the search, so it is refused before any request
-/// and the message names the operator.
+/// Alternatives alone and exclusions are one classic search.
 #[tokio::test]
-async fn a_boolean_operator_in_keywords_is_refused() {
-    use wiremock::MockServer;
-    let server = MockServer::builder().start().await;
-    for (keywords, operator) in [
-        (json_fixture(r#"["fix OR bug"]"#), "OR"),
-        (json_fixture(r#"["NOT", "flaky"]"#), "NOT"),
+async fn alternatives_and_exclusions_are_one_search() {
+    use wiremock::matchers::{method, path, query_param, query_param_is_missing};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    for (operation, endpoint, scope) in [
+        ("issue", "issues", "is:issue repo:o/r"),
+        ("commit", "commits", "repo:o/r"),
     ] {
-        let query = serde_json::from_value(json!({"operation":"issue","owner":"o","repo":"r",
-            "keywords": keywords}))
-        .expect("query");
-        let error = execute(
+        let server = MockServer::builder().start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v3/search/{endpoint}")))
+            .and(query_param(
+                "q",
+                format!(r#"unicode OR "look ahead" NOT windows {scope}"#),
+            ))
+            .and(query_param_is_missing("advanced_search"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    json!({"total_count": 0, "incomplete_results": false, "items": []}),
+                ),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let query =
+            serde_json::from_value(json!({"operation": operation, "owner": "o", "repo": "r",
+            "keywords": ["unicode OR look ahead", "NOT windows"]}))
+            .expect("query");
+        execute(
             &one_shot_provider(&server),
             &query,
             &default_context(),
             &Passthrough,
         )
         .await
-        .expect_err("refused");
-        assert_eq!(error.kind, ProviderErrorKind::Validation, "{error:?}");
-        assert!(error.message.contains(operator), "{error:?}");
+        .expect("searched");
     }
+}
+
+/// Alternatives beside another keyword are one advanced issue search, whose
+/// group holds its own `in:`; a commit search and an Enterprise Server have
+/// no such form and refuse with the searches that ask it.
+#[test]
+fn alternatives_beside_a_keyword_ask_the_advanced_issue_search() {
+    use octocode_github::Deployment;
+    let of = |operation: &str, filters: Value| -> HistorySearch {
+        let mut row = json!({"operation": operation, "owner": "o", "repo": "r",
+            "keywords": ["regex", "unicode OR pcre2"]});
+        if !filters.is_null() {
+            row["filters"] = filters;
+        }
+        search(&serde_json::from_value(row).expect("query")).expect("search")
+    };
+    let asked = |search: &HistorySearch| {
+        let built = query::build_query(search, Deployment::Cloud).expect("built");
+        assert!(built.advanced);
+        built.terms
+    };
+    assert_eq!(
+        asked(&of("pullRequest", Value::Null)),
+        "regex (unicode OR pcre2) is:pr repo:o/r"
+    );
+    assert_eq!(
+        asked(&of("issue", json!({"matchIn": ["title"]}))),
+        "regex (in:title unicode OR in:title pcre2) in:title is:issue repo:o/r"
+    );
+    for (operation, deployment) in [("commit", Deployment::Cloud), ("issue", Deployment::Server)] {
+        let refusal =
+            query::keyword_form(&of(operation, Value::Null), deployment).expect_err("refused");
+        assert_eq!(
+            refusal.searches,
+            [["regex", "unicode"], ["regex", "pcre2"]],
+            "{operation}"
+        );
+    }
+}
+
+/// The refusal runs as it stands: one batch, each row a whole search.
+#[tokio::test]
+async fn a_refused_combination_hands_over_its_searches() {
+    let server = wiremock::MockServer::builder().start().await;
+    let query: GhSearchHistoryQuery = serde_json::from_value(json!({"operation": "commit",
+        "owner": "o", "repo": "r", "keywords": ["fix", "unicode OR pcre2"],
+        "filters": {"author": "ada"}}))
+    .expect("query");
+    let failure = super::super::super::execute(
+        &one_shot_provider(&server),
+        query,
+        &default_context(),
+        &Passthrough,
+    )
+    .await
+    .expect_err("refused");
+    let batch = &failure.calls.expect("repair")["repair"]["input"]["queries"];
+    assert_eq!(batch[0]["keywords"], json!(["fix", "unicode"]), "{batch}");
+    assert_eq!(batch[1]["keywords"], json!(["fix", "pcre2"]), "{batch}");
+    assert_eq!(batch[1]["filters"]["author"], "ada", "{batch}");
     assert!(
         server
             .received_requests()
@@ -367,4 +452,84 @@ async fn a_boolean_operator_in_keywords_is_refused() {
             .is_empty(),
         "refused before any request"
     );
+}
+
+/// `-word` is a flag as often as an exclusion: it stays text, and a search
+/// with other keywords says how to exclude.
+#[test]
+fn a_dashed_keyword_is_text_and_says_so() {
+    let of = |keywords: Value| -> HistorySearch {
+        search(
+            &serde_json::from_value(json!({"operation": "issue", "owner": "o", "repo": "r",
+                "keywords": keywords}))
+            .expect("query"),
+        )
+        .expect("search")
+    };
+    let flag = of(json!(["-Zbuild-std"]));
+    assert_eq!(query::dash_note(&flag), None);
+    let beside = of(json!(["unicode", "-pcre2"]));
+    let note = query::dash_note(&beside).expect("noted");
+    assert!(note.contains("`NOT pcre2`"), "{note}");
+}
+
+/// A repository that turned pull requests or issues off lists none: the
+/// pull request listing answers 404 and a search no rows. The answer is an
+/// empty page that says why, not a missing repository or an empty filter.
+#[tokio::test]
+async fn a_repository_with_pull_requests_or_issues_turned_off_answers_empty_saying_so() {
+    let server = wiremock::MockServer::builder().start().await;
+    mount_json(
+        &server,
+        "/api/v3/repos/o/r",
+        200,
+        json!({"full_name": "o/r", "default_branch": "main",
+            "has_pull_requests": false, "has_issues": false}),
+    )
+    .await;
+    mount_json(
+        &server,
+        "/api/v3/repos/o/r/pulls",
+        404,
+        json!({"message": "Not Found"}),
+    )
+    .await;
+    mount_json(
+        &server,
+        "/api/v3/search/issues",
+        200,
+        json!({"total_count": 0, "incomplete_results": false, "items": []}),
+    )
+    .await;
+    let provider = one_shot_provider(&server);
+    for (row, rows, what) in [
+        (
+            json!({"operation": "pullRequest", "owner": "o", "repo": "r"}),
+            "pullRequests",
+            "Pull requests",
+        ),
+        (
+            json!({"operation": "pullRequest", "owner": "o", "repo": "r", "keywords": ["fix"]}),
+            "pullRequests",
+            "Pull requests",
+        ),
+        (
+            json!({"operation": "issue", "owner": "o", "repo": "r"}),
+            "issues",
+            "Issues",
+        ),
+    ] {
+        let query = serde_json::from_value(row.clone()).expect("query");
+        let data = execute(&provider, &query, &default_context(), &Passthrough)
+            .await
+            .unwrap_or_else(|error| panic!("{row}: {error:?}"));
+        assert_eq!(data["status"], "empty", "{row}: {data}");
+        assert_eq!(data[rows], json!([]), "{row}: {data}");
+        let warnings = data["warnings"].to_string();
+        assert!(
+            warnings.contains(&format!("{what} are turned off in o/r")),
+            "{row}: {data}"
+        );
+        assert!(data.get("related").is_none(), "no broader search: {data}");
+    }
 }

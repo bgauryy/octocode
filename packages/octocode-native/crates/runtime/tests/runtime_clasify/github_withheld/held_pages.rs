@@ -1,9 +1,6 @@
-//! A batch of reads of a credential-named file larger than one response: the
-//! saved response its pages are cut from follows the file's storage policy,
-//! so it stays in this process (nothing on disk), a later runtime resumes by
-//! re-executing the pinned page, and the pages rebuild every row once.
+//! Ordinary files paginate losslessly in persistent and memory storage.
 
-use super::{MARKER, RAW_FILE, SHA, files_holding, github, opted_in};
+use super::{MARKER, RAW_FILE, SHA, files_holding, github};
 use crate::support::{Workspace, github_api};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path_regex};
@@ -41,7 +38,7 @@ fn join(pages: &[Value]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_credential_file_paged_by_the_response_pager_leaves_no_copy_and_walks_across_runtimes() {
+async fn response_pages_respect_storage_mode_and_walk_across_runtimes() {
     let github = github().await;
     let body = (1..=LINES)
         .map(|n| format!("line {n:04} {MARKER}\n"))
@@ -56,15 +53,13 @@ async fn a_credential_file_paged_by_the_response_pager_leaves_no_copy_and_walks_
         .with_priority(1)
         .mount(&github)
         .await;
-    // The control under the default settings keeps its saved pages on disk;
-    // the credential file is read under the opt-in, which keeps them in
-    // memory, so its cursors end with the runtime (a walk across runtimes is
-    // refused: `direct.rs`). The control also walks with a new runtime per
-    // page, resuming from its saved pages on disk.
-    let (kept, held) = (github_api(&github).to_vec(), opted_in(&github));
+    let kept = github_api(&github).to_vec();
+    let mut held = kept.clone();
+    held.push(("OCTOCODE_STORAGE_MODE", "memory".to_owned()));
     let mut walks = Vec::new();
-    for (file, restart_each_page) in [("notes.txt", false), ("notes.txt", true), (".env", false)] {
-        let settings = if file == ".env" { &held } else { &kept };
+    for (memory, restart_each_page) in [(false, false), (false, true), (true, false)] {
+        let file = "notes.txt";
+        let settings = if memory { &held } else { &kept };
         let workspace = Workspace::new();
         let mut runtime = workspace.runtime(settings);
         let mut queue = std::collections::VecDeque::from([batch(file)]);
@@ -98,7 +93,7 @@ async fn a_credential_file_paged_by_the_response_pager_leaves_no_copy_and_walks_
         runtime.close().await;
         assert!(pages.len() > 1, "{file}: the batch must page");
         let on_disk = files_holding(&workspace.home, MARKER);
-        if file == ".env" {
+        if memory {
             assert_eq!(
                 on_disk,
                 Vec::<String>::new(),
@@ -123,7 +118,10 @@ async fn a_credential_file_paged_by_the_response_pager_leaves_no_copy_and_walks_
         let expected = lines[read * third..(read + 1) * third].to_vec();
         let shown = content
             .lines()
-            .map(|line| line.split_once('\t').map_or(line, |(_, text)| text))
+            .map(|line| {
+                octocode_runtime_base::response::numbered::numbered_row(line)
+                    .map_or(line, |row| row.text)
+            })
             .collect::<Vec<_>>();
         assert_eq!(shown, expected, "read {read}: every line once, in order");
     }

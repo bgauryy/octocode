@@ -4,7 +4,7 @@ use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
 
 fn search(root: &str, extra: Value) -> Value {
-    let mut query = json!({"path":root,"matchString":["needle"]});
+    let mut query = json!({"rgCommand": format!("rg -i needle '{root}'")});
     query
         .as_object_mut()
         .unwrap()
@@ -17,7 +17,7 @@ async fn invalid_rows_are_isolated_without_guessing_a_repair() {
     let workspace = Workspace::new();
     workspace.write("src/a.txt", "needle\n");
     let runtime = workspace.runtime(&[]);
-    let input = json!({"queries":[search("src",json!({})),search("src",json_fixture(r#"{"serchText": "typo"}"#)),search("src",json_fixture(r#"{"view": "files"}"#))]});
+    let input = json!({"queries":[search("src",json!({})),search("src",json_fixture(r#"{"serchText": "typo"}"#)),json!({"rgCommand": "rg -i -l needle src"})]});
     let outcome = runtime
         .run("isolate".into(), "localSearch".into(), input)
         .await

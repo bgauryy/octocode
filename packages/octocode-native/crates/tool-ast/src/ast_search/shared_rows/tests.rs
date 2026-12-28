@@ -60,7 +60,6 @@ fn batch(
     row: &Value,
     rows: usize,
     paths: &octocode_runtime_base::policy::path::PathPolicy,
-    security: &octocode_runtime_base::security::ContentSecurity,
 ) -> Vec<Value> {
     let through = octocode_engine::stamp::settled_through();
     std::thread::scope(|scope| {
@@ -71,7 +70,6 @@ fn batch(
                         crate::ast_search::test_rows::execute_row(
                             row.clone(),
                             paths,
-                            security,
                             &octocode_runtime_base::execution::cancel::NeverCancel,
                         )
                         .expect("outline")
@@ -90,9 +88,9 @@ fn batch(
 fn identical_rows_asked_at_once_walk_once_and_answer_as_a_lone_row() {
     let root = fixture();
     octocode_engine::stamp::settle_written_so_far();
-    let (paths, security) = octocode_runtime_base::test_support::simple_policy(&root.0);
+    let (paths, _) = octocode_runtime_base::test_support::simple_policy(&root.0);
     let row = json!({"operation":"symbols","path":root.0.join("src"),"limit":2});
-    let lone = batch(&row, 1, &paths, &security).remove(0);
+    let lone = batch(&row, 1, &paths).remove(0);
     // A lone row's leader waits on nothing: it hands nothing on.
     assert!(
         lone["files"]
@@ -110,7 +108,7 @@ fn identical_rows_asked_at_once_walk_once_and_answer_as_a_lone_row() {
             }
         }),
     );
-    let answers = batch(&row, 4, &paths, &security);
+    let answers = batch(&row, 4, &paths);
     for answer in &answers {
         assert_eq!(answer, &lone);
     }
@@ -122,7 +120,7 @@ fn identical_rows_asked_at_once_walk_once_and_answer_as_a_lone_row() {
 fn a_page_built_while_its_files_change_is_handed_to_no_row() {
     let root = fixture();
     octocode_engine::stamp::settle_written_so_far();
-    let (paths, security) = octocode_runtime_base::test_support::simple_policy(&root.0);
+    let (paths, _) = octocode_runtime_base::test_support::simple_policy(&root.0);
     let row = json!({"operation":"symbols","path":root.0.join("src")});
     let written = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let file = root.0.join("src/m0.rs");
@@ -142,7 +140,7 @@ fn a_page_built_while_its_files_change_is_handed_to_no_row() {
             written.store(true, std::sync::atomic::Ordering::SeqCst);
         })
     });
-    let answers = batch(&row, 3, &paths, &security);
+    let answers = batch(&row, 3, &paths);
     // Every row walked and outlined for itself, and each lists the edit.
     assert_eq!(walks(&root.0), 3);
     for answer in &answers {
@@ -160,9 +158,9 @@ fn the_proof_of_a_page_watches_its_walk_and_its_ignore_rules() {
     octocode_engine::stamp::settle_written_so_far();
     let (paths, _) = octocode_runtime_base::test_support::simple_policy(&root.0);
     let proof = || {
-        let q: octocode_contract_types::AstSearchQuerySymbols =
+        let q: octocode_contract_types::StructureSearchQuerySymbols =
             serde_json::from_value(octocode_runtime_base::test_support::opened(
-                octocode_runtime_base::id::ToolId::AstSearch,
+                octocode_runtime_base::id::ToolId::StructureSearch,
                 &json!({"operation":"symbols","path":root.0.join("src")}),
             ))
             .expect("typed symbols row");
@@ -174,7 +172,7 @@ fn the_proof_of_a_page_watches_its_walk_and_its_ignore_rules() {
             &|| true,
         )
         .expect("outline")
-        .2
+        .1
         .expect("a whole, settled outline is proven")
     };
     let edits: [(&str, &dyn Fn()); 4] = [

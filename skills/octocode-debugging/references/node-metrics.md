@@ -4,10 +4,12 @@ Load when a Node program allocates too much per operation, or its CPU, memory, G
 
 ## Allocation churn
 
+Use the same application entry file (`entry`) and workload for both measurements.
+
 `node --heap-prof` keeps only what is still live when the profile is written, so short-lived garbage (buffers, promises, strings) is missing; a run that allocates gigabytes can show megabytes. To count churn, sample every allocation, collected ones included:
 
 ```bash
-NODE_ALLOC_DIR="$out" node --import "$skill/scripts/node-alloc.mjs" app.mjs
+NODE_ALLOC_DIR="$out" node --import "$skill/scripts/node-alloc.mjs" "$entry"
 node "$skill/scripts/profile-top.mjs" "$out" --owner "$PWD/src" --top 15 --ops "$operations"
 ```
 
@@ -17,7 +19,7 @@ The [allocation preload](../scripts/node-alloc.mjs) covers the main thread and w
 
 ```bash
 NODE_METRICS_DIR="$out" NODE_METRICS_INTERVAL_MS=1000 \
-  node --import "$skill/scripts/node-metrics.mjs" app.mjs
+  node --import "$skill/scripts/node-metrics.mjs" "$entry"
 # Set metrics to the emitted .metrics.jsonl file for the selected PID.
 node "$skill/scripts/metrics-report.mjs" "$metrics" --json                  # intervals as JSON
 node "$skill/scripts/metrics-report.mjs" "$metrics" "$out/timeline.html"    # offline chart

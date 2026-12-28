@@ -2,17 +2,16 @@
 
 use octocode_github::*;
 use octocode_io::budget::{PROVIDER_BODY_BYTES, RequestBudget};
+use octocode_providers::github::{Authentication, CallSelection};
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError};
 use octocode_runtime_base::{
-    config::ConfigOutput,
-    id::ToolId,
-    policy::path::PathPolicy,
-    providers::github::{Authentication, CallSelection},
-    response::outcome::DomainResult,
+    config::ConfigOutput, id::ToolId, policy::path::PathPolicy, response::outcome::DomainResult,
     security::ContentSecurity,
 };
-use octocode_tools_shared::gh_git::SystemGit;
-use serde_json::{Value, json};
+use octocode_tool_github::gh_git::SystemGit;
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 mod access;
@@ -30,7 +29,7 @@ pub(super) use rows::provider_error;
 pub(crate) use warm::BatchWarm;
 
 /// Auth failure of a token the host supplied with the request: the remote
-/// caller has no local `npx -y octocode-mcp auth login` to run.
+/// caller has no local `npx -y @octocodeai/octocode-mcp auth login` to run.
 const REQUEST_TOKEN_AUTH_HINT: &str = "GitHub rejected the token supplied with this request; re-authenticate with the host and retry.";
 
 pub(super) struct QueryExecution<'a> {
@@ -56,6 +55,8 @@ pub(super) struct GitHubServices {
     /// The automatic response page: file and patch pages are sized to fit
     /// it when the call names no `responseChars`.
     auto_page_chars: usize,
+    /// Counts this runtime's GitHub requests for `--stats`.
+    stats: Arc<octocode_io::stats::RequestStats>,
 }
 
 impl GitHubServices {
@@ -86,12 +87,13 @@ impl GitHubServices {
             &request_context,
             withholds,
         ));
-        if result
-            .as_ref()
-            .is_err_and(|error| error.kind == ProviderErrorKind::Authentication)
-            && context.github_credential.is_none()
+        if let Err(error) = &result
+            && error.kind == ProviderErrorKind::Authentication
         {
-            self.reject_credential(access.selection(), Some(&request_context));
+            access.refused(self.credential_host(), &request_context);
+            if context.github_credential.is_none() {
+                self.reject_credential(access.selection(), Some(&request_context), &error.message);
+            }
         }
         result
     }
@@ -100,7 +102,8 @@ impl GitHubServices {
         config: Arc<ConfigOutput>,
         limits: &octocode_runtime_base::execution::RuntimeLimits,
         home: PathBuf,
-        answers: Arc<octocode_runtime_base::providers::saved_answers::KeptAnswers>,
+        answers: Option<Arc<octocode_providers::saved_answers::KeptAnswers>>,
+        stats: Arc<octocode_io::stats::RequestStats>,
     ) -> Result<Self, ProviderError> {
         let endpoint =
             GitHubEndpoint::new(url::Url::parse(&config.resolved.github.api_url).map_err(
@@ -119,12 +122,14 @@ impl GitHubServices {
             octocode_runtime_base::config::is_persistent_storage_enabled(&config.resolved)
                 .then(|| home.join("tmp").join("ratelimit")),
         );
-        transport.set_saved_answers(Some(answers));
+        transport.set_saved_answers(
+            answers.map(|answers| answers as Arc<dyn octocode_github::SavedAnswers>),
+        );
         let git = std::sync::Arc::new(SystemGit::with_env(&config.credential_env()));
         let persistent =
             octocode_runtime_base::config::is_persistent_storage_enabled(&config.resolved);
         let lsp_trust_fetched_code = config.resolved.lsp.trust_fetched_code;
-        let clone_cap_bytes = octocode_tools_shared::gh_git::cap::clone_cap_from_setting(
+        let clone_cap_bytes = octocode_tool_github::gh_git::cap::clone_cap_from_setting(
             &config.resolved.storage.clone_cache_limit,
         );
         let credentials = Authentication::new(config);
@@ -138,6 +143,7 @@ impl GitHubServices {
             clone_cap_bytes,
             git,
             auto_page_chars: limits.auto_page_chars,
+            stats,
         })
     }
 
@@ -154,6 +160,7 @@ impl GitHubServices {
             handle,
             access,
             warm,
+            ..
         } = execution;
         let Some(github_tool) = tool.github() else {
             return Err(ExecutionError::WorkerFailed);
@@ -166,15 +173,21 @@ impl GitHubServices {
                     None => request,
                 });
         context.check()?;
-        let mut result = handle.block_on(self.execute_resolved(
+        let rows::Answered {
+            row: mut result,
+            refused,
+        } = handle.block_on(self.execute_resolved(
             github_tool,
             query,
             request_context.as_ref(),
-            context,
+            &execution,
             security,
             paths,
         ))?;
         if let Ok(request) = &request_context {
+            if refused.is_some() {
+                access.refused(self.credential_host(), request);
+            }
             access.collect(request);
             // Only an observation older than this call is news: an answer
             // another row of the call just observed is fresh.
@@ -182,18 +195,7 @@ impl GitHubServices {
                 .reused_since()
                 .filter(|&observed| access.predates(observed))
             {
-                octocode_runtime_base::providers::saved_answers::disclose_reuse(
-                    &mut result.data,
-                    observed,
-                );
-            }
-            // The row's own waits before its sends, by kind: latency the
-            // provider did not cause. A row that waited for nothing says nothing.
-            let waits = request.client_waits();
-            if let Some(data) = result.data.as_object_mut()
-                && !waits.is_empty()
-            {
-                data.insert("clientWaits".into(), json!(waits));
+                octocode_providers::saved_answers::disclose_reuse(&mut result.data, observed);
             }
         }
         if octocode_runtime_base::id::error_code_of(&result.data)
@@ -206,9 +208,9 @@ impl GitHubServices {
                     &mut result.data,
                     [REQUEST_TOKEN_AUTH_HINT],
                 );
-            } else {
+            } else if let Some(said) = refused {
                 // GitHub rejected the credential: the next row selects again without it.
-                self.reject_credential(access.selection(), request_context.as_ref().ok());
+                self.reject_credential(access.selection(), request_context.as_ref().ok(), &said);
             }
         }
         let anonymous = request_context
@@ -230,11 +232,43 @@ impl GitHubServices {
             .map(|request| access.resume(request))
     }
 
-    fn reject_credential(&self, call: &CallSelection, request: Option<&RequestContext>) {
+    fn credential_host(&self) -> &str {
+        self.provider.transport.endpoint().credential_host()
+    }
+
+    /// A check's read of GitHub that `error` ended. A refused token is
+    /// recorded as a tool's row records it, so later calls select without
+    /// it. This call keeps what it selected: its other checks were asked as
+    /// the same identity and say the same of it.
+    pub(super) fn check_failed(
+        &self,
+        context: &ExecutionContext,
+        access: &ResponseAccess,
+        request: &RequestContext,
+        error: &ProviderError,
+    ) {
+        if error.kind != ProviderErrorKind::Authentication {
+            return;
+        }
+        let host = self.credential_host();
+        access.refused(host, request);
+        if context.github_credential.is_none() {
+            self.credentials
+                .reject(host, request.resolved_credential(), &error.message);
+        }
+    }
+
+    fn reject_credential(
+        &self,
+        call: &CallSelection,
+        request: Option<&RequestContext>,
+        said: &str,
+    ) {
         self.credentials.reject_shared(
             call,
-            self.provider.transport.endpoint().credential_host(),
+            self.credential_host(),
             request.and_then(RequestContext::resolved_credential),
+            said,
         );
     }
 
@@ -247,6 +281,7 @@ impl GitHubServices {
             PROVIDER_BODY_BYTES,
         )
         .with_stall(self.timeout)
+        .with_stats(self.stats.clone())
     }
 
     /// The identity a saved response is checked against: the call's own
@@ -257,7 +292,7 @@ impl GitHubServices {
         handle: &tokio::runtime::Handle,
         access: &ResponseAccess,
     ) -> Result<String, ProviderError> {
-        let host = self.provider.transport.endpoint().credential_host();
+        let host = self.credential_host();
         if let Some(credential) = &context.github_credential {
             return Ok(Partition::new(host, Some(credential.secret()))
                 .identity()
@@ -270,13 +305,19 @@ impl GitHubServices {
         ))
     }
 
+    /// Whether `identity` is the anonymous reader's: what it read is public.
+    pub(super) fn is_anonymous(&self, identity: &str) -> bool {
+        Partition::new(self.credential_host(), None::<&secrecy::SecretString>).identity()
+            == identity
+    }
+
     /// The call's credential, resolved by its first row and recorded for every entry.
     async fn resolve_request(
         &self,
         context: &ExecutionContext,
         access: &ResponseAccess,
     ) -> Result<RequestContext, ProviderError> {
-        let host = self.provider.transport.endpoint().credential_host();
+        let host = self.credential_host();
         let result = async {
             let budget = self.request_budget(context);
             let credential = match &context.github_credential {
@@ -290,7 +331,9 @@ impl GitHubServices {
             Ok(access.bounded(RequestContext::new(budget, credential), context.deadline))
         }
         .await;
-        access.observe(host, &result);
+        if let Ok(request) = &result {
+            access.observe(host, request);
+        }
         result
     }
 

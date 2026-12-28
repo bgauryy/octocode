@@ -226,6 +226,14 @@ async fn hierarchy_node_cap_truncates_with_an_executable_continuation() {
         .expect("unexpanded parents");
     assert_eq!(parents.len(), walk.resumes.len());
     assert_eq!(parents[0]["remainingDepth"], 1);
+    // Each parent names the `next` key that resumes it, and that key's call
+    // re-anchors on it.
+    for parent in parents {
+        let key = parent["resume"].as_str().expect("resume key");
+        let resumed = &row["next"][key]["input"]["queries"][0];
+        assert_eq!(resumed["symbolName"], parent["symbolName"], "{key}");
+        assert_eq!(resumed["line"], parent["line"], "{key}");
+    }
     let resumed = (2..=walk.resumes.len())
         .map(|index| format!("continueWalk{index}"))
         .collect::<Vec<_>>();
@@ -301,7 +309,7 @@ async fn an_excluded_frontier_leads_to_its_callers_not_deeper() {
     let (_dir, root, paths) = temp_workspace();
     let file = root.join("graph.test.ts");
     std::fs::write(&file, "// graph\n").expect("graph.test.ts");
-    let uri = octocode_engine::lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
     let mut chain = graph(&[("root", &["child"])]);
     chain.uri = Some(uri.clone());
     let walk = walk_from(
@@ -355,4 +363,17 @@ async fn an_excluded_frontier_leads_to_its_callers_not_deeper() {
     // A frontier the scope keeps is listed: the row carries no call.
     let kept = row_for("only");
     assert!(leads(&kept).is_empty(), "{kept}");
+}
+
+#[test]
+fn hierarchy_bounds_scale_with_response_window() {
+    let default_window = octocode_runtime_base::response::page_windows::page_budget(None);
+    let baseline = super::super::walk::HierarchyBounds::for_window(default_window);
+    assert_eq!(baseline, super::super::walk::HierarchyBounds::default());
+    let wide = super::super::walk::HierarchyBounds::for_window(default_window * 4);
+    assert!(wide.max_nodes > baseline.max_nodes);
+    assert!(wide.max_fan_out > baseline.max_fan_out);
+    let narrow = super::super::walk::HierarchyBounds::for_window(default_window / 8);
+    assert!(narrow.max_nodes < baseline.max_nodes);
+    assert!(narrow.max_fan_out < baseline.max_fan_out);
 }

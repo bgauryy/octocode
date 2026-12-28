@@ -26,7 +26,6 @@ fn source_secret_guard_fails_closed_when_the_source_cannot_be_reread() {
                 "…token = ghp_abcdefghijklmnopqrstuvwxyz0123456789".as_bytes(),
             )
             .into(),
-            count: None,
             rank: None,
             window_start: None,
         }],
@@ -82,7 +81,6 @@ fn source_secret_guard_fails_closed_when_the_match_line_is_gone() {
                 "…token = ghp_abcdefghijklmnopqrstuvwxyz0123456789".as_bytes(),
             )
             .into(),
-            count: None,
             rank: None,
             window_start: None,
         }],

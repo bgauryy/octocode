@@ -14,6 +14,14 @@ fn every_typed_history_filter_reaches_the_provider_query() {
             "label:bug label:\"needs work\"",
         ),
         (
+            json_fixture(r#"{"labels": ["bug,needs work"]}"#),
+            "label:bug,\"needs work\"",
+        ),
+        (
+            json_fixture(r#"{"labels": ["area: io, net"]}"#),
+            "label:\"area: io, net\"",
+        ),
+        (
             json_fixture(r#"{"commentsCount": {"min": 0, "max": 10}}"#),
             "comments:0..10",
         ),

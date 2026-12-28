@@ -1,16 +1,17 @@
 //! The GitHub credential one dispatched batch selected and used, for saved-response access.
-use octocode_github::{
-    Partition, ProviderError, ProviderEvidence, RequestContext, ResolvedCredential,
-};
-use octocode_runtime_base::providers::github::CallSelection;
+use octocode_github::{Partition, ProviderEvidence, RequestContext, ResolvedCredential};
+use octocode_providers::github::CallSelection;
 
 /// Request-owned GitHub access of one call, never shared with another call:
-/// the credential its rows send, resolved once, and the identities actually
-/// used. Failed or mixed resolution cannot authorize saved pages.
+/// the credential its rows send, resolved once, and the identities that may
+/// have read something. A request that could not be prepared, or whose token
+/// GitHub refused before it answered anything, read nothing. Two identities
+/// in one call cannot authorize saved pages.
 pub(in crate::runtime) struct ResponseAccess {
     /// When the call began, in milliseconds since the Unix epoch.
     started_ms: u64,
-    used: std::sync::Mutex<(std::collections::BTreeSet<String>, bool)>,
+    /// The requests each identity sent, less the ones it read nothing with.
+    used: std::sync::Mutex<std::collections::BTreeMap<String, usize>>,
     selection: CallSelection,
     /// The provider evidence the continuation this call resumes owns, and
     /// the digest it is retained under.
@@ -137,38 +138,53 @@ impl ResponseAccess {
         &self.selection
     }
 
-    pub(super) fn observe(&self, host: &str, request: &Result<RequestContext, ProviderError>) {
-        let mut used = self
-            .used
+    fn used(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<String, usize>> {
+        self.used
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match request {
-            Ok(request) => {
-                used.0.insert(
-                    Partition::new(
-                        host,
-                        request
-                            .resolved_credential()
-                            .map(ResolvedCredential::secret),
-                    )
-                    .identity()
-                    .to_owned(),
-                );
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `request` is about to read as its identity.
+    pub(super) fn observe(&self, host: &str, request: &RequestContext) {
+        *self.used().entry(identity_of(host, request)).or_default() += 1;
+    }
+
+    /// GitHub refused the token of `request`, which is over. One that got no
+    /// answer before the refusal read nothing as its identity. Said once per
+    /// request.
+    pub(super) fn refused(&self, host: &str, request: &RequestContext) {
+        if !request.evidence().is_empty() {
+            return;
+        }
+        let (mut used, identity) = (self.used(), identity_of(host, request));
+        if let Some(sent) = used.get_mut(&identity) {
+            *sent -= 1;
+            if *sent == 0 {
+                used.remove(&identity);
             }
-            Err(_) => used.1 = true,
         }
     }
 
+    /// The one identity that read what this call answers (`None`: nothing
+    /// was read of GitHub), or an error when two did.
     pub(in crate::runtime) fn identity(&self) -> Result<Option<String>, ()> {
-        let used = self
-            .used
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if used.1 || used.0.len() > 1 {
+        let used = self.used();
+        if used.len() > 1 {
             return Err(());
         }
-        Ok(used.0.first().cloned())
+        Ok(used.keys().next().cloned())
     }
+}
+
+fn identity_of(host: &str, request: &RequestContext) -> String {
+    Partition::new(
+        host,
+        request
+            .resolved_credential()
+            .map(ResolvedCredential::secret),
+    )
+    .identity()
+    .to_owned()
 }
 
 #[cfg(test)]

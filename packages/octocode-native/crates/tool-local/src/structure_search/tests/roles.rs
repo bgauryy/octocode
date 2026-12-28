@@ -25,6 +25,7 @@ fn sample(field: &str) -> Value {
         "includeIgnored" => json!(true),
         "maxDepth" => json!(1),
         "minDepth" => json!(2),
+        "pathRegex" => json!("^sub/"),
         "nameRegex" => json!("^b"),
         "permissions" => json!("600"),
         "bytes" => json_fixture(r#"{"min": 1024}"#),
@@ -141,7 +142,7 @@ fn the_walk_identity_is_the_listing_fields_and_no_window_field() {
         }
     }
     for (field, value) in [
-        ("page", json!(2)),
+        ("rowOffset", json!(2)),
         ("snapshot", json!("a".repeat(64))),
         ("scanOffset", json!(3)),
         ("walkOffset", json!(4)),

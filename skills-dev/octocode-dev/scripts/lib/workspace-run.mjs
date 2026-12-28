@@ -1,6 +1,8 @@
 // Workspace script execution: sequential and dependency-parallel `yarn workspace` runs,
 // and the full repo `verify` gate.
 import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   OWN_SCRIPTS,
   ROOT,
@@ -132,7 +134,9 @@ export async function runWorkspaceScriptParallel(workspaces, scriptName, preferS
 export function runVerify(workspaces) {
   checkRequiredScripts(workspaces);
   checkLayering(workspaces);
-  runCommand('node', ['--test', 'skills-dev/octocode-dev/scripts/*.test.mjs', 'skills-dev/octocode-dev/scripts/providers/*.test.mjs']);
+  const scriptTests = ['--test', 'skills-dev/octocode-dev/scripts/*.test.mjs', 'skills-dev/octocode-dev/scripts/providers/*.test.mjs'];
+  const testTmp = path.join(ROOT, 'scripts', 'test-tmp.mjs');
+  runCommand('node', fs.existsSync(testTmp) ? [testTmp, 'node', ...scriptTests] : scriptTests);
   runCommand('node', ['skills-dev/octocode-dev/scripts/dedupe-deps.mjs']);
   runCommand('node', ['skills-dev/octocode-dev/scripts/docs-verify.mjs']);
 

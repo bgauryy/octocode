@@ -12,8 +12,8 @@ use url::Url;
 mod client;
 mod system;
 
-pub(crate) use client::RegistryClient;
 pub use client::rejection_detail;
+pub(crate) use client::{RegistryClient, RegistryLifetime, Reread, View};
 pub use system::SystemArtifactHttp;
 
 pub const JSON: &str = "application/json";
@@ -60,7 +60,7 @@ pub struct DnsPin {
 pub struct ArtifactHttpResponse {
     pub status: u16,
     pub body: Vec<u8>,
-    /// What says how the answer may be reused ([`FRESHNESS_HEADERS`]).
+    /// Freshness headers and, on a 429, a normalized retry-after in seconds.
     pub headers: Vec<(String, String)>,
 }
 

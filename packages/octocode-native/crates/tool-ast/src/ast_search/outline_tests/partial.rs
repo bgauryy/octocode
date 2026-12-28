@@ -33,7 +33,8 @@ fn row_limit_pages_of_a_whole_outline_are_not_partial() {
         &root,
         json!({"operation":"symbols","path":source,"limit":2}),
     );
-    assert_eq!(pages.len(), 3, "{pages:?}");
+    // `limit` sizes page 1; the next page holds the rest.
+    assert_eq!(pages.len(), 2, "{pages:?}");
     for (at, page) in pages.iter().enumerate() {
         assert_eq!(page["isPartial"], false, "{page}");
         assert!(page.get("partialReasons").is_none(), "{page}");

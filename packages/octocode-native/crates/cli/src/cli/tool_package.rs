@@ -28,10 +28,18 @@ impl ToolPackage {
         }
     }
 
+    /// The npm package that installs this package's command.
+    pub(super) const fn npm_package(self) -> &'static str {
+        match self {
+            Self::Research => "@octocodeai/octocode-mcp",
+            Self::Graph => "@octocodeai/octocode-graph",
+        }
+    }
+
     /// The command that runs this package without installing it.
     pub(super) const fn launch(self) -> &'static str {
         match self {
-            Self::Research => "npx -y octocode-mcp",
+            Self::Research => "npx -y @octocodeai/octocode-mcp",
             Self::Graph => "npx -y @octocodeai/octocode-graph",
         }
     }

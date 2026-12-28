@@ -37,6 +37,7 @@ fn a_capped_search_omits_unchanged_narrowing_and_keeps_its_page_walk() {
             listed: false,
             has_more: false,
             list_total: None,
+            end_cursor: None,
         };
         let paging = super::shape::Paging::new(&page, at, 1);
         super::shape::shape(&query, page, &paging, String::new())
@@ -168,6 +169,7 @@ fn an_empty_search_hints_only_what_its_premise_holds() {
             listed: false,
             has_more: false,
             list_total: None,
+            end_cursor: None,
         };
         let paging = super::shape::Paging::new(&page, 1, 10);
         let value = super::shape::shape(&query, page, &paging, String::new());
@@ -205,4 +207,64 @@ fn an_empty_search_hints_only_what_its_premise_holds() {
         ),
         [super::leads::DROP_ONE_FILTER, super::leads::TERMS_ANDED]
     );
+}
+
+/// A qualifier spelled as a keyword matches text, so `comments:>30` returns
+/// issues that merely hold a 30. The reply warns, since a reply with rows
+/// serves no hints; plain keywords with rows get no warning.
+#[test]
+fn a_qualifier_keyword_names_its_filter_beside_rows() {
+    let warnings = |keyword: &str| {
+        let row = json!({"operation":"issue","owner":"o","repo":"r","keywords":[keyword]});
+        let query =
+            HistorySearch::new(serde_json::from_value(row).expect("query")).expect("search");
+        let rows = octocode_github::HistoryPage {
+            total_count: 1,
+            incomplete_results: false,
+            items: vec![json!({"number": 30, "title": "Date", "state": "open"})],
+            warnings: Vec::new(),
+            listed: false,
+            has_more: false,
+            list_total: None,
+            end_cursor: None,
+        };
+        let paging = super::shape::Paging::new(&rows, 1, 10);
+        let data = super::shape::shape(&query, rows, &paging, String::new());
+        let mut reply = json!({"results": [{"index": 0, "data": data}]});
+        octocode_runtime_base::response::workflow_lead::retain_guidance(
+            octocode_runtime_base::id::ToolId::GhSearchHistory,
+            &mut reply,
+            &json!({"queries": []}),
+        );
+        reply["results"][0]["data"]["warnings"].to_string()
+    };
+    assert!(warnings("comments:>30").contains("filters.commentsCount"));
+    assert_eq!(warnings("parser"), "null");
+}
+
+#[test]
+fn uncertain_evidence_never_promises_an_unavailable_rename_lead() {
+    let q = search(&parse(
+        r#"{"operation":"commit","owner":"o","repo":"r","path":"new","page":2}"#,
+    ))
+    .expect("search");
+    for parent in [None, Some("a".repeat(40))] {
+        let mut result = json!({});
+        let rename = fetch::RenameEnd {
+            commit: "b".repeat(40),
+            previous_path: "old".into(),
+            parent: parent.clone(),
+        };
+        leads::disclose_rename(&q, &mut result, &rename);
+        let warning = result["warnings"][0].as_str().expect("rename");
+        assert!(warning.contains("old"));
+        let related = result.pointer("/calls/olderPath/input/queries/0");
+        assert_eq!(warning.contains("related search"), related.is_some());
+        assert_eq!(related.is_some(), parent.is_some());
+        if let Some(row) = related {
+            assert_eq!(row["ref"].as_str(), parent.as_deref());
+            assert_eq!(row["path"], "old");
+            assert!(row.get("page").is_none());
+        }
+    }
 }

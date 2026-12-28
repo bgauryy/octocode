@@ -1,7 +1,7 @@
 /** The system commands: input and result schemas, help text and CLI flags. */
 import { z } from 'zod';
 import { ref, type CommandDefinition } from './registry.ts';
-import { databaseIdentitySchema, inboxPageSchema, toolSchema } from './defs.ts';
+import { databaseIdentitySchema, inboxPageSchema, intentSchema, toolSchema } from './defs.ts';
 
 export const systemCommands: readonly CommandDefinition[] = [
   {
@@ -37,8 +37,9 @@ export const systemCommands: readonly CommandDefinition[] = [
   },
   {
     name: "inbox wait",
-    description: "Wait for inbox messages or timeout, without acknowledging. Explicit recovery only.",
+    description: "Wait for pending mail or timeout without acknowledging. Intent matches any part. Explicit recovery only.",
     input: z.strictObject({
+      intent: intentSchema.optional(),
       timeoutMs: z.int().min(0).max(60000).default(30000).describe("Maximum wait in milliseconds.").optional(),
       after: z.int().min(0).default(0).describe("Exclusive continuation cursor copied from next.input; keep the same filters.").optional(),
     }),
@@ -48,11 +49,11 @@ export const systemCommands: readonly CommandDefinition[] = [
   },
   {
     name: "mcp",
-    description: "Provider-neutral stdio messaging tools by default. Unbound connections expose init; --managed owns presence/cleanup and --session borrows the host identity. --tools opts into additional capabilities.",
+    description: "Provider-neutral stdio messaging tools by default. Unbound connections expose init; --managed owns presence/cleanup, --session borrows the host identity, and --auto-session (or COMMUNICATION_AUTO_SESSION=1) bootstraps a deterministic (workspace, ppid) session exposing the selected tools immediately for static MCP hosts. --tools opts into additional capabilities.",
     input: z.strictObject({}),
-    usage: "mcp --workspace <path> [--database <file>] [--tools <names>] [--managed --vendor <host>] [--name <name> | --session <id>]",
-    cliFlags: ["workspace","database","session","managed","vendor","name","tools"],
-    cliSchema: {"oneOf":[{"properties":{"managed":{"const":false}},"not":{"anyOf":[{"required":["name"]},{"required":["vendor"]}]}},{"properties":{"managed":{"const":true}},"required":["managed","vendor"],"oneOf":[{"required":["name"],"not":{"required":["session"]}},{"required":["session"],"not":{"required":["name"]}}]}]},
+    usage: "mcp --workspace <path> [--database <file>] [--tools <names>] [--auto-session | --managed --vendor <host>] [--name <name> | --session <id>]",
+    cliFlags: ["workspace","database","session","managed","auto-session","vendor","name","tools"],
+    cliSchema: {"oneOf":[{"properties":{"managed":{"const":false},"autoSession":{"const":false}},"not":{"anyOf":[{"required":["name"]},{"required":["vendor"]}]}},{"properties":{"managed":{"const":true},"autoSession":{"const":false}},"required":["managed","vendor"],"oneOf":[{"required":["name"],"not":{"required":["session"]}},{"required":["session"],"not":{"required":["name"]}}]},{"properties":{"managed":{"const":false},"autoSession":{"const":true}},"required":["autoSession"],"not":{"required":["session"]}}]},
     result: z.union([z.strictObject({
         jsonrpc: z.literal("2.0"),
         id: z.union([z.string(), z.int(), z.null()]),

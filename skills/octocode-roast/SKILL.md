@@ -1,28 +1,31 @@
 ---
 name: octocode-roast
-description: "Load this skill first when explicitly asked to roast or harshly critique code or a design. Rank verified defects by impact and give each a pointed critique, repair and proving check."
+description: "Roast a design, metric, benchmark or implementation. Give a blunt critique with a failure example and a practical repair."
+metadata:
+  labels: "roast, blunt critique, failure example"
+  related-skills: "octocode-pr-review octocode-engineer"
 ---
 
 # Octocode Roast
 
-Pin the named files, symbols, diff, PR or branch to a revision or working tree. Ask only if the target is missing. Roast the code, never the coder: sharp and dry by default, aggressive stand-up when requested ("brutal", "harsh" or "no mercy" count). Exaggerate the absurdity, never the evidence.
-
-Think: **What does this promise, and what ordinary situation makes that promise ridiculous?**
+Pin the design, metric or revision. Ask only for a missing target. Critique the work, never people. Keep the tone dry unless asked otherwise. Under a cap give one supported failure and one repair. For a merge verdict use `octocode-pr-review` if installed.
 
 ## Hunt
 
-1. Find promises and suspect paths with Octocode structure, text and AST searches, LSP callers and history; exact-read source. Whole-repo scope needs a request (else ask, or limit to the named paths): prioritize consequence, fan-in and churn. Exclude generated code unless targeted or exposing a generator defect.
-2. Trace input → guards → callers → outcome; check tests, fixtures and docs. Try the strongest innocent explanation before keeping a finding. Exploit, latency and outage claims need a trace/measurement; suspicious syntax stays a lead.
-3. Challenge impressive metrics and complexity against the real outcome and a simpler baseline.
+1. Distinguish predicted failures from observations. For code, use [research loop](references/research-loop.md), LSP callers and history. Stay within named paths unless asked for the repo. Prioritize consequence, fan-in and churn. Skip generated files unless targeted or exposing generator defects.
+2. Trace input → guards → callers → outcome. Check tests, docs and innocent explanations. Exploit, latency or outage claims require measurements or traces.
+3. Compare against a simpler baseline. Account for failures, cancellations and timeouts. Missing outcomes alone establish neither their cause or duration nor the direction of bias.
 
-The [hunt catalog](references/hunt.md) has probes per promise or failure. Follow every page and continuation before concluding absence; disclose unread scope and partial LSP coverage.
+For many candidates, [scout with `clasify`](references/scout.md) for cases that break a promise. Verify the path and consequence before assigning severity.
+
+The [hunt catalog](references/hunt.md) has probes per promise or failure. Before concluding absence follow every continuation; disclose unread scope and partial LSP coverage.
 
 ## Rank, write, deliver
 
-Set severity, deduplicate by root cause and build each bit per [rank and write](references/rank-and-write.md). Return one row per ranked finding:
+Rank root causes per [rank and write](references/rank-and-write.md). Give severity, location, trigger, consequence, evidence, fix order, deciding check and uncertainty. Repair only on request. Follow [output](output.md) for repairs or saved reports.
 
-`**<Critical|High|Medium|Low> · <path:line or design section>.** <trigger> → <mechanism> → <consequence>. Evidence: <trace, run or measurement>. Repair: <smallest fix>. Check: <fails before, passes after>. Confidence: <high|medium|low>. <punchline>`
+Discard findings that fail counterchecks. If none survive, report checked scope and unresolved leads.
 
-Then the fix order. Stay read-only unless repairs are requested; [output](output.md) owns repair results and saved reports.
-
-Finish when each finding survives a countercheck, or none holds; report checked scope and unresolved leads. A requested PR merge verdict belongs to `octocode-pr-review`.
+- Review — [evidence](references/evidence.md), [style](references/writing-tells.md), [scan](scripts/residue-scan.mjs).
+- Delivery — [handoffs](references/protocol-catalog.md), [format](references/presentation.md), [sections](references/report-output.md), [rendering](references/report-render.md), [renderer](scripts/render-report.mjs).
+- Visuals — [Mermaid](references/report-mermaid.md), [charts](references/report-widgets.md).

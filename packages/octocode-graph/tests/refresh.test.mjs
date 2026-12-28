@@ -44,7 +44,7 @@ function graph(dir) {
 const page = (rows) => out({ graph: { id: row.graph }, rows });
 const inTarget = (file) => !row.target || row.target.includes(file);
 if (a[0] === 'schema') print({ querySchema: { properties: { target: { anyOf: [{ type: 'string' }, { type: 'array', maxItems: 100 }] } } } });
-else if (a[0] === 'structureSearch') { const files = list(root); out({ files: [{ dir: root, files }], summary: { files: files.length } }); }
+else if (a[0] === 'structureSearch') { const files = list(root); out({ files: [{ [root + '/']: files }], summary: { files: files.length } }); }
 else if (a[0] === 'graphBuild') {
   const h = hashes(row.path), id = 'snap-' + createHash('sha1').update(row.path + JSON.stringify(h)).digest('hex').slice(0, 12);
   appendFileSync(stateFile, (relative(root, row.path) || '.') + '\n');
@@ -54,7 +54,7 @@ else if (a[0] === 'graphBuild') {
   const before = existsSync(snapFile(row.graph)) ? JSON.parse(readFileSync(snapFile(row.graph), 'utf8')) : {}, now = hashes(row.path);
   const rows = [...Object.keys(before).filter((p) => now[p] !== before[p]).map((p) => ({ path: p, status: now[p] ? 'changed' : 'missing' })), ...Object.keys(now).filter((p) => !before[p]).map((p) => ({ path: p, status: 'added' }))];
   for (const entry of rows) entry.path = relative(root, join(row.path, entry.path));
-  out({ graph: { id: row.graph }, rows, freshness: { fresh: rows.length === 0, analysisCurrent: true } });
+  out({ graph: { id: row.graph }, rows, fresh: rows.length === 0, analysisCurrent: true });
 } else {
   const g = graph(row.path);
   if (row.operation === 'find') page(g.files.map((id) => ({ id, kind: 'file', language: 'typescript' })));
@@ -128,7 +128,8 @@ test('a refresh rebuilds the shared semantic snapshot, streams its rows again an
   // An added file joins its chunk; an added manifest changes the plan and the whole root runs again.
   writeFileSync(join(root, 'pkg/c/d.ts'), 'export function d() {}\n');
   const add = collect();
-  await refreshRun({ root, out, emit: add.emit });
+  const updated = await refreshRun({ root, out, emit: add.emit });
+  assert.equal(updated.chunks[0].files, updated.files.length);
   assert.deepEqual([add.of('refreshed')[0].chunks, add.of('refreshed')[0].added], [['root'], ['pkg/c/d.ts']]);
   assert.ok(JSON.parse(readFileSync(join(out, 'data.json'), 'utf8')).files.some((f) => f.id === 'pkg/c/d.ts'));
   mkdirSync(join(root, 'pkg/e'));
@@ -390,4 +391,57 @@ test('a build rooted inside a workspace names the workspace packages it treated 
   assert.deepEqual(D.coverage.workspaceExternals.map((w) => [w.root, w.packages.map((p) => [p.id, p.paths, p.imports])]), [[fake.repo, [['pkg:c', ['pkg/c'], 1]]]]);
   assert.ok(readFileSync(join(fake.out, 'brief.txt'), 'utf8').includes(`SCOPE ${note}`));
   assert.ok(existsSync(join(fake.out, 'brief.txt')));
+});
+
+test('query --refresh recovers a missing section before answering about edits', () => {
+  const fake = fakeRepo();
+  const section = join(fake.out, 'chunks', 'root', 'data.json.gz');
+  rmSync(section);
+  writeFileSync(join(fake.root, 'pkg/a/b.ts'), 'export function b() {}\nexport function h() { a(); }\n');
+  const result = queryCli(fake, fake.out, 'callers pkg/a/a.ts#a', '--json', '--refresh');
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fake.builds().slice(1), ['.']);
+  assert.ok(existsSync(section));
+  assert.ok(JSON.parse(result.stdout).rows.some(row => row.symbol === 'pkg/a/b.ts#h'));
+});
+
+test('interrupted publication leaves the last verified graph and its diff readable', async () => {
+  const { root, out } = fakeRepo();
+  const { refreshRun } = await import('../src/runtime/refresh.ts');
+  const run = (extra = {}) => refreshRun({ root, out, emit() {}, ...extra });
+  const bytes = (name) => readFileSync(join(out, name));
+  const source = join(root, 'pkg/a/b.ts');
+  const initial = bytes('data.json');
+  await run();
+  assert.deepEqual(bytes('previous.json'), initial);
+  writeFileSync(source, 'export function b() {}\nexport function h() { a(); }\n');
+  await run();
+  const last = bytes('data.json');
+  const section = bytes('chunks/root/data.json.gz');
+  const listing = statSync(join(out, 'listing.json')).ino;
+  assert.notDeepEqual(last, initial);
+  writeFileSync(source, 'export function b() {}\n');
+  await assert.rejects(run({
+    publish(live) {
+      if (!live) throw new Error('interrupted publication');
+    },
+  }), /interrupted publication/);
+  assert.deepEqual(bytes('previous.json'), initial);
+  assert.deepEqual(bytes('data.json'), last);
+  assert.deepEqual(bytes('chunks/root/data.json.gz'), section);
+  assert.ok(!readdirSync(out).some((name) => name.startsWith('.chunks-stage-')));
+  const controller = new AbortController();
+  await assert.rejects(run({
+    signal: controller.signal,
+    publish(live) {
+      if (!live) controller.abort(new Error('cancel after verification'));
+    },
+  }), /cancel after verification/);
+  assert.deepEqual(bytes('previous.json'), initial);
+  assert.deepEqual(bytes('data.json'), last);
+  assert.deepEqual(bytes('chunks/root/data.json.gz'), section);
+  await run();
+  assert.equal(statSync(join(out, 'listing.json')).ino, listing, 'content-only edits keep the listing');
+  assert.deepEqual(bytes('previous.json'), last);
+  assert.ok(!JSON.parse(bytes('data.json')).calls.some((call) => call.source === 'pkg/a/b.ts#h'));
 });

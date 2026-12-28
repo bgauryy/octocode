@@ -3,7 +3,7 @@
 //! server's own class callers.
 
 use super::CALLABLE_KINDS;
-use octocode_engine::lsp::types::{LspExactPosition, LspRange};
+use octocode_lsp::types::{LspExactPosition, LspRange};
 use serde_json::Value;
 
 /// One symbol of a flattened `documentSymbol` answer, borrowed from it,

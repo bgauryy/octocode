@@ -1,3 +1,4 @@
+use super::super::walk::MAX_HIERARCHY_NODES;
 use super::super::{LspSearchQuery, locations};
 use super::*;
 use octocode_test_support::json_fixture;
@@ -30,7 +31,8 @@ fn query() -> LspSearchQuery {
 #[test]
 fn candidate_windows_reject_mutation_and_preserve_stable_order() {
     let query = query();
-    let first = CandidateWindow::cut(&query, candidates()).expect("first window");
+    let first =
+        CandidateWindow::cut(&query, candidates(), MAX_HIERARCHY_NODES).expect("first window");
     assert_eq!(first.items.len(), MAX_HIERARCHY_NODES);
     assert!(first.has_more);
     let mut next = lsp_search_query::to_row(&query);
@@ -41,7 +43,8 @@ fn candidate_windows_reject_mutation_and_preserve_stable_order() {
     reordered.reverse();
     // Duplicate provider locations must not shift the candidate boundary.
     reordered.push(reordered[0].clone());
-    let second = CandidateWindow::cut(&next, reordered).expect("same candidates");
+    let second =
+        CandidateWindow::cut(&next, reordered, MAX_HIERARCHY_NODES).expect("same candidates");
     assert_eq!(second.items.len(), 3);
     assert_eq!(
         second.items[0].range.start.line as usize,
@@ -50,10 +53,10 @@ fn candidate_windows_reject_mutation_and_preserve_stable_order() {
     assert!(!second.has_more);
     let mut removed = candidates();
     removed.remove(0);
-    assert!(CandidateWindow::cut(&next, removed).is_none());
+    assert!(CandidateWindow::cut(&next, removed, MAX_HIERARCHY_NODES).is_none());
     let mut changed = candidates();
     changed[0].content.push_str(" // changed");
-    assert!(CandidateWindow::cut(&next, changed).is_none());
+    assert!(CandidateWindow::cut(&next, changed, MAX_HIERARCHY_NODES).is_none());
     let mut missing = lsp_search_query::to_row(&next);
     missing
         .as_object_mut()
@@ -62,7 +65,8 @@ fn candidate_windows_reject_mutation_and_preserve_stable_order() {
     assert!(
         CandidateWindow::cut(
             &serde_json::from_value(missing).expect("query"),
-            candidates()
+            candidates(),
+            MAX_HIERARCHY_NODES,
         )
         .is_none()
     );
@@ -71,7 +75,7 @@ fn candidate_windows_reject_mutation_and_preserve_stable_order() {
 #[test]
 fn candidate_mutation_stales_later_result_pages_even_when_rows_disappear() {
     let query = query();
-    let window = CandidateWindow::cut(&query, candidates()).expect("window");
+    let window = CandidateWindow::cut(&query, candidates(), MAX_HIERARCHY_NODES).expect("window");
     let items = json!([{"name":"first", "value":"a".repeat(1000)},{"name":"second", "value":"b".repeat(1000)}]);
     let first = super::super::failure::with_next(
         &query,
@@ -98,8 +102,8 @@ fn candidate_mutation_stales_later_result_pages_even_when_rows_disappear() {
     assert!(stable.get("errorCode").is_none(), "{stable}");
     let mut changed = candidates();
     changed.remove(0);
-    let changed =
-        CandidateWindow::cut(&next, changed).expect("digest checked by result pagination");
+    let changed = CandidateWindow::cut(&next, changed, MAX_HIERARCHY_NODES)
+        .expect("digest checked by result pagination");
     for rows in [items, json!([])] {
         let stale = locations::salted_items_payload(
             &next,

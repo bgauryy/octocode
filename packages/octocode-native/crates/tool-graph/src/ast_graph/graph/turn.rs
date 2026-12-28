@@ -10,23 +10,45 @@
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use std::time::Instant;
 
-/// The request's own stop, plus the end of extraction's share of its budget.
+/// The request's own stop, plus any caller deadline (`cancel.deadline()` or
+/// Tokio task-local `CALLER_DEADLINE`) and the end of extraction's share of
+/// that budget when resumable.
 pub(super) struct ExtractionTurn<'a> {
     cancel: &'a dyn CancellationCheck,
+    caller_deadline: Option<Instant>,
     ends: Option<Instant>,
     /// Files the scan's walk found: the turn bounds parsing, never the walk,
     /// so a paused build always knows how many files are left.
     walked: std::sync::atomic::AtomicUsize,
 }
 
+fn caller_deadline(cancel: &dyn CancellationCheck) -> Option<Instant> {
+    let from_cancel = cancel.deadline();
+    let from_task: Option<Instant> = octocode_lsp::caller_wait_deadline().map(Into::into);
+    match (from_cancel, from_task) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
 impl<'a> ExtractionTurn<'a> {
-    /// Half of what `cancel`'s request has left when extraction can resume
+    /// Half of what `cancel`'s request (or the enclosing caller deadline when
+    /// `cancel::halfway` is `None`) has left when extraction can resume
     /// (`resumable`); a build that cannot resume, or a request with no
     /// deadline, extracts until the request itself stops.
     pub(super) fn new(cancel: &'a dyn CancellationCheck, resumable: bool) -> Self {
-        let ends = octocode_runtime_base::execution::cancel::halfway(cancel).filter(|_| resumable);
+        let caller = caller_deadline(cancel);
+        let ends = if resumable {
+            let now = Instant::now();
+            caller.map(|deadline| now + deadline.saturating_duration_since(now) / 2)
+        } else {
+            None
+        };
         Self {
             cancel,
+            caller_deadline: caller,
             ends,
             walked: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -55,14 +77,22 @@ impl<'a> ExtractionTurn<'a> {
 impl CancellationCheck for ExtractionTurn<'_> {
     fn check(&self) -> Result<(), String> {
         self.cancel.check()?;
-        if self.ends.is_some_and(|ends| Instant::now() >= ends) {
+        let now = Instant::now();
+        if self.ends.is_some_and(|ends| now >= ends) {
             return Err("graph extraction used its share of this call's budget".into());
+        }
+        if self.caller_deadline.is_some_and(|deadline| now >= deadline) {
+            return Err("graph extraction reached the caller deadline".into());
         }
         Ok(())
     }
 
     fn deadline(&self) -> Option<Instant> {
-        self.ends.or_else(|| self.cancel.deadline())
+        self.ends.or(self.caller_deadline)
+    }
+
+    fn signal(&self) -> Option<&octocode_io::cancellation::Cancellation> {
+        self.cancel.signal()
     }
 }
 

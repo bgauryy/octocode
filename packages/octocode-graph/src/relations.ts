@@ -11,6 +11,11 @@ export interface Relation {
   test?: boolean;
 }
 
+export interface Observation extends Relation {
+  artifact: string;
+  details?: unknown;
+}
+
 export class RelationIndex {
   private readonly outgoing = new Map<string, Map<string, Relation[]>>();
   private readonly endpoints = new Set<string>();

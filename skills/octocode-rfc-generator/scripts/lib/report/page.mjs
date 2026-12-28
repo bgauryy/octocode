@@ -148,8 +148,9 @@ dialog::backdrop{background:rgba(8,12,18,.65)}#modal-close{display:block;margin:
 .skip{position:fixed;left:12px;top:-100px;z-index:100;padding:12px 20px;background:var(--panel);color:var(--ink);border:2px solid var(--accent);border-radius:6px}.skip:focus{top:12px}
 @media (max-width:1180px){.layout{grid-template-columns:var(--nav) minmax(0,1fr)}body.single .layout{grid-template-columns:minmax(0,1fr)}aside.rail{display:none}#mobile-toc:not([hidden]){display:block}}
 @media (max-width:820px){.layout,body.single .layout{grid-template-columns:minmax(0,1fr)}#menu{display:inline-grid}nav.side{position:fixed;top:56px;left:0;bottom:0;width:min(320px,86vw);background:var(--panel);z-index:40;transform:translateX(-102%);transition:transform .2s;height:auto}
-body.menu nav.side{transform:none;box-shadow:0 0 40px rgba(0,0,0,.25)}main{padding:20px 18px 80px}.search{width:auto;flex:1}#site-title,.mark-logo,#editor{display:none}#library-summary{padding:12px 14px;font-size:12px;gap:8px 12px}article{font-size:16px}article h1{font-size:28px}.stats{margin-left:0}}
+body.menu nav.side{transform:none;box-shadow:0 0 40px rgba(0,0,0,.25)}main{padding:20px 18px 80px}.search{width:auto;flex:1}#site-title,.mark-logo,#editor,header.top .grow{display:none}#library-summary{padding:12px 14px;font-size:12px;gap:8px 12px}article{font-size:16px}article h1{font-size:28px}.stats{margin-left:0}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+@media (max-width:380px){.search kbd{display:none}.search input{padding-right:6px}}
 @media (max-width:600px){.diagram figcaption{flex-wrap:wrap}.diagram figcaption span{flex:1;min-width:calc(100% - 95px)}.diagram figcaption button{min-height:36px}.diagram .canvas{justify-content:flex-start}.diagram .canvas svg{min-width:0;max-width:100%;flex-shrink:1}}
 @media print{.diagram-find,.widget-actions,header.top,nav.side,aside.rail,#mobile-toc,#library-summary,#progress,.codebar,.anchor,.diagram figcaption button{display:none!important}.layout,body.single .layout{display:block}main{padding:0}article{max-width:none;font-size:11.5pt}body{background:#fff;color:#000}
 article a.ext::after{content:" (" attr(href) ")";font-size:.8em;color:#555}article pre,.diagram,.tablewrap{break-inside:avoid}article pre code{white-space:pre-wrap}}
@@ -164,10 +165,10 @@ const ICONS = {
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
-export function pageHtml(payload, title) {
+export function pageHtml(payload, title, { diagrams = true, widgets = true } = {}) {
   const json = JSON.stringify(payload).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
-  const views = `{ documentView: ${documentView.toString()}, widgetView: ${widgetView.toString()}, diagramView: ${diagramView.toString()}, searchView: ${searchView.toString()} }`;
-  const script = `(${client.toString()})((${mdKit.toString()})(), ${JSON.stringify(MERMAID_URL)}, ${JSON.stringify(PANZOOM_URL)}, ${views});`.replace(/<\/(script)/gi, '<\\/$1');
+  const views = `{ documentView: ${documentView.toString()}, widgetView: ${widgets ? widgetView.toString() : 'null'}, diagramView: ${diagrams ? diagramView.toString() : 'null'}, searchView: ${searchView.toString()} }`;
+  const script = `(${client.toString()})((${mdKit.toString()})(), ${JSON.stringify(diagrams ? MERMAID_URL : null)}, ${JSON.stringify(diagrams ? PANZOOM_URL : null)}, ${views});`.replace(/<\/(script)/gi, '<\\/$1');
   return `<!doctype html>
 <html lang="en">
 <head>

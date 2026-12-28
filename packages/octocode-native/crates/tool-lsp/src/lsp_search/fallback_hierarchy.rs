@@ -7,14 +7,14 @@ use super::file_windows::FileWindows;
 use super::heritage;
 use super::recovery::{get_counted_locations, get_locations, resolve_definition_chain};
 use super::render::uri_to_path;
-use super::source::SourceCache;
+use super::source::{ConcurrentSources, SourceCache};
 use super::walk::{
-    Expansion, HierarchySource, HierarchyWalk, MAX_HIERARCHY_NODES, NodeKeys, Resume, Walk,
+    Expansion, HierarchyBounds, HierarchySource, HierarchyWalk, NodeKeys, Resume, Walk,
 };
 use crate::lsp_search::lsp_search_query;
 use octocode_contract_types::LspSearchQuery;
-use octocode_engine::lsp::client::{LocationRequest, NativeLspClient, SnippetReadPolicy};
-use octocode_engine::lsp::types::LspCodeSnippet;
+use octocode_lsp::client::{LocationRequest, NativeLspClient, SnippetReadPolicy};
+use octocode_lsp::types::LspCodeSnippet;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -29,7 +29,11 @@ pub(super) struct CandidateWindow {
 }
 
 impl CandidateWindow {
-    pub(super) fn cut(query: &LspSearchQuery, mut candidates: Vec<LspCodeSnippet>) -> Option<Self> {
+    pub(super) fn cut(
+        query: &LspSearchQuery,
+        mut candidates: Vec<LspCodeSnippet>,
+        window_size: usize,
+    ) -> Option<Self> {
         let position = |item: &LspCodeSnippet| {
             (
                 item.range.start.line,
@@ -59,7 +63,7 @@ impl CandidateWindow {
             "lsp-candidates:{}",
             octocode_runtime_base::digest::json_sha256(&identity)
         );
-        let list = FileWindows::new(candidates, MAX_HIERARCHY_NODES, digest);
+        let list = FileWindows::new(candidates, window_size.max(1), digest);
         let page = lsp_search_query::candidate_page(query).max(1);
         // A window's first result page carries the candidate digest. Later
         // result pages carry a result snapshot salted with this same digest.
@@ -83,15 +87,15 @@ type DocumentCell =
 
 pub(super) struct Fallback<'a, 'p> {
     client: &'a NativeLspClient,
-    sources: Mutex<&'a mut SourceCache<'p>>,
+    sources: ConcurrentSources<'p>,
     snippet_policy: &'a SnippetReadPolicy,
     cancel: &'a dyn CancellationCheck,
     failures: Mutex<Vec<LspFailure>>,
     keys: Mutex<NodeKeys<'p>>,
-    bases: Mutex<std::collections::HashMap<String, Vec<Value>>>,
+    bases: Mutex<foldhash::HashMap<String, Vec<Value>>>,
     /// Each file's type parse, once: concurrent expansions of one file wait
     /// for its parse, other files' parses run beside it.
-    documents: Mutex<std::collections::HashMap<String, std::sync::Arc<DocumentCell>>>,
+    documents: Mutex<foldhash::HashMap<String, std::sync::Arc<DocumentCell>>>,
     initial: Mutex<Option<(Value, Vec<LspCodeSnippet>)>>,
     /// Nodes other than the anchor with more implementation candidates than
     /// one window, in the order found: each resumes as the anchor of its own
@@ -103,29 +107,33 @@ pub(super) struct Fallback<'a, 'p> {
     /// Implementation candidates that name no declaration: values of the
     /// type (object literals), counted and left out of the subtypes.
     values: Mutex<usize>,
+    bounds: HierarchyBounds,
 }
 
 impl<'a, 'p> Fallback<'a, 'p> {
-    pub(super) fn new(
+    pub(super) fn with_bounds(
         client: &'a NativeLspClient,
         sources: &'a mut SourceCache<'p>,
         snippet_policy: &'a SnippetReadPolicy,
         cancel: &'a dyn CancellationCheck,
+        bounds: HierarchyBounds,
     ) -> Self {
         let keys = NodeKeys::new(sources.policy());
+        let concurrent = sources.concurrent_view();
         Self {
             client,
-            sources: Mutex::new(sources),
+            sources: concurrent,
             snippet_policy,
             cancel,
             failures: Mutex::new(Vec::new()),
             keys: Mutex::new(keys),
-            bases: Mutex::new(std::collections::HashMap::new()),
-            documents: Mutex::new(std::collections::HashMap::new()),
+            bases: Mutex::new(foldhash::HashMap::default()),
+            documents: Mutex::new(foldhash::HashMap::default()),
             initial: Mutex::new(None),
             candidate_capped: Mutex::new(Vec::new()),
             withheld: Mutex::new(Vec::new()),
             values: Mutex::new(0),
+            bounds,
         }
     }
 
@@ -144,12 +152,13 @@ impl<'a, 'p> Fallback<'a, 'p> {
         &self,
         path: &str,
     ) -> Result<std::sync::Arc<super::source::Source>, LspFailure> {
-        let source = self.sources.lock().await.get(path).await.ok_or_else(|| {
+        let source = self.sources.get(path).await.ok_or_else(|| {
             LspFailure::invalid_query(format!("Authorized type source unavailable: {path}"))
         })?;
         cancellable(
             self.cancel,
-            self.client.open_document(path.to_owned(), &source.content),
+            self.client
+                .open_document_stamped(path.to_owned(), &source.content, source.stamp),
         )
         .await??;
         Ok(source)
@@ -248,8 +257,8 @@ impl<'a, 'p> Fallback<'a, 'p> {
                 }
             }
         }
-        let paths = self.sources.lock().await.policy();
-        let mut walk = Walk::new(paths, &roots, expansion, depth)
+        let paths = self.sources.policy();
+        let mut walk = Walk::with_bounds(paths, &roots, expansion, depth, self.bounds)
             .finish(self, self.cancel)
             .await?;
         walk.failures.extend(self.failures.lock().await.drain(..));

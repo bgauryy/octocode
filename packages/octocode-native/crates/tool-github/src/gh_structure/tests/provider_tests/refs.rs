@@ -7,7 +7,7 @@ use octocode_test_support::json_fixture;
 /// page silently duplicates some tags and loses others.
 #[tokio::test]
 async fn tag_listing_failure_never_emits_an_incompatible_order_cursor() {
-    use octocode_tools_shared::gh_shared::test_support::one_shot_provider;
+    use crate::gh_shared::test_support::one_shot_provider;
 
     let server = server().await;
     mount_json(
@@ -80,6 +80,7 @@ async fn a_missing_repository_named_with_a_clone_suffix_is_repaired() {
         Ok(&context),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("missing repository");
@@ -130,6 +131,7 @@ async fn a_missing_repository_leads_to_a_repository_search() {
         Ok(&context),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("missing repository");
@@ -146,14 +148,14 @@ async fn a_missing_repository_leads_to_a_repository_search() {
     assert_eq!(owner["tool"], "ghSearchRepo", "{owner}");
     assert_eq!(
         owner["input"]["queries"][0],
-        json!({"operation":"list","owner":"a","limit":octocode_tools_shared::gh_shared::RECOVERY_LIMIT}),
+        json!({"operation":"list","owner":"a","limit":crate::gh_shared::RECOVERY_LIMIT}),
         "{owner}"
     );
     // The name search lists repositories named like it under any owner:
     // the shared hint labels both leads.
     assert_eq!(
         failure.hints,
-        [octocode_tools_shared::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
+        [crate::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
     );
 }
 
@@ -299,14 +301,14 @@ async fn refs_pages_continue_at_the_read_size_and_lead_from_page_one() {
         ),
     )
     .await;
-    let refs = json_fixture(r#"{"owner": "a", "repo": "b", "operation": "refs"}"#);
+    let refs = json_fixture(r#"{"owner": "a", "repo": "b", "operation": "refs", "limit": 30}"#);
     let first = list(&server, refs.clone()).await.expect("refs page 1");
     let next = first
         .data
         .pointer("/next/nextPage/input/queries/0")
         .cloned()
         .expect("next page");
-    assert_eq!(next["page"], 2);
+    assert_eq!(next["rowOffset"], 30);
     assert!(next.get("pageSize").is_none());
     assert!(first.data.get("defaultBranch").is_some(), "{}", first.data);
 
@@ -327,8 +329,8 @@ async fn refs_pages_continue_at_the_read_size_and_lead_from_page_one() {
     );
 
     let mut past = refs.clone();
-    past["page"] = json!(50);
-    let past = list(&server, past).await.expect("refs page 50");
+    past["rowOffset"] = json!(50);
+    let past = list(&server, past).await.expect("refs past the end");
     assert_eq!(past.data["pagination"]["outOfRange"], true, "{}", past.data);
     assert!(
         past.data.pointer("/next/viewRefs").is_none(),
@@ -482,19 +484,6 @@ async fn a_glob_ref_lists_only_the_matching_tags_and_branches() {
     mount_matching_refs(&server, "tags", &tags).await;
     let branch_names = ["main", "release/4.x", "release/5.x"];
     mount_matching_refs(&server, "heads", &branch_names).await;
-    // The paged branch list stays mounted: a glob must never walk it.
-    mount_json(
-        &server,
-        "/api/v3/repos/a/b/branches",
-        200,
-        json!(
-            branch_names
-                .iter()
-                .map(|name| json!({"name": name, "commit": {"sha": SHA}}))
-                .collect::<Vec<_>>()
-        ),
-    )
-    .await;
     let line = list(
         &server,
         json_fixture(
@@ -591,20 +580,17 @@ async fn a_glob_ref_lists_only_the_matching_tags_and_branches() {
 }
 
 /// An unfiltered listing that reads branches carries the default branch's
-/// commit; an unborn default branch (no commit to resolve) leaves the listing
-/// whole without it. A tags-only listing neither reads nor states it.
+/// commit; an unborn default branch (no commit, so no branch ref) leaves the
+/// listing whole without it. The branch list is read whole with each head's
+/// commit, so the default branch's commit is its own row there: no request
+/// resolves `HEAD` for it. A tags-only listing neither reads nor states it.
 #[tokio::test]
 async fn an_unfiltered_listing_names_the_default_branch_commit_when_it_resolves() {
-    for (head, expected) in [(200, Some(SHA)), (409, None)] {
+    for (heads, expected) in [(&["dev", "main"][..], Some(SHA)), (&["dev"][..], None)] {
         let server = MockServer::builder().start().await;
-        let answer = if head == 200 {
-            ResponseTemplate::new(200).set_body_string(SHA)
-        } else {
-            ResponseTemplate::new(409)
-        };
         Mock::given(method("GET"))
             .and(path("/api/v3/repos/a/b/commits/HEAD"))
-            .respond_with(answer)
+            .respond_with(ResponseTemplate::new(200).set_body_string(SHA))
             .mount(&server)
             .await;
         mount_json(
@@ -615,7 +601,7 @@ async fn an_unfiltered_listing_names_the_default_branch_commit_when_it_resolves(
         )
         .await;
         mount_matching_refs(&server, "tags", &["v1.0.0"]).await;
-        mount_json(&server, "/api/v3/repos/a/b/branches", 200, json!([])).await;
+        mount_matching_refs(&server, "heads", heads).await;
         let listing = list(
             &server,
             json_fixture(r#"{"owner": "a", "repo": "b", "operation": "refs"}"#),
@@ -638,7 +624,7 @@ async fn an_unfiltered_listing_names_the_default_branch_commit_when_it_resolves(
                 .filter(|request| request.url.path().ends_with("/commits/HEAD"))
                 .count()
         };
-        let before = head_reads().await;
+        assert_eq!(head_reads().await, 0, "{}", listing.data);
         let tags_only = list(
             &server,
             json_fixture(
@@ -652,8 +638,168 @@ async fn an_unfiltered_listing_names_the_default_branch_commit_when_it_resolves(
             "{}",
             tags_only.data
         );
-        assert_eq!(head_reads().await, before, "{}", tags_only.data);
+        assert_eq!(head_reads().await, 0, "{}", tags_only.data);
     }
+}
+
+/// A list's size is stated once. A listing that pages one list states it
+/// as `pagination.total`, so no `summary` repeats it; a list the first page
+/// shows empty (`[]`) states its zero itself. Two lists paged together keep
+/// each one's size in `summary`, since the page total is their sum, and a
+/// list shown whole on one page keeps its count.
+#[tokio::test]
+async fn a_ref_list_states_its_size_once() {
+    let server = MockServer::builder().start().await;
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b",
+        200,
+        json_fixture(r#"{"default_branch": "main", "full_name": "a/b"}"#),
+    )
+    .await;
+    mount_matching_refs(&server, "tags", &["v1.0.0", "v2.0.0", "v3.0.0"]).await;
+    mount_matching_refs(&server, "heads", &[]).await;
+    let paged = list(
+        &server,
+        json_fixture(
+            r#"{"owner": "a", "repo": "b", "operation": "refs", "refKinds": ["tags"], "limit": 1}"#,
+        ),
+    )
+    .await
+    .expect("refs");
+    assert_eq!(paged.data["pagination"]["total"], 3, "{}", paged.data);
+    assert!(paged.data.get("summary").is_none(), "{}", paged.data);
+    let glob = list(
+        &server,
+        json_fixture(r#"{"owner": "a", "repo": "b", "operation": "refs", "ref": "v*"}"#),
+    )
+    .await
+    .expect("refs");
+    assert_eq!(glob.data["branches"], json!([]), "{}", glob.data);
+    assert_eq!(
+        glob.data["summary"],
+        json!({"tagCount": 3}),
+        "{}",
+        glob.data
+    );
+    // Both lists asked, one of them empty: the page total is the other's.
+    let one_empty = list(
+        &server,
+        json_fixture(r#"{"owner": "a", "repo": "b", "operation": "refs", "limit": 1}"#),
+    )
+    .await
+    .expect("refs");
+    let data = &one_empty.data;
+    assert_eq!(data["pagination"]["total"], 3, "{data}");
+    assert_eq!(data["branches"], json!([]), "{data}");
+    assert!(data.get("summary").is_none(), "{data}");
+}
+
+/// The default branch's commit is its row of the whole branch list, so it is
+/// stated from whichever provider page holds that row, and no request
+/// resolves `HEAD` for it.
+#[tokio::test]
+async fn a_default_branch_past_the_first_provider_page_states_its_commit() {
+    let server = MockServer::builder().start().await;
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b",
+        200,
+        json_fixture(r#"{"default_branch": "main", "full_name": "a/b"}"#),
+    )
+    .await;
+    mount_matching_refs(&server, "tags", &[]).await;
+    let uri = server.uri();
+    let route = "/api/v3/repos/a/b/git/matching-refs/heads";
+    Mock::given(method("GET"))
+        .and(path(route))
+        .respond_with(move |request: &wiremock::Request| {
+            let first = request
+                .url
+                .query_pairs()
+                .any(|(key, value)| key == "page" && value == "1");
+            let row = |name: &str, sha: &str| json!({"ref": format!("refs/heads/{name}"), "object": {"sha": sha, "type": "commit"}});
+            if first {
+                let rows = (0..octocode_github::MAX_PER_PAGE)
+                    .map(|at| row(&format!("b{at:03}"), &"b".repeat(40)))
+                    .collect::<Vec<_>>();
+                let next = format!("<{uri}{route}?per_page=100&page=2>; rel=\"next\"");
+                ResponseTemplate::new(200)
+                    .insert_header("link", next.as_str())
+                    .set_body_json(rows)
+            } else {
+                ResponseTemplate::new(200).set_body_json([row("main", SHA)])
+            }
+        })
+        .mount(&server)
+        .await;
+    let listing = list(
+        &server,
+        json_fixture(r#"{"owner": "a", "repo": "b", "operation": "refs", "limit": 1}"#),
+    )
+    .await
+    .expect("refs");
+    let data = &listing.data;
+    assert_eq!(data["defaultBranchSha"], SHA, "{data}");
+    assert_eq!(
+        data["pagination"]["total"],
+        octocode_github::MAX_PER_PAGE + 1,
+        "{data}"
+    );
+    let asked = server.received_requests().await.expect("recorded");
+    assert!(
+        !asked
+            .iter()
+            .any(|request| request.url.path().ends_with("/commits/HEAD")),
+        "{asked:?}"
+    );
+}
+
+/// A tag GitHub no longer has when its commit is read is counted (the list
+/// was read with it) but cannot be listed: the page that leaves it out names
+/// it, so the rows and the warning together account for the total.
+#[tokio::test]
+async fn a_tag_gone_before_its_commit_is_read_is_named_where_it_is_left_out() {
+    let server = MockServer::builder().start().await;
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b",
+        200,
+        json_fixture(r#"{"default_branch": "main", "full_name": "a/b"}"#),
+    )
+    .await;
+    let gone = "d".repeat(40);
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b/git/matching-refs/tags/v",
+        200,
+        json!([
+            {"ref": "refs/tags/v3.0.0", "object": {"sha": SHA, "type": "commit"}},
+            {"ref": "refs/tags/v2.0.0", "object": {"sha": gone, "type": "tag"}},
+            {"ref": "refs/tags/v1.0.0", "object": {"sha": SHA, "type": "commit"}},
+        ]),
+    )
+    .await;
+    mount_matching_refs(&server, "heads", &[]).await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {"repository": {}}})))
+        .mount(&server)
+        .await;
+    let listing = list(
+        &server,
+        json_fixture(r#"{"owner": "a", "repo": "b", "operation": "refs", "ref": "v*"}"#),
+    )
+    .await
+    .expect("refs");
+    let data = &listing.data;
+    let tags = data["tags"].as_array().expect("tags");
+    assert_eq!(tags.len(), 2, "{data}");
+    assert!(!data["tags"].to_string().contains("v2.0.0"), "{data}");
+    assert_eq!(data["summary"]["tagCount"], 3, "{data}");
+    let warnings = data["warnings"].to_string();
+    assert!(warnings.contains("v2.0.0"), "{data}");
+    assert!(!warnings.contains("v1.0.0"), "{data}");
 }
 
 /// Mount `names` as repository `a/b`'s refs under `namespace` (`tags`:

@@ -265,7 +265,7 @@ fn recursive_joined_neighbors_keep_their_own_closures_before_and_after() {
     let data = json!({"symbols":[before,parent,after],"sourceEvidence":catalog});
     let (mut joined_before, mut joined_after) = (false, false);
     for budget in [10_000, 14_000, 19_000] {
-        let plan = plan(data.clone(), ToolId::AstSearch, budget);
+        let plan = plan(data.clone(), ToolId::StructureSearch, budget);
         assert!(plan.total_pages > 1);
         let mut seen = Vec::new();
         for page in 0..plan.total_pages {
@@ -274,7 +274,7 @@ fn recursive_joined_neighbors_keep_their_own_closures_before_and_after() {
                 .unwrap();
             assert!(chars(&json!(rows)) <= budget);
             for row in rows {
-                assert_part_contract(ToolId::AstSearch, &row);
+                assert_part_contract(ToolId::StructureSearch, &row);
                 exact_closure(&row["data"], &catalog);
                 let symbols = &row["data"]["symbols"];
                 let names = symbols

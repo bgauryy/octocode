@@ -2,7 +2,7 @@
 //! and that shown name reads the file: through the input gate, structureSearch
 //! and localFetch alike.
 
-use octocode_contract_types::{LocalFetchQuery, StructureSearchQuery};
+use octocode_contract_types::LocalFetchQuery;
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::security::{ContentSecurity, InputPolicy};
@@ -25,7 +25,8 @@ fn fixture() -> Fixture {
 
 fn structure(dir: &Fixture, row: Value) -> Value {
     let row = octocode_runtime_base::test_support::opened(ToolId::StructureSearch, &row);
-    let query: StructureSearchQuery = serde_json::from_value(row).expect("typed row");
+    let query: octocode_tools_shared::structure_rows::ListingRow =
+        serde_json::from_value(row).expect("typed row");
     crate::structure_search::execute_structure(
         &query,
         &workspace_policy(&dir.0),

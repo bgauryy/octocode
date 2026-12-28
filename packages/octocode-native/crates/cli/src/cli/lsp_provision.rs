@@ -22,7 +22,7 @@ use install::{
     MAX_EXTRACTED_BYTES, SPOOL_SUFFIX, Spool, sweep_interrupted_installs, verify_and_install,
 };
 use octocode_contract_types::ErrorCode;
-use octocode_engine::lsp::managed::{
+use octocode_lsp::managed::{
     AssetIdentity, ManifestAsset, ManifestServer, cached_server_bin_path, manifest_server,
     resolve_cached_server,
 };

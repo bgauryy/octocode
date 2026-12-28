@@ -61,6 +61,31 @@ pub fn state_call_notes(outcome: &mut ToolOutcome, notes: &[String]) {
         .edit(|envelope| super::notices::state_call_notes(envelope, notes));
 }
 
+/// Gives the result rows of `structured` their public shape: the guidance
+/// their type keeps, then [`publish_rows`], then what each repeats stated
+/// once, as the contract plans it, only beside a value that is served (a
+/// complete page's `total` is not). Validation checks this shape and paging
+/// cuts it, so [`super::read_share::published_row_chars`] sizes a row with
+/// it. Only [`settle`] also groups a listing's folders and drops the
+/// `outOfRange` flag: a row is priced with both, never short.
+pub(super) fn shape_rows(tool: ToolId, structured: &mut Value, response_query: &Value) {
+    super::workflow_lead::retain_guidance(tool, structured, response_query);
+    publish_rows(structured, |rows| {
+        super::numbered::number_read_rows(tool, rows);
+    });
+    super::hoist::apply(tool, structured);
+}
+
+/// The part of [`shape_rows`] a source read's page is cut by
+/// ([`super::read_share::published_chars`]): notices placed, source lines
+/// numbered (`number`) and page blocks in their public shape. Hosts show agents this
+/// JSON, so source reads carry their line numbers in `content` itself.
+pub(super) fn publish_rows(structured: &mut Value, number: impl FnOnce(&mut Value)) {
+    super::notices::place(structured, "results");
+    number(structured);
+    super::pages::publish_rows(structured);
+}
+
 fn settle_value(
     tool: ToolId,
     structured: &mut Value,
@@ -68,16 +93,9 @@ fn settle_value(
     failure: &mut Option<ErrorClass>,
 ) -> Result<Vec<String>, ContractValidationError> {
     super::pages::state_out_of_range(structured);
-    super::workflow_lead::retain_guidance(tool, structured, response_query);
-    super::notices::place(structured, "results");
-    // Hosts show agents this JSON: source reads carry their line numbers in
-    // `content` itself. Numbering precedes validation so an unpaged
-    // response is exactly what was checked.
-    crate::response::numbered::number_read_rows(tool, structured);
-    // What the rows repeat is stated once, as the contract plans it, before
-    // validation checks the hoisted shape and paging cuts it.
-    super::hoist::apply(tool, structured);
-    super::pages::publish_rows(structured);
+    // A listing publishes each directory's entries as one folder group.
+    super::hoist::folder_groups(tool, structured);
+    shape_rows(tool, structured, response_query);
     super::key_order::order_rows(tool, structured);
     // Validate the complete, sanitized rows before deriving error state or a
     // pagination snapshot from them.
@@ -248,28 +266,16 @@ pub fn isolate_output_rows(
     let Err(error) = contracts::validate_output_in_place(tool, structured) else {
         return Ok(false);
     };
-    let Some(patched) = contracts::isolate_row_violations(tool, structured, &error) else {
+    // Attach recovery guidance before schema validation so isolated rows
+    // are always schema-verified in their final published shape.
+    let Some(patched) = contracts::isolate_row_violations_with(tool, structured, &error, |data| {
+        if crate::id::ToolId::from_name(tool).is_some() {
+            super::rows::attach_error_hint(&super::output::SharedOutput, data, &Value::Null);
+        }
+    }) else {
         return Err(error);
     };
     *structured = patched;
-    // These errors are created here, after ordinary rows received their
-    // recovery guidance. Keep contract failures actionable as well: the
-    // violation is the runtime's, so the shared recovery answers it.
-    if ToolId::from_name(tool).is_some()
-        && let Some(rows) = structured.get_mut("results").and_then(Value::as_array_mut)
-    {
-        for row in rows {
-            if crate::id::error_code_of(&row["data"])
-                == Some(octocode_contract_types::ErrorCode::OutputContractViolation)
-            {
-                super::rows::attach_error_hint(
-                    &crate::response::output::SharedOutput,
-                    &mut row["data"],
-                    &Value::Null,
-                );
-            }
-        }
-    }
     Ok(true)
 }
 

@@ -65,11 +65,11 @@ test("shell calls of the octocode-mcp command count as octocode CLI use", t => {
   mkdirSync(project, { recursive: true });
   const commands = [
     "octocode-mcp localSearch '{}'",
-    "npx -y octocode-mcp auth status",
+    "npx -y @octocodeai/octocode-mcp auth status",
     "node packages/octocode-mcp/dist/index.js schema",
     "/usr/local/bin/octocode-mcp schema",
-    "npx -y octocode-mcp",
-    "npx -y octocode-mcp@latest",
+    "npx -y @octocodeai/octocode-mcp",
+    "npx -y @octocodeai/octocode-mcp@latest",
     "octocode localSearch '{}'",
     "octocode-mcp-vscode schema",
   ];
@@ -186,4 +186,16 @@ test("complete MCP pagination follows more than 100 pages", t => {
   assert.equal(result.report.mcp[0].measurement, "measured");
   assert.equal(result.report.mcp[0].toolCount, 101);
   assert.equal(result.report.mcp[0].tools.at(-1).name, "tool100");
+});
+
+test("folded skill descriptions count content without the YAML marker", t => {
+  const f = fixture(t);
+  const dir = join(f.workspace, ".agents", "skills", "example");
+  mkdirSync(dir, { recursive: true });
+  const lines = ["Find callers", "and compare changes."];
+  const body = lines.map(line => "  " + line).join("\n");
+  writeFileSync(join(dir, "SKILL.md"), `---\r\nname: example\r\ndescription: >-\r\n${body}\r\n---\r\n`);
+  const result = run(f, ["--no-probe"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.report.skills.descriptionChars, lines.join(" ").length);
 });

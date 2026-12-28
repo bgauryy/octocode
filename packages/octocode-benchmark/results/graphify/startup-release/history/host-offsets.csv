@@ -1,0 +1,7 @@
+arm,extension,declarations,call_lines
+before,.vue,"[(2, 'function', 'leaf152'), (3, 'function', 'entry152')]",[3]
+before,.svelte,"[(2, 'function', 'leaf153'), (3, 'function', 'entry153')]",[3]
+before,.sql,"[(1, 'table', 'leaf154'), (2, 'view', 'entry154')]",[]
+after,.vue,"[(2, 'function', 'leaf152'), (3, 'function', 'entry152')]",[3]
+after,.svelte,"[(2, 'function', 'leaf153'), (3, 'function', 'entry153')]",[3]
+after,.sql,"[(1, 'table', 'leaf154'), (2, 'view', 'entry154')]",[]

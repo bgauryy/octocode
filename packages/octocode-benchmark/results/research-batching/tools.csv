@@ -1,0 +1,17 @@
+model,arm,tool,calls,medianMs,shared,cursor,continuation,errors,warnings,partial,empty,retry,duplicate,notFound,bytes
+Astra,gh,gh,86,611.0,0,0,0,3,0,0,0,0,0,1,150236
+Astra,gh,gh+npm,2,2545.5,0,0,0,0,0,0,0,0,0,1,3070
+Astra,MCP,ghGetFileContent,54,385.5,46,0,1,1,25,0,4,0,0,1,148966
+Astra,MCP,ghGetHistoryItem,14,477.5,0,1,5,0,6,0,0,0,0,0,74454
+Astra,MCP,ghSearchCode,2,3516.5,0,0,0,0,3,0,0,0,0,0,5650
+Astra,MCP,ghSearchHistory,1,1016,0,0,0,0,1,0,0,0,0,0,1202
+Astra,MCP,ghSearchRepo,3,324,0,0,0,0,0,0,0,0,0,0,306
+Astra,MCP,ghStructure,9,304,0,0,0,0,0,0,1,0,0,0,4880
+Sol,gh,gh,66,1188.0,0,0,0,2,0,0,0,0,0,1,319163
+Sol,gh,gh+npm,5,3452,0,0,0,0,0,0,0,0,0,0,10023
+Sol,MCP,ghGetFileContent,53,402,53,0,4,1,29,0,5,0,0,1,232294
+Sol,MCP,ghGetHistoryItem,10,455.5,0,0,2,0,5,0,0,0,0,0,94988
+Sol,MCP,ghSearchCode,3,1590,0,0,1,0,0,1,1,0,0,0,4583
+Sol,MCP,ghSearchHistory,2,1117.5,0,0,0,1,0,0,0,0,0,0,2175
+Sol,MCP,ghSearchRepo,3,591,0,0,1,0,0,0,0,0,0,0,1312
+Sol,MCP,ghStructure,7,349,0,0,1,0,0,0,1,0,0,0,7096

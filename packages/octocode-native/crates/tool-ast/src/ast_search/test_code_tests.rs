@@ -1,4 +1,4 @@
-//! `testCode` on astSearch: matches and declarations on the kept side of
+//! `testCode` on structureSearch: matches and declarations on the kept side of
 //! the test-code line, test paths left unread, what was left out counted.
 use super::test_rows::run;
 use octocode_runtime_base::test_support::Fixture;
@@ -86,6 +86,32 @@ fn a_single_file_match_keeps_its_side() {
         json_fixture(r#"{"lines": 1}"#),
         "{exclude}"
     );
+}
+
+#[test]
+fn inline_match_keeps_its_test_code_scope_like_a_file() {
+    let root = Fixture::new();
+    let content = "#[cfg(test)]\nfn tests() {}\nfn production() {}\n";
+    root.write("src/lib.rs", content);
+    for (scope, expected) in [("only", "tests"), ("exclude", "production")] {
+        let row = json!({"operation":"match","parser":"rust","rule":{"kind":"function_item"},"testCode":scope});
+        let mut file = row.clone();
+        file["path"] = json!(root.0.join("src/lib.rs"));
+        let mut inline = row;
+        inline["content"] = json!(content);
+        let file = run(&root.0, file).expect("file");
+        let inline = run(&root.0, inline).expect("snippet");
+        let matches = &inline["files"][0]["matches"];
+        assert_eq!(matches, &file["files"][0]["matches"], "{scope}");
+        assert_eq!(inline["matchCount"], 1, "{inline}");
+        assert!(
+            matches[0]["value"]
+                .as_str()
+                .expect("function")
+                .contains(expected)
+        );
+        assert_eq!(inline["testCodeExcluded"], file["testCodeExcluded"]);
+    }
 }
 
 /// Declaration names an outline lists, sorted.

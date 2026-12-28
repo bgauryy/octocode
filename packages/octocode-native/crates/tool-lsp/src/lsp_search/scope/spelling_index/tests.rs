@@ -289,3 +289,140 @@ fn a_stopped_scan_keeps_only_whole_files() {
     let all = super::super::listing::spelling(&files, "shared", clock, &|| false);
     assert_eq!(all.map(|found| found.len()), Some(files.len()));
 }
+
+static BACKGROUND_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// RAII test guard enabling [`build_after_answer`] for the duration of a test
+/// and waiting for any spawned worker to finish before restoring the default
+/// off-state.
+struct BackgroundBuildScope {
+    _serial: std::sync::MutexGuard<'static, ()>,
+}
+
+impl BackgroundBuildScope {
+    fn enable() -> Self {
+        let serial = BACKGROUND_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut events = BUILD_EVENTS
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while BUILDING.load(Ordering::Acquire) {
+            events = BUILD_EVENTS
+                .1
+                .wait(events)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        drop(events);
+        BACKGROUND_BUILD_ENABLED.store(true, Ordering::Release);
+        Self { _serial: serial }
+    }
+}
+
+impl Drop for BackgroundBuildScope {
+    fn drop(&mut self) {
+        BACKGROUND_BUILD_ENABLED.store(false, Ordering::Release);
+        let mut events = BUILD_EVENTS
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while BUILDING.load(Ordering::Acquire) {
+            events = BUILD_EVENTS
+                .1
+                .wait(events)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+/// [`build_after_answer`] parks on [`IN_FLIGHT`]'s `Condvar` while a foreground
+/// request (`InFlight`) is active, ignores concurrent single-flight spawn
+/// attempts while `BUILDING` is set, and indexes the settled files once the
+/// foreground guard drops.
+#[test]
+fn build_after_answer_waits_for_in_flight_turn_and_completes_on_drop() {
+    let _gate = BackgroundBuildScope::enable();
+    let (_dir, root) = fixture();
+    let file = root.join("deferred.ts");
+    let extra = root.join("ignored_duplicate.ts");
+    std::fs::write(&file, "export function deferredTarget() {}\n").expect("write");
+    std::fs::write(&extra, "export function skippedWhileBuilding() {}\n").expect("write");
+    settle_written_so_far();
+
+    let (wait_before, done_before) = *BUILD_EVENTS
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let turn = in_flight();
+    build_after_answer(Arc::from([file.clone()]));
+
+    // Wait deterministically on the Condvar handshake until the worker enters
+    // the IN_FLIGHT wait loop.
+    {
+        let mut events = BUILD_EVENTS
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while events.0 == wait_before {
+            events = BUILD_EVENTS
+                .1
+                .wait(events)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+    // Acquiring `IN_FLIGHT.0` after `events.0` incremented proves the worker
+    // has released `IN_FLIGHT.0` inside `Condvar::wait`.
+    drop(in_flight_count());
+
+    assert!(
+        BUILDING.load(Ordering::Acquire),
+        "BUILDING stays set while parked on IN_FLIGHT"
+    );
+    assert_eq!(
+        READS.of(&file),
+        0,
+        "worker must not read files while a foreground request is in flight"
+    );
+    assert_eq!(kept_tokens(&file), None);
+
+    // Single-flight: a second call while BUILDING is true returns immediately.
+    build_after_answer(Arc::from([extra.clone()]));
+
+    // Disable further spawns before dropping `turn` so unrelated concurrent
+    // tests cannot steal the next slot, then release the foreground turn.
+    BACKGROUND_BUILD_ENABLED.store(false, Ordering::Release);
+    drop(turn);
+
+    {
+        let mut events = BUILD_EVENTS
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while events.1 == done_before {
+            events = BUILD_EVENTS
+                .1
+                .wait(events)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    assert!(
+        !BUILDING.load(Ordering::Acquire),
+        "Done guard clears BUILDING once indexing finishes"
+    );
+    assert_eq!(READS.of(&file), 1, "worker indexed the settled file once");
+    assert_eq!(kept_tokens(&file), Some(3));
+    assert_eq!(
+        kept_tokens(&extra),
+        None,
+        "concurrent build_after_answer while BUILDING was true stayed a no-op"
+    );
+    assert_eq!(spells("absentSymbol", &file), Some(false));
+    assert_eq!(
+        READS.of(&file),
+        1,
+        "absent symbol is ruled out by the background-built entry unread"
+    );
+}

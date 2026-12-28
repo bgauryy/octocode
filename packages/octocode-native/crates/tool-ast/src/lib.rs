@@ -1,4 +1,4 @@
-//! astSearch: structural search over a checkout.
+//! structureSearch: structural search over a checkout.
 
 // Numeric conversions are explicit (`try_from` with a stated outcome): a
 // lossy `as` cast fails CI (`-D warnings`). Tests may cast fixture values.

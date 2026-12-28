@@ -36,6 +36,6 @@ Save when the result benefits from navigation or later retrieval, such as a diag
 
 Use the [shared header](references/report-output.md#report-header). Accepted `status` values: `Confirmed`, `Likely`, `Refuted`, `Open`.
 
-Follow the header with the `#` title and a lead paragraph that states the answer. Always include, in this order, `## Answer` (the direct answer and its confidence), `## Scope` (repositories, refs, and paths covered), `## Evidence` (Claim–evidence: each claim beside its exact source anchor; only what the sources show), `## Gaps` (Facts–assumptions–unknowns: unread or unproven parts, and any assumption marked as one), and `## Checks` (what ran and its result). Add `## Next` only when something is pending.
+After the `#` title use `## Answer` (conclusion and confidence), `## Scope` (repositories, refs, paths), `## Evidence` (claim and exact source), `## Gaps` (assumptions and unread or unproven scope) and `## Checks` (runs and results), in order. Add `## Next` for pending work only.
 
-After delivery, follow the [HTML offer](references/presentation.md#html-delivery). Use [report commands](references/report-output.md#render-and-retrieve) for accepted rendering and `--manifest` discovery.
+[Validate the final report](references/report-output.md#render-and-retrieve). Use [HTML](references/presentation.md#html-delivery) on request or acceptance.

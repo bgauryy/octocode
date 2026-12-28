@@ -1,6 +1,12 @@
 // Types shared by the DOM operation checks and the accessibility-tree ref collection (ax-snapshot).
 // Type-only module: ax-snapshot is staged standalone, so it may import nothing at runtime.
 
+/** How a JS dialog is answered: a verdict, or a verdict with the text a prompt receives. */
+export type DialogPolicy =
+  'accept' | 'dismiss' | { accept: boolean; promptText?: string };
+/** A resolved dialog answer. */
+export type DialogAnswer = { accept: boolean; promptText?: string };
+
 /** One DOM step as a caller or DOM_STEPS gives it, before normalization. */
 export type RawStep = {
   ref?: string;
@@ -15,6 +21,12 @@ export type RawStep = {
   holdMs?: number;
   toRef?: string;
   toSelector?: string;
+  /** Label under which the element's locator is remembered (see action-cache). */
+  cache?: string;
+  /** Per-step dialog policy; wins over the run-wide one. */
+  dialog?: DialogPolicy;
+  /** Locate and check the target, report it, and dispatch nothing. */
+  preview?: boolean;
 };
 
 /** Run options; each one wins over its DOM_* environment variable. */
@@ -28,7 +40,7 @@ export type DomOptions = {
   waitText?: string;
   /** The caller waits for a page condition (selector, URL) after the last step and fails the step when it never holds. */
   afterAwaited?: boolean;
-  dialog?: string;
+  dialog?: DialogPolicy;
   diff?: boolean;
   traceEvents?: boolean;
   literalWaitText?: boolean;
@@ -44,7 +56,7 @@ export type DomConfig = {
   waitMs: number;
   deadlineAt: number;
   waitText: string;
-  acceptDialog: boolean;
+  dialog: DialogAnswer;
   diff: boolean;
   traceEvents: boolean;
   literalWaitText: boolean | undefined;
@@ -65,6 +77,11 @@ export type DomStep = {
   holdMs?: number;
   toRef: string;
   toSelector: string;
+  cache?: string;
+  dialog?: DialogAnswer;
+  preview?: boolean;
+  /** The snapshot entry of `ref`, resolved by the caller (an isolated iframe's refs belong to its own process). */
+  resolved?: SnapshotRef;
   index: number;
 };
 
@@ -90,6 +107,8 @@ export type StepDetails = {
   noEffect?: boolean;
   role?: string;
   accessibleNameGuess?: string;
+  tag?: string;
+  text?: string;
   path?: string;
   dragKind?: string;
   options?: unknown[];
@@ -122,6 +141,14 @@ export type StepDetails = {
   outcomeUncertain?: boolean;
   events?: { trusted?: boolean; [key: string]: unknown }[];
   chooserFiles?: string;
+  /** A cached step found its element through the remembered locator, not its own target. */
+  healed?: { cache: string; via: 'selector' | 'role+name' };
+  /** 'previewed' when the step only reported its target. */
+  done?: string;
+  /** A previewed step: the target and its form, nothing dispatched. */
+  preview?: StepPreview;
+  /** Set when a locator timeout coincides with a login, MFA or CAPTCHA page. */
+  authHandoffRequired?: boolean;
   [key: string]: unknown;
 };
 
@@ -129,6 +156,17 @@ export type LocatedStep = {
   label: string;
   details: StepDetails;
   objectId: string | null;
+  /** The element's locator as it is remembered for a cached step (read before the action). */
+  remember?: RememberedLocator;
+};
+
+/** What a cached step stores about the element it used, and the origin it was found on. */
+export type RememberedLocator = {
+  origin: string;
+  selector: string;
+  role: string;
+  name: string;
+  tag: string;
 };
 
 /** What an action caused outside its element. */
@@ -139,8 +177,20 @@ export type DomEffects = {
     message: string;
     accepted: boolean | null;
     error?: string;
+    promptText?: string;
   } | null;
-  popup: string | null;
+  popup: { url: string; targetId?: string } | null;
+};
+
+/** What a previewed step would act on; nothing was dispatched. */
+export type StepPreview = {
+  action: string;
+  tag?: string;
+  role?: string;
+  name?: string;
+  text?: string;
+  bounds?: { x: number; y: number; width: number; height: number } | null;
+  formFields: { name: string; label: string; type: string; value: string }[];
 };
 
 /** A ref recorded in page-snapshot.json. */
@@ -149,6 +199,8 @@ export type SnapshotRef = {
   role?: string;
   name?: string;
   frame?: string;
+  /** Target id of the out-of-process iframe the element lives in. */
+  frameTargetId?: string;
 };
 
 /** The Accessibility.AXNode fields read here; child-frame nodes also carry their frame URL. */
@@ -162,6 +214,8 @@ export type AxNode = {
   childIds?: string[];
   backendDOMNodeId?: number;
   frameUrl?: string;
+  /** Set on nodes read from an isolated (cross-origin) iframe target. */
+  frameTargetId?: string;
 };
 export type FrameTree = {
   frame: { id: string; url?: string };
@@ -191,6 +245,8 @@ export type RefUnit = {
   interactive: boolean;
   level?: number;
   frame?: string;
+  /** The isolated iframe target the node belongs to; backendDOMNodeId is that process's id. */
+  frameTargetId?: string;
 };
 export type RefRegion = {
   role: string;

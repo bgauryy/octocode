@@ -1,6 +1,6 @@
 //! npm: exact package versions (manifest, release facts, provenance or
 //! release-tag source ref) and keyword search, on the configured registry.
-use super::http::{DnsPin, JSON, NPM_INSTALL_JSON, RegistryClient};
+use super::http::{DnsPin, JSON, NPM_INSTALL_JSON, RegistryClient, View};
 use super::util::{commit_sha, encode_component, github_slug, object_for, required, string};
 use super::versions::{VersionSpec, npm_resolve, version_not_found};
 use super::{
@@ -27,7 +27,7 @@ pub(crate) async fn npm(
     client: &RegistryClient<'_>,
     allow_private_registry: bool,
 ) -> Result<ArtifactProviderPage, ArtifactError> {
-    let dns_pin = validate_registry(query, registry, allow_private_registry)?;
+    let dns_pin = validate_registry(query, registry, allow_private_registry).await?;
     if let Some(name) = artifact_search_query::package_name(query) {
         exact(
             name,
@@ -200,6 +200,7 @@ async fn exact(
             }
         }
     }
+    artifact.verification_url = verification_url(&artifact, registry, &encoded, &version, row);
     artifact.version = Some(version);
     Ok(ArtifactProviderPage {
         registry: Some(trim_registry(&registry.base)),
@@ -245,6 +246,47 @@ async fn manifest_spec(
     ))
 }
 
+/// Cite only the public record that supplied the resolved ref. Never echo a
+/// registry-supplied URL, which can contain a signed query or a private path.
+fn verification_url(
+    artifact: &ArtifactItem,
+    registry: &ResolvedNpmRegistry,
+    encoded: &str,
+    version: &str,
+    row: &serde_json::Map<String, Value>,
+) -> Option<String> {
+    let reference = artifact.source_ref.as_deref()?;
+    if registry.base != ResolvedNpmRegistry::npmjs().base {
+        return None;
+    }
+    if artifact.source_tag {
+        let (owner, repo) = github_slug(artifact.repository.as_deref()?)?;
+        let tag = artifact.release_tag.as_deref()?;
+        // A raw tag ref can name another tag object. Resolve the qualified
+        // ref to the commit in one read for both annotated and lightweight tags.
+        return Some(format!(
+            "https://api.github.com/repos/{}/{}/commits/{}",
+            encode_component(&owner),
+            encode_component(&repo),
+            encode_component(&format!("refs/tags/{tag}"))
+        ));
+    }
+    semver::Version::parse(version).ok()?;
+    let version = encode_component(version);
+    if artifact.source_attested {
+        let path = format!("-/npm/v1/attestations/{encoded}@{version}");
+        let expected = registry_url(&registry.base, &path).ok()?;
+        let supplied = row.get("dist")?.pointer("/attestations/url")?.as_str()?;
+        return (supplied.replace("%2f", "%2F") == expected.as_str()).then(|| expected.into());
+    }
+    if commit_sha(row.get("gitHead")).as_deref() != Some(reference) {
+        return None;
+    }
+    registry_url(&registry.base, &format!("{encoded}/{version}"))
+        .ok()
+        .map(Into::into)
+}
+
 /// A version manifest's row and its version, before the release ref is
 /// checked: the manifest must name the requested package.
 fn manifest_row(
@@ -277,15 +319,9 @@ fn manifest_row(
         Some(Value::Object(value)) => {
             // The registry's own `directory` is stated: a link's page never
             // replaces it, and an absent one never erases what the link gave.
-            artifact.repository_directory = string(value.get("directory")).map(|value| {
-                value
-                    .trim_start_matches("./")
-                    .trim_start_matches('/')
-                    .to_owned()
-            });
-            artifact.repository_directory = artifact
-                .repository_directory
-                .take()
+            // Keep an absolute prefix visible so it cannot become a relative source read.
+            artifact.repository_directory = string(value.get("directory"))
+                .map(|value| value.trim_start_matches("./").to_owned())
                 .filter(|directory| !directory.is_empty());
             if let Some(link) = value.get("url").and_then(Value::as_str) {
                 artifact.set_source_link(link);
@@ -293,6 +329,15 @@ fn manifest_row(
         }
         _ => {}
     }
+    artifact.npm_bins = match row.get("bin") {
+        Some(Value::String(path)) => vec![path.clone()],
+        Some(Value::Object(commands)) => commands
+            .values()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    };
     release_facts(&mut artifact, row);
     Ok((artifact, version))
 }
@@ -368,7 +413,7 @@ async fn packument(
             authorization,
             dns_pin,
             NPM_INSTALL_JSON,
-            version_view,
+            VERSIONS,
         )
         .await
 }
@@ -395,7 +440,7 @@ async fn packument_published_at(
             authorization,
             dns_pin,
             JSON,
-            time_view,
+            TIMES,
         )
         .await?;
     Ok(times
@@ -403,17 +448,25 @@ async fn packument_published_at(
         .and_then(|times| publish_date(times, version)))
 }
 
-/// The date part of `version`'s publish instant in a packument `time` map.
+/// `version`'s publish instant in a packument `time` map, in UTC whole
+/// seconds (npm states `2015-08-24T13:56:27.000Z`).
 fn publish_date(times: &Value, version: &str) -> Option<String> {
     let stamp = times.get(version)?.as_str()?;
-    // npm states UTC instants (`2015-08-24T13:56:27.000Z`): the date part.
-    let (date, clock) = (stamp.get(..10)?, stamp.get(10..)?);
-    let shaped = date.bytes().enumerate().all(|(index, byte)| match index {
-        4 | 7 => byte == b'-',
-        _ => byte.is_ascii_digit(),
-    }) && clock.starts_with('T');
-    shaped.then(|| date.to_owned())
+    octocode_runtime_base::civil_date::parse_rfc3339(stamp)
+        .map(|(secs, _)| octocode_runtime_base::civil_date::iso8601_secs(secs))
 }
+
+/// [`time_view`], kept as such.
+const TIMES: View = View {
+    name: "npm publish times",
+    decode: time_view,
+};
+
+/// [`version_view`], kept as such.
+const VERSIONS: View = View {
+    name: "npm versions",
+    decode: version_view,
+};
 
 /// The `time` map of a full packument (version → publish instant); the
 /// version manifests are skipped, never built into values.
@@ -655,7 +708,7 @@ fn published_at(row: &serde_json::Map<String, Value>) -> Option<String> {
     tmp.rsplit('_')
         .find(|part| part.len() == 13 && part.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|millis| millis.parse::<i64>().ok())
-        .map(octocode_runtime_base::civil_date::date_millis)
+        .map(super::util::millis_time)
 }
 
 #[cfg(test)]

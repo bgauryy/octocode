@@ -1,0 +1,10 @@
+Answer each independent project with a concise implementation plan for engineers. At most 130 whitespace-separated words per plan. Start each section with the single letter on its own line. Omit role names, historical references, and meta-commentary. No questions or external actions.
+
+A
+A monthly invoicing job reads records sorted by account. New records and corrections arrive while it runs. Its destination allows only whole account groups, max 1,000 entries per request. An account can exceed that. Client timeouts can follow a successful commit. Accounting needs a defensible completion signal. Break down the work and handle failure.
+
+B
+We want to ship a faster image thumbnailer. A pilot on one worker pool changed both the decoder and cache policy. Median service time fell 25%, but users report slower galleries. Traffic varies by device and hour. There is no reliably instant rollback. Plan how to decide what to ship.
+
+C
+A build publishes an index and its referenced files to two regions, with eventual replication and independent local caches. Clients may switch regions during a download and support both current and previous index formats. Storage pressure forces cleanup. Plan a release that avoids broken references, including recovery after interruption.

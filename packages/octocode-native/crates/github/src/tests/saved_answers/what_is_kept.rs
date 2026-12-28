@@ -212,3 +212,52 @@ fn only_a_read_named_by_a_full_sha_is_pinned() {
         }
     }
 }
+
+/// A new scope restriction supersedes cached evidence, including on a 304.
+#[tokio::test]
+async fn sso_restriction_retires_previous_answer() {
+    for (status, directive) in [
+        (200, "partial-results; organizations=7"),
+        (200, "partial-results"),
+        (304, "partial-results; organizations=7"),
+        (304, "required"),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(path("/api/v3/repos/a/b"))
+            .respond_with(validated("old", "\"v1\""))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/v3/repos/a/b"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("x-github-sso", directive)
+                    .set_body_string("limited"),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/v3/repos/a/b"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("latest"))
+            .mount(&server)
+            .await;
+        let (transport, endpoint, memory) = keeping(&server);
+        let spec = || RequestSpec::get(endpoint.rest(&["repos", "a", "b"]).unwrap());
+        transport.execute(spec(), &request("t")).await.unwrap();
+        assert_eq!(memory.len(), 1);
+        let current = transport.execute(spec(), &request("t")).await;
+        if status == 304 {
+            assert_eq!(current.unwrap_err().kind, ProviderErrorKind::Permission);
+        } else {
+            assert_eq!(current.unwrap().body.as_ref(), b"limited");
+        }
+        assert_eq!(memory.len(), 0, "{status} {directive}");
+        let fresh = transport.execute(spec(), &request("t")).await.unwrap();
+        assert_eq!(fresh.body.as_ref(), b"latest");
+        assert!(
+            !requests(&server).await[2]
+                .headers
+                .contains_key("if-none-match")
+        );
+    }
+}

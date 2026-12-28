@@ -14,6 +14,8 @@ use super::RequestContext;
 use crate::{ProviderError, ProviderErrorKind, ProviderErrorReason};
 
 #[cfg(test)]
+mod body_tests;
+#[cfg(test)]
 mod pagination_tests;
 
 /// An error response's body, and why it is empty when it could not be read.
@@ -33,15 +35,25 @@ pub(super) async fn read_error_body(
     }
 }
 
+/// `body` holding no allocation past its end: a retained answer shares
+/// this buffer for as long as it lives. A body read into a buffer sized to
+/// it is kept as read; one whose buffer grew in steps is copied out once.
+pub(crate) fn without_headroom(body: Bytes) -> Bytes {
+    match body.try_into_mut() {
+        Ok(read) if read.capacity() == read.len() => read.freeze(),
+        Ok(read) => Bytes::copy_from_slice(&read),
+        Err(shared) => shared,
+    }
+}
+
 /// A response body within the request budget and its body limit.
 pub(super) async fn read_bounded(
     response: reqwest::Response,
     context: &RequestContext,
 ) -> Result<Bytes, ProviderError> {
-    // A retained answer shares this buffer, so it holds no growth headroom.
     octocode_io::retry::read_bounded(response, &context.budget, context.budget.max_body_bytes)
         .await
-        .map(|body| Bytes::copy_from_slice(&body))
+        .map(without_headroom)
         .map_err(|error| match error {
             // A body that stalls after the headers is bounded by the
             // request deadline too, not only by the outer runtime timeout.
@@ -167,8 +179,20 @@ pub(super) fn response_error(
             .message
             .as_deref()
             .is_some_and(|message| message.starts_with("No commit found"));
+    // Two refs that share no history also answer 404, with this sentence (a
+    // missing ref's comparison says only "Not Found"): both are there.
+    let unrelated = status == StatusCode::NOT_FOUND
+        && parsed
+            .message
+            .as_deref()
+            .is_some_and(|message| message.starts_with("No common ancestor"));
+    // GitHub's 410 is a resource that was there (an expired log, a deleted
+    // issue), so no other name finds it. Registries share the status table
+    // and answer 410 for a name they never had.
     let kind = if missing_ref {
         ProviderErrorKind::NotFound
+    } else if unrelated || status == StatusCode::GONE {
+        ProviderErrorKind::Unavailable
     } else {
         ProviderErrorKind::from_status(status.as_u16())
     };
@@ -181,11 +205,12 @@ pub(super) fn response_error(
         .filter(|message| !message.is_empty())
         .collect();
     let message = match (kind, parsed.message) {
-        (ProviderErrorKind::Unavailable, Some(detail)) => {
-            format!("GitHub resource blocked for legal reasons (HTTP 451): {detail}")
-        }
-        (ProviderErrorKind::Unavailable, None) => {
-            "GitHub resource blocked for legal reasons (HTTP 451)".to_owned()
+        (_, detail) if status == StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS => {
+            let blocked = "GitHub resource blocked for legal reasons (HTTP 451)";
+            detail.map_or_else(
+                || blocked.to_owned(),
+                |detail| format!("{blocked}: {detail}"),
+            )
         }
         (ProviderErrorKind::HttpStatus, Some(detail)) => {
             format!("GitHub API returned HTTP {code}: {detail}")
@@ -203,7 +228,11 @@ pub(super) fn response_error(
         status: Some(status.as_u16()),
         rate_limit: None,
         retryable: classify_status(status.as_u16()).is_retryable(),
-        reason: missing_ref.then_some(ProviderErrorReason::RefNotFound),
+        reason: if unrelated {
+            Some(ProviderErrorReason::UnrelatedHistories)
+        } else {
+            missing_ref.then_some(ProviderErrorReason::RefNotFound)
+        },
         sso_url: sso_directive(headers, "required")
             .and_then(|parameters| sso_parameter(parameters, "url"))
             .filter(|url| Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https")))

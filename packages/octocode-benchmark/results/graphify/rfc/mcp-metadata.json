@@ -1,0 +1,56 @@
+{
+  "package": {
+    "before": "6ada71a4a15f0f64a39be1d4d8ad2abb138f4551a95c9d759a524cab104482ae",
+    "after": "ba9fb6c7efe2a5f8e9cadcea25305375300cba36f1335baeb19ef1da49c2d784"
+  },
+  "native": {
+    "before": "50f71bd01c5864e086b1fd2678f2ca2b33fbdf44a6670c2fe1913f29d4465cf1",
+    "after": "620598b866528aefa06161aa0d92e9930c9d5a4c8bb23dc45ce633ad0f802113"
+  },
+  "inputs": {
+    "files": 55,
+    "sha256": "08f5a45cc586e55c5ecbf29ecd475f1ded52901a53f928f29de7bc10e1f5f0ce"
+  },
+  "versions": {
+    "mcp": "2.4.1",
+    "tiktoken": "0.14.0",
+    "graphifyy": "0.9.137"
+  },
+  "prompts": {
+    "q1": "how does authentication work",
+    "q2": "what is the main entry point",
+    "q3": "how are errors handled",
+    "q4": "what connects the data layer to the api",
+    "q5": "what are the core abstractions",
+    "lookup": "solve_dependencies",
+    "about": "solve_dependencies",
+    "callers": "solve_dependencies"
+  },
+  "startup_ms": {
+    "before": 206.409,
+    "after": 144.977,
+    "graphify": 2156.203
+  },
+  "caller_sites": [
+    [
+      "fastapi/dependencies/utils.py",
+      816
+    ],
+    [
+      "fastapi/routing.py",
+      536
+    ],
+    [
+      "fastapi/routing.py",
+      855
+    ],
+    [
+      "fastapi/routing.py",
+      2555
+    ],
+    [
+      "fastapi/routing.py",
+      2942
+    ]
+  ]
+}

@@ -309,7 +309,7 @@ test(
   'through MCP a run screenshot step with options tiles a tall page',
   { skip, timeout: 180000 },
   async () => {
-    const { connectStdio } = await import('../../dist/runtime.js');
+    const { connectStdio } = await import('../fixtures/mcp-client.mjs');
     const cwd = mkdtempSync(join(tmpdir(), 'octo-capture-mcp-'));
     const web = spawnPageServer(page);
     const webPort = await new Promise(resolve =>

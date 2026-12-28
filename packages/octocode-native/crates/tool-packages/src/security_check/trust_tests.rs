@@ -5,7 +5,7 @@ use crate::security_check::github_double::Double;
 use crate::security_check::repository::{RepoFacts, RepoFailure};
 use crate::security_check::{Net, RepositoryRead};
 use octocode_contract_types::ErrorCode;
-use octocode_runtime_base::providers::saved_answers::ReusedSince;
+use octocode_providers::saved_answers::ReusedSince;
 use octocode_test_support::json_fixture;
 
 const DAY_MILLIS: i64 = 86_400_000;
@@ -45,10 +45,12 @@ async fn row(registered: Registered, github: Option<&dyn RepositoryRead>) -> Val
         config: &crate::security_check::tests::default_config(),
         github,
         osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+        deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
         share: &crate::artifact::CallShare::new(),
     };
     let mut data = json_fixture(r#"{"sources": [{"source": "osv", "status": "found"}]}"#);
     let confirmed = crate::security_check::source::Confirmed {
+        path: None,
         ecosystem: crate::artifact::query::artifact_type::osv_ecosystem(
             octocode_contract_types::ArtifactType::Npm,
         ),
@@ -58,9 +60,7 @@ async fn row(registered: Registered, github: Option<&dyn RepositoryRead>) -> Val
         release: None,
         import: None,
     };
-    read(registered, &confirmed, &net)
-        .await
-        .apply(&mut data, &serde_json::Map::new());
+    read(registered, &confirmed, &net).await.apply(&mut data);
     data
 }
 
@@ -146,6 +146,33 @@ async fn registry_and_github_rules_fire_with_the_contract_levels() {
     }
 }
 
+/// A registry's reason may or may not end its sentence: the caution ends once.
+#[test]
+fn a_yank_reason_ends_with_one_full_stop() {
+    for (reason, why) in [
+        (
+            Some("Broken build."),
+            "The registry yanked this version: Broken build.",
+        ),
+        (
+            Some("Broken build"),
+            "The registry yanked this version: Broken build.",
+        ),
+        (Some(" "), "The registry yanked this version."),
+        (None, "The registry yanked this version."),
+    ] {
+        let found = registry_cautions(
+            contract(),
+            &Registered {
+                yanked: true,
+                yanked_reason: reason.map(str::to_owned),
+                ..registered(Some("https://github.com/o/r"))
+            },
+        );
+        assert_eq!(found[0]["why"], why, "{reason:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_failed_trust_read_is_disclosed_and_keeps_the_osv_source() {
     let reason = "GitHub rate limit spent; resets at 2999-01-01T00:00:00Z.";
@@ -198,9 +225,10 @@ fn the_answer_names_review_cautions_only() {
         successor: None,
         advisories: None,
         first_page: true,
+        scorecard: None,
     };
     let mut data = json_fixture(r#"{"answer": "x@1: none known to OSV."}"#);
-    trust.apply(&mut data, &serde_json::Map::new());
+    trust.apply(&mut data);
     let answer = data["answer"].as_str().expect("answer");
     assert!(answer.starts_with("x@1: none known to OSV."), "{answer}");
     assert!(answer.contains("deprecated"), "{answer}");
@@ -219,8 +247,9 @@ fn the_answer_names_review_cautions_only() {
         successor: None,
         advisories: None,
         first_page: true,
+        scorecard: None,
     }
-    .apply(&mut note_only, &serde_json::Map::new());
+    .apply(&mut note_only);
     assert_eq!(note_only["answer"], "x@1: none known to OSV.");
 }
 

@@ -8,7 +8,7 @@
 //! read, taken before what they prove, so keeping a walk stats none of them.
 //! A metadata filter's verdicts are watched the same way: every entry it read,
 //! listed or not, since a file's size or time moves no directory's stamp.
-//! The ignore rules the walk applied are watched as astSearch's scan memo
+//! The ignore rules the walk applied are watched as structureSearch's scan memo
 //! watches them ([`Watch`]): each `.gitignore`/`.ignore` of a directory it
 //! entered, the rule files outside the walk and the repository markers above
 //! it, so an edited rule drops the walk even when no listed entry changed.
@@ -101,7 +101,7 @@ pub(super) fn proof(
         rules: &rules,
         markers: &repository_markers(root),
     }
-    .capture(Link::Itself, None)?;
+    .capture(Link::Itself, Some(octocode_engine::stamp::settle_clock()))?;
     listed
         .iter()
         .all(|seen| observed(seen.path) == Some((seen.size, seen.modified)))
@@ -145,6 +145,13 @@ pub(super) fn walk_proof(
             ));
         }
     }
+    let settle_now = octocode_engine::stamp::settle_clock();
+    if !taken
+        .iter()
+        .all(|(_, stamp)| stamp.is_settled_at(settle_now))
+    {
+        return None;
+    }
     Some(
         Watch {
             root,
@@ -152,7 +159,7 @@ pub(super) fn walk_proof(
             rules: &rules,
             markers: &repository_markers(root),
         }
-        .capture(Link::Itself, None)?
+        .capture(Link::Itself, Some(settle_now))?
         .with_taken(Link::Itself, taken),
     )
 }
@@ -161,16 +168,25 @@ pub(super) fn walk_proof(
 /// one process budget: a walk too large for all of it is not kept.
 static STORE: PageMemo<Proven<super::walked::Walked>> = PageMemo::new();
 
-/// The stored walk for `snapshot` when its entries are unchanged; a changed
-/// one is evicted.
-pub(super) fn get(snapshot: &str, policy: &str) -> Option<Arc<super::walked::Walked>> {
-    STORE.current(snapshot, policy)
+/// A stored walk by first-page key or continuation snapshot, only while
+/// its proof still holds under this policy.
+pub(super) fn get(key: &str, policy: &str) -> Option<Arc<super::walked::Walked>> {
+    STORE.current(key, policy)
 }
 
-/// Keep `walk` of `root` for the pages after the first.
+/// Two clients can share a worker but have different read policies. Their
+/// first-page keys must coexist without changing the public snapshot.
+pub(super) fn query_key(identity: &serde_json::Value, layout: &str, policy: &str) -> String {
+    let digest = octocode_runtime_base::digest::json_sha256(&(identity, layout, policy));
+    format!("query:{digest}")
+}
+
+/// Keep `walk` of `root` under `snapshot` for the pages after the first and,
+/// when `query` is given, under the first page's query key for a repeat of it.
+/// The walk is shared; the second entry is charged its proof alone.
 pub(super) fn put(
-    snapshot: String,
-    policy: String,
+    (snapshot, query): (Option<String>, Option<String>),
+    policy: &str,
     paths: &octocode_runtime_base::policy::path::PathPolicy,
     root: &std::path::Path,
     walk: &Arc<super::walked::Walked>,
@@ -178,13 +194,20 @@ pub(super) fn put(
     let Some(proof) = walk.proof(root, paths) else {
         return;
     };
-    let bytes = walk.weight()
-        + if walk.shares_proof() {
-            0
-        } else {
-            proof.weight()
-        };
-    STORE.put_proven(snapshot, policy, bytes, proof, Arc::clone(walk));
+    let proof_bytes = proof.weight();
+    let whole = walk.weight() + if walk.shares_proof() { 0 } else { proof_bytes };
+    let mut first = true;
+    for key in [query, snapshot].into_iter().flatten() {
+        let bytes = if first { whole } else { proof_bytes };
+        first = false;
+        STORE.put_proven(
+            key,
+            policy.to_owned(),
+            bytes,
+            proof.clone(),
+            Arc::clone(walk),
+        );
+    }
 }
 
 pub(super) fn evict(snapshot: &str) {

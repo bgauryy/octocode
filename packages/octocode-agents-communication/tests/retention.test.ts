@@ -26,7 +26,7 @@ function message(f: ReturnType<typeof fixture>, key: string, { acknowledged = tr
   const id = Number(f.db.prepare('INSERT INTO messages(sender,target,parts,key,expiresAt,reasoning,replyTo,replyRequired,outcome) VALUES(?,?,?,?,?,?,?,?,?)')
     .run(f.session, f.session, parts, key, expiresAt, 'Keep complete protocol evidence', replyTo, replyTo === null ? 1 : 0, replyTo === null ? null : 'completed').lastInsertRowid);
   f.db.prepare('INSERT INTO deliveries(message,recipient,acknowledgedAt) VALUES(?,?,?)').run(id, f.session, acknowledged ? Date.now() : null);
-  if (uncertain) f.db.prepare('INSERT INTO dispatches(message,recipient,token,transport,state,attemptedAt) VALUES(?,?,?,?,?,?)').run(id, f.session, 'attempt', 'raw', 'uncertain', Date.now());
+  if (uncertain) f.db.prepare('INSERT INTO dispatches(message,recipient,token,transport,state,attemptedAt,error) VALUES(?,?,?,?,?,?,?)').run(id, f.session, 'attempt', 'raw', 'uncertain', Date.now(), 'Submission outcome is unknown');
   return id;
 }
 
@@ -80,7 +80,7 @@ test('compaction reclaims pages freed by expired lease pruning without removing 
   assert.equal(result.after.freePages, 0);
   assert.deepEqual(contents(f.db), before, 'Includes audit rows, message parts, keys, replyTo, outcomes, dispatches and IDs');
   assert.throws(() => f.db.prepare('INSERT INTO messages(sender,target,parts,key,expiresAt,reasoning) VALUES(?,?,?,?,?,?)')
-    .run(f.session, f.session, JSON.stringify([{ text: 'changed' }]), 'retain-key', 1, 'Cannot reuse historical key'), /UNIQUE/);
+    .run(f.session, f.session, JSON.stringify([{ text: 'changed' }]), 'retain-key', 1, 'Cannot reuse historical key'), /immutable/);
   assert.equal(only(f.db.prepare('SELECT replyTo FROM messages WHERE key=?').get('retain-reply')).replyTo, parent);
 });
 

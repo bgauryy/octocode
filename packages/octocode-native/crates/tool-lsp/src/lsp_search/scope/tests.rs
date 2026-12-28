@@ -6,6 +6,7 @@ mod answer_gaps;
 mod code_use_memo;
 mod fingerprints;
 mod listing;
+mod module_reach;
 mod poisoned_locks;
 mod question;
 mod reach;
@@ -41,8 +42,28 @@ fn resolve(file: &Path, server_root: &Path, policy_root: &Path, id: &str) -> Sco
         None,
         &workspace_policy(policy_root),
         Some(id),
-        &octocode_engine::lsp::config::LspDiscoveryOptions::default(),
+        &Arc::default(),
     )
+}
+
+#[test]
+fn family_includes_all_server_routes_even_without_a_parser() {
+    for id in ["cpp", "c", "cuda"] {
+        let globs = paths::family_include(Some(id), Path::new("main.cpp"));
+        for extension in octocode_lsp::config::ROUTED_EXTENSIONS.iter() {
+            let file = format!("fixture{extension}");
+            let language = octocode_lsp::config::detect_language_id(&file);
+            assert_eq!(
+                globs.contains(&format!("*{extension}")),
+                octocode_lsp::family::is_c_family(language.as_deref()),
+                "{id} {extension}"
+            );
+        }
+    }
+    assert_eq!(
+        paths::family_include(Some("custom"), Path::new("main.custom")),
+        ["*.custom"]
+    );
 }
 
 #[test]
@@ -327,7 +348,7 @@ fn an_explicit_workspace_root_holding_the_anchor_bounds_the_scope() {
             workspace_root.as_deref(),
             &policy,
             Some("typescript"),
-            &octocode_engine::lsp::config::LspDiscoveryOptions::default(),
+            &Arc::default(),
         )
     };
     let inner = scoped(Some(&package));
@@ -481,7 +502,7 @@ fn cargo_caches_are_unloaded_for_either_spelling_of_build_scripts_off() {
     write(&root.join("src/lib.rs"), "pub fn a() {}\n");
     let unloaded = |language: &str, options: Option<serde_json::Value>| {
         let scope = resolve(&root.join("src/lib.rs"), &root, &root, "rust");
-        let mut config = octocode_engine::lsp::types::LspLanguageServerConfig {
+        let mut config = octocode_lsp::types::LspLanguageServerConfig {
             command: "rust-analyzer".into(),
             args: None,
             workspace_root: root.to_string_lossy().into_owned(),

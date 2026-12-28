@@ -195,7 +195,7 @@ async fn ctrl_c_closes_the_request_side_and_drains_the_server() {
     assert_eq!(
         drained,
         Err(Failed::Interrupted(
-            crate::cli::tool_call::Interrupted::Drained
+            crate::cli::interrupt::Interrupted::Drained
         ))
     );
     assert!(noticed.get(), "the cancel notice is printed");
@@ -217,7 +217,7 @@ async fn ctrl_c_closes_the_request_side_and_drains_the_server() {
     assert_eq!(
         forced,
         Err(Failed::Interrupted(
-            crate::cli::tool_call::Interrupted::Forced
+            crate::cli::interrupt::Interrupted::Forced
         ))
     );
 }
@@ -247,14 +247,16 @@ async fn ctrl_c_ends_a_reply_wait_that_has_no_deadline() {
     assert_eq!(
         ended,
         Err(Failed::Interrupted(
-            crate::cli::tool_call::Interrupted::Forced
+            crate::cli::interrupt::Interrupted::Forced
         ))
     );
 }
 
-/// A tool the MCP listing marks read-only runs on the warm server; one that
-/// writes the workspace (`readOnlyHint: false`) stays in the invoking
-/// process. Both follow the contract's `mutatesWorkspace`.
+/// A tool that writes the workspace (the contract's `mutatesWorkspace`)
+/// stays in the invoking process; every other tool runs on the warm server.
+/// The MCP hint follows in one direction only: a read-only tool writes
+/// nothing, while a tool can be not read-only (clasify retains what it
+/// answers) and still write no workspace.
 #[test]
 fn tool_transport_keeps_writing_tools_in_the_invoking_process() {
     let presentation = octocode_runtime_base::contracts::cli_presentation().expect("presentation");
@@ -263,15 +265,24 @@ fn tool_transport_keeps_writing_tools_in_the_invoking_process() {
         .expect("presentation tools");
     let mut writers = 0;
     for tool in ToolId::ALL {
+        let contract = octocode_runtime_base::contracts::tool_contract(tool).expect("contract");
+        let writes = contract["mutatesWorkspace"] == serde_json::Value::Bool(true);
+        assert_eq!(runs_on_server(tool), !writes, "{tool}");
         let entry = listed
             .iter()
             .find(|entry| entry["name"] == tool.as_str())
             .unwrap_or_else(|| panic!("{tool} has a presentation entry"));
-        let read_only = entry["mcp"]["annotations"]["readOnlyHint"]
-            .as_bool()
-            .unwrap_or_else(|| panic!("{tool} declares readOnlyHint"));
-        assert_eq!(runs_on_server(tool), read_only, "{tool}");
-        writers += usize::from(!read_only);
+        // A hint equal to its MCP spec default is not listed: absent is false.
+        let read_only = match &entry["mcp"]["annotations"]["readOnlyHint"] {
+            serde_json::Value::Null => false,
+            hint => hint.as_bool().expect("readOnlyHint is a boolean"),
+        };
+        assert!(
+            read_only || writes || tool == octocode_runtime_base::id::ToolId::Clasify,
+            "{tool} reads only and must say so"
+        );
+        assert!(!read_only || runs_on_server(tool), "{tool}");
+        writers += usize::from(writes);
     }
     assert!(writers > 0, "some tool writes the workspace");
 }
@@ -340,4 +351,101 @@ async fn the_reply_wait_ends_on_silence_but_not_while_frames_arrive() {
     let ((reply, heard), ()) = tokio::join!(ask(client), peer);
     assert_eq!(reply.expect("the reply").printed.exit, 0);
     assert_eq!(heard, ["halfway"]);
+}
+
+/// R4: `exchange_line` short-circuits CLI `{"exit":...,"rawBody":...}` replies
+/// directly without parsing them into `serde_json::Value`, while still
+/// dispatching `{"progress":...}` and swallowing `{"alive":true}` control frames.
+#[tokio::test]
+async fn exchange_line_short_circuits_cli_raw_body_while_handling_progress_and_alive_frames() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (mut client, server) = tokio::net::UnixStream::pair().expect("pair");
+    let raw_reply = "{\"exit\":0,\"json\":true,\"notices\":[],\"rawBody\":{\"results\":[{\"index\":0,\"data\":{\"ok\":true}}]}}\n";
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        let mut req = String::new();
+        server.read_line(&mut req).await.expect("req");
+        server
+            .get_mut()
+            .write_all(b"{\"progress\":\"indexing workspace\"}\n{\"alive\":true}\n")
+            .await
+            .expect("control frames");
+        server
+            .get_mut()
+            .write_all(raw_reply.as_bytes())
+            .await
+            .expect("cli rawBody reply");
+    });
+    let mut heard = Vec::new();
+    let line = exchange_line(
+        &mut client,
+        "{\"tool\":\"localSearch\"}\n",
+        reply_deadline(),
+        octocode_io::http::READ_STALL,
+        std::future::pending(),
+        std::future::pending::<()>(),
+        || {},
+        |text| heard.push(text.to_owned()),
+    )
+    .await
+    .map_err(|_| "exchange_line failed")
+    .expect("raw reply line");
+    peer.await.expect("peer");
+    assert_eq!(heard, ["indexing workspace"]);
+    assert_eq!(line, raw_reply);
+    let decoded = decode_cli_reply(&line).expect("decode_cli_reply");
+    assert_eq!(decoded.printed.exit, 0);
+    assert!(decoded.printed.json);
+    assert!(decoded.notices.is_empty());
+    assert_eq!(
+        decoded.printed.body,
+        "{\"results\":[{\"index\":0,\"data\":{\"ok\":true}}]}"
+    );
+
+    // Malformed non-JSON reply still fails cleanly in the decoder.
+    let (mut client, server) = tokio::net::UnixStream::pair().expect("pair");
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        let mut req = String::new();
+        server.read_line(&mut req).await.expect("req");
+        server
+            .get_mut()
+            .write_all(b"not-valid-json\n")
+            .await
+            .expect("bad reply");
+    });
+    let line = exchange_line(
+        &mut client,
+        "{\"tool\":\"localSearch\"}\n",
+        reply_deadline(),
+        octocode_io::http::READ_STALL,
+        std::future::pending(),
+        std::future::pending::<()>(),
+        || {},
+        |_| {},
+    )
+    .await
+    .map_err(|_| "exchange_line returned bad line")
+    .expect("line");
+    peer.await.expect("peer");
+    assert_eq!(
+        decode_cli_reply(&line),
+        Err(Failed::Fallback("the reply was not JSON".to_owned()))
+    );
+
+    // Malformed `rawBody` on the fast path must not bypass JSON validation.
+    assert_eq!(
+        decode_cli_reply("{\"exit\":0,\"json\":true,\"notices\":[],\"rawBody\":{broken}}\n"),
+        Err(Failed::Fallback("the reply was not JSON".to_owned()))
+    );
+    assert_eq!(
+        decode_cli_reply("{\"exit\":0,\"json\":true,\"notices\":[],\"rawBody\":}\n"),
+        Err(Failed::Fallback("the reply was not JSON".to_owned()))
+    );
+    assert!(matches!(
+        super::super::client::mcp_answer_from_line(
+            "{\"mcp\":{\"isError\":false,\"raw\":{broken}}}\n"
+        ),
+        Err(Failed::Fallback(reason)) if reason == "the reply was not JSON"
+    ));
 }

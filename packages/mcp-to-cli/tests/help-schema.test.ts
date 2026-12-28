@@ -125,10 +125,10 @@ it('renders every JSON Schema shape of a mixed object input', () => {
   expect(mixedHelp).toContain('empty null');
   expect(mixedHelp).toContain('nested json');
   expect(mixedHelp).toContain('id string');
-  expect(mixedHelp).toContain('tags strings');
-  expect(mixedHelp).toContain('nums ints');
-  expect(mixedHelp).toContain('scores numbers');
-  expect(mixedHelp).toContain('flags bools');
+  expect(mixedHelp).toContain('tags string[]');
+  expect(mixedHelp).toContain('nums int[]');
+  expect(mixedHelp).toContain('scores number[]');
+  expect(mixedHelp).toContain('flags boolean[]');
   expect(mixedHelp).toContain('label string');
   expect(mixedHelp).toContain('extra json');
   expect(mixedHelp).toContain('Free form');

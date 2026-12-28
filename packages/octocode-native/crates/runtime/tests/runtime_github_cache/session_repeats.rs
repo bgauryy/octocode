@@ -211,3 +211,141 @@ async fn each_call_resolves_its_branch_once_and_batches_read_the_pinned_sha() {
     );
     runtime.close().await;
 }
+
+/// A search past GitHub's 1,000-result window states its `next.split` and
+/// sends nothing for it but the search. Repeated in one session inside the
+/// search window, the call sends nothing at all, and its split has the same
+/// parts.
+#[tokio::test]
+async fn a_capped_search_sends_one_request_and_its_repeats_none() {
+    const MATCHED: usize = 2_500;
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/repositories"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "total_count": MATCHED,
+            "incomplete_results": false,
+            "items": [{
+                "full_name": "a/router", "name": "router",
+                "html_url": "https://github.com/a/router", "default_branch": "main",
+                "created_at": null, "updated_at": null, "pushed_at": null,
+                "language": "JavaScript", "homepage": null, "license": null
+            }]
+        })))
+        .mount(&server)
+        .await;
+    let workspace = Workspace::new();
+    let runtime = workspace.runtime(&[("GITHUB_API_URL", format!("{}/api/v3", server.uri()))]);
+    let query = json_fixture(r#"{"operation": "search", "keywords": ["router"], "limit": 1}"#);
+    let sent = |requests: &[Request]| {
+        requests
+            .iter()
+            .map(|request| format!("{} {}", request.method, request.url.path()))
+            .collect::<Vec<_>>()
+    };
+    let first = call(&runtime, "ghSearchRepo", query.clone()).await.unwrap();
+    let first_data = row_data(&first).clone();
+    assert!(
+        first_data["next"]["split"].is_object(),
+        "{}",
+        first.structured_content
+    );
+    let after_first = server.received_requests().await.unwrap();
+    assert_eq!(
+        sent(&after_first),
+        ["GET /api/v3/search/repositories"],
+        "the split is cut from the answer, not asked for"
+    );
+    for _ in 0..2 {
+        let outcome = call(&runtime, "ghSearchRepo", query.clone()).await.unwrap();
+        let mut data = row_data(&outcome).clone();
+        assert!(data["observedAt"].is_string(), "{data}");
+        data.as_object_mut().unwrap().remove("observedAt");
+        // The same page and the same parts (`next.split`).
+        assert_eq!(data, first_data, "the same page and parts");
+    }
+    let repeats = sent(&server.received_requests().await.unwrap()[after_first.len()..]);
+    assert!(
+        repeats.is_empty(),
+        "repeats inside the window sent {repeats:?}"
+    );
+    runtime.close().await;
+}
+
+/// A pull-request search ranked by comments states each pull request's
+/// whole comment count, read by GraphQL for the page. Repeated in one
+/// session inside the search window, the call sends nothing: the counts are
+/// part of the page's answer, kept and reused with it.
+#[tokio::test]
+async fn a_repeated_pull_request_search_and_its_comment_counts_send_nothing() {
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/issues"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "total_count": 1,
+            "incomplete_results": false,
+            "items": [{
+                "number": 700,
+                "node_id": "PR_700",
+                "title": "Talked-over change",
+                "state": "closed",
+                "comments": 3,
+                "user": {"login": "alice"},
+                "labels": [],
+                "pull_request": {"merged_at": "2026-01-01T00:00:00Z"}
+            }]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"nodes": [{"id": "PR_700", "totalCommentsCount": 9}]}
+        })))
+        .mount(&server)
+        .await;
+    let workspace = Workspace::new();
+    let runtime = workspace.runtime(&[("GITHUB_API_URL", format!("{}/api/v3", server.uri()))]);
+    let query = json_fixture(
+        r#"{"operation": "pullRequest", "owner": "a", "repo": "b", "sort": {"by": "commentsCount", "order": "desc"}}"#,
+    );
+    let first = call(&runtime, "ghSearchHistory", query.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        row_status(&first),
+        "success",
+        "{}",
+        first.structured_content
+    );
+    let first_data = row_data(&first).clone();
+    assert!(
+        first_data.to_string().contains('9'),
+        "the whole comment count: {first_data}"
+    );
+    let after_first = server.received_requests().await.unwrap();
+    assert!(
+        after_first
+            .iter()
+            .any(|request| request.url.path() == "/api/graphql"),
+        "the counts were read by GraphQL"
+    );
+    for _ in 0..2 {
+        let outcome = call(&runtime, "ghSearchHistory", query.clone())
+            .await
+            .unwrap();
+        let mut data = row_data(&outcome).clone();
+        assert!(data["observedAt"].is_string(), "{data}");
+        data.as_object_mut().unwrap().remove("observedAt");
+        assert_eq!(data, first_data, "the same page and counts");
+    }
+    let repeats = server.received_requests().await.unwrap()[after_first.len()..]
+        .iter()
+        .map(|request| format!("{} {}", request.method, request.url.path()))
+        .collect::<Vec<_>>();
+    assert!(
+        repeats.is_empty(),
+        "repeats inside the window sent {repeats:?}"
+    );
+    runtime.close().await;
+}

@@ -46,7 +46,7 @@ fn exact_tail_boundary_includes_row_part_without_losing_closure_or_rows() {
 fn first_only_oversized_context_does_not_enlarge_later_nested_pages() {
     let description = "x".repeat(10_000);
     let expected = (0..1_000)
-        .map(|index| json!({"id":index.to_string(),"value":"x".repeat(62)}))
+        .map(|index| json!(format!("src/{index}/{}.ts", "x".repeat(72))))
         .collect::<Vec<_>>();
     let data = json!({
         "operation":"diagnostics",

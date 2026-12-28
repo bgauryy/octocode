@@ -193,6 +193,8 @@ pub(super) fn scoped(
         term_binding: false,
         self_template: None,
         value_qualifier: false,
+        arguments: None,
+        scoped: true,
     };
     linker.link(&lookup).ok_or_else(|| {
         unlinked_reason(

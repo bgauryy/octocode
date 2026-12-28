@@ -130,7 +130,7 @@ test(
 );
 
 test('through MCP the agent reads the attach refusal itself, not a bare exit code', async () => {
-  const { connectStdio } = await import('../../dist/runtime.js');
+  const { connectStdio } = await import('../fixtures/mcp-client.mjs');
   const port = Number(await freePort());
   const browser = await foreign(port);
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'octo-attach-mcp-')));

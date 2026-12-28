@@ -19,8 +19,8 @@ pub fn parent_glob_warning(include: &[String], exclude: &[String]) -> Option<Str
 }
 
 /// The empty result's fact when include/exclude left the walk no file: one
-/// text for every tool that walks a scope (localSearch, astSearch).
-pub const GLOB_MISS_HINT: &str = "Nothing searched: include/exclude matched no file. A glob with `/` matches from `path`, not the workspace root, so `src/*.rs` is `path`/src/*.rs: start it with `**/` to match at any depth. The related[] structureSearch request lists the names to fix the globs.";
+/// text for every tool that walks a scope (localSearch, structureSearch).
+pub const GLOB_MISS_HINT: &str = "Nothing searched. No files passed the glob filters.";
 
 /// The empty result's fact when the only files include/exclude matched are
 /// `withheld` ones the security path policy keeps from every walk: the
@@ -28,18 +28,35 @@ pub const GLOB_MISS_HINT: &str = "Nothing searched: include/exclude matched no f
 /// the caller respelling a glob that already works. It states the count and
 /// the cause, and names no file: a withheld name is disclosed only where the
 /// path policy itself discloses it. With nothing withheld it is
-/// [`GLOB_MISS_HINT`] followed by each glob as it was read
-/// ([`globs_as_read`]).
+/// [`GLOB_MISS_HINT`] followed by the repair of a glob that names a folder and
+/// each glob as it was read ([`globs_as_read`]).
 pub fn glob_miss_hint(
     withheld: usize,
     include: &[String],
     exclude: &[String],
 ) -> std::borrow::Cow<'static, str> {
     if withheld == 0 {
-        return match globs_as_read(include, exclude) {
-            Some(read) => format!("{GLOB_MISS_HINT} {read}").into(),
-            None => GLOB_MISS_HINT.into(),
-        };
+        // A glob that ends in `/` matches folders alone, and a walk keeps
+        // files: no respelling of its path mends it.
+        let folder = include.iter().find(|glob| glob.ends_with('/'));
+        let folder = folder.map(|glob| {
+            format!("`{glob}` names a folder, not the files in it: write `{glob}**`.",)
+        });
+        // The optional listing can be disabled. Explain the glob itself.
+        let anchored = include
+            .iter()
+            .chain(exclude)
+            .any(|glob| glob.contains('/') && !glob.starts_with("**/") && !glob.ends_with('/'));
+        let path_hint = anchored.then(|| {
+            "Globs with `/` start at the search path. Prefix with `**/` to match at any depth."
+                .to_owned()
+        });
+        return [folder, path_hint, globs_as_read(include, exclude)]
+            .into_iter()
+            .flatten()
+            .fold(GLOB_MISS_HINT.into(), |hint, said| {
+                format!("{hint} {said}").into()
+            });
     }
     let (files, them) = if withheld == 1 {
         ("1 withheld file".to_owned(), "it")

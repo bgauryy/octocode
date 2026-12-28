@@ -171,10 +171,7 @@ fn passes(
 
 /// Whether the walk enters this directory entry, so its own listing proves it.
 fn enters(depth: u32, kind: EntryKind, query: &CompiledQuery) -> bool {
-    kind.is_dir
-        && query.recursive
-        && depth < super::walker::MAX_RECURSION_DEPTH
-        && query.max_depth.is_none_or(|max_depth| depth < max_depth)
+    kind.is_dir && query.recursive && query.max_depth.is_none_or(|max_depth| depth < max_depth)
 }
 
 /// The filters an entry's name, path and type decide.
@@ -225,7 +222,7 @@ fn matches_metadata(
 
 /// Whether `name` ends in one of `extensions`, normalized as a query's are
 /// (lowercase, no leading dot).
-pub(crate) fn has_extension(name: &str, extensions: &[String]) -> bool {
+pub fn has_extension(name: &str, extensions: &[String]) -> bool {
     let extension = extension_of(name, true, "");
     !extension.is_empty() && extensions.iter().any(|allowed| allowed == &extension)
 }
@@ -356,7 +353,7 @@ fn to_entry(
     }
 }
 
-pub(crate) fn normalize_extensions(values: Vec<String>) -> Vec<String> {
+pub fn normalize_extensions(values: Vec<String>) -> Vec<String> {
     values
         .into_iter()
         .map(|value| value.trim().trim_start_matches('.').to_lowercase())

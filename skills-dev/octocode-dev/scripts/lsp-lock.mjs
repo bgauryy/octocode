@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Generate packages/octocode-native/crates/engine/src/lsp/managed.lock.json from
+// Generate packages/octocode-native/crates/lsp/src/managed.lock.json from
 // the GitHub release API, so no person types a hash (issue #481).
 //
 //   node skills-dev/octocode-dev/scripts/dev.mjs lsp:lock           regenerate the lock
@@ -19,7 +19,7 @@ import { isMainModule } from './lib/entrypoint.mjs';
 import { githubToken } from './lib/github-token.mjs';
 import { ROOT } from './lib/workspaces.mjs';
 
-const LSP_DIR = path.join(ROOT, 'packages/octocode-native/crates/engine/src/lsp');
+const LSP_DIR = path.join(ROOT, 'packages/octocode-native/crates/lsp/src');
 export const MANIFEST_PATH = path.join(LSP_DIR, 'managed.rs');
 export const LOCK_PATH = path.join(LSP_DIR, 'managed.lock.json');
 const API = 'https://api.github.com';

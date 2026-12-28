@@ -1,5 +1,6 @@
+use super::outline;
 use super::table::list_cell;
-use super::{outline, words};
+use super::text::{is_page, words};
 use serde_json::{Map, Value};
 
 /// Render each remaining field after declared calls have been separated, as
@@ -65,18 +66,6 @@ const INCOMPLETE: [&str; 4] = ["rowPart", "isPartial", "partialReasons", "unknow
 /// reply's `next` call, present while more remains, prints with the calls.
 pub(super) fn decides_done(key: &str, value: &Value) -> bool {
     INCOMPLETE.contains(&key) || value.as_object().is_some_and(is_page)
-}
-
-/// Whether `fields` is a page state: it places a page (`offset`) and states
-/// nothing but a page's own facts.
-pub(super) fn is_page(fields: &Map<String, Value>) -> bool {
-    fields.contains_key("offset")
-        && fields.keys().all(|key| {
-            matches!(
-                key.as_str(),
-                "unit" | "offset" | "length" | "total" | "oversized"
-            )
-        })
 }
 
 /// Whether a field prints in the trailer wherever it is stated: a done fact
@@ -160,30 +149,27 @@ impl Call {
 /// `related[]` leads.
 pub(super) fn notes_of(calls: &[Call], row: Option<usize>) -> (Vec<String>, Vec<String>) {
     let own = || calls.iter().filter(move |call| call.row == row);
-    let mut continuations: Vec<&Call> = own().filter(|call| !call.lead).collect();
-    continuations.sort_by_key(|call| call.label != "next");
-    (
-        continuations.into_iter().map(Call::note).collect(),
-        own().filter(|call| call.lead).map(Call::note).collect(),
-    )
+    let mut continuations = Vec::new();
+    let mut leads = Vec::new();
+    for call in own() {
+        if call.lead {
+            leads.push(call.note());
+        } else if call.label == "next" {
+            continuations.push(call.note());
+        }
+    }
+    for call in own() {
+        if !call.lead && call.label != "next" {
+            continuations.push(call.note());
+        }
+    }
+    (continuations, leads)
 }
 
 /// Extract commands only from positions declared as calls by the output schema.
-#[cfg(test)]
 pub(super) fn separate_calls(
     tool: octocode_runtime_base::id::ToolId,
     structured: &Value,
-) -> Option<(Value, Vec<Call>)> {
-    separate_calls_as(tool, structured, false)
-}
-
-/// [`separate_calls`], each call printed as a shell command with its reason
-/// after it, or (`as_json`) as the call object itself (`tool`, `input` and
-/// any `reason`, compact), which a client sends unchanged.
-pub(super) fn separate_calls_as(
-    tool: octocode_runtime_base::id::ToolId,
-    structured: &Value,
-    as_json: bool,
 ) -> Option<(Value, Vec<Call>)> {
     let mut calls = Vec::new();
     octocode_runtime_base::response::continuations::visit_calls(
@@ -223,18 +209,13 @@ pub(super) fn separate_calls_as(
                     label.push_str(part);
                 }
             }
-            let command = if as_json {
-                call.to_string()
-            } else {
-                let mut command = command(
-                    call["tool"].as_str().unwrap_or_default(),
-                    &call["input"].to_string(),
-                );
-                if let Some(reason) = call.get("reason").and_then(Value::as_str) {
-                    command.push_str(&format!("  # {reason}"));
-                }
-                command
-            };
+            let mut command = command(
+                call["tool"].as_str().unwrap_or_default(),
+                &call["input"].to_string(),
+            );
+            if let Some(reason) = call.get("reason").and_then(Value::as_str) {
+                command.push_str(&format!("  # {reason}"));
+            }
             Call {
                 row,
                 label,

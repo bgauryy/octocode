@@ -13,6 +13,10 @@ pub enum Linker {
     Go,
     /// Java packages and same-package classes.
     Java,
+    /// Kotlin explicit imports of package-qualified declarations.
+    Kotlin,
+    /// Literal includes and dot-sourced scripts.
+    Script,
     /// Rust module paths (`crate::`, `self::`, `super::`, Cargo crates).
     Rust,
     /// C, C++ and CUDA `#include`s.
@@ -30,10 +34,15 @@ const BY_GRAMMAR: &[(&str, Linker)] = &[
     ("Python", Linker::Python),
     ("Go", Linker::Go),
     ("Java", Linker::Java),
+    ("Kotlin", Linker::Kotlin),
+    ("Bash", Linker::Script),
+    ("PowerShell", Linker::Script),
+    ("PHP", Linker::Script),
     ("Rust", Linker::Rust),
     ("C", Linker::CFamily),
     ("C++", Linker::CFamily),
     ("CUDA", Linker::CFamily),
+    ("Assembly", Linker::CFamily),
 ];
 
 /// The grammar `file` is read with: the one its extension selects, else the
@@ -43,8 +52,8 @@ const BY_GRAMMAR: &[(&str, Linker)] = &[
 pub fn read_grammar(
     file: &str,
     parser: &str,
-) -> Option<&'static octocode_engine::signatures::languages::LanguageEntry> {
-    use octocode_engine::signatures::languages;
+) -> Option<&'static octocode_syntax::signatures::languages::LanguageEntry> {
+    use octocode_syntax::signatures::languages;
     let extension = octocode_engine::text::extension_of(file, true, "");
     languages::find_entry(&extension).or_else(|| {
         let parser = parser.trim();

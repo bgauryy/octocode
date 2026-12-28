@@ -10,7 +10,7 @@ use super::walk;
 use crate::support::Workspace;
 use serde_json::{Value, json};
 
-/// The response window a call without `responseChars` pages under.
+/// The response window shared by all queries.
 const WINDOW: usize = octocode_runtime_base::id::DEFAULT_RESPONSE_CHARS;
 /// The response chars around the `data` of `rows` result rows: the envelope
 /// and each row's `{"index":…,"data":…}` wrapper
@@ -50,7 +50,11 @@ fn read(pages: &[Value], index: u64) -> String {
         .filter(|row| row["index"] == index)
         .filter_map(|row| row["data"]["content"].as_str())
         .flat_map(|content| content.split_inclusive('\n'))
-        .map(|line| line.split_once('\t').expect("numbered").1)
+        .map(|line| {
+            octocode_runtime_base::response::numbered::numbered_row(line)
+                .expect("numbered")
+                .text
+        })
         .collect()
 }
 
@@ -81,17 +85,18 @@ async fn the_rows_of_a_read_batch_fit_the_window_they_share_and_read_as_alone() 
             page.get("oversized").is_none(),
             "page {at} is oversized: {page}"
         );
-        assert!(
-            utf16(page) <= WINDOW,
-            "page {at} renders {} chars over the {WINDOW}-char window",
-            utf16(page)
-        );
         // The rows read with an equal share of the window first
         // (`response::read_share::row_window`), and a row that finishes
         // under it leaves the rest to the rows still reading: together they
         // fit the room the envelope leaves. The rows still reading continue
-        // in one call, which reads them all again.
+        // in one call, which again shares one response window.
         let rows_here = page["results"].as_array().map_or(0, Vec::len);
+        let window = WINDOW;
+        assert!(
+            utf16(page) <= window,
+            "page {at} renders {} chars over the {window}-char window",
+            utf16(page)
+        );
         if at == 0 {
             assert_eq!(
                 rows_here,
@@ -104,7 +109,7 @@ async fn the_rows_of_a_read_batch_fit_the_window_they_share_and_read_as_alone() 
         let rows = page["results"].as_array().into_iter().flatten();
         let shown = rows.clone().map(|row| utf16(&row["data"])).sum::<usize>();
         assert!(
-            shown <= WINDOW - frame(rows_here),
+            shown <= window - frame(rows_here),
             "page {at}: its rows render {shown} chars over the room they share"
         );
         for row in rows {
@@ -150,9 +155,13 @@ fn lines(file: usize, count: usize) -> String {
 #[tokio::test]
 async fn a_read_batch_takes_no_more_calls_than_its_rows_read_one_by_one() {
     let workspace = Workspace::new();
+    // A whole file past an equal share of the window that fits beside a
+    // short range: three quarters of the window, at the ~50 chars a line of
+    // [`lines`] renders (its gutter and escaped newline included).
+    let beside_a_range = WINDOW * 3 / 4 / 50;
     // (lines per file) in one batch; in the first, the second row reads lines 1-10.
     let mixes: [&[usize]; 5] = [
-        &[360, 274],
+        &[beside_a_range, 274],
         &[330, 250, 250],
         &[420, 90, 210, 300, 140],
         &[1_100, 40, 60],

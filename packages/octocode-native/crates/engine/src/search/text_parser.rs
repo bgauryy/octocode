@@ -16,7 +16,7 @@ pub(crate) struct RawMatch {
     pub(crate) byte_offset: u32,
     /// [`TextSearchMatch::match_len`].
     pub(crate) match_len: u32,
-    /// [`relevance::line_rank`](super::declaration::line_rank) of the hit,
+    /// [`declaration::line_rank`](super::declaration::line_rank) of the hit,
     /// taken on its whole source line.
     pub(crate) rank: u32,
     /// [`TextSearchMatch::window_start`]: `line_text` is a window of its
@@ -58,6 +58,14 @@ pub(crate) fn strip_trailing_newline(mut s: String) -> String {
     s
 }
 
+/// Borrowed form of [`strip_trailing_newline`]: strips one trailing `\r\n` or
+/// `\n` without allocating.
+pub(crate) fn strip_trailing_newline_str(s: &str) -> &str {
+    s.strip_suffix("\r\n")
+        .or_else(|| s.strip_suffix('\n'))
+        .unwrap_or(s)
+}
+
 /// Assemble each match with every requested contiguous context line.
 pub(crate) fn assemble_file(
     path: String,
@@ -90,7 +98,6 @@ pub(crate) fn assemble_file(
                 match_len: m.match_len,
                 value_digest: TextSearchMatch::digest_of(&m.line_text),
                 value: m.line_text,
-                count: None,
                 rank: Some(m.rank),
                 window_start: m.window_start,
             })
@@ -168,7 +175,6 @@ pub(crate) fn assemble_file(
                 match_len: m.match_len,
                 value,
                 value_digest,
-                count: None,
                 rank: Some(m.rank),
                 window_start: m.window_start,
             }
@@ -197,6 +203,20 @@ pub fn line_match(
     column: u32,
     (byte_offset, match_len): (u32, u32),
 ) -> TextSearchMatch {
+    let mut hit = line_match_deferred(line_text, line_number, column, (byte_offset, match_len));
+    hit.value = line_text.to_owned();
+    hit
+}
+
+/// Deferred form of [`line_match`]: computes the exact rank, line span and
+/// SHA-256 `value_digest` over borrowed `line_text` while leaving `value`
+/// empty (`String::new()`), avoiding any heap allocation per matched line.
+pub(crate) fn line_match_deferred(
+    line_text: &str,
+    line_number: u32,
+    column: u32,
+    (byte_offset, match_len): (u32, u32),
+) -> TextSearchMatch {
     let rank = super::declaration::line_rank(line_text.as_bytes(), byte_offset as usize);
     let value_digest = TextSearchMatch::digest_of(line_text);
     TextSearchMatch {
@@ -207,9 +227,8 @@ pub fn line_match(
         column,
         byte_offset,
         match_len,
-        value: line_text.to_owned(),
+        value: String::new(),
         value_digest,
-        count: None,
         rank: Some(rank),
         window_start: None,
     }
@@ -217,7 +236,7 @@ pub fn line_match(
 
 /// The last line of a match whose text spans several lines.
 fn last_line(match_text: &str, line_number: u32) -> Option<u32> {
-    let breaks = saturating_u32(match_text.bytes().filter(|&byte| byte == b'\n').count());
+    let breaks = saturating_u32(memchr::memchr_iter(b'\n', match_text.as_bytes()).count());
     (breaks > 0).then(|| line_number.saturating_add(breaks))
 }
 

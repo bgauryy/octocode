@@ -54,29 +54,39 @@ impl ToolOutcome {
         // A row a later stage failed states its code; the same code ends the
         // call the same way on every tool. A refusal with no row (a gate or
         // admission-time validation) is the caller's request, never success.
-        let failed = failed_rows(rows);
-        let stage = if self.all_failed {
-            self.failure
-                .or_else(|| failed.is_none().then_some(ErrorClass::CorrectInput))
-        } else {
-            None
+        let result = ExitClass::from_rows(rows);
+        if !self.all_failed {
+            return result;
+        }
+        let failed = match result {
+            ExitClass::Failed(class) => Some(class),
+            _ => None,
         };
-        if let Some(class) = strictest(failed.into_iter().chain(stage)) {
-            return ExitClass::Failed(class);
+        ExitClass::Failed(
+            strictest(failed.into_iter().chain(self.failure)).unwrap_or(ErrorClass::CorrectInput),
+        )
+    }
+}
+
+impl ExitClass {
+    /// Classify the rows of one response, including a CLI walk that joined
+    /// multiple pages. A page boundary cannot change batch precedence.
+    #[must_use]
+    pub fn from_rows(rows: &[Value]) -> Self {
+        if let Some(class) = failed_rows(rows) {
+            return Self::Failed(class);
         }
         if !rows.is_empty()
             && rows
                 .iter()
                 .all(|row| matches!(row["status"].as_str(), Some("empty" | "outOfRange")))
         {
-            ExitClass::Empty
+            Self::Empty
         } else {
-            ExitClass::Success
+            Self::Success
         }
     }
-}
 
-impl ExitClass {
     /// How a call that failed with `code` ended: the contract's class of the
     /// code (`errorCodes`), whichever interface or command reports it.
     #[must_use]

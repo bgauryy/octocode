@@ -84,8 +84,13 @@ pub(super) fn file_spells(path: &Path, word: &[u8], limit: Option<u64>) -> Optio
             let text = &window[..carried + nul];
             return Some(
                 spells_word(text, word, opened, true)
-                    && octocode_engine::text::sniff(text)
-                        != octocode_engine::text::BinaryVerdict::Binary,
+                    && !(if opened {
+                        octocode_engine::text::is_binary_before_nul(text)
+                    } else {
+                        // Chunks were dropped before it: the NUL lies past the first block.
+                        octocode_engine::text::sniff(text)
+                            == octocode_engine::text::BinaryVerdict::Binary
+                    }),
             );
         }
         if spells_word(&window, word, opened, closed) {
@@ -103,10 +108,10 @@ pub(super) fn file_spells(path: &Path, word: &[u8], limit: Option<u64>) -> Optio
 }
 
 /// The text a search reads in a whole file's `bytes`: a UTF-16 file's
-/// characters; else the bytes up to a first NUL, none when that prefix is
-/// binary.
+/// characters; else the bytes up to a first NUL, none when the file is
+/// binary ([`octocode_engine::text::is_binary_before_nul`]).
 pub(super) fn searched_text(bytes: &[u8]) -> Cow<'_, [u8]> {
-    use octocode_engine::text::{BinaryVerdict, decode, has_utf16_bom, sniff};
+    use octocode_engine::text::{decode, has_utf16_bom, is_binary_before_nul};
     if has_utf16_bom(bytes) {
         return match decode(bytes).text {
             Cow::Borrowed(text) => Cow::Borrowed(text.as_bytes()),
@@ -114,7 +119,7 @@ pub(super) fn searched_text(bytes: &[u8]) -> Cow<'_, [u8]> {
         };
     }
     Cow::Borrowed(match memchr::memchr(0, bytes) {
-        Some(nul) if sniff(&bytes[..nul]) == BinaryVerdict::Binary => &[],
+        Some(nul) if is_binary_before_nul(&bytes[..nul]) => &[],
         Some(nul) => &bytes[..nul],
         None => bytes,
     })
@@ -126,7 +131,7 @@ pub(super) fn searched_text(bytes: &[u8]) -> Cow<'_, [u8]> {
 /// (the text ends there), so is one at the very end.
 pub(super) fn spells_word(bytes: &[u8], word: &[u8], opened: bool, closed: bool) -> bool {
     use octocode_engine::text::{is_ident_char, is_whole_word};
-    let Ok(name) = std::str::from_utf8(word) else {
+    let Ok(name) = simdutf8::basic::from_utf8(word) else {
         return false;
     };
     if name.is_empty() || bytes.len() < word.len() {

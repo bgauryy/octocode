@@ -119,7 +119,7 @@ fn install_writes_npx_latest_and_never_octo_mcp() {
     let steps = stdout(&written);
     assert!(
         steps.contains("No GitHub token found")
-            && steps.contains("Sign in once:    npx -y octocode-mcp auth login")
+            && steps.contains("Sign in once:    npx -y @octocodeai/octocode-mcp auth login")
             && steps.contains("--ide cursor --pass-env --force")
             && steps.contains("Then restart cursor.")
             && steps.contains("docs/CONFIGURATION.md#github-token-for-mcp"),
@@ -160,7 +160,7 @@ fn install_writes_npx_latest_and_never_octo_mcp() {
     assert_eq!(server["command"], "npx");
     assert_eq!(
         server["args"],
-        json_fixture(r#"["-y", "octocode-mcp@latest"]"#)
+        json_fixture(r#"["-y", "@octocodeai/octocode-mcp@latest"]"#)
     );
     assert_ne!(server["command"], "octo");
     assert!(

@@ -263,3 +263,77 @@ fn a_qualified_member_call_links_the_class_it_names_not_the_receivers() {
         );
     }
 }
+
+/// Overloads filter by structural arity: a default argument makes a
+/// parameter optional, `...` is variadic, and `(void)` takes none.
+#[test]
+fn cpp_overloads_filter_structural_arity() {
+    let temp = fixture(&[(
+        "ops.cpp",
+        r#"
+int f(int a) { return a; }
+int f(int a, int b) { return a + b; }
+int g(int a, int b = 2, int c = 3) { return a; }
+int h(int fmt, ...) { return fmt; }
+int z(void) { return 0; }
+int one() { return f(1); }
+int two() { return f(1, 2); }
+int three() { return f(1, 2, 3); }
+int defaults_low() { return g(1); }
+int defaults_high() { return g(1, 2, 3); }
+int too_many() { return g(1, 2, 3, 4); }
+int too_few() { return g(); }
+int variadic() { return h(1) + h(1, 2, 3); }
+int unvoid() { return z(); }
+int void_args() { return z(1); }
+"#,
+    )]);
+    let root = ingested(&temp);
+    let ids = |caller: &str| {
+        callees(root, &format!("ops.cpp#{caller}"))
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids("one"), ["ops.cpp#f@1"]);
+    assert_eq!(ids("two"), ["ops.cpp#f@2"]);
+    assert!(ids("three").is_empty());
+    assert_eq!(ids("defaults_low"), ["ops.cpp#g"]);
+    assert_eq!(ids("defaults_high"), ["ops.cpp#g"]);
+    assert!(ids("too_many").is_empty());
+    assert!(ids("too_few").is_empty());
+    assert_eq!(ids("variadic"), ["ops.cpp#h"]);
+    assert_eq!(ids("unvoid"), ["ops.cpp#z"]);
+    assert!(ids("void_args").is_empty());
+}
+
+/// Overloads declared in a header and defined in a source file: each
+/// prototype stands for the definition with the same parameter list, so a
+/// call reaches the one overload its argument count selects.
+#[test]
+fn cpp_header_overloads_pair_each_prototype_with_its_definition() {
+    let temp = fixture(&[
+        (
+            "a.hpp",
+            "#pragma once\nclass Base { public: virtual int run(); };\nint greet(int n);\nint greet(int n, int k);\nint solo(int n);\n",
+        ),
+        (
+            "a.cpp",
+            "#include \"a.hpp\"\nint Base::run() { return 1; }\nint greet(int n) { return n + 1; }\nint greet(int n, int k) { return n + k; }\nint solo(int n) { return n; }\n",
+        ),
+        (
+            "main.cpp",
+            "#include \"a.hpp\"\nclass Child : public Base { public: int run() override { return greet(1); } };\nint main() { Child c; return c.run() + greet(1, 2) + solo(3); }\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    let ids = |caller: &str| {
+        callees(root, caller)
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| id.starts_with("a.cpp#greet") || id.starts_with("a.cpp#solo"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids("main.cpp#Child.run"), ["a.cpp#greet@1"]);
+    assert_eq!(ids("main.cpp#main"), ["a.cpp#greet@2", "a.cpp#solo"]);
+}

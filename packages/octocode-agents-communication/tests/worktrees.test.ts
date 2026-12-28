@@ -204,3 +204,25 @@ test('repository routing ignores Git environment overrides and does not require 
     assert.ok(f.call(f.main, 'peers', {}, f.a).items.some((row: JsonRecord) => row.id === identity.id));
   }
 });
+
+test('the coordination scope walk stops at a GIT_CEILING_DIRECTORIES entry', t => {
+  const directory = tempWorkspace(t, 'communication-ceiling-', { real: true });
+  const repo = join(directory, 'repo');
+  const inside = join(repo, 'nested', 'workspace');
+  mkdirSync(inside, { recursive: true });
+  execFileSync('git', ['-c', 'init.defaultBranch=main', 'init', '--quiet', repo], { stdio: 'pipe' });
+  const scopeOf = (ceiling?: string): string => {
+    const database = join(directory, `${ceiling ? 'ceiling' : 'open'}.sqlite`);
+    const env = { ...process.env };
+    delete env.GIT_CEILING_DIRECTORIES;
+    if (ceiling) env.GIT_CEILING_DIRECTORIES = ceiling;
+    const joined = JSON.parse(execFileSync(binary, ['join', '-', '--workspace', inside, '--database', database], {
+      input: JSON.stringify(withReasoning('join', { name: `agent-${ceiling ? 'ceiling' : 'open'}`, vendor: 'codex' })), encoding: 'utf8', stdio: 'pipe', timeout: 10_000, env,
+    }));
+    return execFileSync(binary, ['binding', '-', '--workspace', inside, '--database', database, '--session', joined.id], {
+      input: JSON.stringify(withReasoning('binding', {})), encoding: 'utf8', stdio: 'pipe', timeout: 10_000, env,
+    });
+  };
+  assert.equal(JSON.parse(scopeOf()).coordinationScope, join(realpathSync(repo), '.git'));
+  assert.equal(JSON.parse(scopeOf(join(repo, 'nested'))).coordinationScope, inside);
+});

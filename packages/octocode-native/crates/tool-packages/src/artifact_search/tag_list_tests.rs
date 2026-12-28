@@ -5,6 +5,9 @@ use super::*;
 use crate::artifact::test_http::KnownTags;
 use octocode_test_support::json_fixture;
 
+/// `pkg`'s own manifest at its release's commit.
+const OWN_MANIFEST: &str = r#"{"name": "pkg", "version": "1.2.1"}"#;
+
 /// A registry answering one manifest of `pkg` 1.2.1 in `o/r`, with no
 /// `gitHead`: the release-tag path pins its source.
 async fn registry() -> wiremock::MockServer {
@@ -82,13 +85,17 @@ async fn another_packages_tag_of_the_version_is_named_never_pinned() {
         ),
         "{data}"
     );
-    // A tag of this package's own scoped shape, or one naming no package,
-    // is its release.
+    // A tag of this package's own scoped shape is its release, and so is one
+    // naming no package whose commit's manifest names this release.
     for (own, tag) in [
         ("o/r@packages/pkg/v1.2.1", "packages/pkg/v1.2.1"),
         ("o/r@rel/1.2.1", "rel/1.2.1"),
     ] {
-        let tags = KnownTags::new(vec!["o/r@HEAD", "o/r@other@1.2.1", own]);
+        let tags = KnownTags::new(vec!["o/r@HEAD", "o/r@other@1.2.1", own]).with_file(
+            "commit-of-rel/1.2.1",
+            "package.json",
+            OWN_MANIFEST,
+        );
         let data = lookup(&server, &tags).await;
         // `ref` is the commit the tag names; the tag is named apart.
         assert_eq!(
@@ -103,27 +110,31 @@ async fn another_packages_tag_of_the_version_is_named_never_pinned() {
 
 /// A word before `-v` or `_v` is no package by its shape alone: a
 /// repository-wide release spelling (`release-v1.2.1`) is this package's
-/// release tag, pinned, and the response names the tag it took by its name.
+/// release tag where its manifest there says so, pinned, and `releaseTag`
+/// names the tag it took.
 #[tokio::test]
 async fn a_word_before_v_that_names_no_package_is_the_release_tag() {
     let server = registry().await;
     for tag in ["release-v1.2.1", "release_v1.2.1", "version-v1.2.1"] {
-        let listed: &'static str = Box::leak(format!("o/r@{tag}=abc").into_boxed_str());
-        let tags = KnownTags::new(vec!["o/r@HEAD", listed]);
+        let listed: &'static str = octocode_test_support::kept::<str>(format!("o/r@{tag}=abc"));
+        let tags =
+            KnownTags::new(vec!["o/r@HEAD", listed]).with_file("abc", "package.json", OWN_MANIFEST);
         let data = lookup(&server, &tags).await;
         let row = &data["artifacts"][0];
         assert_eq!(row["ref"], "abc", "{data}");
         assert_eq!(row["verification"], "tag", "{data}");
         assert_eq!(row["releaseTag"], tag, "{data}");
-        let warnings = data["warnings"].to_string();
-        assert!(warnings.contains(tag), "the pin names its tag: {data}");
-        assert!(!warnings.contains("other packages"), "{data}");
+        assert!(
+            data.get("warnings").is_none(),
+            "its manifest proved it: {data}"
+        );
     }
 }
 
 /// `other-v1.2.1` is another package's tag only when the repository holds a
 /// package `other` at the tag's commit (a directory of that name with a
-/// package manifest); otherwise it is this package's release, said so.
+/// package manifest); otherwise it names no package, and is this one's
+/// release when its manifest there says so.
 #[tokio::test]
 async fn a_stem_is_another_package_only_when_the_repository_holds_it() {
     let server = registry().await;
@@ -144,14 +155,16 @@ async fn a_stem_is_another_package_only_when_the_repository_holds_it() {
     );
     // A directory `other` with no package manifest is no package.
     let no_package = KnownTags::new(vec!["o/r@HEAD", "o/r@other-v1.2.1=abc"])
-        .with_tree("abc", vec!["docs/other/index.md"]);
+        .with_tree("abc", vec!["docs/other/index.md"])
+        .with_file("abc", "package.json", OWN_MANIFEST);
     let data = lookup(&server, &no_package).await;
     assert_eq!(data["artifacts"][0]["ref"], "abc", "{data}");
     assert_eq!(data["artifacts"][0]["releaseTag"], "other-v1.2.1", "{data}");
     assert_eq!(data["artifacts"][0]["verification"], "tag", "{data}");
-    let warnings = data["warnings"].to_string();
-    assert!(warnings.contains("other-v1.2.1"), "{data}");
-    assert!(!warnings.contains("other packages"), "{data}");
+    assert!(
+        data.get("warnings").is_none(),
+        "its manifest proved it: {data}"
+    );
 }
 
 /// `<name>@` is package grammar: another package's tag with no tree read.

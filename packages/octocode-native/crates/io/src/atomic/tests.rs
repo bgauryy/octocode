@@ -3,9 +3,19 @@ use super::*;
 #[test]
 fn a_directory_syncs_and_a_missing_one_is_reported_on_unix() {
     let dir = tempfile::tempdir().unwrap();
-    sync_dir(dir.path()).unwrap();
-    #[cfg(unix)]
-    assert!(sync_dir(&dir.path().join("missing")).is_err());
+    for durability in [Durability::Ordered, Durability::Full] {
+        sync_dir(dir.path(), durability).unwrap();
+        #[cfg(unix)]
+        assert!(sync_dir(&dir.path().join("missing"), durability).is_err());
+    }
+    // Nothing is asked of a cached write's directory, present or not.
+    sync_dir(&dir.path().join("missing"), Durability::Cached).unwrap();
+}
+
+#[test]
+fn a_bool_names_the_cached_and_the_full_durability() {
+    assert_eq!(Durability::from(false), Durability::Cached);
+    assert_eq!(Durability::from(true), Durability::Full);
 }
 
 #[cfg(unix)]
@@ -98,8 +108,9 @@ fn atomic_write_replaces_owner_only_and_leaves_no_temporary() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.json");
     std::fs::write(&path, "old").unwrap();
-    for durable in [false, true] {
-        write_atomic(&path, b"new", durable).unwrap();
+    for durability in [Durability::Cached, Durability::Ordered, Durability::Full] {
+        std::fs::write(&path, "old").unwrap();
+        write_atomic(&path, b"new", durability).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
     }
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -141,4 +152,24 @@ fn a_failed_streamed_write_keeps_the_old_file_and_no_temporary() {
             0o700
         );
     }
+}
+
+#[test]
+fn a_panicking_streamed_write_keeps_the_old_file_and_unlinks_its_temporary() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    std::fs::write(&path, "intact").unwrap();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        write_atomic_with(&path, 0o600, false, |file| -> io::Result<()> {
+            file.write_all(b"half-written")?;
+            panic!("writer panicked mid-stream");
+        })
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "intact");
+    let entries: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, vec![std::ffi::OsString::from("state.json")]);
 }

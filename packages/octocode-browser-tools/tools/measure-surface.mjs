@@ -3,7 +3,9 @@
 // Tokens are an ESTIMATE (characters / 4), not a tokenizer count.
 // Usage: node tools/measure-surface.mjs [--json]   (needs `yarn build`)
 import { resolve } from 'node:path';
-import { connectStdio } from '../dist/runtime.js';
+const { connectStdio } = await import('@octocodeai/mcp-to-cli').catch(
+  () => import('../../mcp-to-cli/dist/index.js')
+);
 
 const bin = resolve(import.meta.dirname, '../bin/octocode-browser-tools.mjs');
 const tokens = chars => Math.ceil(chars / 4);
@@ -63,7 +65,7 @@ export async function measure() {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   const r = await measure();
   if (process.argv.includes('--json')) console.log(JSON.stringify(r));
   else {

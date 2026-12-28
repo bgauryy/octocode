@@ -11,6 +11,12 @@
 //! query of its input in the order the target tool publishes its fields; a
 //! field it does not publish keeps its place after them.
 //!
+//! A result row states whether it holds evidence before the evidence: its
+//! `status` (and `rowPart`) before its `data`; in its `data`, after its
+//! identity, the disclosures and totals its contract leads with
+//! (`hoistPlan.lead`: why it is short, its other disclosures, its counts),
+//! then everything else in the order it was built.
+//!
 //! The pass moves keys and nothing else: no key or value is added, dropped
 //! or changed.
 use crate::contracts::output_fields::executable_call;
@@ -286,10 +292,68 @@ pub fn order_rows(tool: ToolId, structured: &mut Value) {
         output,
         queries: HashMap::new(),
     };
+    let order = row_order(tool);
     for row in rows {
+        if let Some(fields) = row.as_object_mut() {
+            reorder(fields, &ROW_LEAD);
+        }
         if let Some(data) = row.get_mut("data") {
             identity_first(data);
+            lead_after_identity(data, order);
             pass.order(data, ROOT, false);
+        }
+    }
+}
+
+/// The keys a result row states before its `data`, in this order: which
+/// question it answers, whether it holds evidence, which part of a split
+/// row it is.
+const ROW_LEAD: [&str; 3] = ["index", "status", "rowPart"];
+
+/// A disclosure that pages (e.g. a checkout's skipped paths) belongs
+/// after the evidence. Other disclosures and totals follow the identity.
+#[derive(Default)]
+struct RowOrder {
+    lead: Vec<String>,
+    paged: Vec<String>,
+}
+
+fn row_order(tool: ToolId) -> &'static RowOrder {
+    static ORDERS: [std::sync::OnceLock<RowOrder>; ToolId::ALL.len()] =
+        [const { std::sync::OnceLock::new() }; ToolId::ALL.len()];
+    ORDERS[tool.index()].get_or_init(|| {
+        let Ok(contract) = crate::contracts::tool_contract(tool) else {
+            return RowOrder::default();
+        };
+        let paths = &crate::contracts::output_fields::page_context_fields(tool).fixed_paths;
+        let (paged, lead) = contract["hoistPlan"]["lead"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .partition(|name| {
+                paths
+                    .iter()
+                    .any(|path| path.strip_prefix("/data/") == Some(name.as_str()))
+            });
+        RowOrder { lead, paged }
+    })
+}
+
+fn lead_after_identity(data: &mut Value, order: &RowOrder) {
+    let Some(map) = data.as_object_mut() else {
+        return;
+    };
+    let first: Vec<&str> = identity_names()
+        .iter()
+        .chain(&order.lead)
+        .map(String::as_str)
+        .collect();
+    reorder(map, &first);
+    for name in &order.paged {
+        if let Some((key, value)) = map.shift_remove_entry(name) {
+            map.insert(key, value);
         }
     }
 }

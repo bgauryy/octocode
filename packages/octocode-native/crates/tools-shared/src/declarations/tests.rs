@@ -23,7 +23,7 @@ fn a_cancelled_parse_does_not_poison_the_next_live_request() {
     let live = graph_facts(source, &path).expect("the next live request parses the source");
     assert_eq!(
         *live,
-        octocode_engine::signatures::extract_graph_facts(source, &path).expect("engine")
+        octocode_syntax::signatures::extract_graph_facts(source, &path).expect("engine")
     );
     assert!(
         live.declarations
@@ -45,7 +45,7 @@ fn a_text_read_again_is_its_kept_document() {
     assert_eq!(parses::of("declarations", &path), 1);
     assert_eq!(
         *first,
-        octocode_engine::signatures::extract_declarations_document(source, &path).expect("engine")
+        octocode_syntax::signatures::extract_declarations_document(source, &path).expect("engine")
     );
     // Each analysis, path and text is its own document.
     let facts = graph_facts(source, &path).expect("facts");
@@ -73,7 +73,7 @@ fn each_declaration_document_matches_the_engine() {
     assert_eq!(first, second);
     assert_eq!(
         *first,
-        octocode_engine::signatures::extract_declarations_document(source, "a.rs").expect("engine")
+        octocode_syntax::signatures::extract_declarations_document(source, "a.rs").expect("engine")
     );
     let declared = all_declarations(source, "a.rs").expect("declarations");
     assert_eq!(
@@ -90,12 +90,18 @@ fn explicit_grammar_and_source_changes_are_read_directly() {
     let source = "export function hello(value: number): number { return value; }";
     assert_eq!(
         file_document(source, "script").as_deref(),
-        octocode_engine::signatures::extract_declarations_document(source, "script").as_ref(),
+        octocode_syntax::signatures::extract_declarations_document(source, "script").as_ref(),
         "extensionless behavior belongs to the grammar owner"
     );
-    let parsed = document(source, "script", Some("ts")).expect("override");
+    let parsed =
+        document(&AdmittedSource::from_text(source), "script", Some("ts")).expect("override");
     assert!(parsed.declarations.iter().any(|d| d.name == "hello"));
-    let edited = document("export function changed() {}", "script", Some("ts")).expect("edit");
+    let edited = document(
+        &AdmittedSource::from_text("export function changed() {}"),
+        "script",
+        Some("ts"),
+    )
+    .expect("edit");
     assert!(edited.declarations.iter().any(|d| d.name == "changed"));
     assert!(!edited.declarations.iter().any(|d| d.name == "hello"));
 }
@@ -156,4 +162,20 @@ fn concurrent_requests_for_one_document_parse_it_once() {
             .all(|document| Arc::ptr_eq(document, &documents[0]))
     );
     assert_eq!(parses::of("declarations", &path), 1);
+}
+
+/// A parse is charged its estimated memory (by its source's tokens,
+/// [`octocode_syntax::structural::parse_cost`]) to the budget whole files
+/// share, held while it parses: the rows of a batch that each parse a large
+/// source queue for that budget instead of adding up (an outline holds about
+/// 30 times its source). A kept document read again charges nothing.
+#[test]
+fn a_parse_is_charged_its_cost_to_the_shared_whole_file_budget() {
+    let source = "export function charged(a: number): number { return a + 1; }\n".repeat(64);
+    let path = format!("/store-charged-{}/a.ts", std::process::id());
+    assert!(file_document(&source, &path).is_some());
+    assert!(file_document(&source, &path).is_some());
+    let cost = octocode_syntax::structural::parse_cost(source.as_bytes());
+    assert!(cost > source.len(), "a parse costs more than its source");
+    assert_eq!(parses::charged(&path), cost, "one parse, charged once");
 }

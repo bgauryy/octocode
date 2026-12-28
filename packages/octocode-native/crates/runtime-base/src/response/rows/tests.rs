@@ -4,6 +4,41 @@ use octocode_test_support::json_fixture;
 use serde_json::json;
 
 #[test]
+fn every_tool_response_passes_one_shared_gate() {
+    use crate::security::{Admitted, ContentSecurity, JudgedLeaves, Pii};
+    let token = format!("ghp_{}", "x".repeat(36));
+    for tool in ToolId::ALL {
+        for status in [None, Some("error")] {
+            let data = json!({
+                "text": token,
+                "token": "ordinary-pagination-cursor",
+                "page_token": "next-page",
+                "error": format!("remote failure: {token}"),
+                "warnings": [token],
+                "next": {"tool": token, "input": {"cursor": token}},
+                (token.clone()): {"key": token},
+            });
+            let result = seal(
+                tool,
+                vec![result_row(0, data, status)],
+                &JudgedLeaves::default(),
+                &Admitted::default(),
+                &ContentSecurity::new(),
+                Pii::default(),
+                || Ok::<_, std::convert::Infallible>(()),
+            )
+            .unwrap();
+            assert!(!result.to_string().contains(&token), "{tool}: {status:?}");
+            assert_eq!(
+                result["results"][0]["data"]["token"],
+                "ordinary-pagination-cursor"
+            );
+            assert_eq!(result["results"][0]["data"]["page_token"], "next-page");
+        }
+    }
+}
+
+#[test]
 fn every_tool_keeps_complete_row_data_without_hoisting_or_pruning() {
     let evidence = json_fixture(
         r#"{

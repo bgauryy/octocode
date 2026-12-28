@@ -1,47 +1,175 @@
-import { createHash } from 'node:crypto';
-import { constants, createReadStream } from 'node:fs';
+import { trace } from './trace.ts';
+import { getOctocodeHome } from '@octocodeai/config';
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import {
   chmod,
-  copyFile,
   link,
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   stat,
   utimes,
   writeFile,
 } from 'node:fs/promises';
-import { tmpdir, userInfo } from 'node:os';
-import { basename, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
+
+const COPY_HIGH_WATER_MARK = 1024 * 1024;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+interface FileIdentity {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeMs: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+}
+
+const sameFile = (before: FileIdentity, after: FileIdentity) =>
+  after.dev === before.dev &&
+  after.ino === before.ino &&
+  after.size === before.size &&
+  after.mtimeMs === before.mtimeMs &&
+  after.mtimeNs === before.mtimeNs;
+
+const sameIdentity = (before: FileIdentity, after: FileIdentity) =>
+  sameFile(before, after) && after.ctimeNs === before.ctimeNs;
+
+const imageIdentity = (id: FileIdentity) =>
+  `${id.dev}-${id.ino}-${id.size}-${id.mtimeNs}-${id.ctimeNs}`;
+
+const stampPath = (cache: string, id: FileIdentity) =>
+  join(cache, 'digests', imageIdentity(id));
+
+async function readStamp(stamp: string): Promise<string | null> {
+  const known = await readFile(stamp, 'utf8').catch(() => null);
+  return known && SHA256_HEX.test(known) ? known : null;
+}
+
+async function writeStamp(cache: string, stamp: string, key: string) {
+  await mkdir(cache, { recursive: true, mode: 0o700 });
+  await mkdir(join(cache, 'digests'), { recursive: true, mode: 0o700 });
+  await replaceStamp(stamp, key);
+}
+
+async function replaceStamp(stamp: string, key: string) {
+  const temporary = `${stamp}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, key);
+    await rename(temporary, stamp);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function assertPrivateCache(cache: string, create: boolean) {
+  if (create) await mkdir(cache, { recursive: true, mode: 0o700 });
+  let dir;
+  try {
+    dir = await lstat(cache);
+  } catch (error) {
+    if (!create && isCode(error, 'ENOENT')) return false;
+    throw error;
+  }
+  if (
+    !dir.isDirectory() ||
+    (process.getuid && (dir.uid !== process.getuid() || dir.mode & 0o077))
+  ) {
+    throw new Error(
+      `The graph executable cache must be a private directory: ${cache}`
+    );
+  }
+  return true;
+}
 
 async function digest(file: string) {
+  const start = performance.now();
+  let total = 0;
   const hash = createHash('sha256');
-  for await (const bytes of createReadStream(file)) hash.update(bytes);
+  for await (const bytes of createReadStream(file, {
+    highWaterMark: COPY_HIGH_WATER_MARK,
+  })) {
+    total += bytes.length;
+    hash.update(bytes);
+  }
+  trace('digest', start, { bytes: total });
+  return hash.digest('hex');
+}
+
+// Stream-copies `source` to a fresh private file `dest` while computing its SHA-256 inline in one pass.
+// Because the exact bytes written to `dest` are hashed on the fly, no second read pass over `dest` is needed.
+async function copyAndDigest(source: string, dest: string): Promise<string> {
+  const start = performance.now();
+  let total = 0;
+  const hash = createHash('sha256');
+  const out = await open(dest, 'wx', 0o600);
+  try {
+    for await (const chunk of createReadStream(source, {
+      highWaterMark: COPY_HIGH_WATER_MARK,
+    })) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      hash.update(buf);
+      total += buf.length;
+      let offset = 0;
+      while (offset < buf.length) {
+        const { bytesWritten } = await out.write(
+          buf,
+          offset,
+          buf.length - offset
+        );
+        offset += bytesWritten;
+      }
+    }
+  } finally {
+    await out.close();
+  }
+  trace('copyDigest', start, { bytes: total });
   return hash.digest('hex');
 }
 
 // The source's digest, hashed once per file identity. Device, inode, size and both times name one content: a
 // rebuild or reinstall writes a new inode or new times, and the change time follows any edit and cannot be set
-// back. A run then pins in milliseconds instead of hashing the executable (hundreds of MB) again.
-async function sourceDigest(source: string, cache: string) {
-  const s = await stat(source, { bigint: true });
-  const stamp = join(
-    cache,
-    'digests',
-    `${s.dev}-${s.ino}-${s.size}-${s.mtimeNs}-${s.ctimeNs}`
+// back. Re-stats the canonical file after hashing and retries once if the binary was being overwritten mid-read.
+export async function executableDigest(
+  source: string,
+  cache = join(getOctocodeHome(), 'cache', 'pinned-cli'),
+  options: { onRetry?: () => void } = {}
+) {
+  const cacheExists = await assertPrivateCache(cache, false);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const start = performance.now();
+    const real = await realpath(source);
+    const before = await stat(real, { bigint: true });
+    const stamp = stampPath(cache, before);
+    const known = cacheExists ? await readStamp(stamp) : null;
+    trace('identity', start, { hit: !!known });
+    if (known) return known;
+    const key = await digest(real);
+    const after = await stat(real, { bigint: true });
+    if (!sameIdentity(before, after)) {
+      if (attempt === 0) {
+        options.onRetry?.();
+        continue;
+      }
+      throw new Error(
+        'The Octocode executable changed while it was being pinned. Rerun the build.'
+      );
+    }
+    // Digest stamp persistence is an optimization; a read-only cache directory must not break direct execution.
+    await writeStamp(cache, stamp, key).catch(() => undefined);
+    return key;
+  }
+  throw new Error(
+    'The Octocode executable changed while it was being pinned. Rerun the build.'
   );
-  const known = await readFile(stamp, 'utf8').catch(() => null);
-  if (known && /^[0-9a-f]{64}$/.test(known)) return known;
-  const key = await digest(source);
-  await mkdir(join(cache, 'digests'), { recursive: true, mode: 0o700 });
-  const temporary = `${stamp}.${process.pid}.tmp`;
-  await writeFile(temporary, key);
-  await rename(temporary, stamp);
-  return key;
 }
 
 // A filesystem error with this code (ENOENT, EEXIST); any other thrown value is not one.
@@ -106,6 +234,7 @@ async function uses(
   const dir = join(cache, 'used', name);
   let last: number | null = null;
   for (const record of await readdir(dir).catch(() => [] as string[])) {
+    if (record === '.verified') continue;
     const pid = Number(record);
     if (Number.isInteger(pid) && pid > 0 && alive(pid))
       return { live: true, last };
@@ -117,16 +246,13 @@ async function uses(
   return { live: false, last };
 }
 
-/**
- * Removes from `cache` every image except `keep` that no live process uses and nobody used within the retention
- * period, with its use records and digest stamps; staging copies whose process exited (or, for unnamed ones, older
- * than the retention period); and stamps and records of images no longer present once they are that old.
- */
-export async function pruneImages(
+async function pruneImagesInternal(
   cache: string,
   keep: string,
-  { now = Date.now(), alive = processAlive }: CacheClock = {}
+  { now = Date.now(), alive = processAlive }: CacheClock = {},
+  activeStaging?: string
 ) {
+  const start = performance.now();
   const old = (time: number | null) =>
     time !== null && now - time > IMAGE_RETENTION_MS;
   const images = new Set<string>();
@@ -144,6 +270,7 @@ export async function pruneImages(
       await discard(join(cache, 'used', name));
       removed.add(name.slice(0, 64));
     } else if (name.startsWith('copy-')) {
+      if (activeStaging && path === activeStaging) continue;
       const owner = /^copy-(\d+)-/.exec(name)?.[1];
       if (owner ? !alive(Number(owner)) : old(await modified(path)))
         await discard(path);
@@ -164,6 +291,81 @@ export async function pruneImages(
     if (!use.live && (use.last === null || old(use.last)))
       await discard(join(used, name));
   }
+  trace('prune', start);
+}
+
+/**
+ * Removes from `cache` every image except `keep` that no live process uses and nobody used within the retention
+ * period, with its use records and digest stamps; staging copies whose process exited (or, for unnamed ones, older
+ * than the retention period); and stamps and records of images no longer present once they are that old.
+ */
+export async function pruneImages(
+  cache: string,
+  keep: string,
+  clock: CacheClock = {}
+) {
+  await pruneImagesInternal(cache, keep, clock);
+}
+
+// An image can be replaced with another read-only file of the same size.
+// Remember the identity of the verified bytes beside this image's leases.
+// Old caches and changed identities require a full check before execution.
+const verifiedPath = (image: string) =>
+  join(dirname(image), 'used', basename(image), '.verified');
+
+async function rememberImage(image: string, id: FileIdentity) {
+  await replaceStamp(verifiedPath(image), imageIdentity(id)).catch(
+    () => undefined
+  );
+}
+
+async function checkExistingImage(
+  image: string,
+  expectedSize: bigint
+): Promise<'valid' | 'missing' | 'size-mismatch'> {
+  try {
+    const found = await lstat(image, { bigint: true });
+    if (!found.isFile() || found.mode & 0o222n)
+      throw new Error(`Invalid frozen executable: ${image}`);
+    if (found.size !== expectedSize) return 'size-mismatch';
+    const verified = await readFile(verifiedPath(image), 'utf8').catch(
+      () => null
+    );
+    if (verified !== imageIdentity(found)) {
+      if ((await digest(image)) !== basename(image).slice(0, 64))
+        throw new Error(`Invalid frozen executable: ${image}`);
+      await rememberImage(image, found);
+    }
+    return 'valid';
+  } catch (error) {
+    if (isCode(error, 'ENOENT')) return 'missing';
+    throw error;
+  }
+}
+
+async function publishImage(copy: string, image: string, size: bigint) {
+  const start = performance.now();
+  await chmod(copy, 0o500);
+  const original = await lstat(copy, { bigint: true });
+  try {
+    await link(copy, image);
+  } catch (error) {
+    if (!isCode(error, 'EEXIST')) throw error;
+    return (await checkExistingImage(image, size)) === 'valid';
+  }
+  // Dropping the staging link updates ctime. Stamp only the final identity
+  // of the same immutable file whose bytes were hashed during the copy.
+  await rm(copy);
+  const published = await lstat(image, { bigint: true });
+  if (
+    !sameFile(original, published) ||
+    published.size !== size ||
+    published.mode & 0o222n
+  )
+    throw new Error(`Invalid frozen executable: ${image}`);
+  await rememberImage(image, published);
+  trace('publish', start);
+  return true;
 }
 
 // An immutable image per binary content keeps the native server warm between runs.
@@ -171,51 +373,78 @@ export async function pruneImages(
 // Each call records this process's use of the image it returns and prunes the images nobody uses.
 export async function freezeExecutable(
   source: string,
-  cache = join(tmpdir(), `octocode-graph-cli-${userInfo().uid}`),
+  cache = join(getOctocodeHome(), 'cache', 'pinned-cli'),
   clock: CacheClock = {}
 ) {
-  await mkdir(cache, { recursive: true, mode: 0o700 });
-  const dir = await lstat(cache);
-  if (
-    !dir.isDirectory() ||
-    (process.getuid && (dir.uid !== process.getuid() || dir.mode & 0o077))
-  ) {
-    throw new Error(
-      `The graph executable cache must be a private directory: ${cache}`
-    );
-  }
-  const key = await sourceDigest(source, cache);
-  const image = join(cache, key + extname(source));
-  await recordUse(cache, basename(image), clock.now ?? Date.now());
-  // Pruning before publishing frees the space a new copy needs.
-  await pruneImages(cache, image, clock);
-  // An image is published only after its copy hashed to its name, and stays read-only in this private
-  // directory: a regular, unwritable file of the source's size is that image.
-  try {
-    const [found, original] = await Promise.all([lstat(image), stat(source)]);
-    if (!found.isFile() || found.mode & 0o222 || found.size !== original.size)
-      throw new Error(`Invalid frozen executable: ${image}`);
-    return image;
-  } catch (error) {
-    if (!isCode(error, 'ENOENT')) throw error;
-  }
-  // Named by this process, so a prune removes it only once the process has exited.
-  const staging = await mkdtemp(join(cache, `copy-${process.pid}-`));
-  const copy = join(staging, 'image');
-  try {
-    await copyFile(source, copy, constants.COPYFILE_FICLONE);
-    if ((await digest(copy)) !== key)
-      throw new Error(
-        'The Octocode executable changed while it was being pinned. Rerun the build.'
-      );
-    await chmod(copy, 0o500);
-    try {
-      await link(copy, image);
-    } catch (error) {
-      if (!isCode(error, 'EEXIST')) throw error;
+  await assertPrivateCache(cache, true);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const start = performance.now();
+    const real = await realpath(source);
+    const before = await stat(real, { bigint: true });
+    const stamp = stampPath(cache, before);
+    const known = await readStamp(stamp);
+    trace('identity', start, { hit: !!known });
+    if (known) {
+      const image = join(cache, known + extname(source));
+      await recordUse(cache, basename(image), clock.now ?? Date.now());
+      // Pruning before publishing frees the space a new copy needs.
+      await pruneImagesInternal(cache, image, clock);
+      const status = await checkExistingImage(image, before.size);
+      if (status === 'valid') return image;
+      if (status === 'size-mismatch') {
+        if (attempt === 0) continue;
+        throw new Error(`Invalid frozen executable: ${image}`);
+      }
+      // Stamp hit but the image was absent: stream-copy and hash in a single pass to recreate it.
+      const staging = await mkdtemp(join(cache, `copy-${process.pid}-`));
+      const copy = join(staging, 'image');
+      try {
+        const copiedKey = await copyAndDigest(real, copy);
+        if (copiedKey !== known) {
+          if (attempt === 0) continue;
+          throw new Error(
+            'The Octocode executable changed while it was being pinned. Rerun the build.'
+          );
+        }
+        if (await publishImage(copy, image, before.size)) return image;
+        if (attempt === 0) continue;
+        throw new Error(`Invalid frozen executable: ${image}`);
+      } finally {
+        await rm(staging, { recursive: true, force: true });
+      }
     }
-    return image;
-  } finally {
-    await rm(staging, { recursive: true, force: true });
+    // Stamp miss (cold cache or rebuilt executable): stream-copy + SHA-256 inline in one single pass
+    // (1 MiB chunks) instead of hashing source, copying, and re-hashing the copy.
+    const staging = await mkdtemp(join(cache, `copy-${process.pid}-`));
+    const copy = join(staging, 'image');
+    try {
+      const key = await copyAndDigest(real, copy);
+      const after = await stat(real, { bigint: true });
+      if (!sameIdentity(before, after)) {
+        if (attempt === 0) continue;
+        throw new Error(
+          'The Octocode executable changed while it was being pinned. Rerun the build.'
+        );
+      }
+      // Stamp persistence is advisory; concurrent rename contention on Windows must not fail pinning.
+      await writeStamp(cache, stamp, key).catch(() => undefined);
+      const image = join(cache, key + extname(source));
+      await recordUse(cache, basename(image), clock.now ?? Date.now());
+      await pruneImagesInternal(cache, image, clock, staging);
+      const status = await checkExistingImage(image, before.size);
+      if (status === 'valid') return image;
+      if (status === 'size-mismatch') {
+        if (attempt === 0) continue;
+        throw new Error(`Invalid frozen executable: ${image}`);
+      }
+      if (await publishImage(copy, image, before.size)) return image;
+      if (attempt === 0) continue;
+      throw new Error(`Invalid frozen executable: ${image}`);
+    } finally {
+      await rm(staging, { recursive: true, force: true });
+    }
   }
+  throw new Error(
+    'The Octocode executable changed while it was being pinned. Rerun the build.'
+  );
 }

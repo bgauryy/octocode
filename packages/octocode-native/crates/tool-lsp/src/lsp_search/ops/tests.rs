@@ -2,10 +2,10 @@ use super::{Readiness, binding_rank, language_name, match_tier, rank_workspace_s
 use octocode_contract_types::LspSearchQuery;
 use octocode_test_support::json_fixture;
 
-fn snippet(path: &str, start: u32, end: u32) -> octocode_engine::lsp::types::LspCodeSnippet {
-    use octocode_engine::lsp::types::{LspExactPosition, LspRange};
+fn snippet(path: &str, start: u32, end: u32) -> octocode_lsp::types::LspCodeSnippet {
+    use octocode_lsp::types::{LspExactPosition, LspRange};
     let at = |line| LspExactPosition { line, character: 0 };
-    octocode_engine::lsp::types::LspCodeSnippet {
+    octocode_lsp::types::LspCodeSnippet {
         uri: format!("file://{path}"),
         range: LspRange {
             start: at(start),
@@ -129,9 +129,51 @@ fn public_workspace_symbols_rank_the_exact_name_first() {
     };
     let mut rows = ["a_keeps_alive", "b_alive_pool", "is_alive_now", "is_alive"]
         .map(|name| super::super::locations::public_workspace_symbol(&raw(name)));
-    rank_workspace_symbols(&mut rows, "is_alive");
+    rank_workspace_symbols(&mut rows, "is_alive", "/repo");
     assert_eq!(rows[0]["symbolName"], "is_alive", "{rows:?}");
     assert_eq!(rows[1]["symbolName"], "is_alive_now", "{rows:?}");
+}
+
+/// Within a tier, a declaration in the workspace's source ranks before the
+/// same match in a build output (a directory the default walk prunes, such
+/// as `dist/` beside `src/`): the source is what a reader edits. Every row
+/// stays; only the order changes. A pruned name above the workspace root is
+/// not the row's own.
+#[test]
+fn workspace_symbols_rank_source_before_build_outputs_hiding_none() {
+    let at = |name: &str, path: &str| {
+        super::super::locations::public_workspace_symbol(
+            &serde_json::json!({"name": name, "kind": 12,
+            "location": {"uri": format!("file:///build/repo/{path}"), "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}}),
+        )
+    };
+    let mut rows = vec![
+        at("scc", "dist/types/algorithms.d.ts"),
+        at("sccOf", "src/a.ts"),
+        at("scc", "src/algorithms.ts"),
+        at("sccOf", "dist/a.js"),
+    ];
+    let sent = rows.len();
+    rank_workspace_symbols(&mut rows, "scc", "/build/repo");
+    let order: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["symbolName"].as_str().unwrap_or_default(),
+                row["path"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(rows.len(), sent);
+    assert_eq!(
+        order,
+        [
+            ("scc", "/build/repo/src/algorithms.ts"),
+            ("scc", "/build/repo/dist/types/algorithms.d.ts"),
+            ("sccOf", "/build/repo/src/a.ts"),
+            ("sccOf", "/build/repo/dist/a.js"),
+        ]
+    );
 }
 
 #[test]

@@ -2,7 +2,7 @@
   "commands": [
     {
       "name": "join",
-      "description": "Register identity; reuse supplied ID. Presence lasts 60s: listen or heartbeat every 15s.",
+      "description": "Register identity; reuse supplied ID. Bootstrap presence expires in 60s unless renewed via heartbeat (or listen every 15s); static MCP hosts ignoring notifications/tools/list_changed should pass --session <id> or --auto-session.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -16,7 +16,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256,
-            "description": "Your provider/host label; preserve it in caller metadata on each tool call."
+            "description": "Your provider/host label; any supplied caller metadata must match this binding."
           },
           "vendorSession": {
             "type": "string",
@@ -217,7 +217,7 @@
     },
     {
       "name": "send_message",
-      "description": "Send to fixed recipients. Returns a durable receipt; handling requires recipient completion.",
+      "description": "Send new mail. Receipt confirms storage only.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -231,7 +231,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256,
-            "description": "Snapshot current subscribers; excludes to."
+            "description": "Current subscribers only. Omit to."
           },
           "parts": {
             "$ref": "#/$defs/parts"
@@ -239,7 +239,7 @@
           "replyRequired": {
             "type": "boolean",
             "default": false,
-            "description": "Require a final result from each recipient."
+            "description": "Each recipient owes a final reply."
           },
           "key": {
             "$ref": "#/$defs/key"
@@ -289,10 +289,13 @@
     },
     {
       "name": "inbox",
-      "description": "Read pending mail without acknowledging it. For history, use records/read.",
+      "description": "Read pending mail without acknowledgement. Intent matches any part.",
       "inputSchema": {
         "type": "object",
         "properties": {
+          "intent": {
+            "$ref": "#/$defs/intent"
+          },
           "after": {
             "type": "integer",
             "minimum": 0,
@@ -326,7 +329,7 @@
     },
     {
       "name": "complete",
-      "description": "Handle notices/results silently by message or messages. For requests, atomically reply with message, outcome and reply; retries must be unchanged.",
+      "description": "Acknowledge notices silently or finish a request with message, outcome and reply. Retry unchanged.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -354,7 +357,7 @@
           },
           "reasoning": {
             "$ref": "#/$defs/reasoning",
-            "description": "Reply purpose only; omit for silent completion."
+            "description": "Reply purpose only."
           }
         },
         "additionalProperties": false,
@@ -556,10 +559,13 @@
     },
     {
       "name": "inbox wait",
-      "description": "Wait for inbox messages or timeout, without acknowledging. Explicit recovery only.",
+      "description": "Wait for pending mail or timeout without acknowledging. Intent matches any part. Explicit recovery only.",
       "inputSchema": {
         "type": "object",
         "properties": {
+          "intent": {
+            "$ref": "#/$defs/intent"
+          },
           "timeoutMs": {
             "type": "integer",
             "minimum": 0,
@@ -585,18 +591,19 @@
     },
     {
       "name": "mcp",
-      "description": "Provider-neutral stdio messaging tools by default. Unbound connections expose init; --managed owns presence/cleanup and --session borrows the host identity. --tools opts into additional capabilities.",
+      "description": "Provider-neutral stdio messaging tools by default. Unbound connections expose init; --managed owns presence/cleanup, --session borrows the host identity, and --auto-session (or COMMUNICATION_AUTO_SESSION=1) bootstraps a deterministic (workspace, ppid) session exposing the selected tools immediately for static MCP hosts. --tools opts into additional capabilities.",
       "inputSchema": {
         "type": "object",
         "properties": {},
         "additionalProperties": false
       },
-      "usage": "mcp --workspace <path> [--database <file>] [--tools <names>] [--managed --vendor <host>] [--name <name> | --session <id>]",
+      "usage": "mcp --workspace <path> [--database <file>] [--tools <names>] [--auto-session | --managed --vendor <host>] [--name <name> | --session <id>]",
       "cliFlags": [
         "workspace",
         "database",
         "session",
         "managed",
+        "auto-session",
         "vendor",
         "name",
         "tools"
@@ -606,6 +613,9 @@
           {
             "properties": {
               "managed": {
+                "const": false
+              },
+              "autoSession": {
                 "const": false
               }
             },
@@ -628,6 +638,9 @@
             "properties": {
               "managed": {
                 "const": true
+              },
+              "autoSession": {
+                "const": false
               }
             },
             "required": [
@@ -656,6 +669,24 @@
                 }
               }
             ]
+          },
+          {
+            "properties": {
+              "managed": {
+                "const": false
+              },
+              "autoSession": {
+                "const": true
+              }
+            },
+            "required": [
+              "autoSession"
+            ],
+            "not": {
+              "required": [
+                "session"
+              ]
+            }
           }
         ]
       }
@@ -1015,7 +1046,7 @@
     },
     {
       "name": "host-hook",
-      "description": "Provider-neutral stdin lifecycle JSON: hook_event_name, session_id, cwd. Bind at SessionStart; deliver on PostToolUse/PostToolUseFailure; leave at SessionEnd. Built-in host envelopes are also accepted. Fails open; configure a host timeout.",
+      "description": "Provider-neutral stdin lifecycle JSON: hook_event_name, session_id, cwd. Bind at SessionStart; deliver on PostToolUse/PostToolUseFailure (or Antigravity PreInvocation/PostInvocation); leave at SessionEnd. Built-in host envelopes are also accepted. Fails open; configure a host timeout.",
       "usage": "host-hook --vendor <provider> --workspace <path> [--database <file>]",
       "cliFlags": [
         "workspace",
@@ -1039,8 +1070,8 @@
     },
     {
       "name": "host-config",
-      "description": "Preview Claude/Codex/Cursor/Grok/Octocode messaging hook config with host-compatible events and timeouts; writes no settings or DB. Merge into the documented host location; separate edit guards are optional.",
-      "usage": "host-config --vendor claude|codex|cursor|grok|octocode --workspace <path> [--database <file>]",
+      "description": "Preview Claude/Codex/Cursor/Grok/Octocode/Antigravity messaging hook config with host-compatible events and timeouts; writes no settings or DB. Merge into the documented host location; separate edit guards are optional.",
+      "usage": "host-config --vendor claude|codex|cursor|grok|octocode|antigravity --workspace <path> [--database <file>]",
       "cliFlags": [
         "workspace",
         "database",
@@ -1059,7 +1090,8 @@
               "codex",
               "cursor",
               "grok",
-              "octocode"
+              "octocode",
+              "antigravity"
             ],
             "description": "Host receiving the hook configuration."
           }
@@ -2170,7 +2202,7 @@
         "action",
         "passive"
       ],
-      "description": "action may wake an idle recipient; passive waits for a host boundary. Default: action for requests, passive for notices."
+      "description": "Requests default to action (may wake). Notices default to passive (next host event)."
     },
     "contextId": {
       "type": "string",
@@ -2698,10 +2730,16 @@
             "id": {
               "type": "string"
             },
+            "agentId": {
+              "type": "string"
+            },
             "name": {
               "type": "string"
             },
             "vendor": {
+              "type": "string"
+            },
+            "task": {
               "type": "string"
             },
             "expiresAt": {
@@ -2711,8 +2749,10 @@
           "additionalProperties": false,
           "required": [
             "id",
+            "agentId",
             "name",
             "vendor",
+            "task",
             "expiresAt"
           ]
         },
@@ -2748,12 +2788,36 @@
       ],
       "description": "Nothing acquired: the blocking lease and what to do next."
     },
+    "intent": {
+      "type": "string",
+      "enum": [
+        "notice",
+        "offer",
+        "request",
+        "question",
+        "answer",
+        "proposal",
+        "challenge",
+        "decision",
+        "handoff",
+        "progress",
+        "blocker",
+        "alert",
+        "correction",
+        "evidence",
+        "summary"
+      ],
+      "description": "Part label only."
+    },
     "parts": {
       "type": "array",
       "minItems": 1,
       "items": {
         "type": "object",
         "properties": {
+          "intent": {
+            "$ref": "#/$defs/intent"
+          },
           "text": {
             "type": "string",
             "minLength": 1,
@@ -2764,7 +2828,7 @@
             "type": "string",
             "minLength": 1,
             "pattern": "\\S",
-            "description": "Reference only; never fetched automatically."
+            "description": "Never auto-fetched."
           },
           "mediaType": {
             "type": "string",
@@ -2794,7 +2858,7 @@
           }
         ]
       },
-      "description": "Ordered content. Data is opaque; no automatic actions."
+      "description": "Optional intent labels opaque content."
     },
     "outcome": {
       "type": "string",
@@ -3499,36 +3563,6 @@
       }
     },
     {
-      "type": "delivery.claimed",
-      "writer": "delivery owner",
-      "description": "A delivery owner claims one recipient/message for external delivery. owner is a dispatcher claim token, not an agent ID.",
-      "dataSchema": {
-        "type": "object",
-        "properties": {
-          "messageId": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "owner": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "messageId",
-          "owner"
-        ]
-      },
-      "example": {
-        "messageId": 17,
-        "owner": "dispatcher-claim-1"
-      },
-      "routing": "recipient → original sender; visible to fixed message participants",
-      "fetch": {
-        "type": "delivery.claimed"
-      }
-    },
-    {
       "type": "delivery.acknowledged",
       "writer": "complete",
       "description": "Recipient completes handling; from is recipient, to original sender. This receipt is not proof of correctness or approval.",
@@ -3866,7 +3900,7 @@
       "example": {
         "goal": "Typed message protocols",
         "done": [
-          "schema v7"
+          "schema v1"
         ],
         "inProgress": [
           "catalog"
@@ -3903,6 +3937,12 @@
         },
         "expiresAt": {
           "type": "integer"
+        },
+        "hints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false,
@@ -4849,31 +4889,84 @@
         },
         "hookSpecificOutput": {
           "$ref": "#/$defs/hookSpecificOutput"
+        },
+        "injectSteps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "systemMessage": {
+                "type": "object",
+                "properties": {
+                  "systemMessage": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "systemMessage"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "systemMessage"
+            ]
+          }
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "allow"
+          ]
         }
       },
       "additionalProperties": false,
       "description": "The hook output the host reads: empty when there is nothing to add."
     },
     "host-config": {
-      "type": "object",
-      "properties": {
-        "version": {
-          "const": 1
-        },
-        "hooks": {
+      "anyOf": [
+        {
           "type": "object",
-          "additionalProperties": {
-            "type": "array",
-            "items": {
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "hooks": {
               "type": "object",
-              "additionalProperties": true
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
             }
-          }
+          },
+          "additionalProperties": false,
+          "required": [
+            "hooks"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "octocode-agents-communication": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "octocode-agents-communication"
+          ]
         }
-      },
-      "additionalProperties": false,
-      "required": [
-        "hooks"
       ],
       "description": "Hook settings to merge into the host configuration."
     },

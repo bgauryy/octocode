@@ -3,15 +3,15 @@ use octocode_test_support::json_fixture;
 
 #[test]
 fn the_least_recently_used_runtime_leaves_at_the_cap() {
-    let mut recent = Recent::new(2);
-    assert_eq!(recent.insert("a", 1), None);
-    assert_eq!(recent.insert("b", 2), None);
+    let mut recent = crate::cli::serve::pool::Recent::new(2);
+    assert_eq!(recent.insert_all("a", 1), Vec::<i32>::new());
+    assert_eq!(recent.insert_all("b", 2), Vec::<i32>::new());
     assert_eq!(recent.get(&"a"), Some(&1));
     // `b` is now the least recently used.
-    assert_eq!(recent.insert("c", 3), Some(2));
+    assert_eq!(recent.insert_all("c", 3), vec![2]);
     assert_eq!(recent.get(&"b"), None);
-    // Replacing a key keeps one entry for it.
-    assert_eq!(recent.insert("a", 4), None);
+    // Replacing a key keeps one entry for it and returns the replaced value.
+    assert_eq!(recent.insert_all("a", 4), vec![1]);
     assert_eq!(recent.get(&"a"), Some(&4));
     assert_eq!(recent.drain(), vec![3, 4]);
 }
@@ -31,6 +31,25 @@ fn stale_sockets_are_pruned_and_live_ones_kept() {
     assert!(!stale.exists());
 }
 
+/// A bind probe left behind by a process that is gone (killed between its
+/// bind and its removal) is swept when a server starts; a probe of a live
+/// process stays for that process to remove.
+#[test]
+fn a_starting_server_sweeps_the_probe_sockets_of_gone_processes() {
+    let dir = tempfile::tempdir().expect("dir");
+    let own = dir.path().join("serve-own.sock");
+    let mut child = std::process::Command::new("true").spawn().expect("spawn");
+    let gone = child.id();
+    child.wait().expect("reaped");
+    let probe = |pid: u32| dir.path().join(format!(".probe-{pid}-0.sock"));
+    for pid in [gone, std::process::id()] {
+        drop(std::os::unix::net::UnixListener::bind(probe(pid)).expect("bind"));
+    }
+    remove_stale_sockets(&own);
+    assert!(!probe(gone).exists(), "a gone process's probe is swept");
+    assert!(probe(std::process::id()).exists(), "a live process's stays");
+}
+
 /// What a server listening on `listener` was sent by one connection.
 fn received(listener: &std::os::unix::net::UnixListener) -> Vec<u8> {
     use std::io::Read as _;
@@ -46,7 +65,9 @@ fn received(listener: &std::os::unix::net::UnixListener) -> Vec<u8> {
 /// agent's new one.
 #[tokio::test]
 async fn a_warm_server_survives_new_servers_starting() {
+    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().expect("dir");
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("0o700");
     // More servers than any plausible per-user count.
     let sockets: Vec<_> = (0..8)
         .map(|at| dir.path().join(format!("serve-{at}.sock")))
@@ -108,6 +129,13 @@ fn the_socket_lives_under_the_temp_dir_whatever_the_home() {
     std::fs::create_dir_all(&deep).expect("deep");
     let refused = socket_in(&deep, "0123456789abcdef").expect_err("too long");
     assert!(refused.contains("too long"), "{refused}");
+    let fallback = socket_for_with_primary(&deep, "0123456789abcdef")
+        .expect("oversized primary temp_dir falls back to /tmp");
+    assert!(
+        std::os::unix::net::SocketAddr::from_pathname(&fallback).is_ok(),
+        "{}",
+        fallback.display()
+    );
 }
 
 #[test]

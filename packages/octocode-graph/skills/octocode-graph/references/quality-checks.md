@@ -2,23 +2,30 @@ Load when checking code quality, change risk, retest scope or migration order fr
 
 # Code-quality checks and multi-query flows
 
+## Counterchecks for agents
+
+- Start at `region ENTRY TARGET`. Run the `countercheck` query under `next` to remove one required file under the same filters. A bypass weakens the claim. No route speaks only for the saved model.
+- Compare `cycle --count` with `cycle --eager --count`. Inspect deferred and type-only edges before diagnosing a startup loop. Check `impact FILE depth 2 --tests` at each depth and verify an incoming witness before widening test scope.
+- Follow a partial caller result with `next.confirm`. A reference to a handler table can identify a registration. Read the dispatch site and selected operation. Keep live answers separate from historical evidence.
+- Rank structural leads with `critical functions`. Measure actual CPU stacks with `hot paths` on a matching recorded workload. Neither rank establishes dead code.
+
 ## Code-quality checks
 
-Batch the first queries of a check in one load (`--stdin`), then read only the cited lines.
+Start with `overview` to check the scope and find a group. Batch independent questions in one load (`--stdin`). For current code, refresh first. Report the decision, the cited lines behind it, the missing evidence and the next check.
 
 | Check | Ask | Signal | Next step |
 |---|---|---|---|
-| Critical functions to test first | <!-- graph-example: query -->`critical functions 30` | High PageRank or many transitive callers | `callers <fn> --tests`: `stats.testCalls` counts its callers in test files; 0 means no test calls it directly |
-| Choke points | <!-- graph-example: query -->`top betweenness 10`, <!-- graph-example: query -->`critical points` | One file carries many routes or holds a part together | <!-- graph-example: query -->`about <file>`; give it an owner and tests, or split the interface it exposes |
-| God files | <!-- graph-example: query -->`top inweight 20`, <!-- graph-example: query -->`about <file>` | Heavy use plus many declarations whose callers sit in different communities | Split along the communities its callers come from |
-| Cycles | <!-- graph-example: query -->`cycle <file>`, <!-- graph-example: query -->`order <file> --imports` | A set that must move together; ring rows carry each hop's weight | Cut the lightest crossing edge; confirm at its cited line |
-| Stability violations | Read `data.json` field `metrics.packages`; `diff` flags `againstStability` | A stable package (low I) depends on a volatile one | Invert the dependency or move the shared code down |
+| Critical functions to test first | <!-- graph-example: query -->`critical functions 30` | High PageRank or many transitive callers | `callers <fn> --tests`: `stats.testCalls` counts its callers in test files; zero means no direct test caller was observed in scope |
+| Choke points | <!-- graph-example: query -->`top betweenness 10`, <!-- graph-example: query -->`critical points` | One file carries many routes or holds a part together | <!-- graph-example: query -->`about <file>`; inspect the routes and test the contract before changing the interface |
+| Potentially mixed responsibilities | <!-- graph-example: query -->`top inweight 20`, <!-- graph-example: query -->`about <file>` | Heavy use plus many declarations whose callers sit in different communities | Check whether callers use disjoint APIs before proposing a split |
+| Cycles | <!-- graph-example: query -->`cycle <file>`, <!-- graph-example: query -->`order <file> --imports` | A set that must move together; ring rows carry each hop's weight | Read the ring and check which edge can move without changing initialization order |
+| Stability violations | Read `data.json` field `metrics.packages`; `diff` flags `againstStability` | A low-instability package depends on a higher-instability one | Check the intended dependency direction and actual change history |
 | Change risk | <!-- graph-example: query -->`impact <file> depth 3`, <!-- graph-example: query -->`critical path <file> --up` | Many dependents or a long chain above | Run the tests on that chain first |
 | Layering | `model.json` layers, then <!-- graph-example: cli -->`octocode-graph render --data <data.json>` | `upward_imports` in the brief | Read each upward import at its line |
 | Dead code candidates | <!-- graph-example: query -->`about <file>` (0 dependents), native `issues` | No dependents and not an entry point | Confirm with `lspSearch` references; dynamic loading is invisible |
 | Module boundaries | <!-- graph-example: query -->`community <file>` | Low purity: the community spans chunks | Compare with the packages a change touches |
 | Architecture rule ("the CLI reaches storage only through the service layer") | <!-- graph-example: query -->`path <cli-file> <store-file> --avoid <service-dir>` | A route found: the rule is broken at each cited hop | Fix the crossing import, or record an allowed exception in `model.json` |
-| A critical flow | <!-- graph-example: query -->`region <entry> <outcome>` (files) or `region <a#fn> <b#fn>` (functions) | `mustPass` steps: checkpoints a change cannot route around | Test the checkpoints; `path --avoid` one to prove an alternative exists |
+| A critical flow | <!-- graph-example: query -->`region <entry> <outcome>` (files) or `region <a#fn> <b#fn>` (functions) | `mustPass` steps: checkpoints on every modeled route | Look for a bypass with `path --avoid` and verify actual execution with a trace |
 
 ## Flows that need more than one query
 

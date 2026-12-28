@@ -25,7 +25,7 @@ export interface StoreHost extends RecordsHost {
   /** A name free among live peers of this repository: the first of `name`, `name-2`, `name-3` … */
   uniqueName(name: string, exclude?: string): string;
   /** Bounded peer-directory text for a consumer, or '' when nothing changed since its saved view. */
-  peerContext(session: string, consumer: string, generation: string): string;
+  peerContext(session: string, consumer: string, generation: string, restore?: boolean): string;
   /** Whether the peer directory differs from the consumer's saved view. */
   peersChanged(session: string, consumer: string, generation: string): boolean;
 }

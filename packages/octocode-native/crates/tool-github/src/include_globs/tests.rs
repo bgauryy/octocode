@@ -56,30 +56,5 @@ fn globs_are_any_of_and_a_broken_glob_is_named() {
     assert!(globs.matches("docs/x.md", false));
     assert!(!globs.matches("x.md", false));
     let error = IncludeGlobs::new(["src/[a"]).err().expect("refused");
-    assert!(error.contains("src/[a"), "{error}");
-}
-
-/// An exact glob keeps its own path and nothing else, whatever characters
-/// the path holds and however deep another entry of the same name sits.
-#[test]
-fn an_exact_glob_keeps_only_its_path() {
-    for path in [
-        "README.md",
-        "src/lib.rs",
-        "app/[id]/page.tsx",
-        "!important",
-        "#notes",
-        "a b/c*.rs",
-        "x{y}.rs",
-    ] {
-        let globs = IncludeGlobs::new([exact(path).as_str()]).expect("glob");
-        assert!(globs.matches(path, false), "{path}");
-        for other in [
-            format!("deep/{path}"),
-            format!("{path}.bak"),
-            format!("{path}/x"),
-        ] {
-            assert!(!globs.matches(&other, false), "{path} kept {other}");
-        }
-    }
+    assert!(error.to_string().contains("src/[a"), "{error}");
 }

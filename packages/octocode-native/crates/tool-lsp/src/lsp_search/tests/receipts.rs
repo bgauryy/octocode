@@ -2,7 +2,7 @@
 //! server's state decides the next step, the facts that step needs.
 
 use super::*;
-use octocode_engine::lsp::types::{LspLanguageServerConfig, ServerSource};
+use octocode_lsp::types::{LspLanguageServerConfig, ServerSource};
 use octocode_test_support::json_fixture;
 use serde_json::json;
 

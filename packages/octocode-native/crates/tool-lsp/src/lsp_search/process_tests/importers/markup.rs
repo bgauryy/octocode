@@ -97,7 +97,7 @@ fn markup_without_a_use_leaves_the_row_as_it_was() {
 /// reads the member is what the server did not see.
 #[test]
 fn a_member_read_in_markup_counts_without_an_import() {
-    use octocode_engine::signatures::markup::markup_reads;
+    use octocode_syntax::signatures::markup::markup_reads;
     for (extension, content, read) in [
         ("vue", "<template>{{ port.target(1) }}</template>\n", true),
         ("svelte", "<script>let target = 1;</script>\n", true),

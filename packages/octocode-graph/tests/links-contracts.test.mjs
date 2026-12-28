@@ -53,8 +53,15 @@ test('quoted literals in code files link to the entity they spell, in every lang
     const tool = process.argv[2];
     if (tool === 'config') { console.log(JSON.stringify({ key:'WORKSPACE_ROOT', value:null })); process.exit(0); }
     const q = JSON.parse(process.argv.at(-1)).queries[0];
+    // The command's words as a shell reads them: '…' literal, "…" with \\ escaping " \\ $ and backtick.
+    const words = [];
+    for (const [, single, double, bare] of q.rgCommand.matchAll(/'([^']*)'|"((?:[^"\\\\]|\\\\.)*)"|(\\S+)/g))
+      words.push(single ?? (double !== undefined ? double.replace(/\\\\(.)/g, '$1') : bare));
+    if (words[0] !== 'rg' || !words.includes('-F') || !words.includes('-s')) throw new Error('not a literal, case-sensitive rg command: ' + q.rgCommand);
+    const patterns = words.flatMap((w, i) => (words[i - 1] === '-e' ? [w] : []));
+    const path = words.at(-1);
     const walk = (d) => readdirSync(d).flatMap((n) => statSync(join(d, n)).isDirectory() ? walk(join(d, n)) : [join(d, n)]);
-    const files = walk(q.path).filter((f) => !f.endsWith('.mjs')).map((f) => ({ path: f, matches: readFileSync(f, 'utf8').split('\\n').flatMap((text, i) => q.matchString.some((p) => text.includes(p)) ? [{ line: i + 1, value: text }] : []) })).filter((f) => f.matches.length);
+    const files = walk(path).filter((f) => !f.endsWith('.mjs')).map((f) => ({ path: f, matches: readFileSync(f, 'utf8').split('\\n').flatMap((text, i) => patterns.some((p) => text.includes(p)) ? [{ line: i + 1, value: text }] : []) })).filter((f) => f.matches.length);
     console.log(JSON.stringify({ results: [{ index: 0, data: { files } }] }));
   `);
   const source = `

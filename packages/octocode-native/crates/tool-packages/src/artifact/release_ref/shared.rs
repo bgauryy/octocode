@@ -1,10 +1,10 @@
 //! Release-tag checks one call's rows share: each check is made once per call
 //! ([`crate::artifact::CallShare`]), so rows naming one repository (two versions of a
-//! package, the same package twice) ask GitHub for each tag, list, commit and
-//! tree once.
+//! package, the same package twice) ask GitHub for each tag, list, commit,
+//! tree and file once.
 use super::{
-    CheckFailure, CommitFuture, CommitResult, ReleaseTags, TagCommitFuture, TagCommitsFuture,
-    TagRefsFuture, TreeFiles, TreeFilesFuture,
+    CheckFailure, CommitFuture, CommitResult, FileTextFuture, ReleaseTags, TagCommitFuture,
+    TagCommitsFuture, TagRefsFuture, TreeFiles, TreeFilesFuture,
 };
 use crate::artifact::share::Flights;
 use octocode_github::TagRef;
@@ -17,6 +17,7 @@ pub(crate) struct TagShare {
     resolved: Flights<Result<Vec<Option<String>>, CheckFailure>>,
     commits: Flights<CommitResult>,
     trees: Flights<Result<TreeFiles, CheckFailure>>,
+    texts: Flights<Result<Option<String>, CheckFailure>>,
 }
 
 /// `inner`'s checks, each made once in the call `share` belongs to.
@@ -31,10 +32,11 @@ impl ReleaseTags for SharedTags<'_> {
         owner: &'a str,
         repo: &'a str,
         tag: &'a str,
+        keep_absent: Option<std::time::Duration>,
     ) -> TagCommitFuture<'a> {
         Box::pin(self.share.tags.once(
             format!("{owner}/{repo}@{tag}"),
-            self.inner.tag_commit(owner, repo, tag),
+            self.inner.tag_commit(owner, repo, tag, keep_absent),
         ))
     }
 
@@ -84,6 +86,19 @@ impl ReleaseTags for SharedTags<'_> {
         Box::pin(self.share.trees.once(
             format!("{owner}/{repo}@{commit}"),
             self.inner.tree_files(owner, repo, commit),
+        ))
+    }
+
+    fn file_text<'a>(
+        &'a self,
+        owner: &'a str,
+        repo: &'a str,
+        commit: &'a str,
+        path: &'a str,
+    ) -> FileTextFuture<'a> {
+        Box::pin(self.share.texts.once(
+            format!("{owner}/{repo}@{commit}:{path}"),
+            self.inner.file_text(owner, repo, commit, path),
         ))
     }
 }

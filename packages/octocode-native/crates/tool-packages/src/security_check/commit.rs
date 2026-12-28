@@ -60,7 +60,7 @@ pub enum OtherRefs {
 
 #[derive(Clone, Debug)]
 pub enum CommitLookup {
-    Found(CommitFacts),
+    Found(Box<CommitFacts>),
     /// The repository has no such commit.
     Missing,
     Failed(RepoFailure),
@@ -206,10 +206,14 @@ pub(super) fn clause(owner: &str, repo: &str, read: &Read) -> String {
     let target = typed(&format!("{owner}/{repo}"));
     match &read.commit {
         Some(CommitLookup::Missing) => format!(" GitHub has no such commit in {target}."),
-        Some(CommitLookup::Failed(_)) | None => match &read.repository {
-            RepoRead::Missing => {
+        Some(CommitLookup::Failed(_)) | None => match (&read.repository, &read.commit) {
+            (RepoRead::Missing, _) => {
                 format!(" GitHub has no repository {target}, so the commit was not read there.")
             }
+            (_, Some(CommitLookup::Failed(failure))) | (RepoRead::Failed(failure), _) => format!(
+                " {} for {target}: the commit was not read there.",
+                failure.fact()
+            ),
             _ => format!(" GitHub did not answer for {target}: the commit was not read there."),
         },
         Some(CommitLookup::Found(facts)) => {
@@ -381,7 +385,6 @@ pub(super) fn apply(
     data: &mut Value,
     (owner, repo, sha): (&str, &str, &str),
     github: &Github,
-    brief: &Map<String, Value>,
     view: SecurityCheckView,
 ) -> Result<(), ArtifactError> {
     let contract =
@@ -480,7 +483,7 @@ pub(super) fn apply(
         );
     }
     if !github.others.is_empty() {
-        let mut row = brief.clone();
+        let mut row = Map::new();
         row.insert("operation".into(), json!("repository"));
         super::repository::name_in(&mut row, owner, repo);
         data["calls"]["repositoryAdvisories"] = Continuation::related_input(

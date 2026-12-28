@@ -14,6 +14,7 @@ mod restated_evidence;
 mod scope;
 mod section_walks;
 mod selection;
+mod sibling_splits;
 mod source_inputs;
 
 mod evidence_closure;

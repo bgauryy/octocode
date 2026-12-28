@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
@@ -61,4 +62,33 @@ test('Rust test selections never clean shared build artifacts', async () => {
     const args = runArgs(run);
     assert.equal(args[args.indexOf('--cargo-message-format') + 1], 'json-render-diagnostics', run.name);
   }
+});
+
+/** Every task name `dev --help` lists. */
+const taskNames = () =>
+  spawnSync(process.execPath, [fileURLToPath(new URL('./dev.mjs', import.meta.url)), '--help'], { encoding: 'utf8' })
+    .stdout.split('\n').map(line => /^ {2}(\S+) {2,}\S/.exec(line)?.[1]).filter(Boolean);
+
+test('asking any task for help runs nothing, unless its own script answers --help', () => {
+  const names = taskNames();
+  assert.ok(names.includes('build:dev') && names.includes('contracts:regen') && names.includes('clean'));
+  for (const task of names) {
+    for (const flag of ['--help', '-h']) {
+      const ran = [];
+      try {
+        ran.push(...plan(task, flag));
+      } catch (error) {
+        assert.equal(error.message, 'exit 0', `${task} ${flag}`);
+      }
+      if (ran.length === 0) continue;
+      assert.equal(ran.length, 1, `${task} ${flag} must not run other steps before its script`);
+      const script = ran[0][1].find(arg => arg.endsWith('.mjs')).replace('/repository', fileURLToPath(new URL('../../..', import.meta.url)));
+      assert.match(fs.readFileSync(script, 'utf8'), /--help|short: 'h'/, `${task}: ${script} does not answer ${flag}`);
+    }
+  }
+});
+
+test('a help flag after -- belongs to the program the task runs', () => {
+  const [[, args]] = plan('test:dev', '--', '--help');
+  assert.deepEqual(args.slice(-2), ['--', '--help']);
 });

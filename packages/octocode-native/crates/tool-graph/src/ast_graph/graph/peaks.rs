@@ -35,7 +35,7 @@ impl FilePeak {
 }
 
 pub(crate) fn file_peak(text: &str, path: &str) -> FilePeak {
-    let facts = octocode_engine::signatures::extract_graph_facts(text, path).unwrap();
+    let facts = octocode_syntax::signatures::extract_graph_facts(text, path).unwrap();
     let declarations = facts.declarations.len();
     let unbounded = MapLimits {
         bytes: usize::MAX,
@@ -51,7 +51,7 @@ pub(crate) fn file_peak(text: &str, path: &str) -> FilePeak {
     let bound = facts.source_templates.bind(&admitted, &mut budget).unwrap();
     let bind = budget.usage.bytes - decoded;
     let digest = octocode_engine::digest::sha256(text.as_bytes());
-    let view = octocode_engine::fact_scan::GraphFactsView {
+    let view = octocode_syntax::fact_scan::GraphFactsView {
         relative_path: path,
         content: text,
         content_digest: &digest,

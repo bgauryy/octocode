@@ -1,8 +1,8 @@
 //! Provider batch loading and the public page of a window.
 
 use super::*;
+use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use octocode_runtime_base::security::scan::Passthrough;
-use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};

@@ -29,6 +29,7 @@ import {
   secretValues,
   validateExpanded,
 } from './flows/flow-core.mjs';
+import type { FlowDefinition } from './flows/flow-types.mjs';
 import {
   commonBooleans,
   commonValues,
@@ -105,6 +106,40 @@ function rawConnection(args: string[]) {
     .flatMap(([key, value]) => (value === true ? [key] : [key, String(value)]));
 }
 
+const tabSelectors = [
+  '--target',
+  '--target-url',
+  '--new-tab',
+  '--group',
+  '--group-index',
+];
+/**
+ * A flow whose effect outlives the run, given its URL param, gets a tab of its own: opened at
+ * that URL, closed after. Without the param it runs on the selected tab, and the run warns.
+ */
+function ownTabConnection(
+  def: FlowDefinition,
+  values: Record<string, unknown>,
+  connection: string[]
+) {
+  if (def.ownTab === undefined || values[def.ownTab] === undefined)
+    return connection;
+  const chosen = connection.find(flag => tabSelectors.includes(flag));
+  if (chosen)
+    fail(
+      `params.${def.ownTab} opens ${def.name} in its own tab, so it takes no ${chosen}; omit params.${def.ownTab} to run on the selected tab, which then keeps the effect`
+    );
+  const url = String(values[def.ownTab]);
+  if (!/^https?:\/\//.test(url))
+    fail(`params.${def.ownTab} must be an http(s) URL`);
+  return [
+    ...connection.filter(flag => flag !== '--keep-tab'),
+    '--new-tab',
+    url,
+    '--close-tab',
+  ];
+}
+
 /** Rewrites every JSON/text file a run saved so no secret value stays on disk. */
 function scrubFolder(dir: string, secrets: string[]) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -156,7 +191,14 @@ export async function flowMain(args: string[], workspace = process.cwd()) {
   const { action, name, params } = parsed;
   if (action === 'list') {
     const { flows, invalid } = loadFlows(workspace);
-    const order = ['emulation', 'inspection', 'input', 'permissions', 'audits'];
+    const order = [
+      'input',
+      'emulation',
+      'inspection',
+      'permissions',
+      'audits',
+      'apps',
+    ];
     const rank = (area?: string) =>
       area === undefined ? order.length : order.indexOf(area);
     const sorted = flows
@@ -189,10 +231,15 @@ export async function flowMain(args: string[], workspace = process.cwd()) {
         sha256,
       },
     });
-    const page = (returned: number) => {
+    const page = (returned: number, withIndex: boolean) => {
       const areas: Record<string, unknown[]> = Object.create(null);
       for (const { area, ...row } of rows.slice(0, returned))
         (areas[area] ??= []).push(row);
+      // Names of the flows this page does not describe, so one call shows the whole catalog.
+      const more: Record<string, string[]> = Object.create(null);
+      if (withIndex)
+        for (const row of rows.slice(returned))
+          (more[row.area] ??= []).push(row.name);
       const next = {
         ...(returned < rows.length
           ? { flows: continuation('/flows', returned) }
@@ -201,20 +248,25 @@ export async function flowMain(args: string[], workspace = process.cwd()) {
       };
       return {
         areas,
+        ...(Object.keys(more).length ? { more } : {}),
         total: rows.length,
         returned,
         source: 'built-in unless a row says workspace',
-        hint: 'flow show <name> returns params, expects and the complete plan to compose',
+        hint: 'more lists the names of flows not described here; flow show <name> returns params, expects and the complete plan to compose',
         catalog,
         ...(invalid.length ? { invalid: invalid.length } : {}),
         ...(Object.keys(next).length ? { next } : {}),
       };
     };
     const encode = (value: unknown) => `${JSON.stringify(value)}\n`;
-    let output = encode(page(0));
+    const fits = (text: string) =>
+      Buffer.byteLength(text) <= INLINE_STDOUT_BYTES;
+    // The name index is kept only when it fits beside the first page.
+    const withIndex = fits(encode(page(0, true)));
+    let output = encode(page(0, withIndex));
     for (let count = 1; count <= rows.length; count++) {
-      const candidate = encode(page(count));
-      if (Buffer.byteLength(candidate) > INLINE_STDOUT_BYTES) break;
+      const candidate = encode(page(count, withIndex));
+      if (!fits(candidate)) break;
       output = candidate;
     }
     process.stdout.write(output);
@@ -280,7 +332,7 @@ export async function flowMain(args: string[], workspace = process.cwd()) {
   validateExpanded(plan, secrets);
   const result = await execute(
     JSON.stringify(plan),
-    rawConnection(args),
+    ownTabConnection(def, values, rawConnection(args)),
     secrets
   );
   process.stdout.write(scrubText(result.out, secrets));

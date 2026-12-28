@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "The generated tool wire types the crates below the contract types name"
+autobins = false
+autotests = false
+autoexamples = false
+autobenches = false
 
 # No doctests (the generated doc comments are not examples) and no unit tests.
 [lib]

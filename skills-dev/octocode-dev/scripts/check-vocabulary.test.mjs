@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { checkVocabulary, loadVocabulary, nativeHintFiles, readExceptions } from './check-vocabulary.mjs';
+import { checkVocabulary, installFindings, loadVocabulary, nativeHintFiles, readExceptions } from './check-vocabulary.mjs';
 import { contractVocabulary, proseFindings, rustFindings, rustStringLiterals } from './lib/contract-vocabulary.mjs';
 
 const vocabulary = loadVocabulary();
@@ -67,6 +67,58 @@ test('the check reports each finding once, at the shared source rather than its 
     const report = checkVocabulary({ root, vocabulary, exceptions: [] });
     assert.equal(report.pass, false);
     assert.deepEqual(report.findings.map(finding => `${finding.file}:${finding.line} ${finding.token}`), ['skills/common/references/usage.md:1 next.page']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an install command without the package scope is flagged, in fenced code too', () => {
+  // Three skill READMEs ran `npx -y octocode-mcp`, which installs the v19 package.
+  const text = [
+    'Run `npx octocode-mcp auth login`.',
+    '```sh',
+    'npx -y octocode-mcp skill install octocode-engineer',
+    'npx -y @octocodeai/octocode-mcp skill install octocode-engineer',
+    'npx -y octocode-mcp@19.1.0',
+    'octocode-mcp auth status',
+    '```',
+  ].join('\n');
+  assert.deepEqual(installFindings(text).map(finding => finding.line), [1, 3]);
+});
+
+test('an install command that asks for latest by the old name is flagged; a pinned version is deliberate', () => {
+  const text = 'npx -y octocode-mcp@latest\nnpx octocode-mcp@19.1.0\nnpx -y @octocodeai/octocode-mcp@latest';
+  assert.deepEqual(installFindings(text).map(finding => finding.line), [1]);
+});
+
+test('an install link whose encoded settings name the old package is flagged', () => {
+  // The README's Cursor (base64), Goose (URL parameters) and LM Studio (base64) buttons installed v19.
+  const old = [
+    '[Cursor](https://cursor.com/en/install-mcp?name=octocode&config=eyJjb21tYW5kIjoibnB4IiwidHlwZSI6InN0ZGlvIiwiYXJncyI6WyIteSIsIm9jdG9jb2RlLW1jcEBsYXRlc3QiXSwiZW52Ijp7Ik9DVE9DT0RFX0VOQUJMRV9MT0NBTCI6InRydWUifX0=)',
+    '[Goose](https://goose-docs.ai/extension?cmd=npx&arg=-y&arg=octocode-mcp%40latest&id=octocode&name=octocode&description=Evidence-first%20code%20research%20for%20AI%20agents)',
+    '[LM Studio](https://lmstudio.ai/install-mcp?name=octocode&config=eyJjb21tYW5kIjoibnB4IiwidHlwZSI6InN0ZGlvIiwiYXJncyI6WyIteSIsIm9jdG9jb2RlLW1jcEBsYXRlc3QiXX0=)',
+  ];
+  const findings = installFindings(old.join('\n'));
+  assert.deepEqual(findings.map(finding => finding.line), [1, 2, 3]);
+  for (const finding of findings) assert.equal(finding.token, 'npx -y octocode-mcp@latest');
+});
+
+test('a link with the published name, another server or settings that do not decode is no finding', () => {
+  const text = [
+    '[VS Code](https://insiders.vscode.dev/redirect/mcp/install?name=octocode&config=%7B%22command%22%3A%22npx%22%2C%22type%22%3A%22stdio%22%2C%22args%22%3A%5B%22-y%22%2C%22%40octocodeai%2Foctocode-mcp%40latest%22%5D%2C%22env%22%3A%7B%22OCTOCODE_ENABLE_LOCAL%22%3A%22true%22%7D%7D)',
+    '[name only](https://example.test/install?name=octocode-mcp&cmd=npx&arg=-y&arg=other)',
+    '[not settings](https://example.test/install?config=%7Bnot-json&other=%E0%A4%A)',
+    '[no query](https://example.test/octocode-mcp)',
+  ].join('\n');
+  assert.deepEqual(installFindings(text), []);
+});
+
+test('the repository README is checked: its install buttons are the first thing users click', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vocabulary-'));
+  try {
+    writeFileSync(join(root, 'README.md'), '[Goose](https://goose-docs.ai/extension?cmd=npx&arg=-y&arg=octocode-mcp%40latest)\n');
+    const { findings } = checkVocabulary({ root, vocabulary, exceptions: [] });
+    assert.deepEqual(findings.map(({ file, line }) => ({ file, line })), [{ file: 'README.md', line: 1 }]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

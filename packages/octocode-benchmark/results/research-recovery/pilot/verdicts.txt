@@ -1,0 +1,130 @@
+## Astra G01 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 5/5.** All required claims are present and supported. The release and fixing commits are correctly distinguished, and the issue linkage matches the checks. The revision-pinned implementation and regression tests establish immediate propagation of the iterator error, continued scheduled work, discarded results and handled rejections.
+
+**Y — Quality 10/10, depth 5/5.** All required claims are present and supported. The npm metadata lookup and correct release commit establish provenance. The implementation and both regression tests support the error precedence and continued execution without awaiting or cancelling scheduled work. Discarding results is implicit in the described implementation.
+
+**Preference: Tie.** Both establish the complete requested chain at the correct revision. Neither has a material contradiction or unresolved required claim. The direct-parent relationship is not independently confirmed by the supplied checks, but that additional detail is not required.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra G01 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 5/5, supported.** All required claims are present. The release-pinned implementation and decisive regression test establish that `limit.map()` rejects immediately with the original iterator error, while scheduled work continues and later mapper rejections are handled. The release commit, separate fix, and issue #110 match the checks. No material claim is missing or contradicted. The notes do not independently verify the reported `npm view` output, tag target, or direct-parent relationship; those details would require checking the registry metadata and Git refs and parents.
+
+**Y — Quality 10/10, depth 5/5, supported.** All required claims are present, including the explicit statement that mapper results are discarded. The pinned code supports the rejection handling, and the second test establishes immediate rejection followed by completion of scheduled work. The release commit, fix, and issue linkage match the checks. No material claim is missing or contradicted. The exact tag target, package-only diff, direct-parent relationship, and README line are not independently verified by the notes; the core evidence does not depend on them.
+
+**Preference: tie.** Both support the full requested chain at the release revision. The unverified details are supplementary, and the supplied checks do not conflict.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra G10 — Astra reviewer, X = gh, Y = MCP
+
+### X — Quality 10/10, depth 5/5
+All required claims are present and supported. The npm `gitHead` and pinned manifest establish the repository, commit and package directory. The executable chain correctly follows `changeset` → `bin.js` → `require("./")` → manifest `main` → `dist/changesets-cli.cjs.js`.
+
+The untruncated recursive Git tree establishes absence at that revision, and X correctly distinguishes this from absence in the npm archive. No material gaps or contradictions.
+
+### Y — Quality 10/10, depth 5/5
+All required claims are present and supported. The npm provenance attestation establishes the repository and commit; the pinned manifest independently establishes the subdirectory. The executable chain correctly identifies `main` as the directory-resolution mechanism.
+
+The complete nine-entry directory listing proves that `dist/` is absent at the specified commit. Y appropriately limits that conclusion to tracked source. No material gaps or contradictions.
+
+### Verdict: Tie
+Both answers establish the full requested chain using accepted evidence. X’s recursive tree and Y’s complete immediate directory listing are equally sufficient for the bounded absence claim. Neither requires additional manual verification against the supplied checks.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra G10 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 5/5.** All required claims are present and supported. The npm attestation ties the published version to the repository and commit; the pinned manifest and executable establish `packages/cli` and the `changeset` → `bin.js` → `require("./")` → `main` chain. The complete directory listing has no `dist`, so the target is absent at that revision. This is not an empty search result or a claim about the tarball.
+
+**Y — Quality 10/10, depth 5/5.** All required claims are present and supported. The reproducible `npm view` lookup reports the registry `gitHead`, and the pinned files establish the same executable chain. The relative require uses `main`; the matching export is separate. The recursive tree’s `truncated: false` establishes that the listing is complete, and the answer correctly limits the absence claim to that commit.
+
+**Tie.** X provides a direct provenance citation; Y makes tree completeness explicit. The supplied checks support both approaches, with no missing, contradicted, or unresolved material claims. Neither the publication allowlist nor the Git listing establishes tarball contents, which the question does not require.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra G16 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 5/5.** Fully supported. The npm metadata establishes the revision and package directory. The pinned manifest and launcher support both arm64 packages, the musl stderr branch, override precedence, shared resolution and spawning, `NODE_PACKAGE_MANAGER=pnpm/10.4.1`, and exit status 7. No material gaps or contradictions.
+
+**Y — Quality 10/10, depth 5/5.** Fully supported. The version-specific provenance attestation establishes the source revision, while the pinned manifest establishes the directory and command. The launcher citations support the complete execution chain and both requested child-process outcomes. Y does not claim independent signature verification. Its introductory wording attributes more to the attestation than the checks establish, but the separate manifest citation covers those facts.
+
+**Preference: Tie.** Both establish every required claim at the correct revision using acceptable evidence. The supplied checks reveal no material conflicts or unresolved claims.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra G16 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 5/5.** All material claims are present and supported. The version-specific npm attestation binds the release to the source revision; the pinned manifest establishes the package directory and `biome` entry point. The pinned launcher supports the musl selection, the override skipping detection, `NODE_PACKAGE_MANAGER=pnpm/10.4.1`, and propagation of exit status 7. The attestation does not itself establish the bin mapping, and X does not claim to have independently verified signatures. No required claim is missing, contradicted, or unresolved.
+
+**Y — Quality 10/10, depth 5/5.** All material claims are present and supported. The exact `npm view` query is a reproducible reference to the versioned registry fields confirmed by the supplied checks. The pinned manifest and launcher support the full chain from the installed command to native binary selection, the custom override, the child environment, and exit status 7. No required claim is missing, contradicted, or unresolved.
+
+**Tie.** Both establish the same chain at the correct revision. The provenance record and registry metadata are both sufficient for the release-to-source link, and the supplied checks do not conflict.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol G01 — Astra reviewer, X = MCP, Y = gh
+
+**X — 10/10 quality, 5/5 depth.** All required claims are present and supported. The release source establishes immediate rejection with the iterator error and continued, rejection-handled work. The distinct fix, issue #110, and both regression tests match the checks. The direct-parent relationship is additional detail not independently confirmed by the supplied notes.
+
+**Y — 10/10 quality, 5/5 depth.** All required claims are present and supported. The release-pinned implementation and tests establish the error precedence, rejection handling, and continued execution. The fix and issue match. The specific `gitHead`, annotated-tag status, and direct-parent assertions would require separate metadata checks; none is contradicted by the notes or necessary to establish the requested facts.
+
+**Preference: Tie.** Both establish the complete requested chain at appropriate revisions. No material contradictions or omissions.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol G01 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 5/5.** All required claims are present and supported. The release-pinned implementation shows that `limit.map()` rejects with the original iterator error without waiting: scheduled mappers continue, their results are discarded, and their rejections are handled. The fix and issue match the checks, and the second test directly verifies rejection before the scheduled work finishes. No required claim is missing or contradicted. The tag’s annotation status and the direct-parent relationship are extra details not independently confirmed by the notes.
+
+**Y — Quality 10/10, depth 5/5.** All required claims are present and supported. It identifies the same release, behavior, fix, and issue. Its implementation citation is pinned to the release, while its regression-test citations are pinned to the fixing commit, which is appropriate for identifying the regression test. No required claim is missing or contradicted. To verify the extra provenance details, check that the tag API response returns the stated SHA and that the release commit lists the fix as its parent.
+
+**Preference: tie.** X makes the npm-to-commit link more explicit and cites the tests as shipped; Y cites the tests at the fix. Both establish the decisive behavior and distinguish the fix from the release bump. The supplied checks do not conflict.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol G10 — Astra reviewer, X = MCP, Y = gh
+
+**X — 10/10 quality, 5/5 depth.** All required claims are present and supported. The npm provenance attestation establishes the repository and commit, and the pinned manifest and launcher establish the subdirectory and executable chain. The complete immediate package listing proves that `dist/` is absent at that commit. X correctly limits the conclusion to Git, not the published archive. The incidental `.gitignore` claim is not verified by the supplied checks and is unnecessary to the proof.
+
+**Y — 10/10 quality, 4/5 depth.** All required facts are correct. The executable chain is supported, and the untruncated recursive tree establishes the bounded absence claim particularly well. The remaining citation issue is that Y links the npm website rather than the registry JSON. The supplied checks confirm the `gitHead` value, but do not establish that the cited website displays it. Manually verify that page exposes `gitHead`, or cite the registry record directly. This is an evidence gap, not a factual contradiction.
+
+**Preference: X**, narrowly, because its publication-to-commit citation is directly verified by the supplied checks. Both answers correctly distinguish missing tracked build output from missing npm package contents.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Sol G10 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 3/5, not fully supported.** All requested facts are present and agree with the checks. The pinned manifest and launcher establish `changeset` → `bin.js` → `require("./")` → the manifest’s `main`. The complete, untruncated tree proves the target is absent from that commit, not from the npm tarball. The unresolved link is publication to commit: X cites the npm storefront, but the checks verify `gitHead` in the registry JSON. Verify that the storefront exposes that SHA, or cite the registry record directly. This is a citation gap, not a contradiction.
+
+**Y — Quality 10/10, depth 5/5, fully supported.** The provenance attestation establishes the repository and commit; the pinned manifest and launcher establish the source subdirectory and executable chain. The complete package-directory listing—not an empty search—shows there is no `dist/` at that revision. Y correctly limits the absence claim to that tree. The `.gitignore` citation is not verified by the supplied checks, but it is unnecessary and does not prove absence.
+
+**Preference: Y.** Both give the correct result, but Y supports the publication-to-commit link with a source confirmed by the checks. No supplied checks conflict.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol G16 — Astra reviewer, X = gh, Y = MCP
+
+### X — Quality 10/10 · Depth 5/5 · Supported: Yes
+
+Correctly identifies the published revision, package directory, launcher, musl selection, override precedence, package-manager token, and exit status. The revision-pinned manifest and launcher citations support the execution chain. The supplied npm registry check confirms the release metadata, although X links the npm website rather than the registry endpoint. No material omissions or contradictions.
+
+### Y — Quality 10/10 · Depth 5/5 · Supported: Yes
+
+Correctly establishes the release-to-commit link through npm provenance and traces every requested behavior through revision-pinned source citations. Explicitly explains that the override bypasses both detection and platform lookup. It does not claim independent signature verification. No material omissions or contradictions.
+
+**Preference: Y, narrowly.** Both answers fully establish the requested results, but Y provides a more direct provenance citation and more precise evidence for the override and child environment. The supplied checks contain no conflicts.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol G16 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 5/5. All material claims are supported.** The npm attestation binds 2.2.3 to the stated commit, and the pinned manifest identifies the package directory and launcher. The pinned launcher citations support the musl selection, the `BIOME_BINARY` override bypassing both the probe and platform lookup, `NODE_PACKAGE_MANAGER=pnpm/10.4.1`, and propagation of exit status 7. Nothing material is missing, contradicted, or unresolved. X does not claim independent signature verification.
+
+**Y — Quality 10/10, depth 3/5. All material claims are present, but one citation link is unresolved.** The supplied checks confirm Y’s facts, and its pinned source links support the launcher behavior. But the checks verify the release-to-commit binding through registry metadata and the attestation, not through Y’s npmjs.com page. The commit and manifest links establish what is at that revision, not that npm published 2.2.3 from it. The exact check needed is whether the cited version page exposes provenance or metadata binding 2.2.3 to that SHA. This is an evidence gap, not a contradiction.
+
+**Preference: X.** Both give the correct runtime result, but X cites a checked source for the release-to-revision link.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":3,"supported":false}}

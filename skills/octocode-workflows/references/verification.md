@@ -30,7 +30,7 @@ After merging actor observations, and on resume, check the ledger with [ledger.m
 
 Right after an owning/shared-boundary/source, generated-contract, configuration or fixture/state change, before rechecking anything, run `node <skill-folder>/scripts/ledger.mjs <coverage.md> --stale-after "<changed row or input>" --write` (repeat `--stale-after` for each changed name). It sets the changed row and every row whose Depends on chain reaches it from `verified` or `failed` to `stale`, and lists them in `staleMarked` with the `via` chain: requeue those checks. Rows it does not reach keep their evidence. Exit 2 `unknown-name`: no row or Depends on entry has that name; correct the name or the missing Depends on entries, then rerun. On resume, run `--stale-after` for each input that changed since its rows were checked; do not create a second ledger.
 
-Before a full completion claim, run `node <skill-folder>/scripts/ledger.mjs <coverage.md> --claim full`. Exit 0 allows the claim for the ledger's rows. Exit 1: each row in `blockingRows` (not `verified`, or missing its check or evidence) prevents it.
+Before a full completion claim, run `node <skill-folder>/scripts/ledger.mjs <coverage.md> --claim full`. Exit 0 covers only the listed rows. Reconcile them with the expected inventory. For exit 1, resolve missing checks, evidence, unfinished work or duplicate names in `blockingRows`. Merge matching observations or give distinct scenarios unique names and update dependents.
 
 ## Diagnose and replan from evidence
 
@@ -47,4 +47,4 @@ Keep each diagnosis a hypothesis test: claim, strongest rival, distinguishing ch
 | Transient external failure | Bounded retry, only with evidence of transience and the operation's replay/deduplication contract |
 | Missing access, actor, dependency, or authorization | Record prerequisite, request it through the proper owner as an SBAR (situation, background, assessment, recommendation), continue independent in-scope rows |
 
-A timeout is an unknown mutation outcome: inspect durable state and idempotency/operation identity before replay. If effect remains unknown, leave it unverified. Continue while a new observation can progress within scope and budget; stop repeating the failed attempt, not useful work. Browser mutation safeguards and sealed-evaluation integrity are stricter domain limits and remain in force.
+After a timeout inspect authoritative state by operation identity. An empty lookup cannot exclude a late commit. Retry only if the original had no effect and cannot commit later, or the service guarantees deduplication for this intent. Leave unresolved effects unverified. Continue while a new observation can progress within scope and budget; stop repeating the failed attempt, not useful work. Browser mutation safeguards and sealed-evaluation integrity are stricter domain limits and remain in force.

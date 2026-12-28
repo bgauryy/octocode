@@ -37,10 +37,22 @@ fn assert_same_evidence(compact: &Value, full: &Value, symbol_file: Option<&Valu
         row.remove("id");
     }
     if plain {
-        // A site row (no node id) keeps its observed span: one line can hold
-        // several sites.
+        // A site row (no node id) states its place: one line can hold
+        // several sites. Placed by column in its file (each fixture source
+        // is one ASCII line, so a column is its byte offset plus one), else
+        // by its observed span.
         if compact.get("id").is_none() && row.get("sourceRange").is_some_and(Value::is_object) {
-            assert_eq!(compact["sourceRange"], row["sourceRange"], "{compact}");
+            if compact.get("column").is_some() {
+                let byte = |end: &str| row["sourceRange"][end].as_u64().expect("byte") + 1;
+                assert_eq!(compact["line"], 1, "{compact}");
+                assert_eq!(compact["column"], byte("startByte"), "{compact}");
+                assert_eq!(compact["endColumn"], byte("endByte"), "{compact}");
+                row.insert("column".into(), compact["column"].clone());
+                row.insert("endColumn".into(), compact["endColumn"].clone());
+                row.remove("sourceRange");
+            } else {
+                assert_eq!(compact["sourceRange"], row["sourceRange"], "{compact}");
+            }
         } else {
             row.remove("sourceRange");
         }
@@ -65,11 +77,16 @@ fn assert_same_evidence(compact: &Value, full: &Value, symbol_file: Option<&Valu
     }
     let mut actual = compact.clone();
     if let Some(file) = symbol_file {
-        // The row names its file from the workspace root, as the target's
-        // file id does.
-        assert_eq!(actual["path"], *file);
-        assert!(full.get("path").is_none());
-        actual.as_object_mut().expect("row").remove("path");
+        // The row names its file by its id, from the workspace root, as the
+        // target's file id does: neither view repeats it.
+        let file = file.as_str().expect("file id");
+        assert!(
+            actual["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with(&format!("{file}#"))),
+            "{actual}"
+        );
+        assert!(actual.get("path").is_none() && full.get("path").is_none());
     }
     if !plain {
         for field in ["sourceOrigin", "selectionOrigin", "bindingOrigin"] {
@@ -125,7 +142,14 @@ fn compact_graph_origins_keep_transformed_sources_and_complete_evidence() {
                 original,
                 (operation == "symbols").then_some(&full["target"]["id"]),
             );
-            match projected["path"].as_str() {
+            // The row's file: its `path`, else the file its id names.
+            let file = projected["path"].as_str().or_else(|| {
+                projected["id"]
+                    .as_str()
+                    .and_then(|id| id.split_once('#'))
+                    .map(|(file, _)| file)
+            });
+            match file {
                 Some("app/plain.ts") => {
                     plain += 1;
                     assert!(projected.get("sourceOrigin").is_none(), "{projected}");

@@ -362,6 +362,27 @@ fn a_dynamic_specifier_is_disclosed_and_binds_nothing() {
     assert_eq!(lines, 2, "{out}");
 }
 
+/// `import(expr)` is disclosed as `require(expr)` is, and one whose path a
+/// constant holds links its file.
+#[test]
+fn a_dynamic_import_with_a_computed_path_is_disclosed() {
+    let temp = fixture(&[
+        ("lib/util.ts", "export const k = 1;\n"),
+        (
+            "a.ts",
+            "const util = './lib/util';\nexport const load = () => import(util);\nexport const any = (name: string) => import(`./lib/${name}`);\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    assert_eq!(files(&ask(root, "deps", Some("a.ts"))), ["lib/util.ts"]);
+    let out = ask(root, "diagnostics", Some("unsupported-linking"));
+    let rows = out["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "{out}");
+    assert_eq!(rows[0]["line"], 3, "{out}");
+    let message = rows[0]["message"].as_str().expect("message");
+    assert!(message.contains("non-literal-specifier"), "{out}");
+}
+
 /// Node gives an ESM importer each name a CommonJS module assigns as
 /// `exports.k`: a named import of that key reaches its declaration.
 #[test]
@@ -472,5 +493,55 @@ fn exports_defined_in_place_own_their_calls_and_nothing_else_declares() {
     assert_eq!(
         caller_edges(root, "lib/a.js#pad"),
         [edge("lib/a.js", "local", "high")]
+    );
+}
+
+/// A `require` inside a function is a lazy load (a deferred edge), and its
+/// proven binding still links calls over that function.
+#[test]
+fn a_lazy_require_binding_links_calls_in_its_function() {
+    let temp = fixture(&[
+        (
+            "lib/util.js",
+            "function pad(s) { return s; }\nmodule.exports = { pad };\n",
+        ),
+        (
+            "a.js",
+            "function main(x) { const util = require('./lib/util'); return util.pad(x); }\nmodule.exports = main;\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    assert_eq!(
+        caller_edges(root, "lib/util.js#pad"),
+        [edge("a.js#main", "namespace", "medium")]
+    );
+    let deps = ask(root, "deps", Some("a.js"));
+    assert_eq!(files(&deps), ["lib/util.js"], "{deps}");
+}
+
+#[test]
+fn a_spread_require_barrel_links_calls_through_to_the_target() {
+    let temp = fixture(&[
+        (
+            "src/a.js",
+            "function greet(n) { return n; }\nclass Base {}\nmodule.exports = { greet, Base };\n",
+        ),
+        (
+            "src/index.js",
+            "module.exports = { ...require(\"./a\"), ...require(\"./b\") };\n",
+        ),
+        (
+            "src/b.js",
+            "function other() {}\nmodule.exports = { other };\n",
+        ),
+        (
+            "src/use.js",
+            "const { greet } = require(\"./index\");\nfunction use() { return greet(\"b\"); }\nmodule.exports = { use };\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    assert_eq!(
+        caller_edges(root, "src/a.js#greet"),
+        [edge("src/use.js#use", "import", "high")]
     );
 }

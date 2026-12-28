@@ -15,6 +15,16 @@ pub trait ContentScan {
         text: &str,
         path: &Path,
     ) -> Result<(String, Vec<String>), (ErrorCode, String)>;
+    /// Zero-copy whole-text scan: borrows `text` when clean, allocates only on
+    /// redaction. Defaults to [`Self::sanitize`] so test doubles stay unchanged.
+    fn sanitize_cow<'a>(
+        &self,
+        text: &'a str,
+        path: &Path,
+    ) -> Result<Cow<'a, str>, (ErrorCode, String)> {
+        self.sanitize(text, path)
+            .map(|(redacted, _)| Cow::Owned(redacted))
+    }
     /// The source sizes this scanner judges at; a test double that does not say
     /// is judged at the real ones.
     fn limits(&self) -> super::SourceLimits {
@@ -60,9 +70,7 @@ pub fn redact_lines<'a>(
     source: &'a str,
     path: &Path,
 ) -> Result<(Cow<'a, str>, bool), (ErrorCode, String)> {
-    redact_with(source, |text| {
-        scan.sanitize(text, path).map(|(text, _)| text.into())
-    })
+    redact_with(source, |text| scan.sanitize_cow(text, path))
 }
 
 /// [`redact_lines`] of `source` by `sanitize`, the whole scan of a text.
@@ -72,8 +80,10 @@ pub fn redact_with<'a>(
 ) -> Result<(Cow<'a, str>, bool), (ErrorCode, String)> {
     let lines = |text: &str| text.split_inclusive('\n').count();
     let whole = sanitize(source)?;
-    if whole == source {
-        return Ok((source.into(), false));
+    if matches!(&whole, Cow::Borrowed(borrowed) if std::ptr::eq(borrowed.as_ptr(), source.as_ptr()) && borrowed.len() == source.len())
+        || whole == source
+    {
+        return Ok((Cow::Borrowed(source), false));
     }
     if lines(&whole) == lines(source) {
         return Ok((whole, true));
@@ -96,46 +106,10 @@ pub(super) fn withheld_lines(source: &str) -> String {
             };
             format!(
                 "{}{carriage}",
-                octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER
+                octocode_security::SANITIZER_FAILURE_PLACEHOLDER
             )
         })
         .collect()
-}
-
-/// [`ContentScan::sanitize`] of provider text: the redacted text, or the
-/// scanner's refusal message as a `Validation` provider error.
-pub fn sanitize_provider_text(
-    security: &(impl ContentScan + ?Sized),
-    text: &str,
-    path: &Path,
-) -> Result<String, octocode_github::ProviderError> {
-    security
-        .sanitize(text, path)
-        .map(|(text, _)| text)
-        .map_err(|(_, message)| {
-            octocode_github::ProviderError::new(
-                octocode_github::ProviderErrorKind::Validation,
-                message,
-            )
-        })
-}
-
-/// Every string leaf of provider `value` sanitized as [`sanitize_provider_text`]
-/// at `path`, through the one response walker ([`super::sanitize_json`]): a
-/// value redacted where its context shows is redacted wherever else the
-/// payload repeats it bare, so a secret named in a body that a row never
-/// shows still redacts its bare copy in a title. Returns how many values it
-/// replaced by placeholders.
-pub fn sanitize_provider_json(
-    security: &impl ContentScan,
-    value: &mut serde_json::Value,
-    path: &Path,
-) -> Result<usize, octocode_github::ProviderError> {
-    let before = super::placeholders_in(value);
-    super::sanitize_json(value, &mut |text, _| {
-        sanitize_provider_text(security, text, path)
-    })?;
-    Ok(super::placeholders_in(value).saturating_sub(before))
 }
 
 /// A test scan double that returns every text unchanged.
@@ -146,6 +120,13 @@ pub struct Passthrough;
 impl ContentScan for Passthrough {
     fn sanitize(&self, text: &str, _: &Path) -> Result<(String, Vec<String>), (ErrorCode, String)> {
         Ok((text.to_owned(), vec![]))
+    }
+    fn sanitize_cow<'a>(
+        &self,
+        text: &'a str,
+        _: &Path,
+    ) -> Result<Cow<'a, str>, (ErrorCode, String)> {
+        Ok(Cow::Borrowed(text))
     }
 }
 
@@ -165,6 +146,13 @@ impl ContentScan for super::ContentSecurity {
             self.sanitize_text(text, Some(path)).content.into_owned(),
             Vec::new(),
         ))
+    }
+    fn sanitize_cow<'a>(
+        &self,
+        text: &'a str,
+        path: &Path,
+    ) -> Result<Cow<'a, str>, (ErrorCode, String)> {
+        Ok(self.sanitize_text(text, Some(path)).content)
     }
 }
 

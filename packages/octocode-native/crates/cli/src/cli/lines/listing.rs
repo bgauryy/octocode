@@ -1,5 +1,6 @@
-use super::hits::heading;
-use super::{annotation, hits, one_line, value_lines};
+use super::hits::{annotation, heading, hits, value_lines};
+use super::printable::one_line;
+use super::text::{entry_name, words};
 use octocode_runtime_base::id::ToolId;
 use serde_json::{Map, Value};
 
@@ -26,22 +27,32 @@ pub(super) fn listing(data: &Map<String, Value>, out: &mut Vec<String>) -> Optio
     let groups = data.get("files")?.as_array()?;
     let mut lines = Vec::new();
     let headed = groups.iter().any(Value::is_object);
+    // The directory whose heading the last line printed was a flat row's: the
+    // next flat directory row of it adds its entry under that heading.
+    let mut open_heading: Option<String> = None;
     for group in groups {
         if let Some(row) = group.as_str() {
             // Beside groups a line ending in `/` is a heading, so a flat
             // directory row there keeps the form its group of one has.
             match flat_directory(row).filter(|_| headed) {
                 Some((dir, entry)) => {
-                    lines.push(match one_line(dir) {
-                        dir if dir.is_empty() => "./".to_owned(),
-                        dir => format!("{dir}/"),
-                    });
+                    if open_heading.as_deref() != Some(dir) {
+                        lines.push(match one_line(dir) {
+                            dir if dir.is_empty() => "./".to_owned(),
+                            dir => format!("{dir}/"),
+                        });
+                        open_heading = Some(dir.to_owned());
+                    }
                     lines.push(format!("  {}", one_line(entry)));
                 }
-                None => lines.push(one_line(row).into_owned()),
+                None => {
+                    open_heading = None;
+                    lines.push(one_line(row).into_owned());
+                }
             }
             continue;
         }
+        open_heading = None;
         let mut rest = group.as_object()?.clone();
         let dir = rest.shift_remove("dir")?;
         let dir = dir.as_str()?;
@@ -73,15 +84,6 @@ pub(super) fn listing(data: &Map<String, Value>, out: &mut Vec<String>) -> Optio
     Some(())
 }
 
-/// The name of a listing entry (`<name>[/][ (<fields>)]`). The fields never
-/// contain ` (`, so the last ` (` of an entry ending in `)` opens them.
-pub(super) fn entry_name(entry: &str) -> &str {
-    entry
-        .strip_suffix(')')
-        .and_then(|fields| fields.rsplit_once(" ("))
-        .map_or(entry, |(name, _)| name)
-}
-
 /// Whether a listing entry names a directory: its name ends in `/`.
 fn is_directory(entry: &str) -> bool {
     entry_name(entry).ends_with('/')
@@ -100,20 +102,45 @@ fn flat_directory(row: &str) -> Option<(&str, &str)> {
     })
 }
 
+/// Whether `tool`'s row answering `asked` lists entries: a repository tree,
+/// or a structureSearch listing (operation tree or files), whose flat row is
+/// a row path. A structureSearch code-shape row (match, syntaxTree,
+/// symbols) states files that hold matches or declarations instead. Its
+/// operation is the one its query names; a cursor that names no request
+/// reads the one the row states on every page after the first (`operation`,
+/// in its data or the response's `shared` data), which a listing never
+/// states.
+pub(super) fn is_listing_row(
+    tool: ToolId,
+    asked: &Value,
+    data: &Map<String, Value>,
+    shared: Option<&Map<String, Value>>,
+) -> bool {
+    match tool {
+        ToolId::GhStructure => true,
+        ToolId::StructureSearch => asked
+            .pointer("/queries/0/operation")
+            .or_else(|| data.get("operation"))
+            .or_else(|| shared?.get("operation"))
+            .and_then(Value::as_str)
+            .is_none_or(|operation| matches!(operation, "tree" | "files")),
+        _ => false,
+    }
+}
+
 /// Whether the flat rows of `data`'s `files` (strings: entries named by
-/// their path, `<path>[/][ (<fields>)]`) print as a listing: those of the
-/// tools whose flat row is a row path, spelled from where a group's `dir`
-/// is spelled from (`ghStructure`: repository-relative; `structureSearch`:
-/// workspace-relative, or from the row's `root`), so [`listing`] prints
-/// each row as its one line. `false` for flat rows of any other tool: such a row prints as
-/// `key: value` text, not as a listing, so no line names a path nothing
-/// stated.
-pub(super) fn lists_flat_rows(tool: ToolId, data: &Map<String, Value>) -> bool {
+/// their path, `<path>[/][ (<fields>)]`) print as a listing: a listing row's
+/// ([`is_listing_row`]), whose flat row is a row path, spelled from where a
+/// group's `dir` is spelled from (`ghStructure`: repository-relative;
+/// `structureSearch`: workspace-relative, or from the row's `root`), so
+/// [`listing`] prints each row as its one line. `false` for flat rows of
+/// any other row: such a row prints as `key: value` text, not as a listing,
+/// so no line names a path nothing stated.
+pub(super) fn lists_flat_rows(listing_row: bool, data: &Map<String, Value>) -> bool {
     let Some(Value::Array(rows)) = data.get("files") else {
         return true;
     };
-    !rows.iter().any(Value::is_string)
-        || matches!(tool, ToolId::GhStructure | ToolId::StructureSearch)
+    !rows.iter().any(Value::is_string) || listing_row
 }
 
 /// The declarations of one file, as hits print: several, nested ones or a
@@ -125,9 +152,9 @@ pub(super) fn outline_rows(
     file_note: Option<&str>,
     out: &mut Vec<String>,
 ) -> Option<()> {
-    // Line-first outline strings (`"15\tfunction name (end 67)"`) already
-    // are the line each declaration prints as: text states them as they
-    // are (`15: function name (end 67)`), adding and renaming nothing.
+    // Line-first outline strings (`"15-67:function name"`) already are the
+    // line each declaration prints as: text states them as they are
+    // (`15-67: function name`), adding and renaming nothing.
     if !symbols.is_empty() && symbols.iter().all(Value::is_string) {
         let rows: Vec<&str> = symbols.iter().filter_map(Value::as_str).collect();
         let grouped = file_note.is_some() || rows.len() != 1;
@@ -136,8 +163,9 @@ pub(super) fn outline_rows(
         }
         let shown = one_line(path);
         for row in rows {
-            let line = match row.split_once('\t') {
-                Some((number, text)) => format!("{}: {}", one_line(number), one_line(text)),
+            let line = match octocode_runtime_base::response::numbered::span_row(row) {
+                Some((start, Some(end), text)) => format!("{start}-{end}: {}", one_line(text)),
+                Some((start, None, text)) => format!("{start}: {}", one_line(text)),
                 None => one_line(row).into_owned(),
             };
             out.push(if grouped {
@@ -266,6 +294,9 @@ pub(super) fn site(value: &Value) -> Option<String> {
 /// reason, not source.
 const UNREAD_CONTENT: &str = "[content unavailable";
 
+/// What each file of a location answer states beside its hits, by path.
+pub(super) type FileNotes = std::collections::BTreeMap<String, Map<String, Value>>;
+
 /// `lspSearch` results in `data.matches`. A location (`definition`,
 /// `references`, …) prints its `value` as hits: `path:N:text`, or
 /// `rg --heading` blocks when any spans lines (context or a declaration
@@ -275,8 +306,10 @@ const UNREAD_CONTENT: &str = "[content unavailable";
 /// Consecutive rows of one file share its heading; hits on one line print
 /// it once with each `column` ([`one_line_each`]), and a lone hit's column
 /// is left to its text when the text spells `symbol` there and nowhere else.
+/// What `stated` holds of a file follows the path on its first heading.
 pub(super) fn locations(
     matches: &[Value],
+    mut stated: FileNotes,
     symbol: Option<&str>,
     out: &mut Vec<String>,
     marks: &mut Vec<String>,
@@ -341,8 +374,10 @@ pub(super) fn locations(
                 .is_some_and(|value| value.contains('\n'))
         });
     for (path, is_hit, group) in groups {
+        // A file states its own facts once, on its first heading.
+        let note = stated.remove(&path).and_then(|facts| annotation(&facts));
         if !is_hit {
-            outline_rows(&path, &group, None, out)?;
+            outline_rows(&path, &group, note.as_deref(), out)?;
             continue;
         }
         let mut group = one_line_each(group);
@@ -371,15 +406,17 @@ pub(super) fn locations(
             {
                 hit.shift_remove("column");
             }
-            // One source line each: `N\ttext` becomes the hit's text. Beside
+            // One source line each: `N:text` becomes the hit's text. Beside
             // numbered bodies, an unnumbered line takes its number.
             if !numbered {
                 hit["value"] = text.into();
             } else if !numbered_value {
-                hit["value"] = format!("{line}\t{text}").into();
+                let mut row = String::new();
+                octocode_runtime_base::response::numbered::push_numbered(&mut row, line, &text);
+                hit["value"] = row.into();
             }
         }
-        hits(&path, &group, numbered, None, out)?;
+        hits(&path, &group, numbered, None, note.as_deref(), out)?;
     }
     Some(())
 }
@@ -419,119 +456,4 @@ fn spelled_only_at(text: &str, symbol: &str, column: u64) -> bool {
     text.split_once(symbol).is_some_and(|(prefix, suffix)| {
         !suffix.contains(symbol) && prefix.encode_utf16().count() as u64 + 1 == column
     })
-}
-
-/// A page state ([`super::follow::is_page`]) in the one form every page
-/// prints in, whichever fields it states. A page that states where it
-/// starts prints its place: `lines 166-247 of 247`, or `lines 166-247`
-/// without a total, so no number reads as "delivered so far". A page that
-/// states no offset prints its count (`10 of 37 lines`, `10 lines this
-/// page` without a total, `total 37 lines` without a length), and an empty
-/// page `0 of 37 lines after 20`. Any other field follows as words. A unit
-/// names the numbers, so without one they print bare. Whether more follows
-/// is the reply's `next` to say. `None` for any other object.
-fn page(fields: &Map<String, Value>) -> Option<String> {
-    if !super::follow::is_page(fields) {
-        return None;
-    }
-    let mut rest = fields.clone();
-    let length = take_count(&mut rest, "length");
-    let total = take_count(&mut rest, "total");
-    let offset = take_count(&mut rest, "offset");
-    let unit = match rest.get("unit") {
-        Some(Value::String(unit)) => Some(one_line(unit).to_string()),
-        _ => None,
-    };
-    if unit.is_some() {
-        rest.shift_remove("unit");
-    }
-    let mut parts = vec![page_place(unit.as_deref(), offset, length, total)];
-    parts.retain(|part| !part.is_empty());
-    if !rest.is_empty() {
-        parts.push(words(&rest));
-    }
-    Some(parts.join(" "))
-}
-
-/// The numbers of a page state as one phrase (see [`page`]): the place form
-/// when `offset` and a non-empty `length` are stated, else the count form.
-pub(super) fn page_place(
-    unit: Option<&str>,
-    offset: Option<u64>,
-    length: Option<u64>,
-    total: Option<u64>,
-) -> String {
-    let named = |numbers: String| match unit {
-        Some(unit) => format!("{numbers} {unit}"),
-        None => numbers,
-    };
-    if let (Some(offset), Some(length)) = (offset, length.filter(|length| *length > 0)) {
-        let range = format!("{}-{}", offset + 1, offset + length);
-        let range = match unit {
-            Some(unit) => format!("{unit} {range}"),
-            None => range,
-        };
-        return match total {
-            Some(total) => format!("{range} of {total}"),
-            None => range,
-        };
-    }
-    let mut out = match (length, total) {
-        (Some(length), Some(total)) => named(format!("{length} of {total}")),
-        // A length with no total is this page's size, said so.
-        (Some(length), None) => format!("{} this page", named(length.to_string())),
-        (None, Some(total)) => named(format!("total {total}")),
-        (None, None) => String::new(),
-    };
-    // Offset 0 is the reading without `after`.
-    if let Some(offset) = offset.filter(|offset| *offset > 0) {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(&format!("after {offset}"));
-    }
-    out
-}
-
-/// The whole number `fields` states under `key`, taken out of them; any
-/// other value stays, to print as words.
-fn take_count(fields: &mut Map<String, Value>, key: &str) -> Option<u64> {
-    let count = fields.get(key)?.as_u64()?;
-    fields.shift_remove(key);
-    Some(count)
-}
-
-/// Fields as words: `key value` for a scalar (`key true`, `key false`) or a list of
-/// scalars, `key (words)` for a nested object, a page block as its count
-/// ([`page`]); JSON only for a list of objects or lists.
-pub(super) fn words(fields: &Map<String, Value>) -> String {
-    if let Some(page) = page(fields) {
-        return page;
-    }
-    fields
-        .iter()
-        .map(|(key, value)| match value {
-            Value::String(text) => format!("{key} {}", one_line(text)),
-            Value::Object(inner) => match page(inner) {
-                Some(page) => format!("{key} {page}"),
-                None => format!("{key} ({})", words(inner)),
-            },
-            Value::Array(items)
-                if items
-                    .iter()
-                    .all(|item| !item.is_object() && !item.is_array()) =>
-            {
-                let items: Vec<String> = items
-                    .iter()
-                    .map(|item| {
-                        item.as_str()
-                            .map_or_else(|| item.to_string(), |item| one_line(item).into_owned())
-                    })
-                    .collect();
-                format!("{key} {}", items.join(","))
-            }
-            other => format!("{key} {other}"),
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }

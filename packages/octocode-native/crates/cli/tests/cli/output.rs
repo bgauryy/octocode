@@ -6,9 +6,7 @@ fn localsearch_emits_structured_results() {
     let workspace = Workspace::new();
     let path = workspace.write("search.rs", "fn needle() {}\n");
     let query = serde_json::json!({"queries":[{
-        "matchString": ["needle"],
-        "path": path,
-        "view": "matchOnly"
+        "rgCommand": format!("rg -i -o needle '{}'", path.display())
     }]})
     .to_string();
     let output = workspace
@@ -25,6 +23,11 @@ fn localsearch_emits_structured_results() {
     // matchOnly with one literal term omits a value equal to that term; the
     // span is its line and column.
     let span = &data["files"][0]["matches"][0];
+    // A hit string reads back as its row.
+    let span = &span
+        .as_str()
+        .and_then(octocode_runtime_base::response::symbol_outline::hit_row)
+        .unwrap_or_else(|| span.clone());
     assert!(span.get("value").is_none(), "{data}");
     assert_eq!(
         (span["line"].as_u64(), span["column"].as_u64()),
@@ -189,7 +192,9 @@ async fn github_authentication_failure_uses_exit_four_and_actionable_hint() {
     assert_eq!(output.status.code(), Some(4), "{}", stdout(&output));
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).expect("tool JSON");
     assert_eq!(result["results"][0]["data"]["errorCode"], "authentication");
-    assert!(stdout(&output).contains("Run npx -y octocode-mcp auth login or set GH_TOKEN"));
+    assert!(
+        stdout(&output).contains("Run npx -y @octocodeai/octocode-mcp auth login or set GH_TOKEN")
+    );
     assert!(stdout(&output).contains("invalid env token"));
     assert!(!stdout(&output).contains("invalid-fixture-token"));
 }

@@ -9,6 +9,8 @@ import { fileOf } from '../ids.ts';
 import { callGraph } from './query-critical.ts';
 import {
   QueryError,
+  callRow,
+  type CallEvidence,
   resolveFile,
   resolveSymbol,
   type QueryIndex,
@@ -23,7 +25,12 @@ import {
 } from './query-ops.ts';
 
 // Breadth-first distances from `start` along `adj` (out or in); -1 where it does not reach.
-function distances(G: Graph, start: number, adj: Graph['out']) {
+function distances(
+  G: Graph,
+  start: number,
+  adj: Graph['out'],
+  parent?: Int32Array
+) {
   const d = new Int32Array(G.n).fill(-1);
   d[start] = 0;
   const queue = [start];
@@ -33,6 +40,7 @@ function distances(G: Graph, start: number, adj: Graph['out']) {
       const v = adj.targets[k];
       if (d[v] < 0) {
         d[v] = d[u] + 1;
+        if (parent) parent[v] = u;
         queue.push(v);
       }
     }
@@ -108,7 +116,7 @@ interface Endpoints {
 function endpoints(I: QueryIndex, a: string, b: string): Endpoints {
   if (a.includes('#') || b.includes('#')) {
     const [from, to] = [resolveSymbol(I, a), resolveSymbol(I, b)];
-    const { G } = callGraph(I);
+    const { G } = callGraph(I, [from, to]);
     const [s, t] = [G.index.get(from), G.index.get(to)];
     if (s === undefined || t === undefined)
       throw new QueryError(
@@ -158,7 +166,7 @@ export function region(I: QueryIndex, { args }: QueryArgs): OpResult {
   const E = endpoints(I, args[0], args[1]);
   const { G, s, t } = E;
   const forward = distances(G, s, G.out);
-  const backward = distances(G, t, G.in);
+
   const [entry, outcome] = [G.ids[s], G.ids[t]];
   if (forward[t] < 0)
     return {
@@ -168,6 +176,18 @@ export function region(I: QueryIndex, { args }: QueryArgs): OpResult {
       stats: { level: E.level, size: 0, mustPass: 0 },
       summary: `no modeled route ${entry} → ${outcome}${distances(G, t, G.out)[s] >= 0 ? `; ${outcome} reaches ${entry} instead` : ''}`,
     };
+  // Follow the reverse BFS tree for one shortest witness. Keep each hop on its
+  // source row so pagination never repeats an entire chain in the summary.
+  const next = E.level === 'function' ? new Int32Array(G.n) : undefined;
+  const backward = distances(G, t, G.in, next);
+  const chain = new Map<number, CallEvidence>();
+  if (next) {
+    const calls = I.callsBy('source');
+    for (let u = s; u !== t; u = next[u]) {
+      const hop = calls.get(G.ids[u])?.find(c => c.target === G.ids[next[u]]);
+      if (hop) chain.set(u, callRow(hop));
+    }
+  }
   const inside = new Uint8Array(G.n);
   const members: number[] = [];
   for (let v = 0; v < G.n; v++)
@@ -188,6 +208,7 @@ export function region(I: QueryIndex, { args }: QueryArgs): OpResult {
     .map(v =>
       E.row(v, {
         fromEntry: forward[v],
+        ...(chain.has(v) && { nextCall: chain.get(v) }),
         toOutcome: backward[v],
         mustPass: v === s || v === t || must.has(v),
       })
@@ -200,10 +221,23 @@ export function region(I: QueryIndex, { args }: QueryArgs): OpResult {
       if (inside[v] && a !== b) edges.set(`${a}\0${b}`, [a, b]);
     }
   const checkpoints = [...must].map(v => G.ids[v]);
+  const flags = [
+    I.tests && '--tests',
+    I.imports && '--imports',
+    I.weak && '--weak',
+    I.load && `--${I.load}`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const check =
+    E.level === 'file' && checkpoints.length
+      ? `path ${JSON.stringify(entry)} ${JSON.stringify(outcome)} --avoid ${JSON.stringify(checkpoints[0])} ${flags}`.trim()
+      : undefined;
   return {
     rows,
     edges: [...edges.values()],
     nodes: [...new Set(members.map(E.file))],
+    ...(check && { next: { countercheck: check } }),
     stats: {
       level: E.level,
       size: members.length,

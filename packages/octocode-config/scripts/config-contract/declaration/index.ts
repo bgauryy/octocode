@@ -29,6 +29,8 @@ function resolveToolPresets(): Contract['toolPresets'] {
   return Object.fromEntries(
     Object.entries(toolPresets).map(([name, select]) => {
       const names = selectTools(select, tools);
+      if (select.names && names.length !== select.names.length)
+        throw new Error(`Tool preset ${name} contains an unavailable tool.`);
       if (names.length === 0)
         throw new Error(`Tool preset ${name} selects no released tool.`);
       return [name, { select, tools: names }];

@@ -135,6 +135,23 @@ async fn github_tree_materialize_with_unwritten_folders_is_not_complete() {
         })))
         .mount(&server)
         .await;
+    // GitHub answers the commit's recursive tree on the first call, as it
+    // does for any commit that exists: a continuation replays the answers
+    // the call that issued it saw (a not-found among them), so the
+    // expansion reads this same tree without asking again.
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v3/repos/a/b/git/trees/{sha}")))
+        .and(query_param("recursive", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"sha":sha,"truncated":false,"tree":[
+                {"path":"one.rs","type":"blob","mode":"100644","sha":"a".repeat(40)},
+                {"path":"router","type":"tree","mode":"040000","sha":"b".repeat(40)},
+                {"path":"router/inside.rs","type":"blob","mode":"100644","sha":"c".repeat(40)}
+            ]}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
     let workspace = Workspace::new();
     let runtime = workspace.runtime(&[("GITHUB_API_URL", format!("{}/api/v3", server.uri()))]);
     let outcome = call(
@@ -173,19 +190,6 @@ async fn github_tree_materialize_with_unwritten_folders_is_not_complete() {
     let deeper = &data["next"]["expandDepth"];
     assert_eq!(deeper["tool"], "ghStructure", "{data}");
     assert!(deeper["input"]["cursor"].is_string(), "{data}");
-    Mock::given(method("GET"))
-        .and(path(format!("/api/v3/repos/a/b/git/trees/{sha}")))
-        .and(query_param("recursive", "1"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(
-            json!({"sha":sha,"truncated":false,"tree":[
-                {"path":"one.rs","type":"blob","mode":"100644","sha":"a".repeat(40)},
-                {"path":"router","type":"tree","mode":"040000","sha":"b".repeat(40)},
-                {"path":"router/inside.rs","type":"blob","mode":"100644","sha":"c".repeat(40)}
-            ]}),
-        ))
-        .expect(1)
-        .mount(&server)
-        .await;
     Mock::given(method("GET"))
         .and(path("/api/v3/repos/a/b/contents/router%2Finside.rs"))
         .and(query_param("ref",sha))
@@ -252,6 +256,49 @@ async fn clone_is_unavailable_under_memory_storage_on_every_surface() {
         server.received_requests().await.unwrap().is_empty(),
         "storage prerequisite precedes GitHub work"
     );
+}
+
+/// Materialize writes a tree for the local tools to read: an MCP server
+/// with them off lists ghStructure without it, and a client that sends it
+/// anyway is refused by name before any GitHub work, with nothing written.
+#[tokio::test]
+async fn materialize_without_local_tools_is_refused_before_any_github_work() {
+    let server = MockServer::start().await;
+    let workspace = Workspace::new();
+    let mut input = workspace.config(&[
+        ("OCTOCODE_ENABLE_LOCAL", "false".into()),
+        ("OCTOCODE_STORAGE_MODE", "persistent".into()),
+        ("GITHUB_API_URL", format!("{}/api/v3", server.uri())),
+    ]);
+    input.runtime_surface = octocode_runtime_base::config::RuntimeSurface::Mcp;
+    let runtime =
+        octocode_native::runtime::ToolRuntime::with_limits(input, crate::support::FIXTURE_LIMITS)
+            .expect("runtime");
+    assert!(!runtime.is_available("localFetch"));
+    assert!(runtime.is_available("ghStructure"));
+    let result = runtime
+        .run_mcp(
+            "mcp-materialize".into(),
+            "ghStructure".into(),
+            json!({"queries": [{"operation": "tree", "owner": "a", "repo": "b", "materialize": true}]}),
+        )
+        .await
+        .expect("MCP response");
+    let text = result.to_string();
+    assert!(text.contains("materialize requires local tools"), "{text}");
+    assert!(text.contains("OCTOCODE_ENABLE_LOCAL"), "{text}");
+    // A setting is the whole repair: an example of the same call would only
+    // be refused again.
+    assert!(!text.contains("Example:"), "{text}");
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "the local prerequisite precedes GitHub work"
+    );
+    assert!(
+        !workspace.home.join("tmp/materialize").exists(),
+        "a server without local tools wrote a checkout"
+    );
+    runtime.close().await;
 }
 
 /// Memory mode disables materialization (docs/STORAGE_AND_LIMITS.md), as it does

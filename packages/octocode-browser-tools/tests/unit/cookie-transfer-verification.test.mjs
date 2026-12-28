@@ -36,7 +36,8 @@ await build({
           contents: `export const OCTOCODE_DIR = '.octocode';
           export const PACKAGE_TMP = ['octocode-browser-tools', 'tmp'];
           export const cdpHttp = async () => ({webSocketDebuggerUrl: 'ws://fixture'});
-          export const octocodeWorkspace = () => process.cwd();`,
+          export const octocodeWorkspace = () => process.cwd();
+          export const packageTmpDir = (dir = process.cwd()) => dir + '/octocode-browser-tools/tmp';`,
           loader: 'js',
         }));
       },

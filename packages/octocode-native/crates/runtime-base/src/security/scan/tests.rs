@@ -1,28 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// A scanner refusal reaches the provider error as the scanner's own
-/// message (the reason the text was withheld), not its code.
-#[test]
-fn provider_text_refusals_carry_the_scanner_message() {
-    struct Refusing;
-    impl ContentScan for Refusing {
-        fn sanitize(&self, _: &str, _: &Path) -> ScanOutcome {
-            Err((
-                ErrorCode::ContentSecurityLimit,
-                "The selected content view exceeds the secret scanner size limit.".into(),
-            ))
-        }
-    }
-    let error = sanitize_provider_text(&Refusing, "text", Path::new("github-history"))
-        .expect_err("refused");
-    assert_eq!(error.kind, octocode_github::ProviderErrorKind::Validation);
-    assert_eq!(
-        &*error.message,
-        "The selected content view exceeds the secret scanner size limit."
-    );
-}
-
 /// Redacts `SECRET` (a multi-line hit when it spans lines) and counts
 /// its scans.
 struct Counting(AtomicUsize);
@@ -116,7 +94,7 @@ fn repeated_reads_do_not_retain_scanner_results() {
 /// decoded hands it over: `line`, then pad words past the limit.
 fn over_the_limit(line: &str) -> String {
     let pad = "ordinary words\n";
-    let lines = octocode_engine::security::MAX_CONTENT_SIZE / pad.len() + 1;
+    let lines = octocode_security::MAX_CONTENT_SIZE / pad.len() + 1;
     format!("{line}\n{}", pad.repeat(lines))
 }
 
@@ -159,7 +137,7 @@ fn a_line_count_change_withholds_every_line() {
     }
     let source = "a\\\nb\nsecondline\r\nlast";
     let (text, changed) = redact_lines(&Joining, source, Path::new("x")).expect("ok");
-    let marker = octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER;
+    let marker = octocode_security::SANITIZER_FAILURE_PLACEHOLDER;
     assert!(changed);
     assert_eq!(text, format!("{marker}\n{marker}\n{marker}\r\n{marker}"));
     assert!(!text.contains("secondline"));
@@ -178,4 +156,23 @@ fn a_whole_source_refusal_is_the_reads_refusal() {
     }
     let refused = redact_lines(&Refusing, "a\nb\n", Path::new("x")).expect_err("refused");
     assert_eq!(refused.0, ErrorCode::ContentSecurityLimit);
+}
+
+#[test]
+fn clean_source_borrows_input_without_copy_while_borrowed_replacement_still_marks_changed() {
+    let security = crate::security::ContentSecurity::new();
+    let source = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
+    let (clean, changed) = security
+        .redact_source_lines(source, Path::new("src/math.rs"))
+        .expect("clean read");
+    assert!(!changed);
+    assert!(matches!(clean, std::borrow::Cow::Borrowed(_)));
+    assert!(std::ptr::eq(clean.as_ptr(), source.as_ptr()));
+    assert_eq!(clean.len(), source.len());
+
+    let (replaced, replaced_changed) =
+        super::redact_with("secret", |_| Ok(std::borrow::Cow::Borrowed("[REDACTED]")))
+            .expect("static replacement");
+    assert!(replaced_changed);
+    assert_eq!(replaced, "[REDACTED]");
 }

@@ -3,10 +3,25 @@
 // scanning the generated text. `octocode-graph locate` and profile ingest (profile-ingest.ts) share it.
 // Lines are 1-based and columns 1-based (as stack traces print them); maps store both 0-based.
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  canonicalizeTarget,
+  isSensitiveCredentialPath,
+  withinPath,
+} from './contain.ts';
 import type { QueryData } from './query-index.ts';
+
+const MAX_SOURCEMAP_BYTES = 64 * 1024 * 1024;
+
+function safeFileUrlToPath(url: string): string | null {
+  try {
+    return fileURLToPath(url);
+  } catch {
+    return null;
+  }
+}
 
 const BASE64 =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -90,7 +105,15 @@ function decodeMappings(mappings: string) {
         const rows = [];
         for (let r = from; r < to; r++) rows.push(out.slice(r * 5, r * 5 + 5));
         rows.sort((a, b) => a[0] - b[0]);
-        out.splice(from * 5, rows.length * 5, ...rows.flat());
+        let writeIdx = from * 5;
+        for (let r = 0; r < rows.length; r++) {
+          const row = rows[r];
+          out[writeIdx++] = row[0];
+          out[writeIdx++] = row[1];
+          out[writeIdx++] = row[2];
+          out[writeIdx++] = row[3];
+          out[writeIdx++] = row[4];
+        }
         break;
       }
     starts.push(to);
@@ -127,11 +150,14 @@ function decodeMappings(mappings: string) {
 // A source as the map names it: a file URL or path (resolved from the map's directory and sourceRoot), else as written.
 function sourceOf(source: unknown, root: string, mapDir: string) {
   if (typeof source !== 'string') return null;
-  if (source.startsWith('file:')) return fileURLToPath(source);
+  if (source.startsWith('file:')) return safeFileUrlToPath(source);
   if (/^[a-z][\w+.-]*:/i.test(source) && !/^[a-z]:[\\/]/i.test(source))
     return source;
   if (isAbsolute(source)) return resolve(source);
-  if (root.startsWith('file:')) return resolve(fileURLToPath(root), source);
+  if (root.startsWith('file:')) {
+    const rootPath = safeFileUrlToPath(root);
+    return rootPath ? resolve(rootPath, source) : null;
+  }
   if (/^[a-z][\w+.-]*:/i.test(root) && !/^[a-z]:[\\/]/i.test(root))
     return `${root.replace(/\/?$/, '/')}${source}`;
   return resolve(mapDir, root, source);
@@ -226,25 +252,112 @@ function mapFrom(json: string, mapFile: string, mapDir: string): FoundMap {
 }
 
 /** The map a bundle declares: its sourceMappingURL (a file or a data: URL), else `<bundle>.map`; why not, when none. */
-export function readSourceMap(bundle: string, text: string): FoundMap {
+export function readSourceMap(
+  bundle: string,
+  text: string,
+  root?: string
+): FoundMap {
   const url = mappingUrl(text);
   if (url?.startsWith('data:')) {
     const comma = url.indexOf(',');
+    if (comma < 0) {
+      return {
+        ok: false,
+        reason: 'inline data: sourceMappingURL is malformed',
+      };
+    }
     const head = url.slice(5, comma);
     const body = url.slice(comma + 1);
-    const json = head.split(';').includes('base64')
-      ? Buffer.from(body, 'base64').toString('utf8')
-      : decodeURIComponent(body);
-    return mapFrom(json, 'inline', dirname(bundle));
+    if (body.length > MAX_SOURCEMAP_BYTES * 2) {
+      return {
+        ok: false,
+        reason: `inline source map exceeds ${MAX_SOURCEMAP_BYTES} bytes`,
+      };
+    }
+    try {
+      const json = head.split(';').includes('base64')
+        ? Buffer.from(body, 'base64').toString('utf8')
+        : decodeURIComponent(body);
+      if (Buffer.byteLength(json, 'utf8') > MAX_SOURCEMAP_BYTES) {
+        return {
+          ok: false,
+          reason: `inline source map exceeds ${MAX_SOURCEMAP_BYTES} bytes`,
+        };
+      }
+      return mapFrom(json, 'inline', dirname(bundle));
+    } catch (error) {
+      return {
+        ok: false,
+        reason: `inline is not a usable source map: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
   }
-  const file = url
-    ? url.startsWith('file:')
-      ? fileURLToPath(url)
-      : resolve(dirname(bundle), decodeURI(url))
-    : `${bundle}.map`;
+  let file: string;
+  if (url) {
+    if (url.startsWith('file:')) {
+      const resolvedUrl = safeFileUrlToPath(url);
+      if (!resolvedUrl) {
+        return {
+          ok: false,
+          reason: `its sourceMappingURL names ${url}, which is not a valid file URL`,
+        };
+      }
+      file = resolvedUrl;
+    } else {
+      let decoded: string;
+      try {
+        decoded = decodeURI(url);
+      } catch {
+        return {
+          ok: false,
+          reason: `its sourceMappingURL names ${url}, which is malformed`,
+        };
+      }
+      file = resolve(dirname(bundle), decoded);
+    }
+  } else {
+    file = `${bundle}.map`;
+  }
+  if (file.includes('\0')) {
+    return {
+      ok: false,
+      reason: `its sourceMappingURL names an invalid path`,
+    };
+  }
+  const bundleCanonical = canonicalizeTarget(bundle);
+  const containRoot =
+    root && withinPath(bundleCanonical, canonicalizeTarget(root))
+      ? canonicalizeTarget(root)
+      : canonicalizeTarget(dirname(bundle));
+  const fileCanonical = canonicalizeTarget(file);
+  if (
+    !withinPath(fileCanonical, containRoot) ||
+    isSensitiveCredentialPath(file) ||
+    isSensitiveCredentialPath(fileCanonical)
+  ) {
+    return {
+      ok: false,
+      reason: `its sourceMappingURL names ${file}, which is outside the allowed root ${containRoot}`,
+    };
+  }
   let json: string;
   try {
-    json = readFileSync(file, 'utf8');
+    const st = statSync(fileCanonical);
+    if (!st.isFile()) {
+      return {
+        ok: false,
+        reason: url
+          ? `its sourceMappingURL names ${file}, which is not a regular file`
+          : `no sourceMappingURL comment and no ${file}`,
+      };
+    }
+    if (st.size > MAX_SOURCEMAP_BYTES) {
+      return {
+        ok: false,
+        reason: `${file} exceeds ${MAX_SOURCEMAP_BYTES} bytes (${st.size} bytes)`,
+      };
+    }
+    json = readFileSync(fileCanonical, 'utf8');
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? String(error);
     return {
@@ -517,7 +630,10 @@ export function enclosingSymbol(
 export function parsePosition(arg: string) {
   const m = /^(.*):(\d+):(\d+)$/.exec(arg);
   if (!m || !m[1] || Number(m[2]) < 1 || Number(m[3]) < 1) return null;
-  const file = m[1].startsWith('file:') ? fileURLToPath(m[1]) : resolve(m[1]);
+  const file = m[1].startsWith('file:')
+    ? safeFileUrlToPath(m[1])
+    : resolve(m[1]);
+  if (!file) return null;
   return { file, line: Number(m[2]), column: Number(m[3]) };
 }
 
@@ -586,7 +702,19 @@ export function locatePositions(
   const inGraph = new Set((graph?.files ?? []).map(f => f.id));
   const symbols = graph?.symbols ?? [];
   return args.map(input => {
-    const at = parsePosition(input)!;
+    const at = parsePosition(input);
+    if (!at) {
+      return {
+        input,
+        bundle: input,
+        line: 0,
+        column: 0,
+        map: null,
+        original: null,
+        symbol: null,
+        error: `invalid position ${input}: expected <file>:<line>:<column>`,
+      };
+    }
     const row: Located = {
       input,
       bundle: at.file,
@@ -607,7 +735,10 @@ export function locatePositions(
           error: `cannot read ${at.file}: ${(error as NodeJS.ErrnoException).code ?? String(error)}`,
         };
       }
-      file = { text, map: readSourceMap(at.file, text) };
+      file = {
+        text,
+        map: readSourceMap(at.file, text, root || undefined),
+      };
       files.set(at.file, file);
     }
     const offset = offsetAt(file.text, at.line, at.column);

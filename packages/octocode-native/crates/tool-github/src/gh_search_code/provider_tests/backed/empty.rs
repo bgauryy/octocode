@@ -75,8 +75,8 @@ async fn empty_code_search_names_the_default_branch_index() {
     }
 }
 
-/// Empty-search hints name the actual cause, and a repository
-/// known to exist gets no root viewTree.
+/// Empty-search hints name the actual cause, and a repo-wide miss of a
+/// repository known to exist lists its root, its one lead.
 #[tokio::test]
 async fn empty_code_search_hints_are_cause_specific() {
     let server = MockServer::builder().start().await;
@@ -121,9 +121,18 @@ async fn empty_code_search_hints_are_cause_specific() {
     )
     .await
     .expect("search");
-    // A repo-wide miss lists nothing (the description routes unindexed
-    // files to ghStructure), and never leads to an unscoped whole-repo clone.
-    assert!(existing.data.get("related").is_none(), "{}", existing.data);
+    // A repo-wide miss lists the root (the index proves no absence), and
+    // never leads to an unscoped whole-repo clone.
+    assert_eq!(
+        existing.data["related"],
+        json_fixture(
+            r#"[{"kind": "related", "tool": "ghStructure", "input": {"queries": [
+                {"operation": "tree", "owner": "a", "repo": "b", "path": ""}
+            ]}}]"#
+        ),
+        "{}",
+        existing.data
+    );
     assert!(
         octocode_runtime_base::test_support::checks::find_related_call(
             &existing.data,

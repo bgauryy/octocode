@@ -131,3 +131,55 @@ fn concurrent_calls_fan_out_within_the_cores() {
         cpu::host_cores()
     );
 }
+
+#[test]
+fn twenty_parallel_calls_reuse_persistent_workers_and_carry_notices() {
+    let cores = cpu::host_cores();
+    let threads = cores.clamp(1, 4);
+    let seen = std::sync::Mutex::new(std::collections::HashSet::new());
+    let scope = octocode_io::notice::Scope::default();
+    {
+        let _entered = scope.enter();
+        for call in 0..20_u32 {
+            let items = (0..16_u32).collect::<Vec<_>>();
+            let out = each_parallel(items, threads, |item| {
+                seen.lock()
+                    .expect("seen")
+                    .insert(std::thread::current().id());
+                if call == 0 && item == 0 {
+                    octocode_io::notice::raise("workers-carried-test", "worker notice carried");
+                }
+                item + call
+            });
+            assert_eq!(out, (0..16_u32).map(|i| i + call).collect::<Vec<_>>());
+        }
+    }
+    let distinct = seen.into_inner().expect("seen").len();
+    assert!(
+        distinct <= cores,
+        "20 each_parallel calls used {distinct} OS threads (> {cores} host cores)"
+    );
+    assert_eq!(
+        scope.notices(),
+        vec!["worker notice carried".to_owned()],
+        "notices raised on worker threads must propagate to caller Scope"
+    );
+}
+
+#[test]
+fn panicking_worker_releases_cpu_budget_and_leaves_pool_healthy_for_next_call() {
+    let cores = cpu::host_cores();
+    let threads = cores.clamp(1, 4);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _computing = cpu::host().enter();
+        each_parallel(0..16_usize, threads, |item| {
+            assert!(item != 3, "injected worker panic");
+            item
+        })
+    }));
+    assert!(panicked.is_err());
+
+    // Call 21 immediately succeeds across all threads with intact CpuPool.
+    let out = each_parallel(0..16_usize, threads, |item| item * 5);
+    assert_eq!(out, (0..16_usize).map(|n| n * 5).collect::<Vec<_>>());
+}

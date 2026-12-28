@@ -15,7 +15,6 @@ pub(super) const NON_CALLABLE: &[&str] = &[
     "impl",
     "enum",
     "enumMember",
-    "label",
 ];
 
 /// Method names nearly every type defines (trait/protocol conventions): a

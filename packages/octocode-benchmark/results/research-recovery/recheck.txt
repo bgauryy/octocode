@@ -1,0 +1,39 @@
+## Astra Q25 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 5/5, supported.** Correctly identifies `README.md`, DigitalBrainJS’s objection, and the author’s direct reply. The linked review comments establish the exchange, and the merge-pinned citation and exact hunk `@@ -681,6 +686,15 @@` establish the final wording. No material omissions or contradictions.
+
+**Y — Quality 10/10, depth 5/5, supported.** Establishes the same complete chain, explicitly identifying ashstrc and the original incorrect `httpVersion` claim. Both are confirmed by the source checks. The cited final patch and merge-pinned lines support the quoted resolution. No material omissions or contradictions.
+
+**Verdict: Tie.** Both fully substantiate the requested review-to-patch connection. Y provides slightly more context, but X satisfies every required claim. No source-check conflicts or unresolved citations affect either answer.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra Q25 — Sol reviewer, X = gh, Y = MCP
+
+**X — 10/10 quality, 5/5 depth.** All required claims are present and supported. The inline citations identify DigitalBrainJS’s objection to both the HTTP/2 denial and the claim that `httpVersion` would be ignored, then identify ashstrc’s direct reply. The PR patch citation and exact `README.md` hunk, `@@ -681,6 +686,15 @@`, establish what landed. No material omissions or contradictions.
+
+**Y — 10/10 quality, 5/5 depth.** All required claims are present and supported. Y quotes the direct reply and identifies the same final hunk. Its merge-pinned README link locates the landed wording; the supplied final patch confirms the diff coordinates. Y summarizes the objection less specifically than X, but still captures the concrete correction. No material omissions or contradictions.
+
+**Preference: X, narrowly.** It names both disputed claims and links directly to the PR diff. The source checks also show a discrepancy that affects neither answer: the author reported restoring the emoji, but the final patch places it on the new upper heading, not on the lower heading the reviewer commented on.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q25 — Astra reviewer, X = gh, Y = MCP
+
+**X — 10/10 quality, 5/5 depth.** Fully supported. It identifies the file, reviewer, contradiction, and direct author reply. The upper hunk establishes the corrected experimental-support wording, and the lower hunk confirms the redirect limitation. Both match the supplied final patch and merge revision.
+
+**Y — 9/10 quality, 4/5 depth.** Supported. It correctly identifies the review and reply, and its cited lower hunk verifies the landed adapter, runtime, and redirect wording. However, it omits the upper hunk that most directly demonstrates correction of the disputed passage. This is a precision gap, not a contradiction; the cited lower hunk independently satisfies the stated acceptance criteria.
+
+**Preference: X.** It connects the original objection to the exact corrected passage as well as the companion clarification. Neither answer contains a material contradiction or requires additional manual verification.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":9,"depth":4,"supported":true}}
+
+## Sol Q25 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 7/10, depth 3/5. Not fully supported.** The file, reviewer, and author’s reply are supported by the cited discussion anchors. The lower hunk supports the quoted adapter wording and redirect caveat, but it revises the section that already documented HTTP/2 support. It does not show that the contradictory upper passage was corrected. The missing check is the upper hunk, `@@ -681,6 +686,15 @@`. Nothing X quotes is contradicted by the final patch.
+
+**Y — Quality 10/10, depth 5/5. Fully supported.** The discussion anchors establish the reviewer’s objection and the author’s reply. The upper hunk shows the actual correction: the passage now documents experimental support through the Node.js HTTP adapter. The lower hunk separately verifies the explicit redirect caveat. No material claim is missing, contradicted, or unresolved.
+
+**Prefer Y:** It cites the hunk that fixes the passage the reviewer flagged, not just the companion section.
+
+{"X":{"quality":7,"depth":3,"supported":false},"Y":{"quality":10,"depth":5,"supported":true}}

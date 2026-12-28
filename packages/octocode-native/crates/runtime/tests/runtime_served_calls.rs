@@ -114,8 +114,8 @@ async fn served_calls_state_no_kind_on_either_transport_and_still_run() {
     let root = workspace.workspace.join("src");
     let batch = |chars: Option<u64>| {
         let mut input = json!({"queries": [
-            {"path": root, "matchString": ["needle"], "limit": 50},
-            {"path": workspace.workspace.join("src/missing"), "matchString": ["needle"]},
+            {"rgCommand": format!("rg -i needle '{}'", root.display())},
+            {"rgCommand": format!("rg -i needle '{}'", workspace.workspace.join("src/missing").display())},
         ]});
         if let Some(chars) = chars {
             input["responseChars"] = json!(chars);

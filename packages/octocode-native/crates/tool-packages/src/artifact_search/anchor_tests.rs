@@ -19,7 +19,7 @@ fn exact_row() -> ArtifactItem {
 
 /// An exact row carries what the next hop takes: the package's name
 /// and version, its repository as `owner`/`repo` for ghStructure, and
-/// the release ref with how it was checked. No query field is echoed.
+/// the release ref with how it was checked.
 #[test]
 fn an_exact_row_carries_the_release_source_anchors() {
     let query = typed(&json_fixture(
@@ -31,9 +31,9 @@ fn an_exact_row_carries_the_release_source_anchors() {
     ));
     let data = respond(&query, ArtifactProviderPage::single(exact_row())).expect("row");
     let row = data["artifacts"][0].as_object().expect("row");
-    // The request names the package: the row does not restate it.
-    assert!(!row.contains_key("packageName"), "{data}");
-    for anchor in ["version", "owner", "repo", "ref", "verification"] {
+    assert_eq!(row["packageName"], "zod", "{data}");
+    // The release commit is `commitSha`, as every tool names a commit.
+    for anchor in ["version", "owner", "repo", "commitSha", "verification"] {
         assert!(row.contains_key(anchor), "{anchor}: {data}");
     }
     assert_eq!(row["owner"], "colinhacks");
@@ -47,6 +47,30 @@ fn an_exact_row_carries_the_release_source_anchors() {
     );
     // The row's own fields are the tree read's input: it carries no call.
     assert!(data.get("related").is_none(), "{data}");
+}
+
+/// A repository GitHub redirects: the row's `owner`/`repo` name where the
+/// code is now; the warning keeps the old name.
+#[test]
+fn a_redirected_repository_is_the_rows_owner_and_repo() {
+    let query = typed(&json_fixture(
+        r#"{"operation": "resolve", "ecosystem": "npm", "packageName": "zod"}"#,
+    ));
+    let mut row = exact_row();
+    row.repository_status = Some(crate::artifact::RepositoryStatus::Moved);
+    row.successor_repository = Some("zod-next/zod".to_owned());
+    let data = respond(&query, ArtifactProviderPage::single(row)).expect("row");
+    let row = &data["artifacts"][0];
+    assert_eq!(
+        (&row["owner"], &row["repo"]),
+        (&json!("zod-next"), &json!("zod"))
+    );
+    assert!(
+        data["warnings"]
+            .to_string()
+            .contains("colinhacks/zod to zod-next/zod"),
+        "{data}"
+    );
 }
 
 /// A discovery row whose registry names no repository but whose
@@ -244,11 +268,17 @@ fn failures_carry_one_repair_lead() {
     let mut missing = ArtifactError::version_not_found("no 3.22.9");
     missing.nearest = vec!["3.22.4".into(), "3.22.0".into()];
     let repaired = leads::with_repair(missing, &pinned);
-    // The repair reads the published versions: no hint says to discover them.
+    // The error names the published versions and the repair resolves the
+    // nearest: no hint says to discover them.
     assert!(
         repaired.hints.iter().all(|hint| !hint.contains("discover")),
         "{:?}",
         repaired.hints
+    );
+    assert!(
+        repaired.message.contains("3.22.4, 3.22.0"),
+        "{}",
+        repaired.message
     );
     let next = repaired.calls.expect("lead");
     let versions = next["repair"]["input"]["queries"]
@@ -257,11 +287,17 @@ fn failures_carry_one_repair_lead() {
         .iter()
         .map(|row| row["version"].clone())
         .collect::<Vec<_>>();
-    assert_eq!(versions, [json!("3.22.4"), json!("3.22.0")], "{next}");
+    assert_eq!(versions, [json!("3.22.4")], "{next}");
 
     // No published version to suggest: the hint stays beside the latest read.
     let unranked = leads::with_repair(ArtifactError::version_not_found("no 3.22.9"), &pinned);
     assert_eq!(unranked.hints.len(), 1, "{:?}", unranked.hints);
+    // No call lists published versions here: the hint must not promise one.
+    assert!(
+        !unranked.hints[0].contains("discover published versions"),
+        "{:?}",
+        unranked.hints
+    );
     assert!(unranked.calls.is_some(), "{unranked:?}");
     let latest = leads::with_repair(
         ArtifactError::new(ErrorCode::CapabilityUnavailable, "x"),
@@ -320,12 +356,11 @@ fn failures_carry_one_repair_lead() {
     );
 }
 
-/// A missing version's repair reads as many nearest versions as one call
-/// carries (the contract's batch limit), newest first; when the registry has
-/// fewer, the call reads every one. Either way the call is the recovery, and
-/// no hint restates it.
+/// A missing version gets one correction: the error names the nearest
+/// published versions (as many as one call carries, newest first), and the
+/// one repair resolves the nearest of them; no hint restates either.
 #[test]
-fn a_missing_version_repair_fills_one_call_or_reads_every_version() {
+fn a_missing_version_names_its_nearest_versions_and_repairs_to_the_nearest() {
     let limit = octocode_runtime_base::contracts::batch_limit(
         octocode_runtime_base::id::ToolId::ArtifactSearch,
     )
@@ -344,27 +379,27 @@ fn a_missing_version_repair_fills_one_call_or_reads_every_version() {
     let missing =
         crate::artifact::version_not_found(ArtifactType::Npm, "vite", "99.0.0", &published);
     let error = leads::with_repair(missing, &pinned);
-    let versions = |error: &ArtifactError| {
-        error.calls.as_ref().expect("lead")["repair"]["input"]["queries"]
-            .as_array()
-            .expect("batch")
-            .iter()
-            .map(|row| row["version"].as_str().unwrap_or_default().to_owned())
-            .collect::<Vec<_>>()
-    };
-    let newest = (3..limit + 3)
+    let repair = &error.calls.as_ref().expect("lead")["repair"]["input"]["queries"];
+    assert_eq!(repair.as_array().map(Vec::len), Some(1), "{repair}");
+    assert_eq!(repair[0]["packageName"], "vite", "{repair}");
+    assert_eq!(
+        repair[0]["version"],
+        format!("8.3.{}", limit + 2),
+        "{repair}"
+    );
+    let named = (3..limit + 3)
         .rev()
         .map(|patch| format!("8.3.{patch}"))
-        .collect::<Vec<_>>();
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(error.message.contains(&named), "{}", error.message);
     let restates = |error: &ArtifactError| error.hints.iter().any(|hint| hint.contains("discover"));
-    assert_eq!(versions(&error), newest);
     assert!(!restates(&error), "{:?}", error.hints);
 
     let few =
         crate::artifact::version_not_found(ArtifactType::Npm, "vite", "99.0.0", &published[..2]);
     let error = leads::with_repair(few, &pinned);
-    assert_eq!(versions(&error), ["8.3.1", "8.3.0"]);
-    assert!(!restates(&error), "{:?}", error.hints);
+    assert!(error.message.contains("8.3.1, 8.3.0"), "{}", error.message);
 }
 
 /// A missing version of a package that resolves is a `version` to correct,
@@ -436,4 +471,65 @@ fn the_recovery_hints_name_a_field_and_stay_short() {
         &json!({}),
     );
     assert!(refused.is_none_or(str::is_empty), "{refused:?}");
+}
+
+#[test]
+fn pinned_npm_source_lists_candidates_without_a_directory_and_keeps_provenance() {
+    let query = typed(&json!({"operation":"resolve","ecosystem":"npm","packageName":"zod"}));
+    let mut item = exact_row();
+    item.npm_bins = vec!["bin/run".into()];
+    let resolve = |item: &ArtifactItem| {
+        respond(&query, ArtifactProviderPage::single(item.clone())).expect("row")
+    };
+    let data = resolve(&item);
+    let row = &data["artifacts"][0];
+    assert!(row.get("repositoryDirectory").is_none());
+    assert_eq!(row["verification"], "provenance");
+    let lead = &data["related"][0];
+    assert_eq!(lead["tool"], "ghStructure", "{data}");
+    assert_eq!(
+        lead["input"]["queries"],
+        json!([{
+            "owner": row["owner"], "repo": row["repo"], "ref": row["commitSha"],
+            "operation":"tree", "include":["package.json"]
+        }])
+    );
+    let mut invalid = item.clone();
+    invalid.npm_bins = vec!["../untrusted".into()];
+    assert!(resolve(&invalid).get("related").is_none());
+    invalid = item.clone();
+    invalid.source_ref = Some("abcdef0".into());
+    assert!(resolve(&invalid).get("related").is_none());
+    item.repository_directory = Some("packages/../wrong".into());
+    assert!(resolve(&item).get("related").is_none());
+    item.repository_directory = Some("packages/cli".into());
+    let data = resolve(&item);
+    assert_eq!(data["artifacts"][0]["verification"], "provenance");
+    assert_eq!(
+        data["related"][0]["input"]["queries"][1]["ref"],
+        data["artifacts"][0]["commitSha"]
+    );
+    assert!(data["artifacts"][0].get("npmBins").is_none());
+    item.source_ref = Some("abcdef0".into());
+    assert!(resolve(&item).get("related").is_none());
+}
+
+#[test]
+fn verification_url_is_visible_in_both_resolve_views() {
+    let mut artifact = exact_row();
+    let link = "https://registry.npmjs.org/-/npm/v1/attestations/zod@4.6.5";
+    artifact.verification_url = Some(link.into());
+    for view in ["summary", "details"] {
+        let query = typed(
+            &json!({"operation":"resolve", "ecosystem":"npm", "packageName":"zod", "view":view}),
+        );
+        let data =
+            respond(&query, ArtifactProviderPage::single(artifact.clone())).expect("resolve");
+        let row = &data["artifacts"][0];
+        assert_eq!(row["verificationUrl"], link);
+        assert_eq!(row["verification"], "provenance");
+        if view == "details" {
+            assert_eq!(row["registryUrl"], artifact.registry_url);
+        }
+    }
 }

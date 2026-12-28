@@ -1,5 +1,5 @@
 // The Markdown an agent or developer reads about the Octocode tools: every skill in each collection, the repository
-// docs, and each package README and docs folder. Packages that declare their own MCP tools through @octocodeai/mcp-to-cli
+// docs, the root README, and each package README and docs folder. Packages that declare their own MCP tools through @octocodeai/mcp-to-cli
 // document their own vocabulary, so their docs are not prose about this tool contract.
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -48,6 +48,7 @@ function packageDocs(root) {
 export function guidanceFiles(root) {
   const all = [
     ...SKILL_ROOTS.flatMap(collection => markdownUnder(join(root, collection))),
+    ...[join(root, 'README.md')].filter(existsSync),
     ...markdownUnder(join(root, 'docs')),
     ...packageDocs(root),
   ].map(path => relative(root, path).replaceAll('\\', '/')).toSorted(sourceFirst);

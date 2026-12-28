@@ -29,8 +29,7 @@ async fn a_window_on_a_later_line_is_numbered_from_that_line() {
             "displayRange": {"startLine": 3, "endLine": 3, "startCharacter": column + 1}
         })],
         20_000,
-        &octocode_runtime_base::security::ContentSecurity::new(),
-    )
+        &octocode_runtime_base::security::ContentSecurity::new(), &octocode_runtime_base::execution::cancel::NeverCancel,)
     .await;
     let rows = location_rows(&row);
     let location = rows.first().expect("one location");
@@ -41,7 +40,12 @@ async fn a_window_on_a_later_line_is_numbered_from_that_line() {
         .filter(|record| !record.starts_with('…'))
         .collect::<Vec<_>>();
     assert_eq!(numbered.len(), 1, "{content}");
-    assert!(numbered[0].starts_with("3\ttarget(a)"), "{content}");
+    assert!(
+        numbered[0].starts_with(&octocode_runtime_base::response::numbered::fixture_rows(
+            "3\ttarget(a)"
+        )),
+        "{content}"
+    );
     assert_eq!(location["line"], 3, "{location}");
     // A one-line range states no end: `endLine` is absent.
     assert!(location.get("endLine").is_none(), "{location}");

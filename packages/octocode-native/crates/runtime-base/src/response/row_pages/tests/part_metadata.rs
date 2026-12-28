@@ -111,7 +111,7 @@ fn later_parts_carry_page_context_and_describe_the_row_once() {
     for (tool, data) in [
         (ToolId::StructureSearch, structure_row()),
         (ToolId::LocalSearch, search_row()),
-        (ToolId::AstSearch, outline_row()),
+        (ToolId::StructureSearch, outline_row()),
     ] {
         let collections = declared_collections(tool, &data);
         let mut split = false;

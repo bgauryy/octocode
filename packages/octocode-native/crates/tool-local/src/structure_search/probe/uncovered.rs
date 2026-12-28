@@ -9,6 +9,10 @@ use octocode_tools_shared::empty_walk::{Cause, Walk};
 /// (how many, and how many of them for want of permission).
 #[derive(Clone, Debug, Default)]
 pub(in crate::structure_search) struct Uncovered {
+    /// The root's directories this walk entered and the entries it read
+    /// under each, largest first: what a walk out of time names to narrow
+    /// its scope to.
+    pub(in crate::structure_search) subtrees: Vec<(String, usize)>,
     pub(in crate::structure_search) ignored: Vec<String>,
     pub(in crate::structure_search) withheld: octocode_runtime_base::policy::discovery::Withheld,
     /// How many of the withheld entries the listing's name filters select
@@ -26,7 +30,7 @@ impl Uncovered {
     }
 
     /// The causes a lead must lift to reach what this walk skipped:
-    /// [`Self::skipped`], plus the dot rule for an ignored dot entry, and the
+    /// `Self::skipped`, plus the dot rule for an ignored dot entry, and the
     /// default prune when ignored or dot entries were skipped, since a pruned
     /// directory behind them (a `.gitignore`d `target/`) is never seen as
     /// pruned.

@@ -4,8 +4,8 @@ use super::{GitHubServices, ResponseAccess};
 use octocode_github::{
     ProviderError, ProviderErrorKind, ProviderErrorReason, RequestContext, tags_pointing_at,
 };
+use octocode_providers::github::GITHUB_LOGIN_COMMAND;
 use octocode_runtime_base::execution::ExecutionContext;
-use octocode_runtime_base::providers::github::GITHUB_LOGIN_COMMAND;
 use octocode_tool_packages::security_check::{
     AdvisoryFuture, AdvisoryRead, CommitFacts, CommitFuture, CommitLookup, GhsaFuture, GhsaRead,
     OtherRefs, RepoFacts, RepoFailure, RepoFuture, RepoRead, RepositoryRead, Unread, Visibility,
@@ -20,7 +20,8 @@ pub(crate) struct RepositoryReader<'a> {
 }
 
 /// What a refused GitHub read says: its code, and when to ask again. A rate
-/// limit names its reset time; a refused credential names the sign-in; other failures say to retry.
+/// limit names its reset time; a refused credential, GitHub's reason and the
+/// sign-in; other failures say to retry.
 fn failure_of(error: &ProviderError) -> RepoFailure {
     let code = error.code();
     let why = match (error.kind, error.rate_limit.as_deref()) {
@@ -44,7 +45,8 @@ fn failure_of(error: &ProviderError) -> RepoFailure {
             }
         }
         (ProviderErrorKind::Authentication | ProviderErrorKind::Permission, _) => format!(
-            "GitHub did not answer ({code}); run `{GITHUB_LOGIN_COMMAND}` to sign in with a token that can read it."
+            "GitHub refused the request ({code}): {}. Run `{GITHUB_LOGIN_COMMAND}` to sign in with a token that can read it; an env token overrides that login.",
+            error.message.trim().trim_end_matches('.')
         ),
         _ => format!("GitHub did not answer ({code}); retry later."),
     };
@@ -58,15 +60,27 @@ impl RepositoryReader<'_> {
             .services
             .resolve_request(self.context, self.access)
             .await
-            .map_err(|error| RepoFailure {
-                code: octocode_contract_types::ErrorCode::ProviderError,
-                why: error.message.to_string(),
+            .map_err(|error| match error.kind {
+                // A token GitHub refused earlier in this process is refused
+                // here as it was there: asking again cannot clear it.
+                ProviderErrorKind::Authentication => failure_of(&error),
+                _ => RepoFailure {
+                    code: error.code(),
+                    why: error.message.to_string(),
+                },
             })?;
         if request.resolved_credential().is_none() {
             self.anonymous
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         Ok(request)
+    }
+
+    /// Why GitHub did not answer what `request` asked.
+    fn failed(&self, request: &RequestContext, error: &ProviderError) -> RepoFailure {
+        self.services
+            .check_failed(self.context, self.access, request, error);
+        failure_of(error)
     }
 
     async fn commit_facts(
@@ -82,7 +96,7 @@ impl RepositoryReader<'_> {
         let signature = match transport.commit_read(owner, repo, sha, &request).await {
             Ok(Some(signature)) => signature,
             Ok(None) => return CommitLookup::Missing,
-            Err(error) => return CommitLookup::Failed(failure_of(&error)),
+            Err(error) => return CommitLookup::Failed(self.failed(&request, &error)),
         };
         let (heads, pulls, tags, on_default) = tokio::join!(
             transport.commit_branch_heads(owner, repo, sha, &request),
@@ -106,7 +120,7 @@ impl RepositoryReader<'_> {
         let mut unread = |what: &'static str, error: ProviderError| {
             facts.unread.push(Unread {
                 what,
-                failure: failure_of(&error),
+                failure: self.failed(&request, &error),
             });
         };
         let (heads, pulls, tags, on_default) = (
@@ -142,18 +156,18 @@ impl RepositoryReader<'_> {
                     if let Some(error) = &found.failed {
                         facts.unread.push(Unread {
                             what: "the history of some other branches and tags",
-                            failure: failure_of(error),
+                            failure: self.failed(&request, error),
                         });
                     }
                     facts.other_ref = OtherRefs::Holds(found);
                 }
                 Err(error) => facts.unread.push(Unread {
                     what: "the history of the other branches and tags",
-                    failure: failure_of(&error),
+                    failure: self.failed(&request, &error),
                 }),
             }
         }
-        CommitLookup::Found(facts)
+        CommitLookup::Found(Box::new(facts))
     }
 }
 
@@ -190,7 +204,7 @@ impl RepositoryRead for RepositoryReader<'_> {
                 Err(error) if error.reason == Some(ProviderErrorReason::RepositoryNotFound) => {
                     AdvisoryRead::Missing
                 }
-                Err(error) => AdvisoryRead::Failed(failure_of(&error)),
+                Err(error) => AdvisoryRead::Failed(self.failed(&request, &error)),
             }
         })
     }
@@ -214,7 +228,7 @@ impl RepositoryRead for RepositoryReader<'_> {
                 .await
             {
                 Ok(page) => AdvisoryRead::Page(page),
-                Err(error) => AdvisoryRead::Failed(failure_of(&error)),
+                Err(error) => AdvisoryRead::Failed(self.failed(&request, &error)),
             }
         })
     }
@@ -237,7 +251,7 @@ impl RepositoryRead for RepositoryReader<'_> {
             match read {
                 Ok(Some(advisory)) => GhsaRead::Found(Box::new(advisory)),
                 Ok(None) => GhsaRead::Missing,
-                Err(error) => GhsaRead::Failed(failure_of(&error)),
+                Err(error) => GhsaRead::Failed(self.failed(&request, &error)),
             }
         })
     }
@@ -264,21 +278,24 @@ impl RepositoryRead for RepositoryReader<'_> {
                         .full_name
                         .split_once('/')
                         .unwrap_or((owner, &item.name));
+                    // securityCheck's legacy RepoFacts uses concrete counts and
+                    // flags. Keep its defaults at this adapter only.
                     let facts = RepoFacts {
                         owner: named_owner.to_owned(),
                         name: named.to_owned(),
                         url: item.html_url.clone(),
-                        stars: item.stargazers_count,
-                        forks: item.forks_count,
+                        stars: item.stargazers_count.unwrap_or_default(),
+                        forks: item.forks_count.unwrap_or_default(),
                         pushed_at: item.pushed_at.clone(),
-                        archived: item.archived,
-                        fork: item.fork,
+                        archived: item.archived.unwrap_or_default(),
+                        fork: item.fork.unwrap_or_default(),
                         visibility: Visibility::of(item.private, &item.visibility),
                         default_branch: item.default_branch.clone(),
                         license: item
                             .license
-                            .as_ref()
-                            .and_then(|license| license.spdx_id.clone()),
+                            .and_then(|license| license.0)
+                            .and_then(|license| license.spdx_id)
+                            .and_then(|spdx| spdx.0),
                     };
                     if request.followed_rename(owner, repo) {
                         RepoRead::Moved(facts)
@@ -289,7 +306,7 @@ impl RepositoryRead for RepositoryReader<'_> {
                 Err(error) if error.reason == Some(ProviderErrorReason::RepositoryNotFound) => {
                     RepoRead::Missing
                 }
-                Err(error) => RepoRead::Failed(failure_of(&error)),
+                Err(error) => RepoRead::Failed(self.failed(&request, &error)),
             }
         })
     }

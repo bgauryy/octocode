@@ -327,12 +327,12 @@ fn path_edges_carry_import_lines() {
     ]);
     let root = ingested(&temp);
     let path = ask_with(root, "path", Some("a.ts"), |o| o.to = Some("b.ts".into()));
-    assert_eq!(path["path"][1]["edgeLine"], 2, "{path}");
+    assert_eq!(path["hops"][1]["edgeLine"], 2, "{path}");
 }
 
-/// The agents-communication shape: `bin/cli.mjs` imports its build output
+/// `bin/cli.mjs` imports its build output
 /// `../dist/cli.js` (pruned from the scan) and `database.ts` imports
-/// `../../assets/schema.sql` (a loader asset no grammar parses). Both files
+/// a DDL asset outside the grammar registry. Both files
 /// exist on disk under the root, so neither is a linking gap nor an
 /// `unresolved-import` finding; an import of a missing file still is.
 #[test]
@@ -342,13 +342,16 @@ fn files_on_disk_the_scan_does_not_hold_are_no_linking_gap() {
         ("dist/cli.js", "export const built = 1;\n"),
         (
             "src/runtime/database.ts",
-            "import schemaSql from '../../assets/schema.sql';\nimport { gone } from './missing';\nexport const schema = [schemaSql, gone];\n",
+            "import schemaSql from '../../assets/schema.sql';\nimport '../../assets/schema.ddl';\nimport { gone } from './missing';\nexport const schema = [schemaSql, gone];\n",
         ),
+        ("assets/schema.ddl", "CREATE TABLE other (id INTEGER);\n"),
         ("assets/schema.sql", "CREATE TABLE t (id INTEGER);\n"),
     ]);
     let root = ingested(&temp);
     let imports = &ask(root, "stats", None)["imports"];
     assert_eq!(imports["unresolvedInternal"], 1, "{imports}");
+    // SQL has graph facts in the all-grammar test profile.
+    assert_eq!(imports["resolved"], 1, "{imports}");
     assert_eq!(imports["unscanned"], 2, "{imports}");
     let issues = ask_with(root, "issues", None, |o| {
         o.detectors = vec!["unresolved-import".into()];
@@ -558,7 +561,7 @@ fn unresolved_internal_diagnostics_carry_the_import_kind() {
     }
 }
 
-/// `(to, line, detail, importKind)` of the `imports` witnesses out of `file`
+/// `(to, line, via, importKind)` of the `imports` witnesses out of `file`
 /// whose target is a package, sorted.
 fn package_witnesses(root: &Path, file: &str) -> Vec<(String, u64, String, Value)> {
     let out = ask_with(root, "witnesses", Some(file), |o| {
@@ -575,7 +578,7 @@ fn package_witnesses(root: &Path, file: &str) -> Vec<(String, u64, String, Value
             (
                 text("to"),
                 row["line"].as_u64().unwrap_or_default(),
-                text("detail"),
+                text("via"),
                 row.get("importKind").cloned().unwrap_or(Value::Null),
             )
         })
@@ -612,6 +615,59 @@ fn package_import_witnesses_carry_the_import_kind() {
             row("pkg:big-lib", 3, "static-import"),
         ]
     );
+}
+
+/// A module the runtime ships is no registry package: its node says
+/// `builtin`, in every language, and a name one language ships while another
+/// takes it from a registry keeps the registry, whichever file comes first.
+#[test]
+fn a_runtime_module_is_builtin_and_not_of_a_registry() {
+    let temp = fixture(&[
+        (
+            "package.json",
+            r#"{"name":"app","dependencies":{"big-lib":"1.0.0","alloc":"1.0.0","std":"1.0.0"}}"#,
+        ),
+        (
+            "src/main.ts",
+            "import path from 'node:path';\nimport { readFileSync } from 'fs';\nimport big from 'big-lib';\nimport std from 'std';\nexport const all = [path, readFileSync, big, std];\n",
+        ),
+        (
+            "src/a.ts",
+            "import alloc from 'alloc';\nexport const a = alloc;\n",
+        ),
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "use alloc::rc::Rc;\nuse core::fmt;\nuse std::fs;\npub fn run(_: Rc<fmt::Error>) { let _ = fs::read(\"a\"); }\n",
+        ),
+        (
+            "tool/pyproject.toml",
+            "[project]\nname = \"tool\"\ndependencies = [\"requests\", \"dataclasses\"]\n",
+        ),
+        (
+            "tool/run.py",
+            "import json\nimport requests\nfrom dataclasses import dataclass\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    let ecosystem =
+        |name: &str| ask(root, "node", Some(&format!("pkg:{name}")))["node"]["ecosystem"].clone();
+    for (name, expected) in [
+        ("node:path", "builtin"),
+        ("fs", "builtin"),
+        ("core", "builtin"),
+        ("big-lib", "npm"),
+        ("alloc", "npm"),
+        ("std", "npm"),
+        ("json", "builtin"),
+        ("requests", "pypi"),
+        ("dataclasses", "pypi"),
+    ] {
+        assert_eq!(ecosystem(name), expected, "{name}");
+    }
 }
 
 /// Every form that loads a package is an import of it: a dynamic
@@ -756,11 +812,20 @@ fn import_witnesses_and_diagnostics_state_their_load() {
 
 /// `(target, via, edgeLine)` of every file `file` imports.
 fn file_deps(root: &Path, file: &str) -> Vec<(String, String, u64)> {
-    let deps = ask(root, "deps", Some(file));
-    let mut rows = deps["rows"]
-        .as_array()
+    scoped_file_deps(root, None, file)
+}
+
+/// `file_deps` of the snapshot of a scan rooted at `scope` (under `root`).
+pub(super) fn scoped_file_deps(
+    root: &Path,
+    scope: Option<&str>,
+    file: &str,
+) -> Vec<(String, String, u64)> {
+    let deps = ask_with(root, "deps", Some(file), |o| {
+        o.path = scope.map(str::to_owned);
+    });
+    let mut rows = crate::ast_graph::test_support::stated_rows(&deps)
         .into_iter()
-        .flatten()
         .filter(|row| row["kind"] == "file")
         .map(|row| {
             let text = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
@@ -846,5 +911,39 @@ fn a_scala_wildcard_import_of_a_repo_package_depends_on_what_it_uses() {
             "namespace-use".to_owned(),
             3
         )]
+    );
+}
+
+/// A scan rooted below the include root (`include/lib` of `#include
+/// <lib/a.h>`) still links angle includes that name the root's own directory:
+/// the leading `lib/` is the scan root. A header two roots both spell stays
+/// unlinked.
+#[test]
+fn a_c_include_naming_the_scan_root_directory_links_under_that_root() {
+    let temp = fixture(&[
+        ("include/lib/a.h", "#pragma once\nint a(void);\n"),
+        ("include/lib/sub/b.h", "#pragma once\nint b(void);\n"),
+        ("include/lib/sub/dup.h", "#pragma once\n"),
+        ("include/lib/other/dup.h", "#pragma once\n"),
+        (
+            "include/lib/c.h",
+            "#pragma once\n#include <lib/a.h>\n#include <lib/sub/b.h>\n#include <lib/dup.h>\n#include <lib/missing.h>\n",
+        ),
+    ]);
+    let root = temp.0.as_path();
+    assert_eq!(
+        ingest(root, &root.join("include/lib")).value.get("error"),
+        None
+    );
+    let targets = scoped_file_deps(root, Some("include/lib"), "include/lib/c.h")
+        .into_iter()
+        .map(|(target, via, _)| (target, via))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        targets,
+        [
+            ("include/lib/a.h".to_owned(), "c-include".to_owned()),
+            ("include/lib/sub/b.h".to_owned(), "c-include".to_owned()),
+        ]
     );
 }

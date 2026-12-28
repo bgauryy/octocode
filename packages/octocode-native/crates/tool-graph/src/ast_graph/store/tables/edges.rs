@@ -65,7 +65,7 @@ impl<'a> Projector<'a> {
         externals: &[External],
         package_nodes: &BTreeMap<String, u32>,
     ) {
-        let mut externals_by_file = HashMap::<&str, Vec<&External>>::new();
+        let mut externals_by_file = HashMap::<&str, Vec<&External>>::default();
         for external in externals {
             externals_by_file
                 .entry(external.file)
@@ -132,7 +132,9 @@ impl<'a> Projector<'a> {
                     continue;
                 };
                 let name = import.imported_name.as_str();
-                if name.is_empty() {
+                // `mod a;` declares the module file (a `contains` edge); it
+                // names no item, whatever `a.rs` declares as `a`.
+                if name.is_empty() || import.kind == crate::ast_graph::edges::RUST_MODULE {
                     continue;
                 }
                 if name == "*" {
@@ -270,7 +272,7 @@ impl<'a> Projector<'a> {
     /// Each Rust function's declared return types by declaration node (see
     /// [`Linker::return_types`]).
     fn return_types<'s>(&'s self, symbols: &Symbols) -> HashMap<u32, ReturnTypes<'s>> {
-        let mut return_types = HashMap::new();
+        let mut return_types = HashMap::default();
         for (file, facts) in &self.built.facts {
             let Some(index) = symbols.indexes.get(file.as_str()) else {
                 continue;
@@ -311,6 +313,49 @@ impl<'a> Projector<'a> {
                     .filter_map(|decl| index.decl_nodes.get(decl.id.as_str()).copied())
             })
             .collect()
+    }
+
+    /// Written scopes by declaration node (see [`Linker::owners`]).
+    fn owners<'s>(&'s self, symbols: &Symbols) -> HashMap<u32, &'s str> {
+        self.built
+            .facts
+            .iter()
+            .filter_map(|(file, facts)| Some((symbols.indexes.get(file.as_str())?, facts)))
+            .flat_map(|(index, facts)| {
+                facts.declarations.iter().filter_map(|decl| {
+                    let owner = decl.owner.as_deref()?;
+                    Some((*index.decl_nodes.get(decl.id.as_str())?, owner))
+                })
+            })
+            .collect()
+    }
+
+    /// C-family nodes whose scope the parse does not settle (see
+    /// [`Linker::unsettled`]). A function written at file or namespace scope
+    /// with neither a return type nor a scope before its name is a macro's.
+    fn unsettled(&self, symbols: &Symbols) -> HashSet<u32> {
+        let files = self
+            .built
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == DiagnosticCode::ParseRecovery)
+            .filter_map(|diagnostic| self.file_nodes.get(diagnostic.file.as_str()).copied());
+        let functions = self
+            .built
+            .facts
+            .iter()
+            .filter(|(file, _)| link_family(self.lang(file)) == "system")
+            .filter_map(|(file, facts)| Some((symbols.indexes.get(file.as_str())?, facts)))
+            .flat_map(|(index, facts)| {
+                facts
+                    .declarations
+                    .iter()
+                    .filter(|decl| {
+                        decl.kind == "function" && decl.returns.is_none() && decl.owner.is_none()
+                    })
+                    .filter_map(|decl| index.decl_nodes.get(decl.id.as_str()).copied())
+            });
+        files.chain(functions).collect()
     }
 
     /// Binds each Rust file the SCIP index documents to its text and
@@ -397,6 +442,8 @@ impl<'a> Projector<'a> {
             .collect();
         let return_types = self.return_types(symbols);
         let function_typed = self.function_typed(symbols);
+        let owners = self.owners(symbols);
+        let unsettled = self.unsettled(symbols);
         let no_declared = DeclaredTypes::default();
         let scip_index = scip.map(|input| self.bind_scip(input, symbols));
         let linker = Linker {
@@ -413,6 +460,8 @@ impl<'a> Projector<'a> {
             member_data: &member_data,
             enum_member: &enum_member,
             is_macro: &is_macro,
+            owners: &owners,
+            unsettled: &unsettled,
             function_typed: &function_typed,
             rust_macros: &rust_macros,
             return_types: &return_types,
@@ -427,8 +476,8 @@ impl<'a> Projector<'a> {
                 .or_default();
         }
         let mut linked = Vec::<PendingEdge>::new();
-        let mut unresolved_bases = HashSet::new();
-        let mut scala_bases = HashMap::new();
+        let mut unresolved_bases = HashSet::default();
+        let mut scala_bases = HashMap::default();
         let mut units = Vec::new();
         for (file, facts) in &self.built.facts {
             let (Some(index), Some(&file_id)) = (
@@ -475,26 +524,11 @@ impl<'a> Projector<'a> {
         }
         let reference = accepts(REFERENCE_TARGET);
         let lexical_scope = accepts(LEXICAL_SCOPE);
-        let empty_index = FileIndex {
-            decl_nodes: HashMap::new(),
-            by_name: HashMap::new(),
-            exports: HashMap::new(),
-        };
         let mut arguments = Vec::new();
-        for (file, facts) in &self.built.facts {
-            let Some(&file_id) = self.file_nodes.get(file.as_str()) else {
-                continue;
-            };
-            let language = self.lang(file);
-            let unit = FileLinks {
-                bindings: FileBindings::new(facts, language),
-                index: symbols.indexes.get(file.as_str()).unwrap_or(&empty_index),
-                file_id,
-                language,
-            };
+        for (unit, facts) in &units {
             arguments::link_arguments(
                 &linker,
-                &unit,
+                unit,
                 facts,
                 &reference,
                 &lexical_scope,
@@ -514,7 +548,7 @@ impl<'a> Projector<'a> {
 
     /// Writes linked call edges (with their witnesses) and unresolved call sites.
     fn push_calls(&mut self, symbols: &Symbols, call_output: CallOutput) {
-        let mut redirected = HashSet::new();
+        let mut redirected = HashSet::default();
         for call in call_output.edges {
             let (src, dst, kind, confidence, detail, line) = call.edge;
             // A C-family prototype stands for its one definition; a site
@@ -525,13 +559,11 @@ impl<'a> Projector<'a> {
             {
                 continue;
             }
-            self.push(src, dst, kind, confidence, &detail, line);
             let occurrence = self.strings.id(&call.occurrence);
             let provenance = self.provenance(src, call.source_range.as_ref());
-            if let Some(witness) = self.witnesses.last_mut() {
-                witness.occurrence = occurrence;
-                witness.provenance = provenance;
-            }
+            self.push_with_witness(
+                src, dst, kind, confidence, &detail, line, occurrence, provenance, NONE, NONE,
+            );
         }
         for call in call_output.unresolved {
             let provenance = self.provenance(call.src, call.source_range.as_ref());

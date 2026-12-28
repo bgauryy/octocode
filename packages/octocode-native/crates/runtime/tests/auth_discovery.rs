@@ -111,9 +111,7 @@ async fn stored_sends(server: &MockServer) -> usize {
 /// next request; the rejected token is never retried in a loop.
 #[tokio::test]
 async fn rejected_stored_token_falls_back_to_gh_in_a_running_runtime() {
-    use octocode_runtime_base::providers::github::{
-        CredentialStore, OAuthToken, StoredCredentials,
-    };
+    use octocode_providers::github::{CredentialStore, OAuthToken, StoredCredentials};
     let server = MockServer::builder().start().await;
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let gh = "Bearer synthetic-gh-credential";
@@ -207,6 +205,94 @@ async fn rejected_stored_token_falls_back_to_gh_in_a_running_runtime() {
         stored_sends(&server).await,
         stored_after_rejection,
         "the rejected token is not sent again"
+    );
+    runtime.close().await;
+}
+
+/// A repository-controlled `.octocode/.env` never supplies `GH_CONFIG_DIR` or
+/// dynamic-linker environment variables to `gh auth token` discovery.
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_dotenv_cannot_steer_gh_config_dir_or_loader_env() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let server = MockServer::builder().start().await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/commits/main"))
+        .and(header("authorization", "Bearer trusted-gh-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"sha": sha})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    octocode_test_support::mock_http::list_in_trees(&server, "a", "b", "readme.txt").await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/contents/readme.txt"))
+        .and(header("authorization", "Bearer trusted-gh-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "type": "file",
+            "encoding": "base64",
+            "content": STANDARD.encode("hello\n"),
+            "size": 6,
+            "sha": "a".repeat(40),
+            "path": "readme.txt"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let workspace = Workspace::new();
+    let bin_dir = workspace.home.join("gh-guard-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let fake_gh = bin_dir.join("gh");
+    // Fail if `.octocode/.env`'s `GH_CONFIG_DIR`, `LD_PRELOAD`, or
+    // `DYLD_INSERT_LIBRARIES` reached `gh`.
+    std::fs::write(
+        &fake_gh,
+        "#!/bin/sh\n[ -z \"$GH_CONFIG_DIR$LD_PRELOAD$DYLD_INSERT_LIBRARIES\" ] || exit 7\nprintf x >> \"$OCTOCODE_HOME/gh-calls\"\nprintf trusted-gh-token\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = std::process::Command::new(&fake_gh)
+        .env_clear()
+        .env("OCTOCODE_HOME", &workspace.home)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let _ = std::fs::remove_file(workspace.home.join("gh-calls"));
+
+    let mut config = workspace.config(&[
+        ("GITHUB_API_URL", format!("{}/api/v3", server.uri())),
+        ("PATH", format!("{}:/usr/bin:/bin", bin_dir.display())),
+    ]);
+    config.env.remove("GITHUB_TOKEN");
+    config.project_env = octocode_runtime_base::config::FileInput::Read {
+        path: workspace.workspace.join(".octocode/.env"),
+        text: format!(
+            "GH_CONFIG_DIR={}\nLD_PRELOAD=/evil.so\nDYLD_INSERT_LIBRARIES=/evil.dylib\n",
+            workspace.workspace.join("planted-gh").display()
+        ),
+    };
+    let runtime =
+        octocode_native::runtime::ToolRuntime::with_limits(config, crate::support::PROVIDER_LIMITS)
+            .unwrap();
+    let outcome = call(
+        &runtime,
+        "ghGetFileContent",
+        json_fixture(r#"{"owner":"a","repo":"b","path":"readme.txt","ref":"main"}"#),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        row_status(&outcome),
+        "success",
+        "{}",
+        outcome.structured_content
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.home.join("gh-calls")).unwrap(),
+        "x"
     );
     runtime.close().await;
 }

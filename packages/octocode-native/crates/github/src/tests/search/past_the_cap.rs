@@ -46,6 +46,7 @@ async fn the_last_page_of_a_search_serves_the_rows_past_the_cap() {
         .search_issues(
             &HistoryRequest {
                 query: "repo:o/r".into(),
+                advanced: false,
                 page: 34,
                 per_page: 30,
                 sort: None,

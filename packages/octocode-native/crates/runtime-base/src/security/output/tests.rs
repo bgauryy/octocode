@@ -152,14 +152,10 @@ fn sanitizer_redacts_real_secret_in_next_query_and_location() {
     assert!(!local_path.contains("ghp_"), "token leaked in location");
 }
 
-/// Round 13: a continuation's runtime state was judged as text, so the
-/// stored call lost its `snapshot` and the walk ended in
-/// `outputContractViolation`. State the detector would hide (here a
-/// token-shaped value in every kind of state field and a fresh handle)
-/// passes unchanged; the call's path, a related call's `matchString` taken
-/// from a hit, and the row's own text are judged as before.
+/// Issued opaque handles remain executable; a known credential hidden in
+/// continuation-shaped data is redacted just as it is anywhere else.
 #[test]
-fn continuation_state_is_never_judged() {
+fn continuation_state_cannot_exempt_a_known_credential() {
     use crate::response::cursor::issued;
     let token = format!("ghp_{}", "a1B2".repeat(9));
     let handle = issued::format(&issued::encode(&[7; 16]), &issued::encode(&[9; 16]));
@@ -186,9 +182,7 @@ fn continuation_state_is_never_judged() {
     );
     let sealed = seal(response.clone(), false);
     for pointer in [
-        "/results/0/data/next/nextPage/input/queries/0/snapshot",
         "/results/0/data/next/nextPage/input/queries/0/readProgress",
-        "/results/0/data/next/quiet/input/queries/0/assessment",
         "/next/input/cursor",
     ] {
         assert_eq!(
@@ -198,6 +192,8 @@ fn continuation_state_is_never_judged() {
         );
     }
     for judged in [
+        "/results/0/data/next/nextPage/input/queries/0/snapshot",
+        "/results/0/data/next/quiet/input/queries/0/assessment",
         "/results/0/data/content",
         "/results/0/data/next/nextPage/input/queries/0/path",
         "/results/0/data/related/0/input/queries/0/matchString",
@@ -505,6 +501,34 @@ fn a_refused_request_value_is_never_admitted_text() {
             r#"{"background": "review"}"#
         ))])
     );
+    // Credential-shaped path fields are admitted by the input gate so callers
+    // can address files, but Admitted::of must never admit PATH_FIELDS or
+    // credential-shaped strings so output redaction can never be undone.
+    let path_row = ContentSecurity::new()
+        .check_input(
+            json!({"path": format!("deploy-{token}.txt")}),
+            crate::security::InputPolicy::LocalQuery,
+        )
+        .expect("path field admitted");
+    assert!(
+        Admitted::of([&path_row]).is_empty(),
+        "path fields must not enter Admitted"
+    );
+    let echoed = json!({"error": format!("failed to read deploy-{token}.txt")});
+    let sealed = ContentSecurity::new()
+        .seal_judged(
+            echoed,
+            &JudgedLeaves::default(),
+            &Admitted::of([&path_row]),
+            crate::security::Pii::default(),
+            || Ok::<_, std::convert::Infallible>(()),
+        )
+        .unwrap_or_else(|never| match never {})
+        .into_value();
+    assert!(
+        !sealed["error"].as_str().expect("error").contains(&token),
+        "credential in path must stay redacted in output: {sealed}"
+    );
 }
 
 /// A `name@version` spec is not an address: masking it would destroy the
@@ -534,4 +558,170 @@ fn email_redaction_keeps_version_specs() {
             "{address}"
         );
     }
+}
+
+/// A response may contain content that happens to use continuation-shaped
+/// keys. No string or object key can claim a redaction exemption by name.
+#[test]
+fn continuation_shaped_data_cannot_bypass_redaction() {
+    let token = format!("ghp_{}", "A".repeat(36));
+    for value in [
+        json!({"next":{"tool":token,"query":{"path":"src"}}}),
+        json!({"next":{token.clone():{"tool":"localFetch","query":{token.clone():token}}}}),
+        json!({"nested":{"next":{"page":{"tool":token,"query":{"path":"src"}}}}}),
+    ] {
+        let shown = seal(value, false);
+        assert!(!shown.to_string().contains(&token), "{shown}");
+    }
+}
+
+/// `value` through the gate with `marks`, as the sealed envelope.
+fn sealed_with(value: Value, marks: &JudgedLeaves, pii: crate::security::Pii) -> Sanitized {
+    ContentSecurity::new()
+        .seal_judged(value, marks, &Admitted::default(), pii, || {
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap_or_else(|never| match never {})
+}
+
+/// A value secret only by its context (a credential's name beside it, the
+/// lines of a key block) that a row shows alone is hidden as the whole-source
+/// judgment of its file hides it: the gate alone, judging the fragment, would
+/// let it through.
+#[test]
+fn a_masked_row_hides_what_the_whole_source_judgment_of_its_file_hides() {
+    use crate::security::JudgedText;
+    let source = [
+        "password = \"hunter2xyzQ\"",
+        "PRIVATE_KEY = \"\"\"-----BEGIN RSA PRIVATE KEY-----",
+        "MIIEowIBAAKCAQEAfakefakefakefakefakefakefakefakefakefakefakefake",
+        "QmFzZTY0RmFrZUtleUxpbmVUd29Gb3JUZXN0aW5nT25seU5vdFJlYWxLZXlBQUFB",
+        "-----END RSA PRIVATE KEY-----\"\"\"",
+        "page_token = \"nextPage123\"",
+        "",
+    ]
+    .join("\n");
+    let security = ContentSecurity::new();
+    let judged = JudgedText::judge(&source, std::path::Path::new("config.py"), &security);
+    let hidden = [
+        "hunter2xyzQ",
+        "MIIEowIBAAKCAQEAfakefakefakefakefakefakefakefakefakefakefakefake",
+        "QmFzZTY0RmFrZUtleUxpbmVUd29Gb3JUZXN0aW5nT25seU5vdFJlYWxLZXlBQUFB",
+    ];
+    for value in hidden {
+        assert!(
+            !judged.lines(1, 6).expect("read").contains(value),
+            "a read hides {value}"
+        );
+    }
+    // Rows as a code-shape match shows them: a capture alone, one line of
+    // the key block, and a lookalike the read shows.
+    let row = || {
+        json!({"matches": [
+            format!("1:\"{}\" (in 0)", hidden[0]),
+            format!("3:{}", hidden[1]),
+            format!("4:{}", hidden[2]),
+            "6:\"nextPage123\" (in 2)",
+        ]})
+    };
+    let seal = |row: Value| {
+        sealed_with(
+            json!({"results": [{"data": row}]}),
+            &JudgedLeaves::default(),
+            crate::security::Pii::default(),
+        )
+        .into_value()
+        .to_string()
+    };
+    let unmasked = seal(row());
+    let mut masked = row();
+    assert!(judged.mask_row(&mut masked));
+    let masked = seal(masked);
+    for value in hidden {
+        assert!(!masked.contains(value), "{masked}");
+    }
+    assert!(
+        hidden.iter().any(|value| unmasked.contains(value)),
+        "the gate alone misses a value only its context makes secret: {unmasked}"
+    );
+    assert!(masked.contains("nextPage123"), "{masked}");
+}
+
+/// An envelope with nothing to hide is walked once with personal data masked
+/// too: the later pass runs only for what the first walk met, and then hides
+/// every address and every copy of a secret that holds one.
+#[test]
+fn only_an_envelope_with_something_to_hide_is_walked_again() {
+    const ADDRESS: &str = "dev.person@corp-mail.io";
+    let secret = format!("s3cr3tPart{ADDRESS}");
+    let pii = crate::security::Pii {
+        emails: true,
+        uuids: true,
+    };
+    let passes = |rows: Value| {
+        let passes = std::cell::Cell::new(0);
+        let sealed = ContentSecurity::new()
+            .seal_judged(
+                json!({ "results": rows }),
+                &JudgedLeaves::default(),
+                &Admitted::default(),
+                pii,
+                || {
+                    passes.set(passes.get() + 1);
+                    Ok::<_, std::convert::Infallible>(())
+                },
+            )
+            .unwrap_or_else(|never| match never {});
+        (passes.get(), sealed.to_string())
+    };
+    let row =
+        |content: String| json!([{"index": 0, "data": {"content": content, "note": "plain"}}]);
+
+    let (clean, _) = passes(row("fn main() {}".into()));
+    let (personal, shown) = passes(row(format!("write to {ADDRESS}")));
+    assert_eq!(clean, 1, "one walk when there is nothing to hide");
+    assert!(personal > clean, "an address starts the masking pass");
+    assert!(!shown.contains(ADDRESS), "{shown}");
+
+    // The second row repeats the secret where no name says it is one.
+    let (_, shown) = passes(json!([
+        {"index": 0, "data": {"content": format!("password = \"{secret}\"")}},
+        {"index": 1, "data": {"content": format!("value {secret} again")}},
+    ]));
+    assert!(!shown.contains("s3cr3tPart"), "{shown}");
+}
+
+/// The walk counts each row's placeholders as they were before it, as a count
+/// of its own of the envelope does: text, keys (a repeated one each time) and
+/// every depth, without the row's messages and without what the walk hides.
+#[test]
+fn the_walk_counts_the_placeholders_each_row_held_before_it() {
+    let mark = "[REDACTED-FOO]";
+    let token = format!("ghp_{}", "A".repeat(36));
+    let envelope = json!({
+        "results": [
+            {"index": 0, "data": {"content": format!("{mark} and {mark}"), "path": "a.rs"}},
+            {"index": 1, "data": {"files": [{"path": "b.rs", mark: 1}, {"path": "c.rs", mark: [mark]}]}},
+            {"index": 2, "status": "empty", "data": {"content": "none"}},
+            {"index": 3, "data": {"content": format!("x {token} {mark}")}},
+            {"index": 4, "data": {"content": mark, "warnings": [format!("said {mark}")], "hints": [mark]}},
+            {"index": 5, "data": {"content": "none"}, "meta": {"note": mark}},
+        ],
+        "warnings": [mark],
+        "extra": {"note": mark},
+    });
+    let before = crate::response::rows::placeholders_per_row(&envelope);
+    assert!(before.iter().any(|held| *held > 0), "{before:?}");
+    let (sealed, walked) = ContentSecurity::new()
+        .seal_counted(
+            envelope,
+            &JudgedLeaves::default(),
+            &Admitted::default(),
+            crate::security::Pii::default(),
+            || Ok::<_, std::convert::Infallible>(()),
+        )
+        .unwrap_or_else(|never| match never {});
+    assert!(walked.changed);
+    assert!(!sealed.to_string().contains(&token));
+    assert_eq!(walked.placeholders, before);
 }

@@ -5,6 +5,7 @@ mod preview;
 pub use preview::preview_destinations;
 mod summary;
 
+use crate::artifact::RepositoryStatus;
 use crate::artifact::query::artifact_search_query;
 use octocode_contract_types::{ArtifactSearchQuery, ArtifactSearchView, ArtifactType, ErrorCode};
 use pages::discovery_page;
@@ -16,7 +17,7 @@ use crate::artifact::{
 };
 use octocode_io::budget::{PROVIDER_BODY_BYTES, RequestBudget};
 use octocode_io::cancellation::Cancellation;
-use octocode_runtime_base::providers::saved_answers::{ReusedSince, disclose_reuse};
+use octocode_providers::saved_answers::{ReusedSince, disclose_reuse};
 use octocode_runtime_base::response::paging;
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -44,6 +45,8 @@ pub struct ArtifactCall<'a> {
     /// What the rows of this call share ([`crate::artifact::CallShare`]);
     /// `None` shares nothing.
     pub share: Option<&'a crate::artifact::CallShare>,
+    /// Counts the requests sent and the answers reused; `None` counts none.
+    pub stats: Option<std::sync::Arc<octocode_io::stats::RequestStats>>,
 }
 
 pub async fn execute(
@@ -51,8 +54,11 @@ pub async fn execute(
     call: ArtifactCall<'_>,
 ) -> Result<Value, ArtifactError> {
     let http = SystemArtifactHttp::shared().with_retries(call.max_retries);
-    let budget = RequestBudget::new(call.deadline, call.cancellation, PROVIDER_BODY_BYTES)
+    let mut budget = RequestBudget::new(call.deadline, call.cancellation, PROVIDER_BODY_BYTES)
         .with_stall(call.timeout);
+    if let Some(stats) = &call.stats {
+        budget = budget.with_stats(stats.clone());
+    }
     let npm_registry = npm_registry(&query, call.env)?;
     let reused = ReusedSince::default();
     let context = ArtifactProviderContext {
@@ -219,13 +225,16 @@ fn respond(
     let mut rows = serde_json::to_value(&artifacts)
         .map_err(|_| ArtifactError::new(ErrorCode::ProviderError, "Failed to encode artifacts."))?;
     let view = artifact_search_query::view(query);
-    for row in rows.as_array_mut().into_iter().flatten() {
+    for (row, artifact) in rows.as_array_mut().into_iter().flatten().zip(&artifacts) {
         name_github_repository(row);
+        name_redirected_repository(row, artifact);
+        name_commit(row);
         if view == ArtifactSearchView::Summary {
             summary::row(row, query);
-        } else if let Some(fields) = row.as_object_mut() {
-            summary::drop_echoes(fields, query);
         }
+    }
+    if view == ArtifactSearchView::Summary && artifact_search_query::package_name(query).is_none() {
+        summary::as_lines(&mut rows);
     }
     let mut data = json!({ "artifacts": rows });
     // An exact lookup's row states its repository, directory, ref and
@@ -239,6 +248,21 @@ fn respond(
             any_keyword_total,
         );
     }
+    let exact = artifact_search_query::package_name(query).is_some();
+    if exact
+        && let [artifact] = artifacts.as_slice()
+        && let Some(call) = leads::npm_source(artifact, &data["artifacts"][0])
+    {
+        data["calls"]["npmSource"] = call;
+    }
+    // A version no release ref names leads to the commits that may hold it.
+    for (index, lead) in artifacts
+        .iter()
+        .filter_map(leads::release_commit_lead)
+        .enumerate()
+    {
+        data["calls"][format!("releaseCommit{index}")] = lead;
+    }
     paging::push_warnings(
         &mut data,
         artifacts
@@ -247,12 +271,19 @@ fn respond(
             .chain(
                 artifacts
                     .iter()
-                    .filter(|_| artifact_search_query::package_name(query).is_some())
+                    .filter(|_| exact)
                     .filter_map(leads::unknown_source_warning),
+            )
+            .chain(
+                artifacts
+                    .iter()
+                    .filter(|_| exact)
+                    .filter_map(leads::off_github_warning),
             )
             .chain(artifacts.iter().filter_map(leads::property_warning))
             .chain(artifacts.iter().filter_map(leads::retraction_warning))
             .chain(artifacts.iter().filter_map(leads::prerelease_warning))
+            .chain(artifacts.iter().filter_map(leads::placeholder_warning))
             .chain(
                 artifacts
                     .iter()
@@ -290,6 +321,30 @@ fn shape_rows(query: &ArtifactSearchQuery, artifacts: &mut [ArtifactItem]) {
 /// `repo` right after it: the coordinates every GitHub tool takes. A URL
 /// that is exactly `https://github.com/{owner}/{repo}` then says nothing
 /// more and is dropped (kept with `details`).
+/// A release read at a commit states it as `commitSha`, as every tool names
+/// a commit; `ref` stays for a tag or branch name.
+fn name_commit(row: &mut Value) {
+    let Some(fields) = row.as_object_mut() else {
+        return;
+    };
+    let commit = fields
+        .get("ref")
+        .and_then(Value::as_str)
+        .is_some_and(|reference| {
+            matches!(reference.len(), 40 | 64) && reference.bytes().all(|b| b.is_ascii_hexdigit())
+        });
+    if !commit {
+        return;
+    }
+    let at = fields
+        .keys()
+        .position(|key| key == "ref")
+        .unwrap_or(fields.len());
+    if let Some(sha) = fields.shift_remove("ref") {
+        fields.shift_insert(at.min(fields.len()), "commitSha".to_owned(), sha);
+    }
+}
+
 fn name_github_repository(row: &mut Value) {
     let Some(fields) = row.as_object_mut() else {
         return;
@@ -311,6 +366,29 @@ fn name_github_repository(row: &mut Value) {
     fields.shift_insert(after + 1, "repo".to_owned(), json!(repo));
     if restated {
         fields.shift_remove("repository");
+    }
+}
+
+/// A repository GitHub redirects to another name is the one the row's
+/// `owner` and `repo` name: the coordinates every GitHub tool takes read
+/// the repository the code is at. The warning keeps the old name beside it.
+fn name_redirected_repository(row: &mut Value, artifact: &ArtifactItem) {
+    if artifact.repository_status != Some(RepositoryStatus::Moved) {
+        return;
+    }
+    let Some((owner, repo)) = artifact
+        .successor_repository
+        .as_deref()
+        .and_then(|successor| successor.split_once('/'))
+    else {
+        return;
+    };
+    let Some(fields) = row.as_object_mut() else {
+        return;
+    };
+    if fields.contains_key("owner") && fields.contains_key("repo") {
+        fields.insert("owner".to_owned(), json!(owner));
+        fields.insert("repo".to_owned(), json!(repo));
     }
 }
 
@@ -385,6 +463,7 @@ fn call(deadline: Instant, allow_private_registry: bool) -> ArtifactCall<'static
         tags: None,
         env: &NO_ENV,
         share: None,
+        stats: None,
     }
 }
 
@@ -421,3 +500,6 @@ mod tag_list_tests;
 
 #[cfg(test)]
 mod resolve_tests;
+
+#[cfg(test)]
+mod source_lead_tests;

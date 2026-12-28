@@ -6,8 +6,16 @@
 // workspace: 4,961 callers probes took 8,076 s of call time, 6,331 callees probes 1,067 s).
 // Each batch streams confirmed, new and unanswered relationships.
 import { existsSync } from 'node:fs';
-import { relative, resolve, join } from 'node:path';
-import { errorMessage, isInteger, pool, nativeWorkspaceRoot } from './lib.ts';
+import { isCallableKind } from '../graph-model.ts';
+import { extname, relative, resolve, join } from 'node:path';
+import {
+  errorMessage,
+  isInteger,
+  isRecord,
+  octocode,
+  pool,
+  nativeWorkspaceRoot,
+} from './lib.ts';
 import { continuations, pagedTool, readResponse } from './tools.ts';
 import type { ToolData, ToolResult } from './tools.ts';
 import type { ProbeCache, RawCallee } from './graph-cache.ts';
@@ -21,6 +29,7 @@ import type {
   LspMode,
   RunEvent,
   SymbolNode,
+  StoppedLanguage,
   UnansweredProbe,
 } from './types.ts';
 
@@ -43,9 +52,68 @@ const isNamedAt = (m: LspMatch): m is NamedMatch =>
 export type LspData = ToolData & {
   category?: string;
   reason?: string;
-  resolvedSymbol?: { lineDeviation?: unknown };
-  files?: { path: string; matches?: LspMatch[] }[];
+  lsp?: {
+    level?: string;
+    fellBackFrom?: { level?: string; reason?: string };
+  };
+  resolvedSymbol?: {
+    lineDeviation?: unknown;
+    foundAtLine?: unknown;
+    alternatives?: { foundAtLine?: unknown }[];
+  };
+  files?: { path: string; matches?: (string | LspMatch)[] }[];
 };
+
+// lspSearch emits a span string when the native call row round-trips, and an
+// object otherwise. Read only the declaration identity and call sites used by
+// the graph. The file grouping names the caller, the path tag the callee.
+export function lspMatch(row: string | LspMatch): LspMatch | null {
+  if (typeof row !== 'string') return row;
+  // Definition and reference hits carry a line gutter, not a call span.
+  const hit = /^(\d+):/.exec(row);
+  if (hit) return { line: Number(hit[1]) };
+  const span = /^(\d+)-(\d+):(\S+) (.+?) \((?=path |at |more )(.+)\)$/.exec(
+    row
+  );
+  if (!span) return null;
+  const [, start, end, kind, symbolName, tags] = span;
+  const line = Number(start),
+    endLine = Number(end);
+  if (
+    !Number.isSafeInteger(line) ||
+    !Number.isSafeInteger(endLine) ||
+    line < 1 ||
+    endLine < line
+  )
+    return null;
+  const match: NamedMatch = { line, endLine, kind, symbolName };
+  // The final JSON may itself contain tag-like text.
+  const more = /(?:^|, )more (\{.*\})$/.exec(tags);
+  if (more) {
+    let extra: unknown;
+    try {
+      extra = JSON.parse(more[1]);
+    } catch {
+      return null;
+    }
+    if (!isRecord(extra)) return null;
+    if (Array.isArray(extra.sites)) {
+      if (!extra.sites.every(site => isRecord(site) && isInteger(site.line)))
+        return null;
+      match.sites = extra.sites.map(site => ({ line: site.line }));
+    }
+  }
+  const fields = more ? tags.slice(0, more.index) : tags;
+  for (const tag of fields.split(/, (?=at |through |via |source )/)) {
+    if (tag.startsWith('path ')) match.path = tag.slice(5);
+    if (tag.startsWith('at ')) {
+      const sites = tag.slice(3).split('|');
+      if (!sites.every(site => /^\d+(?::\d+)?$/.test(site))) return null;
+      match.sites = sites.map(site => ({ line: Number.parseInt(site, 10) }));
+    }
+  }
+  return match.sites ? match : null;
+}
 
 /** A declaration probed for its callees: one with a line. */
 type Probe = Declaration & { line: number };
@@ -75,7 +143,25 @@ interface CalleeAnswer {
 
 /** The server's answer before the graph's declarations place it: incomplete (why), or every definition it named. */
 type RawAnswer =
-  { unanswered: string[] } | { callees: RawCallee[]; withheld: boolean };
+  | { unanswered: string[] }
+  | {
+      callees: RawCallee[];
+      withheld: boolean;
+      unreadable: boolean;
+      /** Which provider answered: `ide` answers confirm edges in-run but are never cached under CLI server route keys. */
+      level: 'server' | 'ide';
+      /** Reasons the answer may miss callees: what it found confirms, what it lacks refutes nothing. */
+      incomplete?: string[];
+    };
+
+// Partial reasons whose answer still places every location it names. `complete`: the gap holds no graph file
+// (withheld locations lie outside every allowed root, as the graph's own listing does). `incomplete`: the
+// server's analysis had errors that may hide callees (`118 error diagnostics … may hide uses elsewhere`), so a
+// found callee is confirmed but a graph edge it lacks is not a disagreement.
+const KEEPS_FOUND: Record<string, 'complete' | 'incomplete'> = {
+  locationsWithheld: 'complete',
+  documentAnalysisErrors: 'incomplete',
+};
 
 /** Definition lines by `file#name`: the declaration id at each line, null where two declarations share it. */
 type Definitions = Map<string, Map<number, string | null>>;
@@ -100,17 +186,81 @@ export function lspReasons(data: LspData) {
   ];
 }
 
+// The graph's declaration starts at its node's first line (a C++ `template <...>`, a Java `@Annotation`, a C#
+// `[Attribute]`, a decorator), so lspSearch finds the name below that line and reports `lineDeviation` with
+// `foundAtLine`. That answer is the probed declaration's own when `foundAtLine` lies inside the declaration's
+// [line, endLine] and no rival line (`alternatives`) does; anything else resolved a different symbol: `movedSource`.
+function movedOutside(
+  resolved: LspData['resolvedSymbol'],
+  { line, endLine }: { line: number; endLine?: number }
+) {
+  if (!resolved?.lineDeviation) return false;
+  const last = endLine ?? line;
+  const inside = (at: unknown) => isInteger(at) && at >= line && at <= last;
+  return (
+    !inside(resolved.foundAtLine) ||
+    (resolved.alternatives ?? []).some(a => inside(a.foundAtLine))
+  );
+}
+
+// A reason about the project or the server, not about one declaration: every later probe of that language would
+// repeat it (measured: redis C, 1,485 probes all `noCompileDatabase`, 61 s; CUDA 379 s). `documentAnalysisErrors`
+// is not one: the server answered for that document, and an answer whose callees all lie outside the graph is
+// empty there too (measured: django, the first batch of five such answers stopped 553 probes that do find callees).
+const SYSTEMIC: Record<string, (language: string) => string> = {
+  noCompileDatabase: () =>
+    'generate compile_commands.json in the project root (e.g. cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON, or bear -- make), then rebuild',
+  serverUnanswered: l =>
+    `the ${l} language server did not answer: check that it starts (octocode-graph preflight <dir>), then rebuild`,
+  serverUnhealthy: l =>
+    `the ${l} language server is unhealthy: check that it starts (octocode-graph preflight <dir>), then rebuild`,
+  serverMissing: l =>
+    `install a ${l} language server (octocode-graph preflight <dir>), then rebuild`,
+  serverUnavailable: l =>
+    `install or configure a ${l} language server (octocode-graph preflight <dir>), then rebuild`,
+};
+
+// The rule: a language's first batch is the full set of requests lspSearch takes at once (its own batch limit),
+// so it samples the language's declarations without any count chosen here. When every answer of it carries a
+// systemic reason, the cause is the project or the server and the rest of that language is not probed; any
+// answered probe, or a non-systemic gap, keeps probing.
+function systemicReason(answers: readonly CalleeAnswer[]) {
+  if (!answers.length) return null;
+  const count = new Map<string, number>();
+  for (const a of answers) {
+    // Active indexing or syntax-fallback indexing is transient, never a permanent systemic halt.
+    if (a.unanswered?.includes('languageServerIndexing')) return null;
+    const reason = a.unanswered?.find(r => r in SYSTEMIC);
+    // An answer that found callees shows the server works for this language.
+    if (!reason || a.callees?.size) return null;
+    count.set(reason, (count.get(reason) ?? 0) + 1);
+  }
+  return [...count].sort((a, b) => b[1] - a[1])[0][0];
+}
+
 // Each returned declaration is identified by file, name and line, and may introduce an unindexed declaration.
 // Locations the read policy withheld (outside every allowed root, or a credential file by name) are never graph
 // files: the graph is listed through the same policy. An answer whose only gap is withheld locations is therefore
 // complete for the graph; `withheld` keeps the omission counted (callStats.withheld).
-function rawCallees(rowPages: ToolResult[], base: string): RawAnswer {
+function rawCallees(
+  rowPages: ToolResult[],
+  base: string,
+  span: { line: number; endLine?: number }
+): RawAnswer {
   if (!rowPages.length || rowPages.some(p => !p?.data))
     return { unanswered: ['missingResult'] };
   // Every row has data (checked above): lspSearch row data.
   const rows = rowPages.map(p => p.data as LspData);
   const reasons = [...new Set(rows.flatMap(lspReasons))];
-  if (rows.some(d => d.resolvedSymbol?.lineDeviation))
+  // Explicit T5 guard: Tree-sitter syntax or text fallback rows are never confirmed semantic LSP evidence.
+  if (rows.some(d => d.lsp?.level === 'syntax' || d.lsp?.level === 'text')) {
+    const fellBackReasons = rows
+      .map(d => d.lsp?.fellBackFrom?.reason)
+      .filter((r): r is string => typeof r === 'string' && r.length > 0);
+    const combined = [...new Set([...reasons, ...fellBackReasons])];
+    return { unanswered: combined.length ? combined : ['syntaxFallback'] };
+  }
+  if (rows.some(d => movedOutside(d.resolvedSymbol, span)))
     return { unanswered: [...reasons, 'movedSource'] };
   const partial = rows.some(d => d.isPartial) || reasons.length > 0;
   if (
@@ -118,24 +268,36 @@ function rawCallees(rowPages: ToolResult[], base: string): RawAnswer {
     (rows.some(
       d => d.errorCode || (d.isPartial && !d.partialReasons?.length)
     ) ||
-      reasons.length !== 1 ||
-      reasons[0] !== 'locationsWithheld')
+      reasons.some(r => !(r in KEEPS_FOUND)))
   ) {
     return { unanswered: reasons.length ? reasons : ['partial'] };
   }
-  // Past the check above, a partial answer's one reason is locationsWithheld.
+  // Past the check above, every reason of a partial answer keeps the locations it found (KEEPS_FOUND).
+  const incomplete = reasons.filter(r => KEEPS_FOUND[r] === 'incomplete');
   const callees: RawCallee[] = [];
+  let unreadable = false;
   for (const d of rows)
     for (const group of d.files ?? [])
-      for (const match of group.matches ?? [])
-        if (isNamedAt(match))
-          callees.push({
-            path: resolve(base, match.path ?? group.path),
-            symbolName: match.symbolName,
-            line: match.line,
-            sites: match.sites ?? [],
-          });
-  return { callees, withheld: partial };
+      for (const row of group.matches ?? []) {
+        const match = lspMatch(row);
+        if (!match || !isNamedAt(match)) {
+          unreadable = true;
+          continue;
+        }
+        callees.push({
+          path: resolve(base, match.path ?? group.path),
+          symbolName: match.symbolName,
+          line: match.line,
+          sites: match.sites ?? [],
+        });
+      }
+  return {
+    callees,
+    withheld: reasons.includes('locationsWithheld'),
+    unreadable,
+    level: rows.some(d => d.lsp?.level === 'ide') ? 'ide' : 'server',
+    ...(incomplete.length && { incomplete }),
+  };
 }
 
 // The definitions an answer named, placed on the graph's declarations by file, name and line.
@@ -176,15 +338,22 @@ function calleesOf(
   rowPages: ToolResult[],
   root: string,
   definitions: Definitions,
-  base: string
+  base: string,
+  span: { line: number; endLine?: number }
 ): CalleeAnswer {
-  const raw = rawCallees(rowPages, base);
+  const raw = rawCallees(rowPages, base, span);
   if ('unanswered' in raw) return raw;
-  return {
-    ...placeCallees(raw, root, definitions),
-    // Only a complete answer is kept: withheld locations depend on the read policy of the run.
-    ...(!raw.withheld && { raw: raw.callees }),
-  };
+  const placed = placeCallees(raw, root, definitions);
+  const gaps = [
+    ...(placed.unanswered ?? []),
+    ...(raw.incomplete ?? []),
+    ...(raw.unreadable ? ['unreadableCallee'] : []),
+  ];
+  if (gaps.length) return { ...placed, unanswered: gaps };
+  // Only complete CLI server answers can be reused under CLI server route cache keys (never IDE bridge answers).
+  return raw.withheld || raw.level === 'ide'
+    ? placed
+    : { ...placed, raw: raw.callees };
 }
 
 // The language a package manifest's own server reads (the languages lspSearch serves).
@@ -203,8 +372,10 @@ const MANIFEST_SOURCES: [string, RegExp][] = [
 export async function warmLanguageServers(
   root: string,
   chunkPaths: readonly string[],
-  files: readonly string[]
+  files: readonly string[],
+  signal?: AbortSignal
 ) {
+  if (signal?.aborted) return;
   const queries = MANIFEST_SOURCES.flatMap(([manifest, source]) => {
     const chunk = chunkPaths.find(p => existsSync(join(root, p, manifest)));
     if (chunk === undefined) return [];
@@ -215,7 +386,19 @@ export async function warmLanguageServers(
       : [];
   });
   if (queries.length)
-    await readResponse('lspSearch', { queries }).catch(() => undefined);
+    await readResponse(
+      'lspSearch',
+      { queries },
+      signal
+        ? {
+            run: (tool, input) =>
+              octocode([tool, '--json', JSON.stringify(input)], {
+                partial: true,
+                signal,
+              }),
+          }
+        : undefined
+    ).catch(() => undefined);
 }
 
 // Merge call sites for one definition across pages.
@@ -240,26 +423,41 @@ function addCallee(
 async function probeBatch(
   batch: Probe[],
   root: string,
-  definitions: Definitions
+  definitions: Definitions,
+  signal?: AbortSignal
 ) {
+  signal?.throwIfAborted();
   const base = await nativeWorkspaceRoot();
-  const first = await readResponse('lspSearch', {
-    queries: batch.map(x => ({
-      operation: 'callees',
-      path: join(root, x.file),
-      symbolName: x.name,
-      line: x.line,
-    })),
-  });
+  const run = signal
+    ? (tool: string, input: unknown) =>
+        octocode([tool, '--json', JSON.stringify(input)], {
+          partial: true,
+          signal,
+        })
+    : undefined;
+  const first = await readResponse(
+    'lspSearch',
+    {
+      queries: batch.map(x => ({
+        operation: 'callees',
+        path: join(root, x.file),
+        symbolName: x.name,
+        line: x.line,
+      })),
+    },
+    run ? { run } : undefined
+  );
   return Promise.all(
     batch.map(async (x, i): Promise<[Probe, CalleeAnswer]> => {
       const rows = (first.results ?? []).filter(r => r.index === i);
       const tail: ToolResult[] = [];
       for (const c of continuations({ results: rows }))
         tail.push(
-          ...(await pagedTool(c.tool, c.input)).flatMap(p => p.results ?? [])
+          ...(
+            await pagedTool(c.tool, c.input, run ? { run } : undefined)
+          ).flatMap(p => p.results ?? [])
         );
-      return [x, calleesOf([...rows, ...tail], root, definitions, base)];
+      return [x, calleesOf([...rows, ...tail], root, definitions, base, x)];
     })
   );
 }
@@ -292,6 +490,8 @@ interface LspStats {
   /** Declarations answered from the shared graph cache (graph-cache.ts) instead of a probe; counted in `resolved`. */
   cached: number;
   unanswered: UnansweredProbe[];
+  /** Languages whose probing stopped after the first batch failed systemically (see `systemicReason`). */
+  stopped: StoppedLanguage[];
   scope: string;
   total?: number;
 }
@@ -496,6 +696,24 @@ export interface LspOptions {
   cache?: ProbeCache | null;
 }
 
+// LSP was requested and some or all probes went unanswered: the saved coverage says so instead of staying silent.
+const LSP_COVERAGE = {
+  unanswered: ['unavailable', 'lspUnanswered'],
+  partial: ['partial', 'lspPartial'],
+} as const;
+
+function markCoverage(D: GraphData, stats: LspStats) {
+  if (stats.lsp !== 'unanswered' && stats.lsp !== 'partial') return;
+  const [lsp, reason] = LSP_COVERAGE[stats.lsp];
+  D.coverage.lsp = lsp;
+  for (const part of [D.coverage, D.snapshot]) {
+    part.isPartial = true;
+    part.partialReasons = [
+      ...new Set([...(part.partialReasons ?? []), reason]),
+    ];
+  }
+}
+
 export async function lspPhase(
   D: GraphData,
   {
@@ -525,6 +743,7 @@ export async function lspPhase(
     carried: 0,
     cached: 0,
     unanswered: [],
+    stopped: [],
     scope:
       mode === 'all'
         ? 'all callable declarations'
@@ -541,7 +760,7 @@ export async function lspPhase(
   const probe = [...symbols.values()].filter(
     (s): s is Probe =>
       isInteger(s.line) &&
-      ['function', 'method', 'constructor'].includes(s.kind) &&
+      isCallableKind(s.kind) &&
       (mode === 'all' ||
         hubs.has(s.file) ||
         cross.has(s.id) ||
@@ -580,7 +799,6 @@ export async function lspPhase(
     index.definitions.set(key, lines);
   }
   const size = batchSize;
-  const batches: Probe[][] = [];
   // Every probe's definition lines are indexed above.
   const unique = probe.filter(x => {
     if (index.definitions.get(keyOf(x.file, x.name))!.get(x.line) !== null)
@@ -599,8 +817,17 @@ export async function lspPhase(
     ? await cache.lookup(unique)
     : new Map<string, RawCallee[]>();
   const asked = unique.filter(x => !known.has(x.id));
-  for (let i = 0; i < asked.length; i += size)
-    batches.push(asked.slice(i, i + size));
+  // Batches never mix languages: one server answers each, and the first of a language decides whether to go on.
+  const languageOf = (x: Probe) =>
+    index.files.get(x.file)?.language ?? extname(x.file).slice(1);
+  const byLanguage = Map.groupBy(asked, languageOf);
+  const first: { language: string; batch: Probe[] }[] = [];
+  const rest: { language: string; batch: Probe[] }[] = [];
+  for (const [language, list] of byLanguage)
+    for (let i = 0; i < list.length; i += size)
+      (i ? rest : first).push({ language, batch: list.slice(i, i + size) });
+  const skippedProbes = () =>
+    stats.stopped.reduce((n, stop) => n + stop.skipped, 0);
   let sentUnanswered = 0;
   function publish(update: LspEvent['update'], added: CallEdge[]) {
     const { unanswered, ...counts } = stats;
@@ -620,7 +847,7 @@ export async function lspPhase(
     emit({
       type: 'progress',
       phase: 'lsp',
-      done: stats.probed + stats.cached + ambiguous,
+      done: stats.probed + stats.cached + ambiguous + skippedProbes(),
       total: probe.length,
     });
   }
@@ -628,65 +855,15 @@ export async function lspPhase(
     const r = applyCarried(D, carried, index, stats);
     publish(r.update, r.added);
   } else if (ambiguous && !known.size) publish([], []);
-  if (known.size) {
-    const update: LspEvent['update'] = [],
-      added: CallEdge[] = [];
-    for (const x of unique) {
-      const callees = known.get(x.id);
-      if (!callees) continue;
-      stats.cached++;
-      const answer = placeCallees(
-        { callees, withheld: false },
-        root,
-        index.definitions
-      );
-      if (answer.unanswered) {
-        stats.unanswered.push({
-          id: x.id,
-          file: x.file,
-          symbol: x.name,
-          line: x.line,
-          reasons: answer.unanswered,
-          ...(answer.ambiguous && { ambiguousDefinitions: answer.ambiguous }),
-        });
-        if (!answer.callees?.size) continue;
-        stats.partialWithMatches++;
-      } else {
-        stats.resolved++;
-        markProbed(D, index, x);
-      }
-      const r = applyCallees(D, x, answer, index, stats);
-      update.push(...r.update);
-      added.push(...r.added);
-    }
-    publish(update, added);
-  }
-  // Half the cores: the language server bounds throughput (measured on 3,516 Rust files: 154 s with 6 workers,
-  // 164 s with 12), and the rest stay for the server itself.
-  await pool(batches, Math.max(1, Math.floor(jobs / 2)), async batch => {
-    if (signal?.aborted) {
-      for (const x of batch)
-        stats.unanswered.push({
-          id: x.id,
-          file: x.file,
-          symbol: x.name,
-          line: x.line,
-          reasons: ['cancelled'],
-        });
-      publish([], []);
-      return;
-    }
-    const answers = await probeBatch(batch, root, index.definitions).catch(
-      (error: unknown) =>
-        batch.map((x): [Probe, CalleeAnswer] => [
-          x,
-          { unanswered: [`callFailed: ${errorMessage(error).split('\n')[0]}`] },
-        ])
-    );
+  function applyAnswers(
+    answers: Iterable<[Probe, CalleeAnswer]>,
+    cached: boolean
+  ) {
     const update: LspEvent['update'] = [],
       added: CallEdge[] = [];
     for (const [x, answer] of answers) {
-      stats.probed++;
+      if (cached) stats.cached++;
+      else stats.probed++;
       if (answer.withheld) stats.withheld++;
       if (answer.unanswered) {
         stats.unanswered.push({
@@ -709,13 +886,89 @@ export async function lspPhase(
       added.push(...r.added);
     }
     publish(update, added);
-  });
+  }
+  if (known.size) {
+    const answers: [Probe, CalleeAnswer][] = [];
+    for (const x of unique) {
+      const callees = known.get(x.id);
+      if (callees)
+        answers.push([
+          x,
+          placeCallees({ callees, withheld: false }, root, index.definitions),
+        ]);
+    }
+    applyAnswers(answers, true);
+  }
+  // Half the cores: the language server bounds throughput (measured on 3,516 Rust files: 154 s with 6 workers,
+  // 164 s with 12), and the rest stay for the server itself.
+  const halted = new Map<string, string>();
+  async function runBatch({
+    language,
+    batch,
+  }: {
+    language: string;
+    batch: Probe[];
+  }) {
+    const stoppedFor = halted.get(language);
+    if (signal?.aborted || stoppedFor) {
+      for (const x of batch)
+        stats.unanswered.push({
+          id: x.id,
+          file: x.file,
+          symbol: x.name,
+          line: x.line,
+          reasons: [stoppedFor ?? 'cancelled'],
+        });
+      if (stoppedFor)
+        stats.stopped.find(s => s.language === language)!.skipped +=
+          batch.length;
+      publish([], []);
+      return;
+    }
+    const answers = await probeBatch(
+      batch,
+      root,
+      index.definitions,
+      signal
+    ).catch((error: unknown) =>
+      batch.map((x): [Probe, CalleeAnswer] => [
+        x,
+        {
+          unanswered: [
+            signal?.aborted
+              ? 'cancelled'
+              : `callFailed: ${errorMessage(error).split('\n')[0]}`,
+          ],
+        },
+      ])
+    );
+    applyAnswers(answers, false);
+    if (!first.some(f => f.batch === batch)) return;
+    const reason = systemicReason(answers.map(([, a]) => a));
+    if (!reason) return;
+    halted.set(language, reason);
+    const action = SYSTEMIC[reason](language);
+    stats.stopped.push({ language, reason, skipped: 0, action });
+    emit({
+      type: 'note',
+      level: 'warn',
+      text: `LSP ${language}: ${reason} on every probe of the first batch; the rest of the language is not probed. To fix: ${action}`,
+    });
+  }
+  // Half the cores: the language server bounds throughput (measured on 3,516 Rust files: 154 s with 6 workers,
+  // 164 s with 12), and the rest stay for the server itself. First batches run first, so a language that fails
+  // systemically is known before its remaining batches start.
+  const workers = Math.max(1, Math.floor(jobs / 2));
+  await pool(first, workers, runBatch);
+  await pool(rest, workers, runBatch);
   await cache?.flush();
   D.coverage.calls = D.calls.length;
-  if (stats.probed + stats.cached < unique.length) stats.lsp = 'cancelled';
+  if (stats.probed + stats.cached + skippedProbes() < unique.length)
+    stats.lsp = 'cancelled';
   else if (!stats.unanswered.length) stats.lsp = 'ok';
   else
     stats.lsp =
       stats.resolved || stats.partialWithMatches ? 'partial' : 'unanswered';
+  markCoverage(D, stats);
   return { mode: 'both', ...stats };
 }

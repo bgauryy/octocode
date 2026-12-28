@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn snapshots_bind_corpus_and_response_budget_and_offer_fresh_restart() {
+fn snapshots_bind_corpus_continue_at_any_window_and_offer_fresh_restart() {
     for operation in ["files", "tree"] {
         let root = Fixture::new();
         for n in 0..8 {
@@ -15,8 +15,12 @@ fn snapshots_bind_corpus_and_response_budget_and_offer_fresh_restart() {
         let second = run_budget(&root.0, next.clone(), 1).expect("same snapshot");
         assert_eq!(second["pagination"]["offset"], 1, "{second}");
         assert!(second.get("errorCode").is_none(), "{second}");
-        let resized = run_budget(&root.0, next.clone(), 5000).expect("different cut");
-        assert_eq!(resized["errorCode"], "staleSnapshot", "{resized}");
+        // A continuation read at another window starts at its row offset
+        // and fills that window: the rest of the listing, once.
+        let resized = run_budget(&root.0, next.clone(), 5000).expect("another window");
+        assert!(resized.get("errorCode").is_none(), "{resized}");
+        assert_eq!(resized["pagination"]["offset"], 1, "{resized}");
+        assert_eq!(listed(&resized).len(), 7, "{resized}");
         root.write("sub/f7.rs", "changed\nsource\nmetadata\n");
         let stale = run_budget(&root.0, next, 1).expect("changed source");
         assert_eq!(stale["errorCode"], "staleSnapshot", "{stale}");

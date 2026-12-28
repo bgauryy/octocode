@@ -1,6 +1,7 @@
 use super::super::ValidationIssue;
 use super::{
     render_selector, selector_literals, selectors_accept, sibling_selector_values, sibling_switch,
+    sibling_switches,
 };
 use serde_json::Value;
 
@@ -14,10 +15,11 @@ pub(super) fn branch_object<'a>(root: &'a Value, branch: &'a Value) -> &'a Value
 /// When the query's own selector picks another branch, record the selector
 /// values that admit the field (`siblingRequires`), and, when one value
 /// does in every declaring branch, that switch (`siblingSwitch`:
-/// `{"operation":"search"}`), which an example applies. A nested key counts
-/// only where a sibling declares it at the same path (`filters.language` of
-/// a search, refused by a list): a nested one that merely shares a branch
-/// field's name (`filters.owner`) is not that field.
+/// `{"operation":"search"}`), which an example applies, and every set of
+/// values that admits it (`siblingSwitches`), which a refusal tries. A nested
+/// key counts only where a sibling declares it at the same path
+/// (`filters.language` of a search, refused by a list): a nested one that
+/// merely shares a branch field's name (`filters.owner`) is not that field.
 pub(super) fn annotate_sibling_branch_fields(
     issues: &mut [ValidationIssue],
     root: &Value,
@@ -60,6 +62,10 @@ pub(super) fn annotate_sibling_branch_fields(
             schema.insert("siblingRequires".into(), Value::Array(requires));
         } else if let Some(requires) = sibling_selector_values(root, &declaring, value, field) {
             schema.insert("siblingRequires".into(), Value::Array(requires));
+            schema.insert(
+                "siblingSwitches".into(),
+                sibling_switches(root, &declaring, value, field),
+            );
             if let Some(switch) = sibling_switch(root, &declaring, value, field) {
                 schema.insert("siblingSwitch".into(), switch);
             }
@@ -154,7 +160,7 @@ pub(super) fn name_forms(
 }
 
 /// The required fields each declaring branch still lacks, one alternative per
-/// branch (`pattern or rule` for an astSearch match field), so the projector
+/// branch (`pattern or rule` for a structureSearch match field), so the projector
 /// names every form that accepts the field, not only the first.
 pub(super) fn sibling_missing_fields(
     root: &Value,

@@ -1,7 +1,7 @@
 //! A hit's read is bounded by what the scan accepts, and disclosed when it is not read.
 use super::*;
+use crate::gh_shared::test_support::{fixture_context, one_shot_provider};
 use octocode_github::{ContentRequest, ProviderErrorKind};
-use octocode_tools_shared::gh_shared::test_support::{fixture_context, one_shot_provider};
 use std::time::Duration;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -60,20 +60,16 @@ async fn an_oversize_hit_is_refused_during_the_read_and_the_rest_resolve() {
         "b",
         "0123456789abcdef0123456789abcdef01234567",
         &["big.txt".to_owned(), "small.txt".to_owned()],
-        &Listing {
-            keywords: &["needle".to_owned()],
-            goal: "",
-            window: Window::default(),
-        },
+        &Listing::new(&["needle".to_owned()], &[], "", Window::default()),
         &context,
         &Passthrough,
         &|_| false,
     )
     .await
     .expect("resolved");
-    assert_eq!(hits[0], FileHits::Oversized);
+    assert_eq!(*hits[0], FileHits::Oversized);
     assert!(
-        matches!(hits[1], FileHits::Lines { total: 1, .. }),
+        matches!(*hits[1], FileHits::Lines { total: 1, .. }),
         "{:?}",
         hits[1]
     );

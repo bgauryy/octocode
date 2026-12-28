@@ -30,7 +30,8 @@ pub(crate) fn canonical_repository(link: &str) -> Option<String> {
     .into_iter()
     .find(|(prefix, _)| lower.starts_with(prefix));
     let https = if let Some((prefix, host)) = shorthand {
-        format!("https://{host}/{}", &link[prefix.len()..])
+        let tail = link.get(prefix.len()..).unwrap_or_default();
+        format!("https://{host}/{tail}")
     } else if let Some((scheme, rest)) = link.split_once("://") {
         match scheme.to_ascii_lowercase().as_str() {
             "http" | "https" => link.to_owned(),

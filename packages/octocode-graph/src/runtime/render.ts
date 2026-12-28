@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { flags } from './lib.ts';
 import { computeMetrics } from './metrics.ts';
+import { rankedCommunities } from './community-ranking.ts';
 import { resolveModel } from './model.ts';
 import { graphCli, graphCommand, shellArg } from './invocation.ts';
 import { workspaceNote } from './workspace-scope.ts';
@@ -28,7 +29,7 @@ const top = (
   key: 'pagerank' | 'betweenness' | 'inWeight',
   n: number
 ) =>
-  [...D.files]
+  D.files
     .toSorted((a, b) => metricsOf(b)[key] - metricsOf(a)[key])
     .slice(0, n)
     .map(f => `${f.id} ${metricsOf(f)[key]}`)
@@ -53,23 +54,13 @@ function unansweredNote(cs: CallStats) {
   const partial = cs.partialWithMatches
     ? `, ${cs.partialWithMatches} with confirmed matches`
     : '';
-  return `${withheld}; ${list.length} probes incomplete (${why})${partial}${hint}`;
-}
-
-// Communities (size > 1) ranked by the PageRank their members hold: label, size, summed PageRank, top member.
-function rankedCommunities(D: MeasuredGraph) {
-  const rank = new Map(D.files.map(f => [f.id, f.metrics?.pagerank ?? 0]));
-  const of = (m: string) => rank.get(m) ?? 0;
-  return D.metrics.communities
-    .filter(c => c.size > 1)
-    .map(c => {
-      const lead = c.members.reduce(
-        (a, m) => (of(m) > of(a) ? m : a),
-        c.members[0]
-      );
-      return { ...c, pagerank: c.members.reduce((s, m) => s + of(m), 0), lead };
-    })
-    .toSorted((a, b) => b.pagerank - a.pagerank);
+  const stopped = (cs.stopped ?? [])
+    .map(
+      x =>
+        `; ${x.language} probing stopped after its first batch (${x.reason}), ${x.skipped} probes skipped: ${x.action}`
+    )
+    .join('');
+  return `${withheld}; ${list.length} probes incomplete (${why})${partial}${hint}${stopped}`;
 }
 
 const communityLine = (c: Community & { pagerank: number; lead: string }) =>
@@ -97,6 +88,12 @@ function partialLines(D: GraphData) {
     ? `; chunks not built: ${missing.join(', ')}`
     : '';
   return [
+    ...(coverage.scopes
+      ? [`Selected directories: ${coverage.scopes.join(', ')}`]
+      : []),
+    ...(coverage.maxDepth !== undefined
+      ? [`Max depth: ${coverage.maxDepth}`]
+      : []),
     `COVERAGE PARTIAL: ${why}${chunks}. Counts and metrics cover observed evidence. Details: data.json coverage.partialChunks, coverage.notBuilt and snapshot.partialReasons.`,
   ];
 }
@@ -121,6 +118,7 @@ function linkLines(D: MeasuredGraph) {
 }
 
 function factLines(D: MeasuredGraph, n: number) {
+  const ranks = new Map(D.files.map(f => [f.id, f.metrics?.pagerank ?? 0]));
   const C = D.coverage,
     M = D.metrics,
     s = M.stats,
@@ -132,7 +130,13 @@ function factLines(D: MeasuredGraph, n: number) {
     ...(C.workspaceExternals ?? []).map(w => `SCOPE ${workspaceNote(w)}`),
     ...partialLines(D),
     `GRAPH ${s.nodes} nodes, ${s.edges} weighted production edges, total weight ${s.weight}; depth 0-${s.maxDepth}; max k-core ${s.maxCore}; modularity ${s.modularity} over ${s.communities} communities (+${s.isolated} isolated files)`,
-    `COMMUNITIES by summed PageRank: ${rankedCommunities(D).slice(0, n).map(communityLine).join('; ')}`,
+    `COMMUNITIES by summed PageRank: ${rankedCommunities(
+      M.communities,
+      id => ranks.get(id) ?? 0
+    )
+      .slice(0, n)
+      .map(communityLine)
+      .join('; ')}`,
     `PAGERANK (weighted, importance flows to dependencies): ${top(D, 'pagerank', n)}`,
     `BETWEENNESS (bridges on shortest dependency paths): ${top(D, 'betweenness', n)}`,
     `IN-WEIGHT (imports + evidence-weighted calls received): ${top(D, 'inWeight', n)}`,
@@ -149,7 +153,7 @@ function factLines(D: MeasuredGraph, n: number) {
       .join('; ')}`,
     `FILES checked on disk: ${v ? `${v.ok}/${v.checked} match (${v.stale} stale, ${v.missing} missing, ${v.lines} with lines outside the file${v.unverified ? `, ${v.unverified} freshness unverified` : ''})` : 'not checked'}`,
     ...linkLines(D),
-    `CALLS ${cs?.lsp === 'ok' || cs?.lsp === 'partial' ? `cross-checked by LSP: ${cs.both} both, ${cs.graphOnly} graph only, ${cs.lspOnly} LSP only${unansweredNote(cs)}` : `graph only (${cs?.lsp ?? 'off'})`}`,
+    `CALLS ${cs?.lsp === 'ok' || cs?.lsp === 'partial' ? `cross-checked by LSP: ${cs.both} both, ${cs.graphOnly} graph only, ${cs.lspOnly} LSP only${unansweredNote(cs)}` : `graph only (${cs?.lsp ?? 'off'})${cs?.lsp === 'unanswered' ? unansweredNote(cs) : ''}`}`,
   ];
 }
 
@@ -208,12 +212,13 @@ export function writeBrief(
 export async function main() {
   if (process.argv.includes('--help')) {
     process.stdout.write(`${usage()}\n`);
-    process.exit(0);
+    return;
   }
   const f = flags(process.argv.slice(2), { data: '', model: '' });
   if (!f.data) {
     process.stderr.write(`${usage()}\n`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   const dataPath = resolve(f.data);
   const out = dirname(dataPath);

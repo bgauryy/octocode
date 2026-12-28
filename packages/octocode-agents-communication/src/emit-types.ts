@@ -15,6 +15,8 @@ export function emitDeclarations(out: string): void {
   const declarations = join(out, 'types');
   rmSync(declarations, { recursive: true, force: true });
   execFileSync(process.execPath, [createRequire(import.meta.url).resolve('typescript/bin/tsc'), '-p', join(root, 'tsconfig.types.json'), '--outDir', declarations], { cwd: root, stdio: 'inherit' });
+  // Bundled @octocodeai/mcp-to-cli is private and omitted from public entry signatures; strip its emitted declarations.
+  rmSync(join(declarations, 'mcp-to-cli'), { recursive: true, force: true });
   for (const [name, source] of Object.entries(libraryEntries())) {
     const stub = join(out, `${name}.d.ts`);
     mkdirSync(dirname(stub), { recursive: true });

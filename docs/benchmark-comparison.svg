@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 900" width="900" height="900" role="img" font-family="Arial, Helvetica, sans-serif">
+<title>Octocode v20 benchmark</title><desc>The first chart counts tool reply tokens. The second counts all uncached input in separate research sessions. Bars start at zero. Two panels judged the same v20 answers.</desc>
+<defs>
+<linearGradient id="v20"><stop stop-color="#12cbbf"/><stop offset="1" stop-color="#67f6c4"/></linearGradient>
+<linearGradient id="v19"><stop stop-color="#8778ff"/><stop offset="1" stop-color="#c0a9ff"/></linearGradient>
+<linearGradient id="gh"><stop stop-color="#ff9553"/><stop offset="1" stop-color="#ffca63"/></linearGradient>
+<linearGradient id="cached"><stop stop-color="#3488fe"/><stop offset="1" stop-color="#70ceff"/></linearGradient>
+<linearGradient id="night" x2="1" y2="1"><stop stop-color="#112640"/><stop offset=".5" stop-color="#0c172e"/><stop offset="1" stop-color="#191638"/></linearGradient>
+</defs>
+<rect x="0" y="0" width="900" height="900" rx="24" fill="url(#night)"/>
+<rect x="37" y="45" width="9" height="14" rx="3" fill="#67f6c4"/>
+<rect x="50" y="35" width="9" height="24" rx="3" fill="#67f6c4"/>
+<rect x="63" y="25" width="9" height="34" rx="3" fill="#67f6c4"/>
+<text x="90" y="54" font-size="30" fill="#f6f8ff" font-weight="700" text-anchor="start">Octocode v20 benchmark</text>
+<text x="864" y="52" font-size="19" fill="#bdcbe2" font-weight="500" text-anchor="end">28 Dec   /   v20 e9d981b1d2e2</text>
+<rect x="36" y="82" width="828" height="1" rx="0" fill="#31415e"/>
+<text x="36" y="160" font-size="68" fill="#67f6c4" font-weight="700" text-anchor="start">58.1%</text>
+<text x="270" y="133" font-size="35" fill="#f6f8ff" font-weight="600" text-anchor="start">fewer reply tokens</text>
+<text x="271" y="165" font-size="25" fill="#bdcbe2" font-weight="500" text-anchor="start">across 11 workflows vs v19</text>
+<text x="701" y="209" font-size="21" fill="#bdcbe2" font-weight="600" text-anchor="end">Tokens</text>
+<text x="864" y="209" font-size="21" fill="#bdcbe2" font-weight="600" text-anchor="end">Calls</text>
+<text x="36" y="245" font-size="25" fill="#67f6c4" font-weight="700" text-anchor="start">Octocode v20</text>
+<rect x="217" y="225" width="340" height="23" rx="7.666666666666667" fill="#263755"/><rect x="217" y="225" width="142.34" height="23" rx="7.666666666666667" fill="url(#v20)"/>
+<text x="701" y="245" font-size="26" fill="#f6f8ff" font-weight="600" text-anchor="end">19,196</text>
+<text x="864" y="245" font-size="24" fill="#bdcbe2" font-weight="600" text-anchor="end">39</text>
+<text x="36" y="304" font-size="25" fill="#c0a9ff" font-weight="700" text-anchor="start">Octocode v19</text>
+<rect x="217" y="284" width="340" height="23" rx="7.666666666666667" fill="#263755"/><rect x="217" y="284" width="340" height="23" rx="7.666666666666667" fill="url(#v19)"/>
+<text x="701" y="304" font-size="26" fill="#f6f8ff" font-weight="600" text-anchor="end">45,851</text>
+<text x="864" y="304" font-size="24" fill="#bdcbe2" font-weight="600" text-anchor="end">42</text>
+<rect x="36" y="334" width="828" height="1" rx="0" fill="#31415e"/>
+<text x="36" y="385" font-size="33" fill="#f6f8ff" font-weight="600" text-anchor="start">30 GitHub questions</text>
+<text x="864" y="383" font-size="22" fill="#67f6c4" font-weight="600" text-anchor="end">13.1% less uncached input vs GitHub CLI</text>
+<text x="36" y="432" font-size="22" fill="#bdcbe2" font-weight="600" text-anchor="start">Uncached input</text>
+<text x="701" y="432" font-size="21" fill="#bdcbe2" font-weight="600" text-anchor="end">Tokens</text>
+<text x="864" y="432" font-size="21" fill="#bdcbe2" font-weight="600" text-anchor="end">Time</text>
+<text x="36" y="471" font-size="25" fill="#67f6c4" font-weight="700" text-anchor="start">Octocode v20</text>
+<rect x="217" y="451" width="340" height="23" rx="7.666666666666667" fill="#263755"/><rect x="217" y="451" width="260.96" height="23" rx="7.666666666666667" fill="url(#v20)"/>
+<text x="701" y="471" font-size="26" fill="#f6f8ff" font-weight="600" text-anchor="end">677,607</text>
+<text x="864" y="471" font-size="24" fill="#bdcbe2" font-weight="600" text-anchor="end">44m 13s</text>
+<text x="36" y="530" font-size="25" fill="#c0a9ff" font-weight="700" text-anchor="start">Octocode v19</text>
+<rect x="217" y="510" width="340" height="23" rx="7.666666666666667" fill="#263755"/><rect x="217" y="510" width="340" height="23" rx="7.666666666666667" fill="url(#v19)"/>
+<text x="701" y="530" font-size="26" fill="#f6f8ff" font-weight="600" text-anchor="end">882,840</text>
+<text x="864" y="530" font-size="24" fill="#bdcbe2" font-weight="600" text-anchor="end">45m 03s</text>
+<text x="36" y="589" font-size="25" fill="#ffca63" font-weight="700" text-anchor="start">GitHub CLI</text>
+<rect x="217" y="569" width="340" height="23" rx="7.666666666666667" fill="#263755"/><rect x="217" y="569" width="300.31" height="23" rx="7.666666666666667" fill="url(#gh)"/>
+<text x="701" y="589" font-size="26" fill="#f6f8ff" font-weight="600" text-anchor="end">779,779</text>
+<text x="864" y="589" font-size="24" fill="#bdcbe2" font-weight="600" text-anchor="end">44m 22s</text>
+<rect x="20" y="618" width="860" height="194" rx="17" fill="#1c2945"/>
+<text x="40" y="661" font-size="27" fill="#f6f8ff" font-weight="600" text-anchor="start">Answer quality</text>
+<text x="575" y="661" font-size="22" fill="#bdcbe2" font-weight="600" text-anchor="end">Baseline</text>
+<text x="837" y="661" font-size="22" fill="#67f6c4" font-weight="600" text-anchor="end">Octocode v20</text>
+<text x="40" y="719" font-size="25" fill="#c0a9ff" font-weight="600" text-anchor="start">vs Octocode v19</text>
+<text x="575" y="719" font-size="26" fill="#f6f8ff" font-weight="600" text-anchor="end">9.9 / 10</text>
+<text x="837" y="719" font-size="26" fill="#67f6c4" font-weight="600" text-anchor="end">9.9 / 10</text>
+<text x="40" y="778" font-size="25" fill="#ffca63" font-weight="600" text-anchor="start">vs GitHub CLI</text>
+<text x="575" y="778" font-size="26" fill="#f6f8ff" font-weight="600" text-anchor="end">9.9 / 10</text>
+<text x="837" y="778" font-size="26" fill="#67f6c4" font-weight="600" text-anchor="end">9.9 / 10</text>
+<text x="36" y="849" font-size="22" fill="#bdcbe2" font-weight="500" text-anchor="start">One session per setup. Excluding Q26, the largest token saving,</text>
+<text x="36" y="878" font-size="22" fill="#bdcbe2" font-weight="500" text-anchor="start">v20 used 7.5% more uncached input than GitHub CLI.</text>
+</svg>

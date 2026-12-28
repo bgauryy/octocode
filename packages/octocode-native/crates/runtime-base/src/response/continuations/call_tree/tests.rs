@@ -167,7 +167,7 @@ fn calls_are_found_only_at_declared_positions() {
             "metadata": call("localFetch")
         }}],
         "files": [{"metadata": call("localFetch")}],
-        "tree": {"lead": {"kind":"note"}, "children": [{"lead": call("astSearch"), "children": []}]},
+        "tree": {"lead": {"kind":"note"}, "children": [{"lead": call("structureSearch"), "children": []}]},
         "undeclared": call("localFetch")
     });
     let mut tree = CallTree::compile(&schema);

@@ -7,7 +7,9 @@ macro_rules! each {
         variant_field!($query, each [
             GhGetFileContentQuery::Content0, GhGetFileContentQuery::ContentRanges,
             GhGetFileContentQuery::ContentMatchString, GhGetFileContentQuery::Compact3,
-            GhGetFileContentQuery::CompactRanges, GhGetFileContentQuery::Symbols,
+            GhGetFileContentQuery::CompactRanges, GhGetFileContentQuery::CompactMatchString,
+            GhGetFileContentQuery::Auto6, GhGetFileContentQuery::AutoRanges, GhGetFileContentQuery::AutoMatchString,
+            GhGetFileContentQuery::Symbols,
         ] $q => $body)
     };
 }
@@ -33,9 +35,14 @@ pub(super) fn set_path(
     path: &str,
 ) -> Result<(), octocode_github::ProviderError> {
     each!(q, v, {
-        v.path = path
-            .parse()
-            .map_err(octocode_tools_shared::source_view::local_query::decode_display)?;
+        v.path = path.parse().map_err(decode_display)?;
         Ok(())
     })
+}
+
+pub(super) fn decode_display(error: impl std::fmt::Display) -> octocode_github::ProviderError {
+    octocode_github::ProviderError::new(
+        octocode_github::ProviderErrorKind::Decode,
+        error.to_string(),
+    )
 }

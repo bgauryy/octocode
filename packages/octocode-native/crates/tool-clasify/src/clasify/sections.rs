@@ -1,13 +1,19 @@
 //! Bounded assessment over a frozen resource/section/question plan.
 use super::Row;
+use crate::judgment::stats::ClassificationUsage;
+use crate::judgment::{ClassificationError, LongContext};
+use crate::source_capture::SourceReader;
 use octocode_contract_types::ErrorCode;
+use octocode_providers::classification::gate::GateLease;
 use octocode_runtime_base::execution::ExecutionContext;
-use octocode_runtime_base::providers::classification::gate::GateLease;
-use octocode_tools_shared::judgment::stats::ClassificationUsage;
-use octocode_tools_shared::judgment::{ClassificationError, LongContext, RequestCap};
-use octocode_tools_shared::source_capture::SourceReader;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+/// A sections plan applies the allowance independently on each page.
+/// Use the same description when pricing the plan and when judging it.
+pub(super) fn page_bound(max: u64) -> String {
+    format!("maxRequests ({max}) holds each page, not the walk")
+}
 
 mod assess;
 mod budget;
@@ -17,6 +23,7 @@ pub mod store;
 
 use assess::assess_and_save;
 pub(super) use budget::Budget;
+pub(super) use emit::answered_cell;
 use emit::terminal_saved;
 #[cfg(any(test, feature = "test-support"))]
 pub use store::PLAN_RETENTION;
@@ -303,7 +310,6 @@ pub(super) fn run(
             context,
             octocode_engine::memory::MEMORY.limit(),
             &shared.captures,
-            capture::Grain::Plan,
         )?
     };
     let mut disclosures = json!({});
@@ -317,19 +323,10 @@ pub(super) fn run(
     {
         session.source_disclosures = Some(disclosures);
     }
-    // Without maxRequests a plan sends one request per resource it names;
-    // sections past that are a price nobody accepted, so nothing is sent.
-    let named = input["resources"]
-        .as_object()
-        .map_or(0, serde_json::Map::len);
-    if row.max_requests.is_none() {
-        let plan = assess::plan_of(&session, &assess::pending(&session), dispatcher);
-        let named = u64::try_from(named).unwrap_or(u64::MAX);
-        if let Err(over) = super::admission::admit(None, plan, named, evaluator.retry_room()) {
-            return Ok(Outcome {
-                output: super::reply::over_budget(row, &over, runtime.can_resume),
-            });
-        }
+    if let Some(over) = unaccepted_price(row, input, &session, dispatcher) {
+        return Ok(Outcome {
+            output: super::reply::over_budget(row, &over, runtime.can_resume),
+        });
     }
     session.max_requests = row.max_requests;
     session.github_identity = dispatcher.retained_github_identity(context)?;
@@ -342,6 +339,80 @@ pub(super) fn run(
     let key = runtime.sessions.key(&runtime.access, &session.id);
     let _process_lock = runtime.sessions.transaction_lock(&key, context)?;
     assess_and_save(&mut session, 0, dispatcher, context, runtime, shared, gate)
+}
+
+/// Without `maxRequests` a plan sends one request per resource it names;
+/// sections past that are a price nobody accepted, so nothing is sent.
+fn unaccepted_price(
+    row: &Row,
+    input: &Value,
+    session: &Session,
+    dispatcher: &dyn SourceReader,
+) -> Option<Box<super::reply::OverBudget>> {
+    if row.max_requests.is_some() {
+        return None;
+    }
+    let named = input["resources"]
+        .as_object()
+        .map_or(0, serde_json::Map::len);
+    let plan = assess::plan_of(session, &assess::pending(session), dispatcher);
+    let named = u64::try_from(named).unwrap_or(u64::MAX);
+    super::admission::admit(None, plan, named, dispatcher.evaluator().retry_room()).err()
+}
+
+/// What a fresh row's first page sends, planned over its sources' text with
+/// nothing sent or saved.
+pub(super) struct FirstPage {
+    pub price: super::reply::Price,
+    /// The sections that price judges, of the plan's `sections`.
+    pub judged: usize,
+    pub sections: usize,
+    /// Every section as it is sent.
+    pub states: Vec<Value>,
+    pub notices: Vec<String>,
+}
+
+/// [`FirstPage`] of `row`, as [`run`] would start it: the whole plan's price
+/// when the live row refuses it. `None` when no source holds a section.
+pub(super) fn first_page(
+    row: &Row,
+    input: &Value,
+    dispatcher: &dyn SourceReader,
+    context: &ExecutionContext,
+) -> Result<Option<FirstPage>, ClassificationError> {
+    let budget = Budget::new(dispatcher.limits().selection);
+    let (mut session, notices, _) = capture::create(
+        row,
+        input,
+        dispatcher,
+        context,
+        octocode_engine::memory::MEMORY.limit(),
+        &budget.captures,
+    )?;
+    let sections = assess::pending(&session).len();
+    if sections == 0 {
+        return Ok(None);
+    }
+    let (judged, price) = match unaccepted_price(row, input, &session, dispatcher) {
+        Some(over) => (sections, over.price),
+        None => {
+            session.max_requests = row.max_requests;
+            assess::first_batch(&session, &budget, dispatcher)
+        }
+    };
+    let states = session
+        .resources
+        .iter()
+        .flat_map(|resource| &resource.units)
+        .map(|unit| unit.state.clone())
+        .collect();
+    Ok(Some(FirstPage {
+        price,
+        judged,
+        sections,
+        states,
+        notices,
+    }))
 }
 
 /// Replaying a saved evaluation spends nothing and keeps its evidence,
@@ -434,7 +505,7 @@ fn withheld_saved_source(
         .filter(|source| source["tool"] == octocode_runtime_base::id::ToolId::GhGetFileContent.as_str())
         .find_map(|source| {
             let withheld =
-                octocode_tools_shared::source_capture::withheld_github_source(&source["query"], reads)?;
+                crate::source_capture::withheld_github_source(&source["query"], reads)?;
             Some(ClassificationError {
                 message: format!(
                     "The saved plan holds sections of '{}', which classification withholds by its name: no further section was sent, and the plan was dropped.",
@@ -443,273 +514,6 @@ fn withheld_saved_source(
                 ..withheld
             })
         })
-}
-
-/// One judged section of a source judged whole: its target lines and each
-/// question's outcome, in question order (`None`: not assessed).
-pub(super) struct JudgedSection {
-    /// Where the section sits in the source: its lines and bytes.
-    pub target: Value,
-    pub cells: Vec<Option<Value>>,
-}
-
-impl JudgedSection {
-    /// The section's target lines.
-    pub(super) fn lines(&self) -> &Value {
-        &self.target["lines"]
-    }
-}
-
-/// A source judged whole in sections within one call.
-pub(super) struct Whole {
-    /// The resource row a `sections` call shows for it: status, sourceDigest.
-    pub metadata: Value,
-    /// What a read of the judged source is pinned to ([`Resource::pin`]).
-    pub pin: Option<String>,
-    pub sections: Vec<JudgedSection>,
-    pub usage: ClassificationUsage,
-    pub model: Option<String>,
-}
-
-/// A source judged whole that failed after some of its requests were
-/// billed: what those requests cost, and, when its sections were not
-/// admitted, how many it planned (none of them was sent).
-pub(super) struct WholeFailed {
-    pub usage: ClassificationUsage,
-    pub unadmitted: Option<u64>,
-}
-
-/// Judge one `source` whole in sections: each section alone, with every
-/// question, fills one request of the provider's window
-/// ([`octocode_tools_shared::judgment::Evaluator::request_fit`]), and every section is
-/// judged concurrently under the call's gate and deadline. While no answer
-/// here has reported what a token costs, the first section is judged alone
-/// at one byte per token and the rest are planned at what it taught. A
-/// section the window still refuses is planned again at most half its size,
-/// until the window takes it or the questions alone would fill it. Nothing
-/// is kept: the caller combines the sections into one answer per question.
-/// The sections are the row's own expansion: they are judged only when
-/// `admits` takes their count, every send counted against `cap`; otherwise
-/// none is sent, and the failure names their count.
-pub(super) fn whole(
-    row: &Row,
-    source: &Value,
-    dispatcher: &dyn SourceReader,
-    context: &ExecutionContext,
-    gate: &GateLease,
-    cap: Option<&RequestCap>,
-    admits: &dyn Fn(u64) -> bool,
-) -> Result<Whole, Box<WholeFailed>> {
-    let mut usage = ClassificationUsage::default();
-    let mut unadmitted = None;
-    let bounds = Bounds {
-        cap,
-        admits,
-        unadmitted: &mut unadmitted,
-    };
-    whole_billed(row, source, dispatcher, context, gate, bounds, &mut usage).map_err(|_| {
-        Box::new(WholeFailed {
-            usage: std::mem::take(&mut usage),
-            unadmitted,
-        })
-    })
-}
-
-/// What bounds a source's sections ([`whole`]).
-struct Bounds<'a> {
-    cap: Option<&'a RequestCap>,
-    admits: &'a dyn Fn(u64) -> bool,
-    unadmitted: &'a mut Option<u64>,
-}
-
-/// [`whole`], adding every request it bills to `usage` even when it fails.
-fn whole_billed(
-    row: &Row,
-    source: &Value,
-    dispatcher: &dyn SourceReader,
-    context: &ExecutionContext,
-    gate: &GateLease,
-    bounds: Bounds<'_>,
-    usage: &mut ClassificationUsage,
-) -> Result<Whole, ClassificationError> {
-    let questions = row
-        .keys
-        .iter()
-        .cloned()
-        .zip(row.questions.iter().cloned())
-        .collect::<serde_json::Map<_, _>>();
-    let input = json!({"resources":{"source":source},"questions":questions});
-    let long = LongContext::from_field(row.long_context) == LongContext::Always;
-    let fit = || {
-        dispatcher
-            .evaluator()
-            .request_fit(row.model.as_deref(), long)
-    };
-    let pool = capture::Pool::default();
-    let plan = |bytes, span| {
-        capture::create(
-            row,
-            &input,
-            dispatcher,
-            context,
-            octocode_engine::memory::MEMORY.limit(),
-            &pool,
-            capture::Grain::Request { bytes, span },
-        )
-        .map(|(session, _, _)| session)
-    };
-    let first = fit();
-    let mut session = plan(first.bytes, 0..usize::MAX)?;
-    let Some((metadata, pin)) = session
-        .resources
-        .first()
-        .map(|resource| (resource.metadata.clone(), resource.pin().map(str::to_owned)))
-    else {
-        return Err(unavailable("The source named no resource to judge."));
-    };
-    let sections = u64::try_from(session.resources[0].units.len()).unwrap_or(u64::MAX);
-    if !(bounds.admits)(sections) {
-        *bounds.unadmitted = Some(sections);
-        return Err(unavailable(
-            "The source's sections were not admitted; none was sent.",
-        ));
-    }
-    let cap = bounds.cap;
-    let mut judged = Vec::new();
-    let mut planned_at = first.bytes;
-    if !first.learned && session.resources[0].units.len() > 1 {
-        judge_pending(&mut session, 1, dispatcher, context, gate, cap, usage);
-        let next = fit();
-        if next.bytes > first.bytes {
-            let probe = session.resources[0].units.remove(0);
-            let rest = target_bytes(&probe).end..usize::MAX;
-            judged.push(probe);
-            let resolved = session.resolved_model.take();
-            session = plan(next.bytes, rest)?;
-            session.resolved_model = resolved;
-            planned_at = next.bytes;
-        }
-    }
-    loop {
-        judge_pending(
-            &mut session,
-            usize::MAX,
-            dispatcher,
-            context,
-            gate,
-            cap,
-            usage,
-        );
-        let units = session
-            .resources
-            .first_mut()
-            .map(|resource| std::mem::take(&mut resource.units))
-            .unwrap_or_default();
-        let (refused, kept): (Vec<Unit>, Vec<Unit>) = units.into_iter().partition(refused);
-        judged.extend(kept);
-        // A refused section was denser than what the fit learned: it is
-        // split at most half the size it was sent at, so the refusals end.
-        let next = fit().bytes.min(planned_at / 2);
-        if refused.is_empty() {
-            break;
-        }
-        let mut again = Vec::new();
-        for unit in refused {
-            match plan(next, target_bytes(&unit)) {
-                Ok(replanned) => again.extend(
-                    replanned
-                        .resources
-                        .into_iter()
-                        .flat_map(|resource| resource.units),
-                ),
-                // Too small to hold the questions: the refusal stands.
-                Err(_) => judged.push(unit),
-            }
-        }
-        if again.is_empty() {
-            break;
-        }
-        if let Some(resource) = session.resources.first_mut() {
-            resource.units = again;
-        }
-        planned_at = next;
-    }
-    judged.sort_by_key(|unit| target_bytes(unit).start);
-    Ok(Whole {
-        metadata,
-        pin,
-        sections: judged
-            .into_iter()
-            .map(|unit| JudgedSection {
-                target: unit.metadata["target"].clone(),
-                cells: unit.cells,
-            })
-            .collect(),
-        usage: std::mem::take(usage),
-        model: session.resolved_model,
-    })
-}
-
-/// The source bytes a unit's target covers.
-fn target_bytes(unit: &Unit) -> std::ops::Range<usize> {
-    let [start, end] = unit.source_target;
-    start..end
-}
-
-/// Whether the provider's window refused a question of this unit.
-fn refused(unit: &Unit) -> bool {
-    unit.cells
-        .iter()
-        .flatten()
-        .any(|cell| cell["error"]["errorCode"] == json!(ErrorCode::ClassificationStateTooLarge))
-}
-
-/// Judge up to `take` of the plan's units with a question still pending,
-/// in plan order, concurrently, every send counted against `cap`.
-fn judge_pending(
-    session: &mut Session,
-    take: usize,
-    dispatcher: &dyn SourceReader,
-    context: &ExecutionContext,
-    gate: &GateLease,
-    cap: Option<&RequestCap>,
-    usage: &mut ClassificationUsage,
-) {
-    let admitted: Vec<[usize; 2]> = session
-        .resources
-        .iter()
-        .enumerate()
-        .flat_map(|(resource, planned)| {
-            planned
-                .units
-                .iter()
-                .enumerate()
-                .filter(|(_, unit)| unit.cells.iter().any(Option::is_none))
-                .map(move |(unit, _)| [resource, unit])
-        })
-        .take(take)
-        .collect();
-    let pending: Vec<Vec<usize>> = admitted
-        .iter()
-        .map(|&[resource, unit]| {
-            session.resources[resource].units[unit]
-                .cells
-                .iter()
-                .enumerate()
-                .filter_map(|(index, cell)| cell.is_none().then_some(index))
-                .collect()
-        })
-        .collect();
-    let inputs = assess::inputs(session, &admitted, &pending);
-    let results = assess::judge_units(session, &inputs, dispatcher, context, gate, cap);
-    assess::apply_results(
-        session,
-        &admitted,
-        pending,
-        results.into_iter(),
-        usage,
-        false,
-    );
 }
 
 fn new_id(input: &Value) -> String {

@@ -7,11 +7,13 @@
 // A frame outside any symbol keys as `<file>:<line>`, a file's module scope as `<file>:(module)`. Total counts a file
 // or function once per stack, so recursion is not counted twice. Cost no graph file holds stays in the provider
 // record by reason, package and file.
+import { sha256 } from './paging/hash.ts';
 import { readFileSync } from 'node:fs';
 import { posix, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { StackNode } from './profile-paths.ts';
 import type { Observation, ProviderOptions } from '../providers.ts';
-import { list, record, string } from '../json-fields.ts';
+import { graphFileIds, list, record } from '../json-fields.ts';
 import {
   enclosingSymbol,
   graphPathOf,
@@ -31,6 +33,7 @@ interface ProfileNode {
   id: number;
   frame: Frame;
   self: number;
+  samples?: number;
   children: number[];
 }
 interface Place {
@@ -71,11 +74,7 @@ const packageName = (path: string) => {
 // Frame → graph place, or why none: one answer per script position, source maps read once per bundle.
 function placer(opts: ProviderOptions) {
   const graph = opts.graph ?? {};
-  const files = new Set(
-    list(graph.files ?? [], 'graph files').map(f =>
-      string(record(f).id, 'file id')
-    )
-  );
+  const files = graphFileIds(graph);
   const byFile = new Map<string, SymbolLike[]>();
   for (const item of list(graph.symbols ?? [], 'graph symbols')) {
     const s = record(item) as unknown as SymbolLike;
@@ -227,9 +226,45 @@ function attribute(
   const unmapped = new Map<string, number>();
   const packages = new Map<string, number>();
   const unmappedFiles = new Map<string, { reason: string; self: number }>();
+  const stacks: StackNode[] = [];
+  const parents = new Map<number, number>();
   const keysOf = new Map<number, string[]>();
   for (const node of order) {
     const w = places.where(node.frame);
+    if (opts.stacks) {
+      for (const child of node.children) parents.set(child, stacks.length);
+      const f = node.frame;
+      const frame =
+        'place' in w
+          ? {
+              file: w.place.file,
+              line: w.place.line,
+              name:
+                f.functionName ||
+                (w.place.name === '(module scope)'
+                  ? w.place.name
+                  : '(anonymous)'),
+              symbol: w.place.symbol?.id ?? null,
+              column: f.columnNumber + 1,
+              sourceLine: f.lineNumber + 1,
+            }
+          : {
+              reason: w.reason,
+              name: f.functionName || '(anonymous)',
+              ...(w.pkg && { pkg: w.pkg }),
+              ...(f.url && {
+                origin: sha256(
+                  JSON.stringify([f.url, f.lineNumber, f.columnNumber])
+                ),
+              }),
+            };
+      stacks.push({
+        parent: parents.get(node.id) ?? -1,
+        self: node.self,
+        samples: node.samples ?? null,
+        frame,
+      });
+    }
     if ('place' in w) {
       const fileKey = `file\0${w.place.file}`;
       const fnKey = `fn\0${w.place.key}`;
@@ -321,6 +356,7 @@ function attribute(
     record: {
       unit,
       ...extra,
+      ...(opts.stacks && { stacks }),
       sampled,
       idle,
       mapped: sampled - [...unmapped.values()].reduce((a, b) => a + b, 0),
@@ -341,10 +377,12 @@ export function readCpuProfile(
   for (const item of list(data.nodes, 'profile nodes')) {
     const n = record(item);
     const id = number(n.id, 'node id');
+    if (nodes.has(id)) throw new Error('Duplicate profile node');
     nodes.set(id, {
       id,
       frame: frameOf(n.callFrame),
       self: 0,
+      samples: 0,
       children: list(n.children ?? [], 'children').map(c =>
         number(c, 'child id')
       ),
@@ -355,7 +393,8 @@ export function readCpuProfile(
   const samples = list(data.samples ?? [], 'samples');
   const deltas = list(data.timeDeltas ?? [], 'timeDeltas');
   let timing = 'timeDeltas';
-  let clamped = 0;
+  let clamped = 0,
+    count = samples.length;
   if (samples.length) {
     if (deltas.length !== samples.length)
       throw new Error('samples and timeDeltas differ in length');
@@ -372,6 +411,7 @@ export function readCpuProfile(
         span = 0;
       }
       node.self += span;
+      node.samples = (node.samples ?? 0) + 1;
     });
   } else {
     // Older profiles carry hit counts only: the profile's span shared evenly among the hits.
@@ -380,13 +420,17 @@ export function readCpuProfile(
     const hitsOf = (n: Record<string, unknown>) =>
       typeof n.hitCount === 'number' ? n.hitCount : 0;
     const hits = raw.reduce((a, n) => a + hitsOf(n), 0);
-    for (const n of raw)
-      nodes.get(number(n.id, 'node id'))!.self = hits
-        ? (hitsOf(n) * (end - start)) / hits
-        : 0;
+    count = hits;
+    for (const n of raw) {
+      const node = nodes.get(number(n.id, 'node id'))!;
+      node.samples = hitsOf(n);
+      if (!Number.isSafeInteger(node.samples) || node.samples < 0)
+        throw new Error('Invalid hit count');
+      node.self = hits ? (hitsOf(n) * (end - start)) / hits : 0;
+    }
   }
   return attribute(nodes, 'us', opts, {
-    samples: samples.length,
+    samples: count,
     wall: end - start,
     timing,
     ...(clamped && { negativeIntervals: clamped }),
@@ -415,7 +459,26 @@ export function readHeapProfile(
     return id;
   };
   visit(data.head);
+  const samples = list(data.samples ?? [], 'samples');
+  let unmatchedSamples = 0;
+  if (opts.stacks && samples.length) {
+    for (const node of nodes.values()) node.samples = 0;
+    for (const item of samples) {
+      const id = number(record(item).nodeId, 'node id');
+      if (!Number.isSafeInteger(id) || id < 0)
+        throw new Error('Invalid heap sample node id');
+      const node = nodes.get(id);
+      // Node can emit sample references absent from the retained allocation tree.
+      // Bytes come exclusively from selfSize. Never invent a frame or add sample.size.
+      if (!node) {
+        unmatchedSamples++;
+        continue;
+      }
+      node.samples = (node.samples ?? 0) + 1;
+    }
+  }
   return attribute(nodes, 'bytes', opts, {
-    samples: list(data.samples ?? [], 'samples').length,
+    samples: samples.length || null,
+    ...(unmatchedSamples && { unmatchedSamples }),
   });
 }

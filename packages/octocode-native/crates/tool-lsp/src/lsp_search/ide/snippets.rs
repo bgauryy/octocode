@@ -2,7 +2,7 @@
 //! and the lines it covers read through the request's read policy.
 use crate::lsp_search::render::decode_uri_path;
 use crate::lsp_search::source::SourceCache;
-use octocode_engine::lsp::types::{LspCodeSnippet, LspRange};
+use octocode_lsp::types::{LspCodeSnippet, LspRange};
 use serde_json::{Value, json};
 
 /// Every `Location` and `LocationLink` of `answer`, as snippet rows. An

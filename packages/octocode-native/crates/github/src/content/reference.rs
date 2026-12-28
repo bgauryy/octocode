@@ -68,6 +68,20 @@ impl GitHubTransport {
         reference: &str,
         context: &RequestContext,
     ) -> Result<String, ProviderError> {
+        let page = self
+            .execute(self.commit_sha_spec(owner, repo, reference)?, context)
+            .await
+            .map_err(classify_ref_failure)?;
+        parse_commit_sha(&page.body)
+    }
+
+    /// The request [`Self::commit_sha`] sends to resolve `reference`.
+    pub(crate) fn commit_sha_spec(
+        &self,
+        owner: &str,
+        repo: &str,
+        reference: &str,
+    ) -> Result<RequestSpec, ProviderError> {
         let url = self
             .endpoint()
             .rest(&["repos", owner, repo, "commits", reference])?;
@@ -76,11 +90,7 @@ impl GitHubTransport {
             ACCEPT,
             HeaderValue::from_static("application/vnd.github.sha"),
         );
-        let page = self
-            .execute(spec, context)
-            .await
-            .map_err(classify_ref_failure)?;
-        parse_commit_sha(&page.body)
+        Ok(spec)
     }
 }
 

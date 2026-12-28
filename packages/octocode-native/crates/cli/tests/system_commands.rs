@@ -127,7 +127,7 @@ async fn status_of_a_rejected_token_names_the_fix() {
     for fact in [
         "env",
         "401",
-        "Run `npx -y octocode-mcp auth login`, or fix or unset the token",
+        "Run `npx -y @octocodeai/octocode-mcp auth login`, or fix or unset the token",
     ] {
         assert!(text.contains(fact), "{fact}: {text}");
     }
@@ -144,7 +144,7 @@ fn status_without_any_token_is_unauthenticated_with_the_login_step() {
     let lines = stderr(&text).lines().collect::<Vec<_>>();
     assert_eq!(lines[0], "unauthenticated");
     // The login step names the login command and every token variable.
-    for fact in std::iter::once("Run `npx -y octocode-mcp auth login`, or set ").chain(
+    for fact in std::iter::once("Run `npx -y @octocodeai/octocode-mcp auth login`, or set ").chain(
         octocode_runtime_base::config::ENV_TOKEN_VARS
             .iter()
             .copied(),
@@ -203,7 +203,7 @@ fn login_refresh_without_a_stored_credential_is_an_authentication_failure() {
     assert_eq!(text.status.code(), Some(4), "{}", stderr(&text));
     // The next step names the login command and every token variable.
     let next_step = stderr(&text);
-    for fact in std::iter::once("Run `npx -y octocode-mcp auth login`, or set ").chain(
+    for fact in std::iter::once("Run `npx -y @octocodeai/octocode-mcp auth login`, or set ").chain(
         octocode_runtime_base::config::ENV_TOKEN_VARS
             .iter()
             .copied(),
@@ -226,6 +226,22 @@ fn login_refresh_without_a_stored_credential_is_an_authentication_failure() {
     let value = json_of(&json);
     assert_eq!(value["errorCode"], "authentication", "{value}");
     assert!(value["error"].is_string(), "{value}");
+}
+
+/// With no stored login the platform store is asked, from inside the CLI's
+/// runtime: on Linux that panicked (exit 101) before anything was said. The
+/// first login of a machine must reach the terminal check.
+#[test]
+fn a_first_login_reaches_the_terminal_check() {
+    let workspace = Workspace::new();
+    let output = cli(&workspace)
+        .args(["auth", "login", "--hostname", "no-login.storage.test"])
+        .env("OCTOCODE_GITHUB_CLIENT_ID", "fixture-client")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("auth login");
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("terminal"), "{}", stderr(&output));
 }
 
 /// A live stored login is kept; only `--force` starts a new one.

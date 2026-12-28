@@ -4,6 +4,7 @@
 use crate::support::Run as _;
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -12,6 +13,7 @@ pub(crate) mod budget;
 mod failures;
 mod gating;
 pub(crate) mod github_withheld;
+mod history_walk;
 mod judgments;
 mod long_context;
 mod memory_mode;
@@ -26,6 +28,7 @@ mod spent_request_continuation;
 mod stubbed_rows;
 mod units;
 mod views;
+mod written_egress;
 
 /// Answers every question by its own type, as the provider does: Noul 0.9,
 /// Choice the first label, Score 1.5 over its levels with an echoed legend.
@@ -95,7 +98,7 @@ impl Typed {
     }
 }
 
-async fn provider(expected: u64) -> MockServer {
+async fn provider(expected: impl Into<wiremock::Times>) -> MockServer {
     let server = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/v1/systemone"))
@@ -104,6 +107,64 @@ async fn provider(expected: u64) -> MockServer {
         .mount(&server)
         .await;
     server
+}
+
+/// A summary part as its line states it,
+/// `"<startLine>[-<endLine>] <question>=<noul>..."`: its first and last line
+/// and each question's noul.
+pub(crate) fn part_line(part: &Value) -> (u64, u64, BTreeMap<String, f64>) {
+    let line = part
+        .as_str()
+        .unwrap_or_else(|| panic!("a part line: {part}"));
+    let mut tokens = line.split(' ');
+    let span = tokens.next().unwrap_or_default();
+    let (start, end) = span.split_once('-').unwrap_or((span, span));
+    let number = |text: &str| -> u64 {
+        text.parse()
+            .unwrap_or_else(|error| panic!("{line}: {text}: {error}"))
+    };
+    let nouls = tokens
+        .map(|token| {
+            let (question, noul) = token
+                .split_once('=')
+                .unwrap_or_else(|| panic!("{line}: {token}"));
+            let noul = noul
+                .parse()
+                .unwrap_or_else(|error| panic!("{line}: {noul}: {error}"));
+            (question.to_owned(), noul)
+        })
+        .collect();
+    (number(start), number(end), nouls)
+}
+
+/// The source text one provider request judges: a packed request's units
+/// in order, one unit sent alone (under its context), or a text judged
+/// whole.
+pub(crate) fn judged_text(body: &Value) -> String {
+    let state = &body["state"];
+    if let Some(units) = state["units"].as_object() {
+        return units
+            .values()
+            .filter_map(|unit| unit["text"].as_str())
+            .collect();
+    }
+    let content = state.get("content").unwrap_or(state);
+    content["text"]
+        .as_str()
+        .or(content["target"]["text"].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The text `question` of a provider request `body` is about: the unit its
+/// target names in a packed request, else the request's whole judged text.
+pub(crate) fn question_text(body: &Value, question: &Value) -> String {
+    question["instructions"]["target"]
+        .as_str()
+        .and_then(|label| label.strip_prefix("`units."))
+        .and_then(|rest| rest.split('`').next())
+        .and_then(|id| body["state"]["units"][id]["text"].as_str())
+        .map_or_else(|| judged_text(body), str::to_owned)
 }
 
 /// Provider request bodies, in arrival order.
@@ -156,6 +217,27 @@ fn content_row() -> Value {
     })
 }
 
+/// A rejected source option must identify the field before the row runs.
+async fn assert_source_rejected(
+    runtime: &octocode_native::runtime::ToolRuntime,
+    row: Value,
+    field: &str,
+    rule: &str,
+) {
+    let error = runtime
+        .run(
+            "clasify-test".into(),
+            "clasify".into(),
+            json!({"queries":[row]}),
+        )
+        .await
+        .expect_err("source option rejected at validation");
+    assert_eq!(error.code, octocode_contract_types::ErrorCode::InvalidInput);
+    let issues = error.validation_issues.expect("field issues");
+    assert_eq!(issues[0].rule_id, rule);
+    assert_eq!(issues[0].path, ["queries", "0", field]);
+}
+
 /// Run a classification batch and validate its structured result.
 pub(crate) async fn clasify(
     runtime: &octocode_native::runtime::ToolRuntime,
@@ -173,19 +255,13 @@ pub(crate) async fn clasify(
         .into_value()
 }
 
-/// `security.credentialFiles: allow` opens credential files to local reads, not
-/// to a provider: the row a clasify source captures goes through the egress
-/// policy, so nothing is sent.
+/// A credential source is denied before any text reaches a provider.
 #[tokio::test]
-async fn a_clasify_source_never_reads_an_allowed_credential_file() {
+async fn a_clasify_source_never_reads_a_credential_file() {
     let workspace = crate::support::Workspace::new();
     workspace.write(".env", "PLAIN=plain_value_kept\n");
     let server = provider(0).await;
-    let runtime = crate::support::clasify_runtime(
-        &workspace,
-        &server,
-        &[("OCTOCODE_CREDENTIAL_FILES", "allow".to_owned())],
-    );
+    let runtime = crate::support::clasify_runtime(&workspace, &server, &[]);
     let result = clasify(
         &runtime,
         vec![json!({

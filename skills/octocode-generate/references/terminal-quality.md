@@ -1,0 +1,17 @@
+Load for CLI, prompt or TUI design and artifact verification. Apply only relevant checks: a pipe-only command needs no alternate-screen or resize test.
+
+# Terminal interaction and recovery
+
+Map invoke → input → progress/action → result → exit. Specify help, configuration/flag precedence, missing/invalid input, empty results, cancellation and recovery. A TUI may share its application core with a noninteractive CLI; define which mode the user actually needs.
+
+## Design and verify the boundary
+
+- Define input/output first: stdin data policy, stable machine-readable JSON/plain output on stdout, diagnostics on stderr, exit codes, and an explicit interactive mode. Detect terminal support on the actual input and output handles; redirected input/output must not hang on a prompt or emit screen-control noise. [CLI guidance](https://clig.dev/), [Ink raw support](https://github.com/vadimdemedes/ink#israwmodesupported).
+- Own terminal initialization and cleanup in one place. Restore raw mode, alternate screen, cursor and enabled input modes on success, errors, panic/unwind, cancellation and handled termination. Verify the framework's lifecycle instead of duplicating it; Ratatui `run` restores on closure completion and `init` installs a restoring panic hook. [run](https://docs.rs/ratatui/latest/ratatui/fn.run.html), [init](https://docs.rs/ratatui/latest/ratatui/fn.init.html).
+- Handle Ctrl-C as an input event when using raw mode; terminal-driver handling changes. Route supported signals/cancel requests through cleanup; test platform behavior rather than promising cleanup for an uncatchable kill. [Crossterm raw mode](https://docs.rs/crossterm/latest/crossterm/terminal/index.html).
+- Keep one event-input owner. Crossterm allows same-thread read/poll or EventStream, not a mixture. Send background results into application state; keep blocking network/disk/CPU work outside rendering and input handling. [Events](https://docs.rs/crossterm/latest/crossterm/event/index.html), [Textual workers](https://textual.textualize.io/guide/workers/).
+- Check resize and very small terminals; use cell/grapheme-aware layout for CJK, combining marks and emoji. Honor NO_COLOR/explicit color policy and provide readable low-color/plain output. [Cell widths](https://docs.rs/ratatui/latest/ratatui/buffer/trait.CellWidth.html), [color guidance](https://clig.dev/#output).
+- Keep logs outside the live screen and redact credentials/tokens before writing logs, traces, snapshots or error messages. [Logging guidance](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude).
+- Test state transitions and rendering with the library's harness, then test the real process in a PTY for key input, Ctrl-C, resize and terminal restoration. Separately test redirected stdin/stdout, JSON validity, stderr separation, a closed downstream pipe and exit codes. In-memory rendering is not PTY proof. [Ratatui TestBackend](https://docs.rs/ratatui/latest/ratatui/backend/struct.TestBackend.html), [Textual Pilot](https://textual.textualize.io/guide/testing/).
+
+Run [build quality](build-quality.md), then exercise the packaged command/binary as a real process. Check documented invocations, working-directory independence and required runtime assets. Record the OS/terminal, PTY method and build identity. Missing PTY or target-platform execution remains unverified; a screenshot or in-memory snapshot cannot establish input/cleanup behavior.

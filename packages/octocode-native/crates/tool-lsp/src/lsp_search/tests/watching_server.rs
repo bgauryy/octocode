@@ -3,8 +3,8 @@
 //! synchronizes, so it walks nothing.
 
 use super::*;
-use octocode_engine::lsp::client::LspClientOptions;
-use octocode_engine::lsp::pool::{LspClientPool, LspPoolOptions};
+use octocode_lsp::client::LspClientOptions;
+use octocode_lsp::pool::{LspClientPool, LspPoolOptions};
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_test_support::json_fixture;
 use std::time::Duration;
@@ -188,9 +188,8 @@ fn rust_defaults_send_unopened_file_changes_before_the_next_search() {
     if !octocode_runtime_base::test_support::require_node() {
         return;
     }
-    let watching = Watching::with_options(Some(
-        octocode_engine::lsp::config::rust_analyzer_headless_options(),
-    ));
+    let watching =
+        Watching::with_options(Some(octocode_lsp::config::rust_analyzer_headless_options()));
     watching.references();
     let path = watching.root.join("b.go");
     std::fs::write(&path, "helper()\n").expect("new importer");
@@ -259,6 +258,92 @@ fn an_outline_walks_no_scope_and_a_search_still_reports_changes() {
 }
 
 #[test]
+fn queued_watcher_reads_share_only_a_future_capture_of_the_same_scope() {
+    use octocode_lsp::client::{WatchSync, WatchedFileUpdate};
+    use scope::probe::{Work, measure};
+    use std::sync::Arc;
+
+    if !octocode_runtime_base::test_support::require_node() {
+        return;
+    }
+    let watching = Watching::new();
+    watching.references();
+    let root = watching.root.to_string_lossy().into_owned();
+    let config = default_server_for_file(&watching.path, &root, watching.execution.discovery_ref())
+        .expect("watching fixture");
+    let go = scope::Scope::new(root.clone(), vec!["*.go".into()]);
+    let js = scope::Scope::new(root, vec!["*.js".into()]);
+    let work = Arc::new(Work::default());
+    watching.runtime.block_on(measure(&work, async {
+        let client = watching
+            .pool
+            .started(&config)
+            .await
+            .expect("pool")
+            .expect("client");
+        assert!(client.has_watched_snapshot());
+        // Keep the lock until all four callers have polled. Dropping the
+        // first queued request must leave another caller able to lead.
+        let mut held = Box::pin(client.sync_watched_files(WatchSync::BeforeRead, |_| {
+            std::future::pending::<octocode_engine::error::Result<WatchedFileUpdate>>()
+        }));
+        let mut cancelled = Box::pin(sync_watched_files(
+            &go,
+            &client,
+            &NeverCancel,
+            WatchSync::BeforeRead,
+        ));
+        let mut first = Box::pin(sync_watched_files(
+            &go,
+            &client,
+            &NeverCancel,
+            WatchSync::BeforeRead,
+        ));
+        let mut second = Box::pin(sync_watched_files(
+            &go,
+            &client,
+            &NeverCancel,
+            WatchSync::BeforeRead,
+        ));
+        let mut other = Box::pin(sync_watched_files(
+            &js,
+            &client,
+            &NeverCancel,
+            WatchSync::BeforeRead,
+        ));
+        tokio::select! {
+            biased;
+            _ = &mut held => panic!("lock released"),
+            _ = &mut cancelled => panic!("queued"),
+            _ = &mut first => panic!("queued"),
+            _ = &mut second => panic!("queued"),
+            _ = &mut other => panic!("queued"),
+            () = std::future::ready(()) => {}
+        }
+        drop(cancelled);
+        drop(held);
+        let (first, second, other) = tokio::join!(first, second, other);
+        let first = first.expect("first").expect("go");
+        let second = second.expect("second").expect("go");
+        let other = other.expect("other").expect("js");
+        assert_eq!(Work::get(&work.walks), 2, "one capture per waiting scope");
+        assert_eq!(first.observed, second.observed);
+        assert_ne!(first.fingerprint, other.fingerprint);
+        std::fs::write(watching.root.join("new.go"), "package scope\n").expect("new file");
+        let later = sync_watched_files(&go, &client, &NeverCancel, WatchSync::BeforeRead)
+            .await
+            .expect("later")
+            .expect("go");
+        assert_eq!(
+            Work::get(&work.walks),
+            3,
+            "late arrivals need a new capture"
+        );
+        assert_ne!(first.fingerprint, later.fingerprint);
+    }));
+}
+
+#[test]
 fn a_watched_page_reuses_its_capture_and_preserves_unchanged_continuations() {
     use scope::probe::{Work, measure};
     if !octocode_runtime_base::test_support::require_node() {
@@ -300,11 +385,24 @@ fn a_watched_page_reuses_its_capture_and_preserves_unchanged_continuations() {
         "unchanged scope: {second}"
     );
     assert_eq!(second["pagination"]["hasMore"], false, "{second}");
+    // Another file of the scope changed: the rows not yet served did not,
+    // so the walk goes on; an edited anchor restarts it.
     std::fs::write(&changed, "package edited\n").expect("change source");
+    let current = watching.run(next.clone());
+    assert!(
+        current.get("errorCode").is_none(),
+        "unrelated edit: {current}"
+    );
+    assert_eq!(location_rows(&current), location_rows(&second));
+    std::fs::write(
+        watching.root.join("a.go"),
+        "func helper() {}\nhelper() // edited\n",
+    )
+    .expect("edit anchor");
     let stale = watching.run(next);
     assert_eq!(
         stale["errorCode"], "staleSnapshot",
-        "changed scope: {stale}"
+        "edited anchor: {stale}"
     );
 }
 
@@ -327,9 +425,15 @@ fn late_watcher_registration_cannot_prove_a_page_after_a_cited_file_disappears()
         .pointer("/next/nextPage/input/queries/0")
         .expect("small page has executable continuation")
         .clone();
-    let stale = watching.run(next);
-    assert_eq!(
-        stale["errorCode"], "staleSnapshot",
-        "late capture cannot prove old rows: {stale}"
-    );
+    // The cited file was gone before page 1 read its rows: page 1 withheld
+    // them, and the rows it left (the anchor's) are unchanged, so the walk
+    // serves them once, as a restart would.
+    let second = watching.run(next);
+    assert!(second.get("errorCode").is_none(), "{second}");
+    let lines = location_rows(&first)
+        .iter()
+        .chain(location_rows(&second).iter())
+        .map(|row| row["line"].as_u64().expect("line"))
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [1, 2], "{first} / {second}");
 }

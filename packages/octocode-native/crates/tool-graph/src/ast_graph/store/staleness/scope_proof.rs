@@ -82,28 +82,37 @@ fn relative(root: &Path, path: &Path) -> String {
     )
 }
 
-/// What a snapshot's manifest records to prove its listing later: taken with a
-/// walk before the stamps and one after, both listing exactly the snapshot's
-/// files. `None` when an input is unsettled, the listing moved or differs, or an
-/// ignore file is one no stamp can watch: each query then walks. Unix only, as
-/// [`settled_input_stamps`](super::settled_input_stamps).
+/// What a snapshot's manifest records to prove its listing later: samples the
+/// settle clock before a single walk, verifies the walk matches the snapshot's
+/// recorded files and that repository markers did not move during the walk,
+/// and then settles every walked directory and ignore input against that
+/// pre-walk clock. Any write before or during the walk falls inside or after
+/// the settle window and refuses the proof, eliminating a redundant second
+/// walk. Unix only, as [`settled_input_stamps`](super::settled_input_stamps).
 pub(in super::super) fn settled_scope_proof(
     root: &Path,
     global: GlobalIgnore,
     tables: &format::GraphTables,
+    pre_walk: Option<(std::time::SystemTime, &[PathBuf])>,
     walk: impl Fn(&mut dyn FnMut(&Path)) -> BTreeSet<String>,
 ) -> Option<Value> {
     if !cfg!(unix) {
         return None;
     }
-    let listed = || {
-        let mut dirs = BTreeSet::<PathBuf>::new();
-        let files = walk(&mut |dir| {
-            dirs.insert(dir.to_path_buf());
-        });
-        (files, dirs)
+    let (started, markers_before) = match pre_walk {
+        Some((started, markers)) => (started, markers.to_vec()),
+        None => (
+            octocode_engine::stamp::settle_clock(),
+            repository_markers(root)
+                .into_iter()
+                .filter(|marker| exists(marker))
+                .collect::<Vec<_>>(),
+        ),
     };
-    let (files, dirs) = listed();
+    let mut dirs = BTreeSet::<PathBuf>::new();
+    let files = walk(&mut |dir| {
+        dirs.insert(dir.to_path_buf());
+    });
     let recorded = tables
         .nodes
         .iter()
@@ -113,9 +122,16 @@ pub(in super::super) fn settled_scope_proof(
     if files != recorded {
         return None;
     }
+    let markers_after = repository_markers(root)
+        .into_iter()
+        .filter(|marker| exists(marker))
+        .collect::<Vec<_>>();
+    if markers_before != markers_after {
+        return None;
+    }
     let mut rules = BTreeSet::new();
     for dir in &dirs {
-        let inputs = directory_ignore_inputs_with(dir, root, global, |_| true);
+        let inputs = directory_ignore_inputs_with(dir, root, global.clone(), |_| true);
         if inputs.untracked {
             return None;
         }
@@ -131,17 +147,13 @@ pub(in super::super) fn settled_scope_proof(
         .iter()
         .map(|dir| relative(root, dir))
         .collect::<BTreeSet<_>>();
-    let now = octocode_engine::stamp::settle_clock();
     let digest = stamps(
         root,
         global,
         names.iter().map(String::as_str),
         rules.iter().map(String::as_str),
-        |meta| SourceStamp::settled(meta, now),
+        |meta| SourceStamp::settled(meta, started),
     )?;
-    if listed() != (files, dirs) {
-        return None;
-    }
     let held = file_dirs(tables);
     let empty = names
         .iter()

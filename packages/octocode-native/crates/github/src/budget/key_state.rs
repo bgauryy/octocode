@@ -125,6 +125,13 @@ impl Block {
                 .is_none_or(|_| super::waits_out_spent(&self.resource))
     }
 
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Dynamic delta from GitHub's own reset/retry timestamp (`until_ms - now_ms`), not a fixed duration"
+        )
+    )]
     pub(crate) fn wait(&self, now_ms: u64) -> Duration {
         Duration::from_millis(self.until_ms.saturating_sub(now_ms))
     }
@@ -193,6 +200,9 @@ pub(crate) struct KeyState {
     pub(super) git: Arc<Semaphore>,
     pub(super) facts: Mutex<KeyFacts>,
     pub(super) persist: Mutex<Option<persist::Persist>>,
+    /// The calls that used this state: where a notice about its file goes
+    /// when raised outside every call.
+    pub(super) audience: octocode_io::notice::Audience,
 }
 
 impl KeyState {
@@ -217,6 +227,7 @@ impl KeyState {
             git: Arc::new(Semaphore::new(config.git_concurrency.max(1))),
             facts: Mutex::new(KeyFacts::default()),
             persist: Mutex::new(None),
+            audience: octocode_io::notice::Audience::default(),
         }
     }
 

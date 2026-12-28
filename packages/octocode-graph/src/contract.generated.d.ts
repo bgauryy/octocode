@@ -4,13 +4,13 @@ export type GraphBuildInput = (GraphBuildInputQueries | GraphBuildInputCursor)
 export type DefaultExcludes = boolean
 export type GraphBuildOutput = (GraphBuildOutputResults | GraphBuildOutputError)
 export type GraphBuildData = (GraphBuildDataGraph | GraphBuildDataError | GraphBuildDataProgress)
-export type ErrorCode = ("invalidInput" | "invalidPattern" | "invalidGlob" | "notAFile" | "notADirectory" | "pathValidationFailed" | "languageRequired" | "languageMismatch" | "languageDirectoryRequired" | "invalidClassificationContext" | "invalidClassificationRequest" | "invalidClassificationView" | "invalidGraphQuery" | "invalidPagination" | "unsupportedResponsePagination" | "notFound" | "scopeTooBroad" | "responseTooLarge" | "classificationContextTooLarge" | "classificationStateTooLarge" | "classificationOverBudget" | "commitMismatch" | "redirectDenied" | "workspaceRootInvalid" | "authentication" | "permissionDenied" | "outsideAllowedRoots" | "pathPolicyDenied" | "symlinkEscape" | "policy" | "persistentStorageDisabled" | "missingConfiguration" | "toolUnavailable" | "config" | "invalidClassificationConfiguration" | "credentialStoreUnavailable" | "contentSecurityLimit" | "securityValidationFailed" | "checkoutDirty" | "classificationQuotaExhausted" | "binaryFileUnsupported" | "fileTooLarge" | "largeSourceWindowOnly" | "symbolsUnsupported" | "languageUnsupported" | "capabilityUnavailable" | "serverUnavailable" | "unavailable" | "fileAccessFailed" | "fileReadFailed" | "scanFailed" | "gitFailed" | "gitUnavailable" | "cacheUnavailable" | "candidateIneligible" | "classificationContextEmpty" | "classificationContextUnavailable" | "executionFailed" | "outputContractViolation" | "contract" | "response" | "runtime" | "unroutedTool" | "timeout" | "transport" | "server" | "serverCrashed" | "providerError" | "httpStatus" | "rateLimited" | "classificationRateLimited" | "classificationProviderError" | "classificationProviderUnavailable" | "classificationContextFailed" | "invalidClassificationResponse" | "decode" | "busy" | "duplicateRequest" | "cancelled" | "documentSyncFailed" | "requestFailed" | "staleSnapshot" | "responseSnapshotExpired" | "snapshotIncompatible" | "sourceMismatch" | "closed")
+export type ErrorCode = ("invalidInput" | "invalidPattern" | "invalidGlob" | "notAFile" | "notADirectory" | "pathValidationFailed" | "languageRequired" | "languageMismatch" | "languageDirectoryRequired" | "invalidClassificationContext" | "invalidClassificationRequest" | "invalidPagination" | "notFound" | "scopeTooBroad" | "responseTooLarge" | "classificationContextTooLarge" | "classificationStateTooLarge" | "classificationOverBudget" | "commitMismatch" | "redirectDenied" | "workspaceRootInvalid" | "authentication" | "permissionDenied" | "outsideAllowedRoots" | "pathPolicyDenied" | "symlinkEscape" | "policy" | "persistentStorageDisabled" | "missingConfiguration" | "toolUnavailable" | "config" | "invalidClassificationConfiguration" | "credentialStoreUnavailable" | "contentSecurityLimit" | "securityValidationFailed" | "checkoutDirty" | "classificationQuotaExhausted" | "binaryFileUnsupported" | "fileTooLarge" | "largeSourceWindowOnly" | "symbolsUnsupported" | "languageUnsupported" | "capabilityUnavailable" | "serverUnavailable" | "unavailable" | "fileAccessFailed" | "fileReadFailed" | "scanFailed" | "gitFailed" | "gitUnavailable" | "classificationContextEmpty" | "classificationContextUnavailable" | "executionFailed" | "outputContractViolation" | "contract" | "response" | "runtime" | "unroutedTool" | "timeout" | "transport" | "server" | "serverCrashed" | "providerError" | "httpStatus" | "rateLimited" | "classificationRateLimited" | "classificationProviderUnavailable" | "classificationContextFailed" | "invalidClassificationResponse" | "decode" | "busy" | "duplicateRequest" | "cancelled" | "documentSyncFailed" | "requestFailed" | "responseSnapshotExpired" | "staleSnapshot" | "snapshotIncompatible" | "closed")
 export type ErrorClass = ("correctInput" | "refused" | "unservable" | "transient" | "restart")
 /**
  * @minItems 1
  */
 export type RowHints = string[]
-export type RelatedCall = (GraphBuildRelatedCall | GraphQueryRelatedCall | ClasifyRelatedCall | GhSearchRepoRelatedCall | GhSearchCodeRelatedCall | GhStructureRelatedCall | GhGetFileContentRelatedCall | GhSearchHistoryRelatedCall | GhGetHistoryItemRelatedCall | ArtifactSearchRelatedCall | GhCloneRepoRelatedCall | LocalSearchRelatedCall | StructureSearchRelatedCall | AstSearchRelatedCall | LocalFetchRelatedCall | LspSearchRelatedCall | SecurityCheckRelatedCall)
+export type RelatedCall = (GraphBuildRelatedCall | GraphQueryRelatedCall | ClasifyRelatedCall | GhSearchRepoRelatedCall | GhSearchCodeRelatedCall | GhStructureRelatedCall | GhGetFileContentRelatedCall | GhSearchHistoryRelatedCall | GhGetHistoryItemRelatedCall | ArtifactSearchRelatedCall | GhCloneRepoRelatedCall | LocalSearchRelatedCall | StructureSearchRelatedCall | LocalFetchRelatedCall | LspSearchRelatedCall | SecurityCheckRelatedCall)
 export type DefaultExcludesContinuationInput = boolean
 export type GraphScopepathContinuationInput = string
 export type GraphScopegraphContinuationInput = string
@@ -27,7 +27,7 @@ export type GraphEdgeedgesContinuationInput = ("contains" | "imports" | "uses" |
 export type GraphEdgeconfidenceContinuationInput = ("high" | "medium" | "low")
 export type ClassificationContext = string
 export type ClasifyViewContinuationInput = ("summary" | "details")
-export type GitHubArchive = ("exclude" | "include" | "only")
+export type KeptRepositories = ("exclude" | "include" | "only")
 export type SortOrder = ("asc" | "desc")
 /**
  * @minItems 1
@@ -37,15 +37,15 @@ export type TextMatchTerms = string[]
 export type RegexEngine = ("literal" | "rust" | "pcre2")
 export type CaseMode = ("smart" | "sensitive" | "insensitive")
 export type ArtifactSearchViewContinuationInput = ("summary" | "details")
-export type TestCodeContinuationInput = ("include" | "exclude" | "only")
 export type StructureSearchView = ("paths" | "details")
-export type AstParser = ("typescript" | "tsx" | "javascript" | "python" | "go" | "rust" | "java" | "c" | "asm" | "scala" | "cpp" | "cuda" | "csharp")
+export type TestCodeContinuationInput = ("include" | "exclude" | "only")
+export type AstParser = ("typescript" | "tsx" | "javascript" | "python" | "go" | "rust" | "java" | "c" | "asm" | "scala" | "cpp" | "cuda" | "csharp" | "bash" | "php" | "kotlin" | "powershell")
 export type ARSyntax = string
 export type SecurityCheckViewContinuationInput = ("summary" | "details")
-export type PartialReason = ("filesSkipped" | "filesUnevaluated" | "parseRecovered" | "fileTooLarge" | "deadline" | "scanBudget" | "walkWindow" | "walkDeadline" | "cancelled" | "binaryQuit" | "securitySelectedViewSizeLimit" | "regexMatchLimit" | "languageServerIndexing" | "diagnosticsNotPublished" | "serverUnanswered" | "serverUnhealthy" | "hierarchyCandidateLimit" | "hierarchyNodeLimit" | "hierarchyFanOutLimit" | "hierarchyParentUnanchored" | "callHierarchyExpansionFailed" | "typeHierarchyExpansionFailed" | "heritageUnread" | "scanOnlyImplementations" | "workspaceSymbolCoverageUnknown" | "workspaceSymbolOneProject" | "locationsWithheld" | "definitionHopFailed" | "documentAnalysisErrors" | "includeOutsidePackage" | "buildScriptsOff" | "cfgGatedFiles" | "cfgNegatedFeatures" | "sharedModuleFile" | "dynamicDispatch" | "importUnresolved" | "inferredProject" | "noCompileDatabase" | "noProject" | "importerScanCapped" | "importerScanFailed" | "importerRequestFailed" | "aliasRecoveryFailed" | "anchorLineError" | "declarationClipped" | "sourceFailed" | "providerResultCap" | "providerIncompleteResults" | "providerResultsShifted" | "providerContentsLimit" | "providerFileLimit" | "providerCommitListLimit" | "providerBatchLimit" | "partialTreeFailures" | "materializeDepth" | "materializeIncomplete" | "patchUnavailable" | "contextClipped" | "closingReferenceLimit" | "callSitesUnresolved" | "hitLinesNotListed")
+export type PartialReason = ("filesSkipped" | "filesUnevaluated" | "parseRecovered" | "fileTooLarge" | "deadline" | "scanBudget" | "walkWindow" | "walkDeadline" | "cancelled" | "binaryQuit" | "securitySelectedViewSizeLimit" | "regexMatchLimit" | "languageServerIndexing" | "diagnosticsNotPublished" | "serverUnanswered" | "serverUnhealthy" | "hierarchyCandidateLimit" | "hierarchyNodeLimit" | "hierarchyFanOutLimit" | "hierarchyParentUnanchored" | "callHierarchyExpansionFailed" | "typeHierarchyExpansionFailed" | "heritageUnread" | "scanOnlyImplementations" | "workspaceSymbolCoverageUnknown" | "workspaceSymbolOneProject" | "locationsWithheld" | "definitionHopFailed" | "documentAnalysisErrors" | "includeOutsidePackage" | "buildScriptsOff" | "cfgGatedFiles" | "cfgNegatedFeatures" | "sharedModuleFile" | "dynamicDispatch" | "importUnresolved" | "inferredProject" | "noCompileDatabase" | "noProject" | "importerScanCapped" | "importerScanFailed" | "importerRequestFailed" | "aliasRecoveryFailed" | "anchorLineError" | "declarationClipped" | "sourceFailed" | "providerResultCap" | "providerIncompleteResults" | "providerResultsShifted" | "providerContentsLimit" | "providerFileLimit" | "providerCommitListLimit" | "providerBatchLimit" | "partialTreeFailures" | "materializeDepth" | "materializeIncomplete" | "patchUnavailable" | "sectionUnreachable" | "contextClipped" | "closingReferenceLimit" | "callSitesUnresolved" | "hitLinesNotListed")
 export type RowStatus = ("empty" | "error" | "outOfRange")
 export type GraphQueryInput = (GraphQueryInputQueries | GraphQueryInputCursor)
-export type GraphQueryQuery = (GraphQueryStats | GraphQueryFind | GraphQueryCandidates | GraphQueryNode | GraphQuerySymbols | GraphQueryTraversal | GraphQueryGroupedTraversal | GraphQueryPath | GraphQueryCycles | GraphQueryHubs | GraphQueryCochange | GraphQueryDiagnostics | GraphQueryWitnesses | GraphQueryUnresolved | GraphQueryStale | GraphQueryIssues | GraphQueryImpact | GraphQueryDrift)
+export type GraphQueryQuery = (GraphQueryStats | GraphQueryFind | GraphQueryCandidates | GraphQueryNode | GraphQuerySymbols | GraphQueryTraversal | GraphQueryGroupedTraversal | GraphQueryPath | GraphQueryCycles | GraphQueryHubs | GraphQueryMap | GraphQueryCochange | GraphQueryDiagnostics | GraphQueryWitnesses | GraphQueryUnresolved | GraphQueryStale | GraphQueryIssues | GraphQueryImpact | GraphQueryDrift)
 export type GraphScopepath = string
 export type GraphScopegraph = string
 export type GraphScopeincludeProvenance = boolean
@@ -70,10 +70,6 @@ errorClass?: ErrorClass
 httpStatus?: number
 retryable?: boolean
 ssoUrl?: string
-/**
- * @minItems 1
- */
-clientWaits?: ClientWait[]
 observedAt?: string
 redacted?: boolean
 rateLimit?: {
@@ -109,7 +105,6 @@ graph?: {
 id: string
 root?: string
 createdAt?: string
-isPartial?: boolean
 partialReasons?: PartialReason[]
 }
 operation?: string
@@ -189,11 +184,14 @@ byCode?: {
 }
 }
 octocodeVersion?: string
-languages?: unknown[]
+languages?: GraphLanguageStat[]
 callConfidence?: ("high" | "medium" | "low")
 confidence?: ("high" | "medium" | "low")
+kind?: string
+edge?: string
+depth?: number
+language?: string
 testEdges?: string
-evidence?: string
 from?: string
 to?: string
 node?: OutputGraphNodeEvidence
@@ -212,15 +210,15 @@ relationsAdded?: number
 relationsRemoved?: number
 nodes?: number
 edges?: number
-changed?: unknown[]
-configChanges?: unknown[]
+changed?: string[]
+configChanges?: GraphConfigChange[]
 affectedEntrypoints?: number
 testsToRun?: number
 testFunctions?: number
-components?: unknown[]
+components?: string[]
 unmapped?: number
-notes?: unknown[]
-unlinkedPathImports?: unknown[]
+notes?: GraphNote[]
+unlinkedPathImports?: GraphUnlinkedImport[]
 precision?: ("symbol" | "file")
 allAffected?: boolean
 byDepth?: {
@@ -251,19 +249,18 @@ baseline?: ({
 id: string
 root?: string
 createdAt?: string
-isPartial?: boolean
 partialReasons?: PartialReason[]
 } | {
 graph?: string
 new?: number
 existing?: number
 resolved?: number
-resolvedFindings?: unknown[]
+resolvedFindings?: GraphResolvedFinding[]
 })
 rankBy?: string
 found?: boolean
-length?: number
-path?: OutputGraphNodeEvidence[]
+around?: string[]
+hops?: GraphPathHop[]
 interpretation?: {
 kind: "candidate"
 conditionCompatibility: "notAssessed"
@@ -282,7 +279,6 @@ graph: {
 id: string
 root?: string
 createdAt?: string
-isPartial?: boolean
 partialReasons?: PartialReason[]
 }
 [k: string]: unknown
@@ -290,7 +286,7 @@ partialReasons?: PartialReason[]
 error: string
 [k: string]: unknown
 }) & ({
-operation?: ("stats" | "find" | "candidates" | "node" | "symbols" | "deps" | "dependents" | "callers" | "callees" | "walk" | "path" | "cycles" | "hubs" | "diagnostics" | "stale" | "issues" | "impact" | "drift" | "cochange")
+operation?: ("stats" | "find" | "candidates" | "node" | "symbols" | "deps" | "dependents" | "callers" | "callees" | "walk" | "path" | "cycles" | "hubs" | "map" | "diagnostics" | "stale" | "issues" | "impact" | "drift" | "cochange")
 [k: string]: unknown
 } | {
 operation: "witnesses"
@@ -308,7 +304,7 @@ version: string
 }
 evidence?: "syntax"
 to: string
-detail: string
+via: string
 confidence: ("high" | "medium" | "low")
 test?: boolean
 edge: ("contains" | "imports" | "uses" | "calls" | "inherits")
@@ -328,7 +324,7 @@ version: string
 }
 evidence?: "syntax"
 to: string
-detail: string
+via: string
 confidence: ("high" | "medium" | "low")
 test?: boolean
 edge: ("contains" | "imports" | "uses" | "calls" | "inherits")
@@ -345,12 +341,15 @@ version: string
 }
 evidence?: "syntax"
 to: string
-detail: string
+via: string
 confidence: ("high" | "medium" | "low")
 test?: boolean
 edge: ("contains" | "imports" | "uses" | "calls" | "inherits")
 importKind?: string
 load?: ("eager" | "deferred" | "type" | "compile" | "data" | "unknown")
+column?: number
+endLine?: number
+endColumn?: number
 sourceRange?: OutputSourceByteRange
 parseAssessment?: OutputParseAssessment
 }) | {
@@ -367,7 +366,7 @@ version: string
 }
 evidence?: "syntax"
 to: string
-detail: string
+via: string
 confidence: ("high" | "medium" | "low")
 test?: boolean
 recipient: {
@@ -397,7 +396,7 @@ version: string
 }
 evidence?: "syntax"
 to: string
-detail: string
+via: string
 confidence: ("high" | "medium" | "low")
 test?: boolean
 argument: {
@@ -408,6 +407,9 @@ form: ("identifier" | "qualified" | "member" | "addressOf" | "borrow" | "methodR
 }
 targetName: string
 edge: "passes"
+column?: number
+endLine?: number
+endColumn?: number
 sourceRange?: OutputSourceByteRange
 parseAssessment?: OutputParseAssessment
 })[]
@@ -431,7 +433,7 @@ evidence?: "syntax"
 targetName: string
 receiverType?: string
 edge: "calls"
-reason: ("external-package" | "not-declared-in-repo" | "type-qualified-unmatched" | "member-unknown-receiver-in-repo" | "ambiguous" | "other" | "local-binding" | "recovered-declaration")
+reason: ("external-package" | "not-declared-in-repo" | "type-qualified-unmatched" | "member-unknown-receiver-in-repo" | "ambiguous" | "arity-mismatch" | "other" | "local-binding" | "recovered-declaration")
 candidates?: string[]
 } | {
 id?: string
@@ -449,7 +451,7 @@ evidence?: "syntax"
 targetName: string
 receiverType?: string
 edge: "calls"
-reason: ("external-package" | "not-declared-in-repo" | "type-qualified-unmatched" | "member-unknown-receiver-in-repo" | "ambiguous" | "other" | "local-binding" | "recovered-declaration")
+reason: ("external-package" | "not-declared-in-repo" | "type-qualified-unmatched" | "member-unknown-receiver-in-repo" | "ambiguous" | "arity-mismatch" | "other" | "local-binding" | "recovered-declaration")
 candidates?: string[]
 } | {
 id?: string
@@ -464,8 +466,11 @@ evidence?: "syntax"
 targetName: string
 receiverType?: string
 edge: "calls"
-reason: ("external-package" | "not-declared-in-repo" | "type-qualified-unmatched" | "member-unknown-receiver-in-repo" | "ambiguous" | "other" | "local-binding" | "recovered-declaration")
+reason: ("external-package" | "not-declared-in-repo" | "type-qualified-unmatched" | "member-unknown-receiver-in-repo" | "ambiguous" | "arity-mismatch" | "other" | "local-binding" | "recovered-declaration")
 candidates?: string[]
+column?: number
+endLine?: number
+endColumn?: number
 sourceRange?: OutputSourceByteRange
 parseAssessment?: OutputParseAssessment
 }) | ({
@@ -513,6 +518,9 @@ evidence?: "syntax"
 targetName: string
 edge: "calls"
 reason: ("constructor-target-unavailable" | "constructor-binding-not-assessed" | "unsupported-constructor-form")
+column?: number
+endLine?: number
+endColumn?: number
 sourceRange?: OutputSourceByteRange
 parseAssessment?: OutputParseAssessment
 }) | {
@@ -544,7 +552,7 @@ targetName: string
 selectionByteRange: OutputSourceByteRange
 selectionOrigin: OutputGraphSourceOrigin
 edge: "passes"
-reason: ("external-package" | "not-declared-in-repo" | "type-qualified-unmatched" | "member-unknown-receiver-in-repo" | "ambiguous" | "other")
+reason: ("external-package" | "not-declared-in-repo" | "type-qualified-unmatched" | "member-unknown-receiver-in-repo" | "ambiguous" | "arity-mismatch" | "other")
 candidates?: string[]
 } | {
 id?: string
@@ -564,8 +572,11 @@ form: ("identifier" | "qualified" | "member" | "addressOf" | "borrow" | "methodR
 }
 targetName: string
 edge: "passes"
-reason: ("external-package" | "not-declared-in-repo" | "type-qualified-unmatched" | "member-unknown-receiver-in-repo" | "ambiguous" | "other")
+reason: ("external-package" | "not-declared-in-repo" | "type-qualified-unmatched" | "member-unknown-receiver-in-repo" | "ambiguous" | "arity-mismatch" | "other")
 candidates?: string[]
+column?: number
+endLine?: number
+endColumn?: number
 sourceRange?: OutputSourceByteRange
 parseAssessment?: OutputParseAssessment
 } | {
@@ -617,6 +628,9 @@ form: ("identifier" | "qualified" | "member" | "addressOf" | "borrow" | "methodR
 targetName: string
 edge: "passes"
 reason: "recovered-occurrence"
+column?: number
+endLine?: number
+endColumn?: number
 sourceRange?: OutputSourceByteRange
 parseAssessment?: OutputParseAssessment
 } | {
@@ -700,6 +714,9 @@ form: ("identifier" | "qualified" | "member" | "addressOf" | "borrow" | "methodR
 targetName: string
 edge: "passes"
 reason: "scope-not-assessed"
+column?: number
+endLine?: number
+endColumn?: number
 sourceRange?: OutputSourceByteRange
 parseAssessment?: OutputParseAssessment
 } | {
@@ -753,6 +770,9 @@ form: ("identifier" | "qualified" | "member" | "addressOf" | "borrow" | "methodR
 targetName: string
 edge: "passes"
 reason: "binding-unrepresented"
+column?: number
+endLine?: number
+endColumn?: number
 sourceRange?: OutputSourceByteRange
 parseAssessment?: OutputParseAssessment
 } | {
@@ -802,6 +822,9 @@ form: "unsupported"
 }
 reason: "unsupported-argument-form"
 edge: "passes"
+column?: number
+endLine?: number
+endColumn?: number
 sourceRange?: OutputSourceByteRange
 parseAssessment?: OutputParseAssessment
 } | {
@@ -847,6 +870,9 @@ form: "unsupportedGroup"
 }
 reason: "unsupported-argument-group"
 edge: "passes"
+column?: number
+endLine?: number
+endColumn?: number
 sourceRange?: OutputSourceByteRange
 parseAssessment?: OutputParseAssessment
 })[]
@@ -958,6 +984,42 @@ name?: string
 parameterized?: false
 kind?: "declaration"
 })
+export type GraphWitnessHop = (GraphImport | {
+from: string
+to: string
+via: GraphImport
+})
+export type GraphFindingSite = ({
+path: string
+line?: number
+} | {
+from: string
+to: string
+line: (number | null)
+} | {
+message: string
+lines?: number[]
+})
+export type GraphMention = (string | {
+path: string
+line: number
+} | {
+id: number
+sourceOrigin: OutputGraphSourceOrigin
+})
+export type GraphNote = (string | {
+detector?: string
+detectors?: string[]
+skipped?: string
+filter?: string
+explanation?: string
+shared?: {
+[k: string]: unknown
+}
+evaluated?: {
+[k: string]: unknown
+}
+})
 
 export interface GraphContract {
 GraphBuildInput: GraphBuildInput
@@ -972,6 +1034,8 @@ export interface GraphBuildInputQueries {
  */
 queries: GraphBuildQuery[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 export interface GraphBuildQuery {
 path?: string
@@ -995,6 +1059,8 @@ export interface AstParserGlobs {
 }
 export interface GraphBuildInputCursor {
 cursor: string
+mainGoal?: string
+reasoning?: string
 }
 export interface GraphBuildOutputResults {
 warnings?: string[]
@@ -1038,6 +1104,8 @@ repo?: string
 remote?: string
 ref?: string
 commitSha?: string
+upstream?: string
+worktree?: string
 root?: string
 workspaceRoot?: string
 lsp?: {
@@ -1069,6 +1137,8 @@ kind?: "continue"
 tool: "graphBuild"
 input: {
 cursor: string
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface GraphBuildDataGraph {
@@ -1079,10 +1149,6 @@ errorClass?: ErrorClass
 httpStatus?: number
 retryable?: boolean
 ssoUrl?: string
-/**
- * @minItems 1
- */
-clientWaits?: ClientWait[]
 observedAt?: string
 redacted?: boolean
 rateLimit?: {
@@ -1133,10 +1199,6 @@ scip?: ("indexed" | "failed")
 reused?: true
 [k: string]: unknown
 }
-export interface ClientWait {
-kind: ("quotaPacing" | "spacing" | "retryAfter" | "secondaryLimit")
-ms: number
-}
 export interface GraphBuildRelatedCall {
 kind?: "related"
 tool: "graphBuild"
@@ -1159,6 +1221,8 @@ refresh?: boolean
 parserGlobs?: AstParserGlobsContinuationInput
 }[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface AstParserGlobsContinuationInput {
@@ -1269,6 +1333,13 @@ kind?: ("file" | "symbol" | "package")
 direction?: ("in" | "out")
 rankBy?: ("degree" | "pageRank")
 } | {
+operation: "map"
+path?: GraphScopepathContinuationInput
+graph?: GraphScopegraphContinuationInput
+includeProvenance?: GraphScopeincludeProvenanceContinuationInput
+limit?: GraphPagelimitContinuationInput
+target?: (string | string[])
+} | {
 operation: "cochange"
 path?: GraphScopepathContinuationInput
 graph?: GraphScopegraphContinuationInput
@@ -1304,9 +1375,9 @@ edges?: GraphEdgeedgesContinuationInput
 symbolName?: string
 /**
  * @minItems 1
- * @maxItems 16
+ * @maxItems 17
  */
-reasons?: ("external-package" | "not-declared-in-repo" | "type-qualified-unmatched" | "member-unknown-receiver-in-repo" | "ambiguous" | "other" | "local-binding" | "recovered-declaration" | "constructor-target-unavailable" | "constructor-binding-not-assessed" | "unsupported-constructor-form" | "recovered-occurrence" | "scope-not-assessed" | "binding-unrepresented" | "unsupported-argument-form" | "unsupported-argument-group")[]
+reasons?: ("external-package" | "not-declared-in-repo" | "type-qualified-unmatched" | "member-unknown-receiver-in-repo" | "ambiguous" | "arity-mismatch" | "other" | "local-binding" | "recovered-declaration" | "constructor-target-unavailable" | "constructor-binding-not-assessed" | "unsupported-constructor-form" | "recovered-occurrence" | "scope-not-assessed" | "binding-unrepresented" | "unsupported-argument-form" | "unsupported-argument-group")[]
 } | {
 operation: "stale"
 path?: GraphScopepathContinuationInput
@@ -1347,6 +1418,7 @@ target: string
 changed?: string[]
 since?: string
 depth?: number
+confidence?: ("high" | "medium" | "low")
 } | {
 operation: "impact"
 path?: GraphScopepathContinuationInput
@@ -1361,6 +1433,7 @@ kind?: ("file" | "symbol" | "package")
 changed: string[]
 since?: string
 depth?: number
+confidence?: ("high" | "medium" | "low")
 } | {
 operation: "impact"
 path?: GraphScopepathContinuationInput
@@ -1370,6 +1443,7 @@ limit?: GraphPagelimitContinuationInput
 kind?: ("file" | "symbol" | "package")
 since: string
 depth?: number
+confidence?: ("high" | "medium" | "low")
 }) | {
 operation: "drift"
 path?: GraphScopepathContinuationInput
@@ -1379,6 +1453,8 @@ limit?: GraphPagelimitContinuationInput
 baseline: string
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface ClasifyRelatedCall {
@@ -1394,7 +1470,6 @@ background?: ClassificationContext
 model?: string
 longContext?: boolean
 view?: ClasifyViewContinuationInput
-questions?: ClasifyQuestions
 assets?: {
 [k: string]: {
 source: ({
@@ -1417,6 +1492,7 @@ url: string
 }
 operation: "evaluate"
 preview?: boolean
+questions?: ClasifyQuestions
 /**
  * @minItems 1
  * @maxItems 100
@@ -1427,13 +1503,11 @@ content: (string | {
 [k: string]: unknown
 } | unknown[])
 each?: boolean
-mainGoal?: string
 } | {
 background?: ClassificationContext
 model?: string
 longContext?: boolean
 view?: ClasifyViewContinuationInput
-questions?: ClasifyQuestions
 assets?: {
 [k: string]: {
 source: ({
@@ -1456,6 +1530,7 @@ url: string
 }
 operation: "evaluate"
 preview?: boolean
+questions?: ClasifyQuestions
 /**
  * @minItems 1
  * @maxItems 100
@@ -1489,19 +1564,17 @@ ranges?: SourceLineRangeContinuationInput[]
 } | {
 url: string
 } | {
-tool: ("localSearch" | "structureSearch" | "astSearch" | "lspSearch" | "ghSearchCode" | "ghSearchRepo" | "ghSearchHistory" | "ghGetHistoryItem" | "artifactSearch")
+tool: ("localSearch" | "structureSearch" | "lspSearch" | "ghSearchCode" | "ghSearchRepo" | "ghSearchHistory" | "ghGetHistoryItem" | "artifactSearch")
 query: {
 [k: string]: unknown
 }
 })
 collapse?: boolean
-mainGoal?: string
 } | {
 background?: ClassificationContext
 model?: string
 longContext?: boolean
 view?: ClasifyViewContinuationInput
-questions?: ClasifyQuestions
 assets?: {
 [k: string]: {
 source: ({
@@ -1524,6 +1597,7 @@ url: string
 }
 operation: "evaluate"
 preview?: boolean
+questions?: ClasifyQuestions
 /**
  * @minItems 1
  * @maxItems 100
@@ -1558,11 +1632,9 @@ ranges?: SourceLineRange[]
 url: string
 }
 }
-mainGoal?: string
 }) | {
 operation: "models"
 preview?: boolean
-mainGoal?: string
 } | {
 operation: "sections"
 preview?: boolean
@@ -1596,13 +1668,51 @@ url: string
 }
 maxRequests?: number
 background?: ClassificationContext
-questions: ClasifyQuestions
+questions: {
+[k: string]: {
+type: "noul"
+instructions?: ((string | {
+[k: string]: unknown
+} | unknown[]) | null)
+criteria?: ({
+true?: ((string | {
+[k: string]: unknown
+} | unknown[]) | null)
+false?: ((string | {
+[k: string]: unknown
+} | unknown[]) | null)
+} | null)
+} | {
+type: "choice"
+instructions?: ((string | {
+[k: string]: unknown
+} | unknown[]) | null)
+criteria: {
+[k: string]: string | {
+[k: string]: unknown
+} | unknown[] | null
+}
+} | {
+type: "score"
+instructions?: ((string | {
+[k: string]: unknown
+} | unknown[]) | null)
+/**
+ * @minItems 2
+ * @maxItems 10
+ */
+criteria: (string | {
+[k: string]: unknown
+} | unknown[])[]
+}
+}
 model?: string
 longContext?: boolean
 view?: ClasifyViewContinuationInput
-mainGoal?: string
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface ClasifyQuestions {
@@ -1689,7 +1799,8 @@ stars?: NumericRangeContinuationInput
 createdAt?: DateRangeContinuationInput
 pushedAt?: DateRangeContinuationInput
 license?: string
-archive?: GitHubArchive
+archive?: KeptRepositories
+fork?: KeptRepositories
 forks?: NumericRangeContinuationInput
 sizeKiB?: NumericRangeContinuationInput
 goodFirstIssueCount?: NumericRangeContinuationInput
@@ -1701,7 +1812,7 @@ sort?: ({
 by?: "relevance"
 order?: "desc"
 } | {
-by: ("stars" | "forks" | "helpWantedIssueCount" | "updatedAt")
+by: ("stars" | "forks" | "helpWantedIssueCount" | "pushedAt")
 order?: SortOrder
 })
 /**
@@ -1714,7 +1825,7 @@ limit?: number
 operation: "list"
 owner: string
 filters?: {
-archive?: GitHubArchive
+archive?: KeptRepositories
 }
 sort?: {
 by?: "pushedAt"
@@ -1737,6 +1848,8 @@ repo: string
 fields?: ("owner" | "repo" | "stars" | "forks" | "pushedAt" | "createdAt" | "updatedAt" | "homepage" | "openIssuesCount" | "sizeKiB" | "archived" | "fork" | "visibility" | "description" | "language" | "defaultBranch" | "license" | "topics")[]
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface NumericRangeContinuationInput {
@@ -1768,9 +1881,24 @@ keywords?: string[]
  * @minItems 1
  * @maxItems 100
  */
+matchString?: string[]
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
 extensions?: string[]
 nameContains?: string
 path?: string
+pathRegex?: string
+/**
+ * @maxItems 100
+ */
+include?: string[]
+/**
+ * @maxItems 100
+ */
+exclude?: string[]
+testCode?: ("include" | "exclude" | "only")
 /**
  * @minItems 1
  * @maxItems 2
@@ -1788,6 +1916,8 @@ fields?: ("path" | "matches" | "matchedLines")[]
 limit?: number
 }[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface GhStructureRelatedCall {
@@ -1805,11 +1935,18 @@ repo: string
 ref?: string
 path?: string
 maxDepth?: number
+pathRegex?: string
 /**
  * @minItems 1
  * @maxItems 100
  */
 include?: string[]
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+exclude?: string[]
+testCode?: ("include" | "exclude" | "only")
 materialize?: boolean
 sort?: ({
 by?: "path"
@@ -1836,12 +1973,14 @@ owner: string
 repo: string
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface GhGetFileContentRelatedCall {
 kind?: "related"
 tool: "ghGetFileContent"
-input: {
+input: ({
 /**
  * @minItems 1
  * @maxItems 5
@@ -1906,10 +2045,275 @@ owner: string
 repo: string
 ref?: string
 path: string
+view: "compact"
+matchString: TextMatchTerms
+regexEngine?: RegexEngine
+caseMode?: CaseMode
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges?: SourceLineRangeContinuationInput[]
+block?: boolean
+contextLines?: {
+before?: number
+after?: number
+}
+} | {
+owner: string
+repo: string
+ref?: string
+path: string
+view: "auto"
+} | {
+owner: string
+repo: string
+ref?: string
+path: string
+view: "auto"
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges: SourceLineRangeContinuationInput[]
+block?: boolean
+} | {
+owner: string
+repo: string
+ref?: string
+path: string
+view: "auto"
+matchString: TextMatchTerms
+regexEngine?: RegexEngine
+caseMode?: CaseMode
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges?: SourceLineRangeContinuationInput[]
+block?: boolean
+contextLines?: {
+before?: number
+after?: number
+}
+} | {
+owner: string
+repo: string
+ref?: string
+path: string
 view: "symbols"
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
+} | {
+/**
+ * @minItems 1
+ * @maxItems 5
+ */
+queries: ({
+ref?: string
+path: string
+view?: "content"
+} | {
+ref?: string
+path: string
+view?: "content"
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges: SourceLineRangeContinuationInput[]
+block?: boolean
+} | {
+ref?: string
+path: string
+view?: "content"
+matchString: TextMatchTerms
+regexEngine?: RegexEngine
+caseMode?: CaseMode
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges?: SourceLineRangeContinuationInput[]
+block?: boolean
+contextLines?: {
+before?: number
+after?: number
 }
+} | {
+ref?: string
+path: string
+view: "compact"
+} | {
+ref?: string
+path: string
+view: "compact"
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges: SourceLineRangeContinuationInput[]
+block?: boolean
+} | {
+ref?: string
+path: string
+view: "compact"
+matchString: TextMatchTerms
+regexEngine?: RegexEngine
+caseMode?: CaseMode
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges?: SourceLineRangeContinuationInput[]
+block?: boolean
+contextLines?: {
+before?: number
+after?: number
+}
+} | {
+ref?: string
+path: string
+view: "auto"
+} | {
+ref?: string
+path: string
+view: "auto"
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges: SourceLineRangeContinuationInput[]
+block?: boolean
+} | {
+ref?: string
+path: string
+view: "auto"
+matchString: TextMatchTerms
+regexEngine?: RegexEngine
+caseMode?: CaseMode
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges?: SourceLineRangeContinuationInput[]
+block?: boolean
+contextLines?: {
+before?: number
+after?: number
+}
+} | {
+ref?: string
+path: string
+view: "symbols"
+})[]
+responseChars?: number
+mainGoal?: string
+reasoning?: string
+owner: string
+repo: string
+} | {
+/**
+ * @minItems 1
+ * @maxItems 5
+ */
+queries: ({
+path: string
+view?: "content"
+} | {
+path: string
+view?: "content"
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges: SourceLineRangeContinuationInput[]
+block?: boolean
+} | {
+path: string
+view?: "content"
+matchString: TextMatchTerms
+regexEngine?: RegexEngine
+caseMode?: CaseMode
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges?: SourceLineRangeContinuationInput[]
+block?: boolean
+contextLines?: {
+before?: number
+after?: number
+}
+} | {
+path: string
+view: "compact"
+} | {
+path: string
+view: "compact"
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges: SourceLineRangeContinuationInput[]
+block?: boolean
+} | {
+path: string
+view: "compact"
+matchString: TextMatchTerms
+regexEngine?: RegexEngine
+caseMode?: CaseMode
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges?: SourceLineRangeContinuationInput[]
+block?: boolean
+contextLines?: {
+before?: number
+after?: number
+}
+} | {
+path: string
+view: "auto"
+} | {
+path: string
+view: "auto"
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges: SourceLineRangeContinuationInput[]
+block?: boolean
+} | {
+path: string
+view: "auto"
+matchString: TextMatchTerms
+regexEngine?: RegexEngine
+caseMode?: CaseMode
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges?: SourceLineRangeContinuationInput[]
+block?: boolean
+contextLines?: {
+before?: number
+after?: number
+}
+} | {
+path: string
+view: "symbols"
+})[]
+responseChars?: number
+mainGoal?: string
+reasoning?: string
+owner: string
+repo: string
+ref: string
+})
 }
 export interface GhSearchHistoryRelatedCall {
 kind?: "related"
@@ -1929,9 +2333,9 @@ keywords?: string[]
 limit?: number
 /**
  * @minItems 1
- * @maxItems 20
+ * @maxItems 16
  */
-fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "baseRef" | "createdAt" | "updatedAt" | "mergedAt" | "labels" | "commentsCount" | "totalCommentsCount" | "reactionCount" | "commitSha" | "messageHeadline" | "committedAt" | "committer" | "body" | "messageBody")[]
+fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "baseRef" | "createdAt" | "updatedAt" | "mergedAt" | "labels" | "commentsCount" | "totalCommentsCount" | "reactionCount" | "body" | "mergeCommitSha")[]
 owner?: string
 repo?: string
 filters?: {
@@ -1979,9 +2383,9 @@ keywords?: string[]
 limit?: number
 /**
  * @minItems 1
- * @maxItems 20
+ * @maxItems 12
  */
-fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "baseRef" | "createdAt" | "updatedAt" | "mergedAt" | "labels" | "commentsCount" | "totalCommentsCount" | "reactionCount" | "commitSha" | "messageHeadline" | "committedAt" | "committer" | "body" | "messageBody")[]
+fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "createdAt" | "updatedAt" | "labels" | "commentsCount" | "reactionCount" | "body")[]
 owner: string
 repo: string
 filters?: {
@@ -2020,9 +2424,9 @@ owner: string
 repo: string
 /**
  * @minItems 1
- * @maxItems 20
+ * @maxItems 8
  */
-fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "baseRef" | "createdAt" | "updatedAt" | "mergedAt" | "labels" | "commentsCount" | "totalCommentsCount" | "reactionCount" | "commitSha" | "messageHeadline" | "committedAt" | "committer" | "body" | "messageBody")[]
+fields?: ("commitSha" | "owner" | "repo" | "messageHeadline" | "committedAt" | "author" | "committer" | "messageBody")[]
 limit?: number
 /**
  * @minItems 1
@@ -2040,9 +2444,9 @@ owner: string
 repo: string
 /**
  * @minItems 1
- * @maxItems 20
+ * @maxItems 8
  */
-fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "baseRef" | "createdAt" | "updatedAt" | "mergedAt" | "labels" | "commentsCount" | "totalCommentsCount" | "reactionCount" | "commitSha" | "messageHeadline" | "committedAt" | "committer" | "body" | "messageBody")[]
+fields?: ("commitSha" | "owner" | "repo" | "messageHeadline" | "committedAt" | "author" | "committer" | "messageBody")[]
 limit?: number
 path?: string
 ref?: string
@@ -2051,8 +2455,53 @@ author?: string
 committer?: string
 committedAt?: DateRangeContinuationInput
 }
+} | {
+operation: "workflowRun"
+owner: string
+repo: string
+workflow?: string
+ref?: string
+filters?: {
+event?: string
+status?: ("completed" | "action_required" | "cancelled" | "failure" | "neutral" | "skipped" | "stale" | "success" | "timed_out" | "in_progress" | "queued" | "requested" | "waiting" | "pending")
+createdAt?: DateRangeContinuationInput
+}
+limit?: number
+} | {
+operation: "codeScanningAlert"
+owner: string
+repo: string
+filters?: {
+state?: ("open" | "closed" | "dismissed" | "fixed")
+severity?: ("critical" | "high" | "medium" | "low")
+}
+limit?: number
+} | {
+operation: "dependabotAlert"
+owner: string
+repo: string
+filters?: {
+state?: ("open" | "dismissed" | "fixed" | "auto_dismissed")
+severity?: ("critical" | "high" | "medium" | "low")
+}
+limit?: number
+} | {
+operation: "diff"
+owner: string
+repo: string
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+matchString: string[]
+regexEngine?: RegexEngine
+path?: string
+ref?: string
+limit?: number
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface GhGetHistoryItemRelatedCall {
@@ -2070,10 +2519,12 @@ operation: "pullRequest"
 number: number
 /**
  * @minItems 1
- * @maxItems 8
+ * @maxItems 10
  */
-sections?: ("body" | "comments" | "reviewComments" | "reviews" | "commits" | "files" | "patches" | "commitFiles")[]
+sections?: ("stats" | "body" | "comments" | "reviewComments" | "reviews" | "commits" | "files" | "hunks" | "patches" | "commitFiles")[]
+reviewPath?: string
 bots?: boolean
+pathRegex?: string
 /**
  * @minItems 1
  * @maxItems 100
@@ -2091,10 +2542,12 @@ operation: "pullRequest"
 number: number
 /**
  * @minItems 1
- * @maxItems 8
+ * @maxItems 10
  */
-sections?: ("body" | "comments" | "reviewComments" | "reviews" | "commits" | "files" | "patches" | "commitFiles")[]
+sections?: ("stats" | "body" | "comments" | "reviewComments" | "reviews" | "commits" | "files" | "hunks" | "patches" | "commitFiles")[]
+reviewPath?: string
 bots?: boolean
+pathRegex?: string
 /**
  * @minItems 1
  * @maxItems 100
@@ -2148,9 +2601,10 @@ operation: "commit"
 ref: string
 /**
  * @minItems 1
- * @maxItems 2
+ * @maxItems 4
  */
-sections?: ("files" | "patches")[]
+sections?: ("stats" | "files" | "hunks" | "patches")[]
+pathRegex?: string
 /**
  * @minItems 1
  * @maxItems 100
@@ -2168,9 +2622,10 @@ operation: "commit"
 ref: string
 /**
  * @minItems 1
- * @maxItems 2
+ * @maxItems 4
  */
-sections?: ("files" | "patches")[]
+sections?: ("stats" | "files" | "hunks" | "patches")[]
+pathRegex?: string
 /**
  * @minItems 1
  * @maxItems 100
@@ -2196,9 +2651,10 @@ baseRef: string
 headRef: string
 /**
  * @minItems 1
- * @maxItems 3
+ * @maxItems 5
  */
-sections?: ("commits" | "files" | "patches")[]
+sections?: ("commits" | "stats" | "files" | "hunks" | "patches")[]
+pathRegex?: string
 /**
  * @minItems 1
  * @maxItems 100
@@ -2217,9 +2673,10 @@ baseRef: string
 headRef: string
 /**
  * @minItems 1
- * @maxItems 3
+ * @maxItems 5
  */
-sections?: ("commits" | "files" | "patches")[]
+sections?: ("commits" | "stats" | "files" | "hunks" | "patches")[]
+pathRegex?: string
 /**
  * @minItems 1
  * @maxItems 100
@@ -2237,8 +2694,16 @@ after?: number
 }
 regexEngine?: RegexEngine
 caseMode?: CaseMode
+} | {
+owner: string
+repo: string
+operation: "workflowRun"
+runId: number
+jobId?: number
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface ArtifactSearchRelatedCall {
@@ -2303,6 +2768,8 @@ view?: ArtifactSearchViewContinuationInput
 ecosystem: ("crates" | "maven" | "nuget" | "go" | "packagist" | "rubygems")
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface GhCloneRepoRelatedCall {
@@ -2324,6 +2791,8 @@ ref?: string
 paths?: string[]
 }[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface LocalSearchRelatedCall {
@@ -2334,160 +2803,13 @@ input: {
  * @minItems 1
  * @maxItems 5
  */
-queries: ({
-path?: string
-invertMatch?: boolean
-/**
- * @maxItems 100
- */
-include?: string[]
-/**
- * @maxItems 100
- */
-exclude?: string[]
-defaultExcludes?: DefaultExcludesContinuationInput
-includeIgnored?: boolean
-includeHidden?: boolean
-maxDepth?: number
-multiline?: ("off" | "on" | "dotall")
-sort?: ({
-by?: "traversal"
-order?: "asc"
-} | {
-by: ("matchCount" | "modifiedAt" | "accessedAt" | "createdAt")
-order?: SortOrder
-} | {
-by: "path"
-order?: SortOrder
-})
-testCode?: TestCodeContinuationInput
-/**
- * @minItems 1
- * @maxItems 100
- */
-matchString: string[]
-regexEngine?: RegexEngine
-caseMode?: CaseMode
-wholeWord?: boolean
-fileType?: string
-/**
- * @minItems 1
- * @maxItems 100
- */
-fileHas?: string[]
-/**
- * @minItems 1
- * @maxItems 100
- */
-fileLacks?: string[]
-keyPath?: string
-limit?: number
-view?: "content"
-contextLines?: {
-before?: number
-after?: number
-}
-} | {
-path?: string
-invertMatch?: boolean
-/**
- * @maxItems 100
- */
-include?: string[]
-/**
- * @maxItems 100
- */
-exclude?: string[]
-defaultExcludes?: DefaultExcludesContinuationInput
-includeIgnored?: boolean
-includeHidden?: boolean
-maxDepth?: number
-multiline?: ("off" | "on" | "dotall")
-sort?: ({
-by?: "traversal"
-order?: "asc"
-} | {
-by: ("matchCount" | "modifiedAt" | "accessedAt" | "createdAt")
-order?: SortOrder
-} | {
-by: "path"
-order?: SortOrder
-})
-testCode?: TestCodeContinuationInput
-/**
- * @minItems 1
- * @maxItems 100
- */
-matchString: string[]
-regexEngine?: RegexEngine
-caseMode?: CaseMode
-wholeWord?: boolean
-fileType?: string
-/**
- * @minItems 1
- * @maxItems 100
- */
-fileHas?: string[]
-/**
- * @minItems 1
- * @maxItems 100
- */
-fileLacks?: string[]
-keyPath?: string
-limit?: number
-view: ("files" | "filesWithout" | "countLines" | "countMatches")
-} | {
-path?: string
-invertMatch?: boolean
-/**
- * @maxItems 100
- */
-include?: string[]
-/**
- * @maxItems 100
- */
-exclude?: string[]
-defaultExcludes?: DefaultExcludesContinuationInput
-includeIgnored?: boolean
-includeHidden?: boolean
-maxDepth?: number
-multiline?: ("off" | "on" | "dotall")
-sort?: ({
-by?: "traversal"
-order?: "asc"
-} | {
-by: ("matchCount" | "modifiedAt" | "accessedAt" | "createdAt")
-order?: SortOrder
-} | {
-by: "path"
-order?: SortOrder
-})
-testCode?: TestCodeContinuationInput
-/**
- * @minItems 1
- * @maxItems 100
- */
-matchString: string[]
-regexEngine?: RegexEngine
-caseMode?: CaseMode
-wholeWord?: boolean
-fileType?: string
-/**
- * @minItems 1
- * @maxItems 100
- */
-fileHas?: string[]
-/**
- * @minItems 1
- * @maxItems 100
- */
-fileLacks?: string[]
-keyPath?: string
-limit?: number
-view: "matchOnly"
-unique?: ("off" | "list" | "count")
-})[]
+queries: {
+rgCommand: string
+minify?: boolean
+}[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface StructureSearchRelatedCall {
@@ -2546,6 +2868,7 @@ operation: "files"
 maxDepth?: number
 testCode?: ("include" | "exclude" | "only")
 minDepth?: number
+pathRegex?: string
 nameRegex?: string
 empty?: boolean
 modifiedAt?: LocalTimeRangeContinuationInput
@@ -2563,23 +2886,7 @@ order?: SortOrder
 by?: ("name" | "path")
 order?: SortOrder
 })
-})[]
-responseChars?: number
-}
-}
-export interface LocalTimeRangeContinuationInput {
-from?: string
-to?: string
-}
-export interface AstSearchRelatedCall {
-kind?: "related"
-tool: "astSearch"
-input: {
-/**
- * @minItems 1
- * @maxItems 5
- */
-queries: ({
+} | {
 content?: string
 path?: string
 /**
@@ -2594,6 +2901,11 @@ testCode?: TestCodeContinuationInput
  * @maxItems 100
  */
 include?: string[]
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+extensions?: string[]
 parser?: AstParser
 parserGlobs?: AstParserGlobsContinuationInput
 limit?: number
@@ -2607,7 +2919,7 @@ order?: SortOrder
 by: "matchCount"
 order?: SortOrder
 })
-rule: (AstSearchRule & {
+rule: (AstRule & {
 field?: {
 [k: string]: unknown
 }
@@ -2634,6 +2946,11 @@ testCode?: TestCodeContinuationInput
  * @maxItems 100
  */
 include?: string[]
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+extensions?: string[]
 parser?: AstParser
 parserGlobs?: AstParserGlobsContinuationInput
 limit?: number
@@ -2647,7 +2964,7 @@ order?: SortOrder
 by: "matchCount"
 order?: SortOrder
 })
-rule: (AstSearchRule & {
+rule: (AstRule & {
 field?: {
 [k: string]: unknown
 }
@@ -2656,7 +2973,7 @@ stopBy?: {
 }
 [k: string]: unknown
 })
-view: ("files" | "countMatches")
+view: ("paths" | "countMatches")
 } | {
 operation: "syntaxTree"
 includeProvenance?: boolean
@@ -2685,6 +3002,11 @@ testCode?: TestCodeContinuationInput
  * @maxItems 100
  */
 include?: string[]
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+extensions?: string[]
 parser?: AstParser
 parserGlobs?: AstParserGlobsContinuationInput
 limit?: number
@@ -2695,10 +3017,17 @@ symbolFilter?: AstSymbolFilterContinuationInput
  * @maxItems 100
  */
 symbolKinds?: string[]
+maxDepth?: number
 includeProvenance?: boolean
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
+}
+export interface LocalTimeRangeContinuationInput {
+from?: string
+to?: string
 }
 export interface AstMatchScopeContinuationInput {
 start: AstScopePointContinuationInput
@@ -2709,7 +3038,7 @@ export interface AstScopePointContinuationInput {
 line: number
 column?: number
 }
-export interface AstSearchRule {
+export interface AstRule {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -2718,30 +3047,30 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
 export interface StructuralOrdinal {
 position: (number | string)
 reverse?: boolean
-ofRule?: AstSearchRule1
+ofRule?: AstRule1
 }
-export interface AstSearchRule1 {
+export interface AstRule1 {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -2750,23 +3079,23 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
 export interface StructuralRange {
 start: StructuralPoint
@@ -2776,7 +3105,7 @@ export interface StructuralPoint {
 line: number
 column?: number
 }
-export interface AstSearchRule2 {
+export interface AstRule2 {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -2785,25 +3114,25 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
-export interface AstSearchRule3 {
+export interface AstRule3 {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -2812,25 +3141,25 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
-export interface AstSearchRule4 {
+export interface AstRule4 {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -2839,25 +3168,25 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
-export interface AstSearchRule5 {
+export interface AstRule5 {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -2866,25 +3195,25 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
-export interface AstSearchRule6 {
+export interface AstRule6 {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -2893,25 +3222,25 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
-export interface AstSearchRule7 {
+export interface AstRule7 {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -2920,23 +3249,23 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
 export interface AstSymbolFilterContinuationInput {
 /**
@@ -3003,9 +3332,59 @@ block?: boolean
 } | {
 path: string
 limit?: number
+view: "compact"
+matchString: TextMatchTerms
+regexEngine?: RegexEngine
+caseMode?: CaseMode
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges?: SourceLineRangeContinuationInput[]
+block?: boolean
+contextLines?: {
+before?: number
+after?: number
+}
+} | {
+path: string
+limit?: number
+view: "auto"
+} | {
+path: string
+limit?: number
+view: "auto"
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges: SourceLineRangeContinuationInput[]
+block?: boolean
+} | {
+path: string
+limit?: number
+view: "auto"
+matchString: TextMatchTerms
+regexEngine?: RegexEngine
+caseMode?: CaseMode
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+ranges?: SourceLineRangeContinuationInput[]
+block?: boolean
+contextLines?: {
+before?: number
+after?: number
+}
+} | {
+path: string
+limit?: number
 view: "symbols"
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface LspSearchRelatedCall {
@@ -3106,6 +3485,7 @@ limit?: number
 path: string
 operation: ("documentSymbols" | "diagnostic")
 locals?: boolean
+maxDepth?: number
 } | {
 workspaceRoot?: string
 limit?: number
@@ -3114,6 +3494,8 @@ symbolName: string
 path?: string
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface SecurityCheckRelatedCall {
@@ -3159,6 +3541,8 @@ repo: string
 view?: SecurityCheckViewContinuationInput
 })[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface GraphBuildNext {
@@ -3182,7 +3566,7 @@ sampled?: boolean
 }
 export interface SkippedPath {
 path: string
-cause: ("ignored" | "hidden" | "default-excluded" | "ignored-default-excluded" | "octocode-artifact" | "withheld" | "unreadable" | "unparsed")
+cause: ("ignored" | "hidden" | "default-excluded" | "ignored-default-excluded" | "hidden-ignored" | "octocode-artifact" | "withheld" | "unreadable" | "unparsed")
 count?: number
 reason?: string
 }
@@ -3194,10 +3578,6 @@ errorClass?: ErrorClass
 httpStatus?: number
 retryable?: boolean
 ssoUrl?: string
-/**
- * @minItems 1
- */
-clientWaits?: ClientWait[]
 observedAt?: string
 redacted?: boolean
 rateLimit?: {
@@ -3259,10 +3639,6 @@ errorClass?: ErrorClass
 httpStatus?: number
 retryable?: boolean
 ssoUrl?: string
-/**
- * @minItems 1
- */
-clientWaits?: ClientWait[]
 observedAt?: string
 redacted?: boolean
 rateLimit?: {
@@ -3331,6 +3707,8 @@ export interface GraphQueryInputQueries {
  */
 queries: GraphQueryQuery[]
 responseChars?: number
+mainGoal?: string
+reasoning?: string
 }
 export interface GraphQueryStats {
 operation: "stats"
@@ -3452,6 +3830,16 @@ kind?: ("file" | "symbol" | "package")
 direction?: ("in" | "out")
 rankBy?: ("degree" | "pageRank")
 }
+export interface GraphQueryMap {
+operation: "map"
+path?: GraphScopepath
+graph?: GraphScopegraph
+includeProvenance?: GraphScopeincludeProvenance
+limit?: GraphPagelimit
+offset?: GraphPageoffset
+page?: GraphPagepage
+target?: (string | string[])
+}
 export interface GraphQueryCochange {
 operation: "cochange"
 path?: GraphScopepath
@@ -3499,9 +3887,9 @@ edges?: GraphEdgeedges
 symbolName?: string
 /**
  * @minItems 1
- * @maxItems 16
+ * @maxItems 17
  */
-reasons?: ("external-package" | "not-declared-in-repo" | "type-qualified-unmatched" | "member-unknown-receiver-in-repo" | "ambiguous" | "other" | "local-binding" | "recovered-declaration" | "constructor-target-unavailable" | "constructor-binding-not-assessed" | "unsupported-constructor-form" | "recovered-occurrence" | "scope-not-assessed" | "binding-unrepresented" | "unsupported-argument-form" | "unsupported-argument-group")[]
+reasons?: ("external-package" | "not-declared-in-repo" | "type-qualified-unmatched" | "member-unknown-receiver-in-repo" | "ambiguous" | "arity-mismatch" | "other" | "local-binding" | "recovered-declaration" | "constructor-target-unavailable" | "constructor-binding-not-assessed" | "unsupported-constructor-form" | "recovered-occurrence" | "scope-not-assessed" | "binding-unrepresented" | "unsupported-argument-form" | "unsupported-argument-group")[]
 }
 export interface GraphQueryStale {
 operation: "stale"
@@ -3553,6 +3941,7 @@ target: string
 changed?: string[]
 since?: string
 depth?: number
+confidence?: ("high" | "medium" | "low")
 }
 export interface GraphQueryImpactChanged {
 operation: "impact"
@@ -3574,6 +3963,7 @@ target?: {
 changed: string[]
 since?: string
 depth?: number
+confidence?: ("high" | "medium" | "low")
 }
 export interface GraphQueryImpactSince {
 operation: "impact"
@@ -3593,6 +3983,7 @@ changed?: {
 }
 since: string
 depth?: number
+confidence?: ("high" | "medium" | "low")
 }
 export interface GraphQueryDrift {
 operation: "drift"
@@ -3607,6 +3998,8 @@ baseline: string
 }
 export interface GraphQueryInputCursor {
 cursor: string
+mainGoal?: string
+reasoning?: string
 }
 export interface GraphQueryOutputResults {
 warnings?: string[]
@@ -3618,7 +4011,6 @@ graph?: {
 id: string
 root?: string
 createdAt?: string
-isPartial?: boolean
 partialReasons?: PartialReason[]
 }
 freshness?: {
@@ -3661,6 +4053,8 @@ repo?: string
 remote?: string
 ref?: string
 commitSha?: string
+upstream?: string
+worktree?: string
 root?: string
 workspaceRoot?: string
 lsp?: {
@@ -3692,6 +4086,8 @@ kind?: "continue"
 tool: "graphQuery"
 input: {
 cursor: string
+mainGoal?: string
+reasoning?: string
 }
 }
 export interface GraphQueryNext {
@@ -3735,13 +4131,14 @@ endByte: number
 }
 export interface OutputGraphImpactRow {
 id: string
-depth: number
+depth?: number
 risk: ("changed" | "direct" | "likely" | "transitive" | "candidate")
-confidence: ("high" | "medium" | "low")
+confidence?: ("high" | "medium" | "low")
 packageDistance?: number
 from?: string
 edgeLine?: number
-via: string
+edge?: string
+via?: string
 typesOnly?: true
 roles?: string[]
 config?: string
@@ -3756,32 +4153,42 @@ selectionOrigin?: OutputGraphSourceOrigin
 parseAssessment?: OutputParseAssessment
 testIdentity?: OutputTestIdentity
 path?: string
+symbolName?: string
+kind?: string
+language?: string
+depth?: number
+via?: string
+column?: number
+endLine?: number
+endColumn?: number
 category?: ("file" | "cycle" | "transition" | "relation")
 change?: ("added" | "removed" | "changed" | "resolved" | "staticToDynamic" | "dynamicToStatic")
 from?: string
 direction?: ("in" | "out")
 to?: string
 edge?: string
-sites?: number
+siteCount?: number
 pageRank?: number
 commits?: number
 share?: number
 linked?: boolean
-nodes?: unknown[]
-files?: unknown[]
-candidates?: unknown[]
+nodes?: string[]
+witness?: GraphCycleHop[]
+files?: string[]
+candidates?: (OutputGraphNodeEvidence | string)[]
+declarations?: GraphMapDeclaration[]
 evidence?: (string | {
-members?: unknown[]
-witness?: unknown[]
-suggestedCuts?: unknown[]
-dirs?: unknown[]
-exports?: unknown[]
-sites?: unknown[]
-mentionedIn?: (unknown[] | {
-[k: string]: unknown[]
+members?: string[]
+witness?: GraphWitnessHop[]
+suggestedCuts?: GraphImport[]
+dirs?: string[]
+exports?: string[]
+sites?: GraphFindingSite[]
+mentionedIn?: (GraphMention[] | {
+[k: string]: GraphMention[]
 })
 textMentions?: {
-[k: string]: unknown[]
+[k: string]: GraphMention[]
 }
 [k: string]: unknown
 })
@@ -3809,6 +4216,10 @@ branches: OutputOriginBranch[]
 export interface OutputOriginalSourceRange {
 sourceId: string
 rawRange: OutputSourceByteRange
+}
+export interface GraphCycleHop {
+from: string
+line?: number
 }
 export interface OutputGraphNodeEvidence {
 sourceDigest?: string
@@ -3843,6 +4254,66 @@ next?: {
 [k: string]: unknown
 }[]
 [k: string]: unknown
+}
+export interface GraphMapDeclaration {
+symbolName: string
+kind: string
+line: number
+params?: string
+returns?: string
+refs?: number
+}
+export interface GraphImport {
+from: string
+to: string
+line?: number
+}
+export interface GraphLanguageStat {
+language: string
+files: number
+linking?: string
+}
+export interface GraphConfigChange {
+path: string
+scope: string
+seeded?: boolean
+keys?: string[]
+}
+export interface GraphUnlinkedImport {
+path: string
+line: number
+message: string
+}
+export interface GraphResolvedFinding {
+id: string
+detector?: string
+subject?: string
+title?: string
+}
+export interface GraphPathHop {
+sourceDigest?: string
+sourceRange?: OutputSourceByteRange
+sourceOrigin?: OutputGraphSourceOrigin
+occurrenceId?: string
+selectionByteRange?: OutputSourceByteRange
+selectionOrigin?: OutputGraphSourceOrigin
+parseAssessment?: OutputParseAssessment
+testIdentity?: OutputTestIdentity
+id?: string
+kind?: string
+symbolName?: string
+language?: string
+roles?: string[]
+path?: string
+line?: number
+endLine?: number
+exported?: boolean
+test?: boolean
+ecosystem?: string
+edge?: string
+via?: string
+edgeLine?: number
+confidence?: ("high" | "medium" | "low")
 }
 export interface GraphQueryOutputError {
 error: string

@@ -46,7 +46,7 @@ fn checks_inspect_existing_entries_without_creating_or_repairing_files() {
                 "mcpServers": {
                     "octocode": {
                         "command": "npx",
-                        "args": ["octocode-mcp@latest"],
+                        "args": ["@octocodeai/octocode-mcp@latest"],
                         "disabled": true
                     }
                 }
@@ -205,6 +205,28 @@ fn a_rolling_backup_restores_the_original_filename() {
                 rolling
             )),
             rolling
+        );
+    }
+    // `.claude.json.bak` must preserve `.claude.json` and NEVER strip the leading dot to `claude.json`.
+    assert_eq!(
+        super::super::rollback_destination(std::path::Path::new("/safe/.claude.json.bak")),
+        std::path::Path::new("/safe/.claude.json")
+    );
+    // System paths and non-config extensions are rejected with exit code 2 (`InvalidInput`).
+    for forbidden in [
+        "/etc/passwd.bak",
+        "/etc/mcp.json.bak",
+        "/tmp/script.sh.bak",
+        "/tmp/.bak",
+    ] {
+        let code = super::super::run(super::super::InstallArgs {
+            rollback: Some(forbidden.into()),
+            json: true,
+            ..default_args()
+        });
+        assert_eq!(
+            code, 2,
+            "must reject forbidden rollback target: {forbidden}"
         );
     }
 }

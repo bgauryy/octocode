@@ -97,3 +97,64 @@ fn overlapping_terms_each_count_their_own_matches() {
         vec![2, 2]
     );
 }
+
+#[test]
+fn six_terms_with_regex_set_pregate_match_individual_counts_in_all_case_modes() {
+    use crate::types::CaseRule;
+
+    let t = TmpDir::new();
+    t.write(
+        "a.rs",
+        "alpha_token beta_token\nBETA_TOKEN gamma_token\nomega_token omega_token\ndelta_token\n",
+    );
+    let terms = [
+        "alpha_token",
+        "BETA_TOKEN",
+        "gamma_token",
+        "delta_token",
+        "epsilon_absent",
+        "omega_token",
+    ];
+    let joined = terms
+        .iter()
+        .map(|term| format!("(?:{term})"))
+        .collect::<Vec<_>>()
+        .join("|");
+    for (case, expected_matches, expected_lines) in [
+        (
+            CaseRule::Sensitive,
+            vec![1, 1, 1, 1, 0, 2],
+            vec![1, 1, 1, 1, 0, 1],
+        ),
+        (
+            CaseRule::Smart,
+            vec![1, 1, 1, 1, 0, 2],
+            vec![1, 1, 1, 1, 0, 1],
+        ),
+        (
+            CaseRule::Insensitive,
+            vec![1, 2, 1, 1, 0, 2],
+            vec![1, 2, 1, 1, 0, 1],
+        ),
+    ] {
+        let mut count_matches = opts(t.path(), &joined);
+        count_matches.case = case;
+        count_matches.output = SearchOutput::CountMatches;
+        count_matches.terms = Some(terms.iter().map(|term| (*term).to_owned()).collect());
+        assert_eq!(
+            search(count_matches).expect("count matches").files[0].term_counts,
+            expected_matches,
+            "CountMatches {case:?}"
+        );
+
+        let mut count_lines = opts(t.path(), &joined);
+        count_lines.case = case;
+        count_lines.output = SearchOutput::CountLines;
+        count_lines.terms = Some(terms.iter().map(|term| (*term).to_owned()).collect());
+        assert_eq!(
+            search(count_lines).expect("count lines").files[0].term_counts,
+            expected_lines,
+            "CountLines {case:?}"
+        );
+    }
+}

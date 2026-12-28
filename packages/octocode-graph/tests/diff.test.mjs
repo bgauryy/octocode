@@ -56,3 +56,22 @@ test('renames pair only unambiguous files: same path without extension, or the o
     { from: 'old/util.ts', to: 'new/util.ts', rule: 'move' },
   ]);
 });
+
+test('growing a fragment compares only shared scope while retaining edits inside it', () => {
+  const a = graph([['a/x.ts','a']], []);
+  const b = graph([['a/x.ts','a'],['a/y.ts','a'],['b/z.ts','b']], [['a/x.ts','b/z.ts'], ['a/x.ts','a/y.ts']]);
+  a.coverage = {scopes:['a'],isPartial:true};
+  b.coverage = {scopes:['a','b'],isPartial:true};
+  // A call to a newly covered directory makes an existing function a call-graph symbol.
+  b.symbols = [{file:'a/x.ts',id:'a/x.ts#run',name:'run'}];
+  const diff = diffGraphs(a, b);
+  assert.equal(diff.summary.declarationsAdded,0);
+  assert.ok(diff.coverage.unavailableComparisons.includes('declarations'));
+  assert.deepEqual(diff.files.added,['a/y.ts']);
+  assert.equal(diff.edges.added.length,1);
+  assert.deepEqual(diff.coverage.commonScopes,['a']);
+  assert.match(formatDiff(diff), /shared scope/i);
+  assert.deepEqual(diffGraphs(b, a).files.removed,['a/y.ts']);
+  b.coverage.scopes = ['b'];
+  assert.throws(()=>diffGraphs(a,b), /no shared scope/i);
+});

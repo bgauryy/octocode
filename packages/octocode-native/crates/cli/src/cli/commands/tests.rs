@@ -6,7 +6,7 @@ fn tool_calls_have_one_json_language() {
     for tool in octocode_runtime_base::id::ToolId::ALL {
         for json in [r#"{"queries":[{}]}"#, r#"{"cursor":"issued"}"#] {
             assert!(
-                super::super::Args::command()
+                super::super::parse::Args::command()
                     .try_get_matches_from(["octocode-mcp", tool.as_str(), json])
                     .is_ok()
             );
@@ -15,7 +15,7 @@ fn tool_calls_have_one_json_language() {
             for second in [[json, json], ["--input", "query.json"]] {
                 let args = ["octocode-mcp", tool.as_str(), second[0], second[1], json];
                 assert!(
-                    super::super::Args::command()
+                    super::super::parse::Args::command()
                         .try_get_matches_from(args)
                         .is_err(),
                     "{args:?}"
@@ -81,9 +81,27 @@ fn an_input_file_with_a_byte_order_mark_reads_as_its_json() {
         input: Some(file),
         content_stdin: false,
         all_pages: false,
+        lean: false,
+        stats: false,
     };
     assert_eq!(
         args.query_text().expect("readable"),
         Some("{\"queries\":[]}".to_owned())
     );
+}
+
+#[test]
+fn lean_selects_one_page_and_one_output_format() {
+    use super::super::parse::Args as Root;
+    use clap::Parser;
+    for other in ["--all-pages", "--json"] {
+        let err = Root::try_parse_from(["octocode-mcp", "localFetch", "{}", "--lean", other])
+            .err()
+            .expect("conflicting options");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+    assert!(
+        Root::try_parse_from(["octocode-mcp", "--json", "localFetch", "{}", "--lean"]).is_err()
+    );
+    assert!(Root::try_parse_from(["octocode-mcp", "localFetch", "{}", "--lean"]).is_ok());
 }

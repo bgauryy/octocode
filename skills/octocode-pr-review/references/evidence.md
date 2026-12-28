@@ -1,6 +1,10 @@
 Load when a finding, absence claim, repair, or completion claim needs proof.
 <!-- Source: skills/common; installed copies are generated. -->
 
+## Choose what to inspect
+
+When meaning could change the next read, use `clasify` to rank unread evidence if available and authorized. Installed skills include the procedure in `references/scout.md`. Preserve the full inventory for coverage claims.
+
 ## Match proof to the claim
 
 | Evidence | Establishes | Does not establish alone |

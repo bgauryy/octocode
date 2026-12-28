@@ -28,13 +28,7 @@ fn a_match_behind_a_skipped_path_is_named_and_its_lead_reaches_it() {
             let lead = skipped_query(&out).unwrap_or_else(|| panic!("{label}: no lead: {out}"));
             // Validates against the contract.
             octocode_runtime_base::contracts::validate(
-                if tool.name.starts_with("astSearch") {
-                    "astSearch"
-                } else if tool.name.starts_with("structure") {
-                    "structureSearch"
-                } else {
-                    tool.name
-                },
+                tool.id.as_str(),
                 json!({"queries": [lead.clone()]}),
             )
             .unwrap_or_else(|error| panic!("{label}: lead invalid {lead}: {:?}", error.issues));
@@ -42,7 +36,7 @@ fn a_match_behind_a_skipped_path_is_named_and_its_lead_reaches_it() {
                 .into_iter()
                 .filter(|cause| tool.skips.contains(cause))
             {
-                let lifted = (tool.lifts)(&lead, cause, &root.0, scenario);
+                let lifted = (tool.lifts)(tool.id, &lead, cause, &root.0, scenario);
                 if effective.contains(&cause) {
                     assert!(lifted, "{label}: lead should lift {effective:?}: {lead}");
                 }

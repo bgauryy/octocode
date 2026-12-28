@@ -1,16 +1,18 @@
 // The saved-graph API, the one implementation behind the CLI commands (build, refresh, query, diff), the MCP
 // channel and library callers: build a stitched graph with the native engine, refresh it after edits, open it and
 // ask it questions, and compare two of its states.
-import { appendFileSync, statSync } from 'node:fs';
+import { closeSync, openSync, statSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { diffGraphs, type GraphDiff } from './diff.ts';
 import { defaults, logLine, readEvents, runPipeline } from './pipeline.ts';
 import {
+  assertRefreshableExport,
   editedSince,
   graphPath,
   readGraphFile,
   resultDir,
   runQuery,
+  sourceChanges,
   withStaleness,
   type QueryResult,
 } from './query.ts';
@@ -19,16 +21,27 @@ import type { WorkspaceExternals } from './workspace-scope.ts';
 import type { QueryData } from './query-index.ts';
 import { refreshRun } from './refresh.ts';
 import { graphInput, lspMode } from './lib/run-options.ts';
-import { beginRun, freshOut } from './lib/run-output.ts';
+import { canonicalDir } from './registry.ts';
+import { beginRun, freshOut, runHeader } from './lib/run-output.ts';
+import { withOutLock } from './out-lock.ts';
 import { postServer, serverOf, type ServerAnswer } from './lib/served.ts';
-import type { RefreshedPayload, RunEvent, RunOptions } from './types.ts';
+import type {
+  RefreshedPayload,
+  RunEvent,
+  RunOptions,
+  StoppedLanguage,
+} from './types.ts';
 import type { CacheEvent } from './graph-cache.ts';
 
 export interface BuildOptions extends Partial<Omit<RunOptions, 'file'>> {
   /** A new result directory; default: a fresh one under ./.octocode/octocode-graph. */
   out?: string;
+  /** Reuse a previous selection for this root and add the requested scopes in a new result. */
+  extend?: string;
   /** Each event as the build writes it to events.jsonl (phases, chunks, tool calls). */
   onEvent?: (event: RunEvent) => void;
+  /** Abort signal to stop scheduling new build work. */
+  signal?: AbortSignal;
   /** false: neither read nor write the shared graph cache (graph-cache.ts). Default true. */
   cache?: boolean;
 }
@@ -46,16 +59,101 @@ export interface BuildSummary {
   files: number;
   imports: number;
   calls: number;
+  scopes?: string[];
+  bindingScope?: 'repository' | 'partitioned';
+  prod?: boolean;
+  maxDepth?: number;
   chunks?: number;
   built?: number;
   crossChunkImports?: number;
   crossChunkCalls?: number;
   lsp: string;
+  /** Languages whose LSP probing stopped after a systemic failure, with the action that fixes it (lsp.ts). */
+  lspStopped?: StoppedLanguage[];
   brief: string;
   /** The enclosing workspaces whose packages this build treated as externals, and the build that stitches them. */
   workspaceExternals?: WorkspaceExternals[];
   /** What the shared graph cache answered (each lookup is a `cache` event in events.jsonl, with why it missed). */
   cache?: CacheSummary;
+}
+
+const EVENT_LOG_FLUSH_BYTES = 64 * 1024;
+
+/**
+ * Buffered append-only writer for `events.jsonl` backed by a single persistent file descriptor.
+ * Keeps `open`/`write`/`close` syscalls to a minimum while guaranteeing `run`/`done`/`refreshed`
+ * milestones and clean or failing teardown flush every line to disk.
+ */
+export function eventLogWriter(filePath: string) {
+  let fd: number | undefined;
+  let chunks: string[] = [];
+  let bufferedBytes = 0;
+  let closed = false;
+
+  const flush = () => {
+    if (bufferedBytes === 0) return;
+    if (fd === undefined) fd = openSync(filePath, 'a');
+    const buf = Buffer.from(chunks.join(''), 'utf8');
+    let offset = 0;
+    try {
+      while (offset < buf.length) {
+        const written = writeSync(fd, buf, offset, buf.length - offset);
+        if (written <= 0)
+          throw new Error(`Short write to event log: ${filePath}`);
+        offset += written;
+      }
+      chunks = [];
+      bufferedBytes = 0;
+    } catch (error) {
+      if (offset > 0) {
+        chunks = [buf.subarray(offset).toString('utf8')];
+        bufferedBytes = buf.length - offset;
+      }
+      throw error;
+    }
+  };
+
+  return {
+    append(line: string, immediate = false) {
+      if (closed) return;
+      chunks.push(line);
+      bufferedBytes += Buffer.byteLength(line);
+      if (immediate || bufferedBytes >= EVENT_LOG_FLUSH_BYTES) flush();
+    },
+    flush,
+    close() {
+      if (closed) return;
+      closed = true;
+      try {
+        flush();
+      } finally {
+        if (fd !== undefined) {
+          const toClose = fd;
+          fd = undefined;
+          closeSync(toClose);
+        }
+      }
+    },
+  };
+}
+
+export async function withEventLog<T>(
+  log: ReturnType<typeof eventLogWriter>,
+  task: () => Promise<T>
+): Promise<T> {
+  let result: T;
+  try {
+    result = await task();
+  } catch (error) {
+    try {
+      log.close();
+    } catch {
+      /* preserve the primary failure from task */
+    }
+    throw error;
+  }
+  log.close();
+  return result;
 }
 
 /** Build the stitched graph of a file or directory into a new result directory. */
@@ -65,6 +163,31 @@ export async function buildGraph(
 ): Promise<BuildSummary> {
   const input = resolve(path);
   const { root, file } = graphInput(input);
+  if (options.extend !== undefined) {
+    const header = runHeader(options.extend);
+    const prior = header?.options;
+    if (
+      typeof header?.root !== 'string' ||
+      canonicalDir(header.root) !== canonicalDir(root) ||
+      !Array.isArray(prior?.scopes) ||
+      !prior.scopes.length
+    )
+      throw new Error(
+        '--extend requires a saved scoped build of the same project root'
+      );
+    if (!options.scopes?.length)
+      throw new Error(
+        'To extend a graph, select at least one additional source directory.'
+      );
+    options = {
+      ...options,
+      scopes: [...prior.scopes, ...options.scopes],
+      exclude: options.exclude?.length ? options.exclude : prior.exclude,
+      prod: options.prod ?? prior.prod,
+      maxFiles: options.maxFiles ?? prior.maxFiles,
+      maxDepth: options.maxDepth ?? prior.maxDepth,
+    };
+  }
   const out = options.out ? resolve(options.out) : freshOut(input);
   const base = defaults();
   const opts: RunOptions = {
@@ -72,32 +195,50 @@ export async function buildGraph(
     ingestJobs: options.ingestJobs ?? base.ingestJobs,
     lsp: lspMode(options.lsp ?? base.lsp),
     whole: options.whole ?? false,
+    ...(options.partitioned !== undefined && {
+      partitioned: options.partitioned,
+    }),
+    ...(options.prod && { prod: true }),
     exclude: options.exclude ?? [],
     ...(file && { file }),
+    ...(options.scopes !== undefined && { scopes: options.scopes }),
+    ...(options.maxFiles !== undefined && { maxFiles: options.maxFiles }),
+    ...(options.maxDepth !== undefined && { maxDepth: options.maxDepth }),
   };
+  options.signal?.throwIfAborted();
   beginRun(out);
   const t0 = Date.now();
   let seq = 0;
   let cache: CacheSummary | undefined;
+  const log = eventLogWriter(join(out, 'events.jsonl'));
   const emit = (event: RunEvent) => {
-    appendFileSync(
-      join(out, 'events.jsonl'),
-      `${logLine({ seq: seq++, t: Date.now() - t0, ...event })}\n`
+    log.append(
+      `${logLine({ seq: seq++, t: Date.now() - t0, ...event })}\n`,
+      event.type === 'run' || event.type === 'done'
     );
     // The `done` event carries the cache summary (pipeline.ts).
     if (event.type === 'done') cache = event.cache as CacheSummary | undefined;
     options.onEvent?.(event);
   };
-  const D = await runPipeline({
-    root,
-    out,
-    opts,
-    emit,
-    cache: { enabled: options.cache !== false },
-  });
+  const D = await withOutLock(out, () =>
+    withEventLog(log, () =>
+      runPipeline({
+        root,
+        out,
+        opts,
+        emit,
+        ...(options.signal && { signal: options.signal }),
+        cache: { enabled: options.cache !== false },
+      })
+    )
+  );
   return {
     out,
     ms: Date.now() - t0,
+    ...(D.coverage.scopes && { scopes: D.coverage.scopes }),
+    ...(D.coverage.bindingScope && { bindingScope: D.coverage.bindingScope }),
+    ...(D.coverage.prod && { prod: true }),
+    ...(D.coverage.maxDepth !== undefined && { maxDepth: D.coverage.maxDepth }),
     files: D.coverage.files,
     imports: D.coverage.imports,
     calls: D.coverage.calls,
@@ -106,6 +247,7 @@ export async function buildGraph(
     crossChunkImports: D.coverage.crossChunkImports,
     crossChunkCalls: D.coverage.crossChunkCalls,
     lsp: D.callStats?.lsp ?? 'off',
+    ...(D.callStats?.stopped?.length && { lspStopped: D.callStats.stopped }),
     brief: join(out, 'brief.txt'),
     ...(D.coverage.workspaceExternals && {
       workspaceExternals: D.coverage.workspaceExternals,
@@ -159,35 +301,41 @@ export async function refreshGraph(
     )) as ServerAnswer & RefreshSummary;
     return { ...summary, out, ms: Date.now() - t0 };
   }
-  const events = readEvents(out, { rows: false });
-  const root = events.findLast(e => e.type === 'run')?.root;
-  if (typeof root !== 'string')
-    throw new Error(`the event log in ${out} names no run root`);
-  const last = events.at(-1);
-  let seq = (last?.seq ?? -1) + 1;
-  // Continue the saved timeline: `t` counts from the original run's start.
-  const start = Date.now() - (last?.t ?? 0);
-  let refreshed: RunEvent | undefined;
-  const emit = (event: RunEvent) => {
-    appendFileSync(
-      join(out, 'events.jsonl'),
-      `${logLine({ seq: seq++, t: Date.now() - start, ...event })}\n`
+  return withOutLock(out, async () => {
+    const events = readEvents(out, { rows: false });
+    const root = events.findLast(e => e.type === 'run')?.root;
+    if (typeof root !== 'string')
+      throw new Error(`the event log in ${out} names no run root`);
+    const last = events.at(-1);
+    let seq = (last?.seq ?? -1) + 1;
+    // Continue the saved timeline: `t` counts from the original run's start.
+    const start = Date.now() - (last?.t ?? 0);
+    let refreshed: RunEvent | undefined;
+    const log = eventLogWriter(join(out, 'events.jsonl'));
+    const emit = (event: RunEvent) => {
+      log.append(
+        `${logLine({ seq: seq++, t: Date.now() - start, ...event })}\n`,
+        event.type === 'run' || event.type === 'refreshed'
+      );
+      if (event.type === 'refreshed') refreshed = event;
+      options.onEvent?.(event);
+    };
+    const opts = options.lsp === undefined ? {} : { lsp: lspMode(options.lsp) };
+    await withEventLog(log, () =>
+      refreshRun({
+        events,
+        root,
+        out,
+        opts,
+        emit,
+        ...(options.signal && { signal: options.signal }),
+        cache: { enabled: options.cache !== false },
+      })
     );
-    if (event.type === 'refreshed') refreshed = event;
-    options.onEvent?.(event);
-  };
-  const opts = options.lsp === undefined ? {} : { lsp: lspMode(options.lsp) };
-  await refreshRun({
-    root,
-    out,
-    opts,
-    emit,
-    ...(options.signal && { signal: options.signal }),
-    cache: { enabled: options.cache !== false },
+    // refreshRun always ends with its `refreshed` event.
+    const { type: _type, ...summary } = refreshed as RunEvent & RefreshSummary;
+    return { ...summary, out, ms: Date.now() - t0 };
   });
-  // refreshRun always ends with its `refreshed` event.
-  const { type: _type, ...summary } = refreshed as RunEvent & RefreshSummary;
-  return { ...summary, out, ms: Date.now() - t0 };
 }
 
 export interface SavedGraph {
@@ -217,7 +365,7 @@ export function openGraph(path: string): SavedGraph {
     data,
     edited: editedSince(data, found.path),
     query: text =>
-      withStaleness(runQuery(data, text), editedSince(data, found.path)),
+      withStaleness(runQuery(data, text), sourceChanges(data, found.path)),
     diffFrom: before =>
       diffGraphs(
         typeof before === 'string' ? openGraph(before).data : before.data,
@@ -241,6 +389,7 @@ export async function openFreshGraph(
   options: RefreshOptions = {}
 ): Promise<FreshGraph> {
   const opened = openGraph(path);
+  assertRefreshableExport(opened.path, opened.data);
   const out = opened.run ?? dirname(opened.path);
   const refreshed = await refreshGraph(out, options);
   const changed =
@@ -257,7 +406,7 @@ export async function openFreshGraph(
     query: text =>
       withStaleness(
         runQuery(fresh.data, text),
-        editedSince(fresh.data, fresh.path),
+        sourceChanges(fresh.data, fresh.path),
         true
       ),
   };

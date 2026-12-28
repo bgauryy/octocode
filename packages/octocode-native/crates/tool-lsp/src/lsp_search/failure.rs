@@ -83,7 +83,7 @@ impl LspFailure {
     /// the build import Octocode declined), which a retry does not change.
     pub(super) fn with_server_health(
         mut self,
-        health: Option<octocode_engine::lsp::client::ServerHealth>,
+        health: Option<octocode_lsp::client::ServerHealth>,
     ) -> Self {
         if self.code == ErrorCode::Timeout
             && let Some(health) = health
@@ -104,9 +104,9 @@ impl LspFailure {
     pub(super) fn with_open_work(
         mut self,
         server: &str,
-        work: &[octocode_engine::lsp::client::OpenWork],
+        work: &[octocode_lsp::client::OpenWork],
     ) -> Self {
-        if self.code == ErrorCode::Timeout && !work.is_empty() {
+        if self.code == ErrorCode::Timeout && self.retryable && !work.is_empty() {
             let named = still_working(server, work, std::time::Duration::ZERO);
             self.message = format!("{}. {named}", self.message.trim_end_matches('.'));
         }
@@ -148,10 +148,10 @@ impl LspFailure {
     pub(super) fn from_engine(error: &octocode_engine::error::Error) -> Self {
         let message = error.to_string();
         match error.kind() {
-            ErrorKind::Timeout => Self {
+            ErrorKind::Timeout | ErrorKind::IdleTimeout => Self {
                 code: ErrorCode::Timeout,
                 message,
-                retryable: true,
+                retryable: matches!(error.kind(), ErrorKind::Timeout),
                 lexical_fallback: false,
             },
             ErrorKind::ConnectionClosed => Self {
@@ -183,6 +183,9 @@ impl LspFailure {
                     lexical_fallback: false,
                 },
                 RpcCode::UnknownErrorCode if rpc.is_invalid_ast() => {
+                    Self::project_not_configured(message)
+                }
+                RpcCode::Other(0) if rpc.is_outside_every_package() => {
                     Self::project_not_configured(message)
                 }
                 RpcCode::InvalidParams | RpcCode::InvalidRequest | RpcCode::ParseError => Self {
@@ -218,9 +221,10 @@ impl LspFailure {
         value
     }
 
-    /// clangd holds no AST for the file: its compile command is missing or
-    /// cannot be turned into a compiler invocation. Asking again repeats the answer; only
-    /// project setup changes it, and the next call picks that up.
+    /// The server holds no build of the file: clangd has no compile command
+    /// it can turn into a compiler invocation, or no gopls package holds it
+    /// (its build tags exclude it, or it lies outside every module). Asking
+    /// again repeats the answer; only project setup changes it.
     fn project_not_configured(message: String) -> Self {
         Self {
             code: ErrorCode::MissingConfiguration,

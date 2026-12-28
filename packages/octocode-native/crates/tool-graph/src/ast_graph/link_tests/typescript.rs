@@ -589,12 +589,9 @@ fn symbol_rows_state_their_written_signature() {
     let root = ingested(&temp);
     let symbols = ask(root, "symbols", Some("src/run.ts"));
     let row = |name: &str| {
-        symbols["rows"]
-            .as_array()
+        stated_rows(&symbols)
             .into_iter()
-            .flatten()
             .find(|row| row["symbolName"] == name)
-            .cloned()
             .unwrap_or_else(|| panic!("{name}: {symbols}"))
     };
     let run = row("runQuery");
@@ -607,4 +604,58 @@ fn symbol_rows_state_their_written_signature() {
     );
     let node = ask(root, "node", Some("src/run.ts#runQuery"));
     assert_eq!(node["node"]["returns"], "QueryResult", "{node}");
+}
+
+/// A relation row names a node and how it is reached; what the node declares
+/// is for the operations that describe it (`node`, `symbols`, `find`).
+#[test]
+fn relation_rows_do_not_repeat_the_signature() {
+    let temp = fixture(&[(
+        "src/run.ts",
+        "export function low(graph: Graph): number { return 1; }\nexport function mid(graph: Graph): number { return low(graph); }\nexport function top(graph: Graph): number { return mid(graph); }\n",
+    )]);
+    let root = ingested(&temp);
+    for operation in ["callers", "callees", "impact"] {
+        let answer = ask(root, operation, Some("src/run.ts#mid"));
+        let rows = stated_rows(&answer);
+        assert!(!rows.is_empty(), "{operation}: {answer}");
+        for row in rows.iter().chain([&answer["target"]]) {
+            assert!(
+                row.get("params").is_none() && row.get("returns").is_none(),
+                "{operation}: {row}"
+            );
+        }
+    }
+    let found = ask(root, "find", Some("mid"));
+    assert_eq!(stated_rows(&found)[0]["returns"], "number", "{found}");
+}
+
+/// TypeScript namespace import aliases (`import x = A.B.C`) are not external
+/// npm packages: they must emit zero `pkg:*` nodes and zero undeclared
+/// dependency findings.
+#[test]
+fn ts_import_namespace_alias_emits_zero_pkg_nodes() {
+    let temp = fixture(&[
+        ("package.json", r#"{"name":"app","dependencies":{}}"#),
+        (
+            "src/ns.ts",
+            "namespace A {\n  export namespace B {\n    export function C() { return 1; }\n  }\n}\nimport x = A.B.C;\nexport const value = x();\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    let pkgs = ask_with(root, "find", None, |o| {
+        o.kind = Some("package".into());
+    });
+    assert_eq!(
+        pkgs["pagination"]["total"], 0,
+        "import x = A.B.C must emit 0 pkg:* nodes: {pkgs}"
+    );
+    let issues = ask_with(root, "issues", None, |o| {
+        o.detectors = vec!["undeclared-dependency".into()];
+        o.min_tier = Some(0);
+    });
+    assert_eq!(
+        issues["pagination"]["total"], 0,
+        "import x = A.B.C must not fire undeclared-dependency: {issues}"
+    );
 }

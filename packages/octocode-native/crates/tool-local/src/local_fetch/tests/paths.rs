@@ -351,3 +351,50 @@ fn a_link_to_a_credential_is_refused_without_naming_its_target() {
     assert!(!shown.contains("prod.kubeconfig"), "{shown}");
     assert!(shown.contains("a credential file"), "{shown}");
 }
+
+/// A path copied with its place, as search rows, compilers and links write
+/// one, offers one call, the read of the lines it names, which runs; a file
+/// whose real name ends so opens, and a place in an absent file is an
+/// ordinary missing path.
+#[test]
+fn a_path_with_its_lines_offers_the_read_of_those_lines() {
+    let t = Fixture::new();
+    let line = |number: usize| format!("text of line {number}");
+    let text = (1..=20)
+        .map(|number| line(number) + "\n")
+        .collect::<String>();
+    t.write("src/a.rs", &text);
+    t.write("src/b.rs#L3", "real\n");
+    let policy = workspace_policy(&t.0);
+    let read_of = |name: String| {
+        let r = fetch(
+            &qj(&t.0.join("src").join(name), serde_json::json!({})),
+            &policy,
+        );
+        assert_eq!(r.error_code, Some(ErrorCode::NotFound), "{r:?}");
+        r.next.and_then(|next| next.read).map(|read| read.query)
+    };
+    for (place, lines) in [
+        (":12", 12..=12),
+        (":12-14", 12..=14),
+        (":12:5", 12..=12),
+        ("#L12", 12..=12),
+        ("#L12-L14", 12..=14),
+    ] {
+        let read = read_of(format!("a.rs{place}")).expect(place);
+        let shown = fetch(&read, &policy);
+        assert_eq!(shown.status, ReadStatus::Success, "{place}: {shown:?}");
+        let content = shown.content.expect("content");
+        assert_eq!(
+            content.lines().collect::<Vec<_>>(),
+            lines.map(line).collect::<Vec<_>>(),
+            "{place}"
+        );
+    }
+    assert!(read_of("gone.rs:12".to_owned()).is_none());
+    let real = fetch(
+        &qj(&t.0.join("src/b.rs#L3"), serde_json::json!({})),
+        &policy,
+    );
+    assert_eq!(real.status, ReadStatus::Success, "{real:?}");
+}

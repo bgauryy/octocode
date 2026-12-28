@@ -2,6 +2,7 @@ use super::*;
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_runtime_base::test_support::{Fixture, workspace_policy};
 
+mod clearing;
 mod compact;
 mod completion;
 mod durability;
@@ -316,7 +317,7 @@ fn quotas_and_io_failures_do_not_commit_incomplete_artifacts() {
     .unwrap();
     let token = format!("ghp_{}", &"a1B2c3D4e5F6g7H8i9J0".repeat(2)[..36]);
     let text = format!("import value from '{token}'; export const main = value;\n");
-    let facts = octocode_engine::signatures::extract_graph_facts(&text, "secret.ts").unwrap();
+    let facts = octocode_syntax::signatures::extract_graph_facts(&text, "secret.ts").unwrap();
     let digest = octocode_engine::digest::sha256(text.as_bytes());
     let stop = || false;
     let mut budget = octocode_engine::text::analysis::MapBudget::new(

@@ -3,9 +3,11 @@
 use crate::id::ToolId;
 use std::{collections::BTreeSet, sync::OnceLock};
 
-/// The fields of a query row that brief the caller's task: no form or result
-/// depends on them, so fresh work and a repair example leave them out, as
-/// they leave out the [`state_fields`].
+/// The call's brief, stated once beside `queries` or a cursor: the user's
+/// question and why this call. No row declares them; only clasify's judge
+/// reads `mainGoal`. A row that still holds one has it dropped (or, on a
+/// billed tool, refused) on the way in, and a repair example or fresh work
+/// built from a row leaves them out, as they leave out the [`state_fields`].
 pub const BRIEF_FIELDS: [&str; 2] = ["mainGoal", "reasoning"];
 
 /// `tool`'s state fields: top-level query fields marked `x-cursor`.

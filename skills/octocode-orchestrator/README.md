@@ -18,7 +18,7 @@ To choose or define the stages of a process, use `octocode-workflows`. To send a
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-orchestrator --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-orchestrator --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.

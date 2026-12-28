@@ -802,6 +802,7 @@ function scriptOf(tokens, start, runner) {
     if (/^-[A-Za-z]+$/.test(token) && [...(CODE_SHORT_FLAGS[runner] ?? '')].some((flag) => token.includes(flag))) return null;
     if (VALUE_FLAGS.has(token)) { index++; continue; }
     if (token.startsWith('-')) continue;
+    if (runner === 'deno' && /^(?:jsr:|npm:|https?:\/\/)/i.test(token)) return null;
     return /[/\\]/.test(token) || /\.(?:[mc]?[jt]s|py|sh|bash|zsh)$/.test(token) ? { kind: 'file', path: token } : null;
   }
   return null;

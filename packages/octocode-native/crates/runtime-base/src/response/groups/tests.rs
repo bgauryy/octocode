@@ -117,6 +117,41 @@ fn rows_are_grouped_only_where_that_is_shorter_and_read_back_whole() {
     );
 }
 
+/// A directory with one row states it as its own path: a one-entry group
+/// (`{"a/b/":["x.rs (1)"]}`) is longer than the row it groups, so it stays a
+/// flat row beside the groups, and every row still reads back whole.
+#[test]
+fn a_directory_with_one_row_stays_a_flat_row() {
+    let rows = [
+        json!({"path": "src/deep/dir/f0.rs", "matchCount": 1}),
+        json!({"path": "src/deep/dir/f1.rs", "matchCount": 2}),
+        json!({"path": "src/deep/dir/f2.rs", "matchCount": 3}),
+        json!({"path": "lib/only/one.rs", "matchCount": 4}),
+        json!({"path": "src/deep/dir/f3.rs", "matchCount": 5}),
+    ];
+    for order in [Order::Merged, Order::Runs] {
+        let grouped = group_rows(&rows, order).expect("shorter grouped");
+        let singles = grouped
+            .iter()
+            .filter(|item| {
+                item.get("dir").is_some()
+                    && item["files"]
+                        .as_array()
+                        .is_some_and(|files| files.len() == 1)
+            })
+            .count();
+        assert_eq!(singles, 0, "{order:?}: {grouped:?}");
+        assert!(grouped.contains(&rows[3]), "{order:?}: {grouped:?}");
+        let mut back = rows_of(&grouped);
+        let mut want = rows.to_vec();
+        if order == Order::Merged {
+            back.sort_by_key(|row| row["matchCount"].as_u64());
+            want.sort_by_key(|row| row["matchCount"].as_u64());
+        }
+        assert_eq!(back, want, "{order:?}");
+    }
+}
+
 /// A root entry names itself; an absolute path keeps its leading `/`.
 #[test]
 fn a_path_splits_into_its_directory_and_name_and_back() {
@@ -131,4 +166,39 @@ fn a_path_splits_into_its_directory_and_name_and_back() {
         assert_eq!(path_of(dir, name), path, "{path}");
     }
     assert_eq!(split("README.md"), (".", "README.md"));
+}
+
+/// A files or count view's rows state each file as one entry string,
+/// `"<path> (<count>[, terms A|B][, lines A|B])"`, a group's entries named
+/// in it: one shape for every count view, flat or grouped. A row with a
+/// field the string cannot state stays an object; every string reads back.
+#[test]
+fn count_view_rows_are_entry_strings() {
+    let rows = json!([
+        {"dir": "src/core", "files": [{"name": "a.rs", "matchCount": 4}, {"name": "b.rs", "matchCount": 2, "termCounts": [1, 1]}]},
+        {"path": "src/main.rs", "matchedLines": [3, 9]},
+        {"path": "docs/x.md"},
+        {"path": "a.rs", "score": 1.5}
+    ]);
+    let mut data = json!({"files": rows});
+    summary_strings(data["files"].as_array_mut().expect("files"));
+    assert_eq!(
+        data["files"],
+        json!([
+            {"dir": "src/core", "files": ["a.rs (4)", "b.rs (2, terms 1|1)"]},
+            "src/main.rs (lines 3|9)",
+            "docs/x.md",
+            {"path": "a.rs", "score": 1.5}
+        ])
+    );
+    let read = rows_of_summaries(&data["files"].as_array().expect("files")[..3]);
+    assert_eq!(
+        read,
+        vec![
+            json!({"path": "src/core/a.rs", "matchCount": 4}),
+            json!({"path": "src/core/b.rs", "matchCount": 2, "termCounts": [1, 1]}),
+            json!({"path": "src/main.rs", "matchedLines": [3, 9]}),
+            json!({"path": "docs/x.md"}),
+        ]
+    );
 }

@@ -451,7 +451,7 @@ async fn a_missing_version_names_which_nearest_versions_are_yanked() {
     .await
     .expect_err("missing");
     assert!(missing.missing_version, "{missing:?}");
-    assert_eq!(missing.yanked, ["1.0.200"], "{missing:?}");
+    assert_eq!(*missing.yanked, ["1.0.200"], "{missing:?}");
     assert!(
         missing.nearest.iter().any(|version| version == "1.0.200"),
         "the yanked release stays among the nearest: {missing:?}"
@@ -619,4 +619,14 @@ async fn a_recorded_crate_directory_overrides_the_link() {
             tags.seen()
         );
     }
+}
+
+/// A crates.io search row states the crate's recent downloads (its last 90
+/// days), what a reader chooses among hits by, at no extra request.
+#[test]
+fn a_crate_row_carries_its_recent_downloads() {
+    let row = json!({"name": "tokio", "max_stable_version": "1.48.0",
+        "downloads": 400_000_000_u64, "recent_downloads": 60_000_000_u64});
+    let item = crate_item(row.as_object().expect("row")).expect("crate");
+    assert_eq!(item.recent_downloads, Some(60_000_000));
 }

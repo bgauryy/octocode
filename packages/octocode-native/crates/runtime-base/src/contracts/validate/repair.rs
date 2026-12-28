@@ -2,6 +2,7 @@
 //! rendered in the shape the field takes, or the field or value it most
 //! likely meant. Each is a clause appended to the error line, so one line
 //! says what is wrong and what to send instead.
+use super::written_range::written_range;
 use serde_json::Value;
 
 /// Widest received value a repair quotes; a longer one is elided.
@@ -56,7 +57,9 @@ pub(crate) fn queries(received: &Value) -> String {
     )
 }
 
-/// For a string field: one value per query row, or the scalar quoted.
+/// For a string field: one value per query row, or a number quoted (`5` is
+/// the text `"5"`: a path, ref or version). A boolean is a switch the field
+/// is not: its quoted form is no value the field means, so none is offered.
 /// `row_field` says the field sits directly in a query row, where the other
 /// values of an array belong in rows of their own.
 pub(super) fn string(received: &Value, row_field: bool) -> String {
@@ -66,10 +69,11 @@ pub(super) fn string(received: &Value, row_field: bool) -> String {
                 .to_owned()
         }
         Value::Array(_) => "Expected string, not an array".to_owned(),
-        Value::Number(_) | Value::Bool(_) => {
+        Value::Number(_) => {
             let text = received.to_string();
             format!("Expected string; send \"{text}\", not {text}")
         }
+        Value::Bool(_) => "Expected string, not a boolean".to_owned(),
         _ => "Expected string".to_owned(),
     }
 }
@@ -149,25 +153,53 @@ fn fill<'a>(
     takes.then(|| received.clone())
 }
 
+/// A text or a list of them sent for an object whose one required field is a
+/// list: that list (`symbolFilter: ["x"]` is `{"terms": ["x"]}`). The caller
+/// validates it.
+fn in_required_list(schema: &Value, defs: &Value, received: &Value) -> Option<Value> {
+    let [required] = schema.get("required")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let required = required.as_str()?;
+    let list = super::super::child_schemas(schema, defs, required)
+        .into_iter()
+        .any(|property| super::super::resolve_ref(property, defs)["type"] == "array");
+    let held = match received {
+        Value::Array(_) => received.clone(),
+        Value::String(_) => Value::Array(vec![received.clone()]),
+        _ => return None,
+    };
+    list.then(|| serde_json::json!({ required: held }))
+}
+
 /// A text sent for an object that requires nothing, set as the first
 /// declared field whose declarations all take a value of its type: the object's
 /// first reading of it, which the caller validates against the whole form.
 /// Several fields may take it (`rule: "identifier"` fits `pattern` and
 /// `kind`); the error line lists them all, and the example shows the first.
 fn in_first_taking_field(schema: &Value, defs: &Value, received: &Value) -> Option<Value> {
-    if !received.is_string() {
+    if !(received.is_string() || received.is_number() || received.is_boolean()) {
         return None;
     }
-    super::super::property_order(schema, defs)
+    let taking = super::super::property_order(schema, defs)
         .into_iter()
-        .find(|name| {
+        .filter(|name| {
             // Every part of a composed schema that declares the field must
             // take the value (a part may forbid the field: `{"not": {}}`).
             super::super::child_schemas(schema, defs, name)
                 .into_iter()
                 .all(|property| takes_scalar(property, defs, received, 0))
         })
-        .map(|name| serde_json::json!({ name: received }))
+        .collect::<Vec<_>>();
+    let chosen = if received.is_string() {
+        taking.first().copied()
+    } else {
+        match taking.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
+    };
+    chosen.map(|name| serde_json::json!({ name: received }))
 }
 
 /// Whether `schema`, through references and unions, takes the scalar
@@ -258,12 +290,19 @@ pub(super) fn selection_overflow(schema: &Value, defs: &Value, received: &Value)
 /// The value `received` is read as where `schema` declares another type,
 /// when the schema alone gives it one typed reading: a text holding JSON of
 /// the declared type is that JSON value, a `[lower, upper]` pair where an
-/// ordered pair object is declared is that object ([`ordered_pair`]), and a
-/// value where a list is declared is the one-item list. Validation of the result decides whether
-/// it fits.
+/// ordered pair object is declared is that object ([`ordered_pair`]), a
+/// number where `{before, after}` is declared is both ([`both_sides`]), a
+/// range as GitHub writes it is its two ends ([`written_range`]), a
+/// value that fills one field of an object is that object ([`one_field`]), and a
+/// value where a list is declared is the one-item list. Validation of the
+/// result decides whether it fits.
 pub(crate) fn lenient_value(schema: &Value, defs: &Value, received: &Value) -> Option<Value> {
     let schema = super::super::resolve_ref(schema, defs);
-    let wanted: fn(&Value) -> bool = match schema.get("type").and_then(Value::as_str)? {
+    // An object of several forms (`sort`) has no `type` of its own.
+    let Some(kind) = schema.get("type").and_then(Value::as_str) else {
+        return one_field(schema, defs, received);
+    };
+    let wanted: fn(&Value) -> bool = match kind {
         "array" => Value::is_array,
         "object" => Value::is_object,
         "integer" | "number" => Value::is_number,
@@ -276,16 +315,65 @@ pub(crate) fn lenient_value(schema: &Value, defs: &Value, received: &Value) -> O
     if let Some(pair) = ordered_pair(schema, received) {
         return Some(pair);
     }
+    if let Some(sides) = both_sides(schema, received) {
+        return Some(sides);
+    }
+    if let Some(range) = written_range(schema, received) {
+        return Some(range);
+    }
+    if let Some(object) = one_field(schema, defs, received) {
+        return Some(object);
+    }
     (wanted(&Value::Array(Vec::new())) && !received.is_array() && !received.is_null())
         .then(|| Value::Array(vec![received.clone()]))
 }
 
-/// A two-item list where an object of two ordered fields is declared, its
-/// `x-order` naming the lower and the upper: that object, the first item
-/// its lower (`[3, 9]` for `{"startLine": 3, "endLine": 9}`).
-fn ordered_pair(schema: &Value, received: &Value) -> Option<Value> {
-    let [lower, upper] = received.as_array()?.as_slice() else {
+/// The one item of a list sent where `schema`, a part of `root`, takes a
+/// single value the item is: the mirror of the one value read as a list by
+/// [`lenient_value`]. Several items say no one value, and an item the schema
+/// refuses is no reading.
+pub(crate) fn one_item(root: &Value, schema: &Value, received: &Value) -> Option<Value> {
+    let [item] = received.as_array()?.as_slice() else {
         return None;
+    };
+    fits(root, schema, item).then(|| item.clone())
+}
+
+/// The value an example shows for a list sent where `schema` takes a single
+/// value: the first item that is one, as sent or by its one spelling
+/// ([`literal_reading`]), so a value the caller sent is never shown as
+/// another.
+pub(super) fn first_fitting_item(root: &Value, schema: &Value, received: &Value) -> Option<Value> {
+    let items = received.as_array()?;
+    let shape = super::super::resolve_ref(schema, &root["$defs"]);
+    items
+        .iter()
+        .find(|item| fits(root, schema, item))
+        .cloned()
+        .or_else(|| items.iter().find_map(|item| literal_reading(shape, item)))
+}
+
+/// Whether `schema`, a part of `root`, takes `value` as sent.
+pub(super) fn fits(root: &Value, schema: &Value, value: &Value) -> bool {
+    super::schema::validate_input_schema(root, schema, &mut value.clone(), &mut Vec::new()).is_ok()
+}
+
+/// A two-item list, or the `A-B` span a reply row opens with, where an
+/// object of two ordered fields is declared, its `x-order` naming the lower
+/// and the upper: that object, the first item its lower (`[3, 9]` and
+/// `"3-9"` for `{"startLine": 3, "endLine": 9}`).
+pub(crate) fn ordered_pair(schema: &Value, received: &Value) -> Option<Value> {
+    let (lower, upper) = match received {
+        Value::Array(items) => match items.as_slice() {
+            [lower, upper] => (lower.clone(), upper.clone()),
+            _ => return None,
+        },
+        Value::String(span) => {
+            let (lower, upper) = span.split_once('-')?;
+            let end = |text: &str| text.trim().parse::<u64>().ok().map(Value::from);
+            (end(lower)?, end(upper)?)
+        }
+        _ => return None,
     };
     let order = schema.get("x-order")?;
     let names = [order.get("lower")?.as_str()?, order.get("upper")?.as_str()?];
@@ -294,16 +382,53 @@ fn ordered_pair(schema: &Value, received: &Value) -> Option<Value> {
         return None;
     }
     let mut pair = serde_json::Map::new();
-    pair.insert(names[0].to_owned(), lower.clone());
-    pair.insert(names[1].to_owned(), upper.clone());
+    pair.insert(names[0].to_owned(), lower);
+    pair.insert(names[1].to_owned(), upper);
     Some(Value::Object(pair))
+}
+
+/// One count where an object of the lines `before` and `after` a hit is
+/// declared: that many on each side, as rg's `-C 2` means it.
+fn both_sides(schema: &Value, received: &Value) -> Option<Value> {
+    let lines = received.as_u64()?;
+    let fields = schema.get("properties")?.as_object()?;
+    let sides = fields.len() == 2 && fields.contains_key("before") && fields.contains_key("after");
+    sides.then(|| serde_json::json!({"before": lines, "after": lines}))
+}
+
+/// The object a lone value means where `schema` declares one: a text is the
+/// `pattern` of a rule, as it is outside one, and a literal the one field
+/// that lists it (`"bytes"` is `{"by": "bytes"}`). A value several fields
+/// take, or that none lists, says no one object.
+fn one_field(schema: &Value, defs: &Value, received: &Value) -> Option<Value> {
+    let names = super::super::property_order(schema, defs);
+    if received.is_string() && names.contains(&"pattern") {
+        return Some(serde_json::json!({ "pattern": received }));
+    }
+    let lists = |name: &&str| {
+        super::super::child_schemas(schema, defs, name)
+            .into_iter()
+            .map(|property| super::super::resolve_ref(property, defs))
+            .any(|property| {
+                property.get("const") == Some(received)
+                    || property["enum"]
+                        .as_array()
+                        .is_some_and(|literals| literals.contains(received))
+            })
+    };
+    let mut listing = names.into_iter().filter(lists);
+    let name = listing.next()?;
+    listing
+        .next()
+        .is_none()
+        .then(|| serde_json::json!({ name: received }))
 }
 
 /// The value an error's example shows for `received` where `schema` takes
 /// another type: its lenient reading ([`lenient_value`]), else the fix the
 /// error line names, which the caller makes: a selection's values as its
-/// `include`, a scalar as the object it fills ([`filled`]), a scalar's
-/// text, a one-item list's item.
+/// `include`, one line where a range is declared as that line's range, a
+/// scalar as the object it fills ([`filled`]), a scalar's text.
 pub(super) fn repaired_value(schema: &Value, defs: &Value, received: &Value) -> Option<Value> {
     if let Some(read) = lenient_value(schema, defs, received) {
         return Some(read);
@@ -319,6 +444,10 @@ pub(super) fn repaired_value(schema: &Value, defs: &Value, received: &Value) -> 
             if selection_overflow(schema, defs, received).is_some() {
                 return None;
             }
+            // An empty list holds nothing to keep: so does an empty object.
+            if received.as_array().is_some_and(Vec::is_empty) {
+                return Some(serde_json::json!({}));
+            }
             if takes_selection(schema) && !received.is_object() {
                 let values = if received.is_array() {
                     received.clone()
@@ -327,14 +456,26 @@ pub(super) fn repaired_value(schema: &Value, defs: &Value, received: &Value) -> 
                 };
                 return Some(serde_json::json!({"include": values}));
             }
-            filled(schema, defs, received).or_else(|| in_first_taking_field(schema, defs, received))
+            // One count for a range without a required end (`stars`) may be
+            // either end, or both.
+            let starts = schema["required"]
+                .as_array()
+                .is_some_and(|ends| !ends.is_empty());
+            let line = received
+                .as_u64()
+                .or_else(|| received.as_str()?.trim().parse().ok())
+                .filter(|_| starts);
+            if let Some(range) =
+                line.and_then(|line| ordered_pair(schema, &serde_json::json!([line, line])))
+            {
+                return Some(range);
+            }
+            filled(schema, defs, received)
+                .or_else(|| in_required_list(schema, defs, received))
+                .or_else(|| in_first_taking_field(schema, defs, received))
         }
         "string" => match received {
             Value::Number(_) | Value::Bool(_) => Some(Value::String(received.to_string())),
-            Value::Array(items) => match items.as_slice() {
-                [item @ Value::String(_)] => Some(item.clone()),
-                _ => None,
-            },
             _ => None,
         },
         _ => None,
@@ -365,6 +506,22 @@ fn spelled_short(sent: &str) -> String {
     }
 }
 
+/// A registry site's own name read as the registry's name here: the site
+/// without its domain suffix (`rubygems.org` → `rubygems`), and the one
+/// site named other than its registry (`npmjs` → `npm`). `None` for any
+/// other text.
+pub(super) fn registry_site(folded: &str) -> Option<&str> {
+    let site = [".org", ".com", ".io", ".net"]
+        .iter()
+        .find_map(|domain| folded.strip_suffix(domain))
+        .unwrap_or(folded);
+    match site {
+        "npmjs" => Some("npm"),
+        _ if site.len() < folded.len() => Some(site),
+        _ => None,
+    }
+}
+
 /// The literal of `schema`'s `enum` a text outside it means, when it has one
 /// reading: the one literal it spells in another case or separator style
 /// (`pypi` for `PyPI`), or a direction spelled out (`descending` for
@@ -382,9 +539,20 @@ pub(crate) fn literal_reading(schema: &Value, received: &Value) -> Option<Value>
     }
 }
 
+/// Whether `name` holds every letter of `sent`, as often as `sent` does.
+fn holds_letters(name: &str, sent: &str) -> bool {
+    let mut left = name.chars().collect::<Vec<_>>();
+    sent.chars().all(|letter| {
+        let at = left.iter().position(|held| *held == letter);
+        at.map(|at| left.swap_remove(at)).is_some()
+    })
+}
+
 /// The candidates `sent` most likely means, each once in candidate order:
 /// the same name in another case or separator style, else every one at the
-/// nearest distance within two edits. Nothing near is none.
+/// nearest distance within two edits. Edits of half of a word make it another
+/// one (`rust`, `SUSE`), unless no letter sent is lost (`nmp` of `npm`, `mvn`
+/// of `maven`). Nothing near is none.
 pub(super) fn nearest<'a>(
     sent: &str,
     candidates: impl IntoIterator<Item = &'a str>,
@@ -392,9 +560,14 @@ pub(super) fn nearest<'a>(
     let sent = folded(sent);
     let mut least: Option<usize> = None;
     let mut found = Vec::new();
+    let letters = sent.chars().count();
     for candidate in candidates {
-        let distance = super::levenshtein(&sent, &folded(candidate));
-        if distance > 2 || distance >= sent.chars().count() {
+        let name = folded(candidate);
+        let distance = super::levenshtein(&sent, &name);
+        if distance > 2
+            || distance >= letters
+            || distance * 2 >= letters && !holds_letters(&name, &sent)
+        {
             continue;
         }
         match least {
@@ -455,6 +628,28 @@ pub(super) fn sharing_words<'a>(
         }
     }
     found
+}
+
+/// The candidates `sent` is short for: it starts as they do and its letters
+/// come in their order (`defn` for `definition`). Under three letters is too
+/// short to say.
+pub(super) fn short_for<'a>(
+    sent: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Vec<&'a str> {
+    let sent = folded(sent);
+    let spells = |name: &str| {
+        let mut rest = name.chars();
+        sent.chars()
+            .all(|letter| rest.any(|character| character == letter))
+    };
+    candidates
+        .into_iter()
+        .filter(|candidate| {
+            let name = folded(candidate);
+            sent.chars().count() >= 3 && name.chars().next() == sent.chars().next() && spells(&name)
+        })
+        .collect()
 }
 
 /// The one candidate `sent` most likely means ([`nearest`]); a tie or

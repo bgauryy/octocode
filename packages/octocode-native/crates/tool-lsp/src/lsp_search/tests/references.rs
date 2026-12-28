@@ -9,7 +9,7 @@ fn group_by_file_preserves_reference_counts_and_unique_site_lines() {
     let root = root_dir.0.clone();
     let root_str = root.to_string_lossy().into_owned();
     let uri = |name: &str| {
-        octocode_engine::lsp::uri::path_to_uri(&root.join(name).to_string_lossy()).expect("uri")
+        octocode_lsp::uri::path_to_uri(&root.join(name).to_string_lossy()).expect("uri")
     };
     let location = |name: &str, line: u64| {
         serde_json::json!({
@@ -38,8 +38,7 @@ fn group_by_file_preserves_reference_counts_and_unique_site_lines() {
 async fn grouped_references_replace_locations_with_file_summaries() {
     let (_root_dir, root, paths) = temp_workspace();
     std::fs::write(root.join("a.ts"), "foo\nfoo\n").expect("a.ts");
-    let uri =
-        octocode_engine::lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).expect("uri");
     let q = query(serde_json::json!({
         "operation": "references", "path": uri,
         "symbolName": "foo", "line": 1,
@@ -61,6 +60,7 @@ async fn grouped_references_replace_locations_with_file_summaries() {
         snippets,
         TEST_BUDGET,
         &octocode_runtime_base::security::ContentSecurity::new(),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .await;
     assert!(result.get("matches").is_none(), "{result}");
@@ -77,8 +77,7 @@ async fn grouped_references_replace_locations_with_file_summaries() {
 async fn recovered_alias_references_are_labeled_in_output() {
     let (_dir, root, paths) = temp_workspace();
     std::fs::write(root.join("a.ts"), "foo\nbar\n").expect("a.ts");
-    let uri =
-        octocode_engine::lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).expect("uri");
     let q = query(serde_json::json!({
         "operation": "references", "path": uri,
         "symbolName": "foo", "line": 1
@@ -99,6 +98,7 @@ async fn recovered_alias_references_are_labeled_in_output() {
         vec![at(0), recovered],
         TEST_BUDGET,
         &octocode_runtime_base::security::ContentSecurity::new(),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .await;
     let matches = location_rows(&result);
@@ -114,7 +114,7 @@ async fn recovered_alias_references_are_labeled_in_output() {
 async fn default_references_preserve_full_location_geometry_and_content() {
     let (_dir, root, paths) = temp_workspace();
     std::fs::write(root.join("a.ts"), "foo\nfoo\n").unwrap();
-    let uri = octocode_engine::lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).unwrap();
+    let uri = octocode_lsp::uri::path_to_uri(&root.join("a.ts").to_string_lossy()).unwrap();
     let q =
         query(serde_json::json!({"operation":"references","path":uri,"symbolName":"foo","line":1}));
     let raw = vec![
@@ -128,6 +128,7 @@ async fn default_references_preserve_full_location_geometry_and_content() {
         raw,
         TEST_BUDGET,
         &octocode_runtime_base::security::ContentSecurity::new(),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .await;
     assert!(
@@ -143,18 +144,17 @@ async fn default_references_preserve_full_location_geometry_and_content() {
         .expect("full evidence contract");
 }
 
-/// The files view is grouped by directory only as a judged row is served
-/// (`render::served_forms`, whose proof only `server_text::judge` gives), and
-/// only where shorter; rows that list matches per file keep their paths.
+/// The files view is grouped by directory as a finished row is served
+/// (`render::served_forms`), only where shorter; rows that list matches per
+/// file keep their paths.
 #[test]
-fn a_judged_files_view_is_served_grouped_by_directory_where_shorter() {
-    let judged = super::super::server_text::judged_for_tests();
+fn a_files_view_is_served_grouped_by_directory_where_shorter() {
     let mut row = serde_json::json!({"files": [
         {"path": "/repo/packages/mcp-host/src/octocode/mcp.service.ts", "matchedLines": [16, 180]},
         {"path": "/repo/packages/mcp-host/src/octocode/routes.ts", "matchedLines": [3]},
         {"path": "/repo/packages/mcp-host/src/octocode/server.ts", "matchedLines": [9, 12]}
     ]});
-    super::super::render::served_forms(&mut row, &judged);
+    super::super::render::served_forms(&mut row);
     assert_eq!(
         row["files"][0]["dir"], "/repo/packages/mcp-host/src/octocode",
         "{row}"
@@ -173,6 +173,6 @@ fn a_judged_files_view_is_served_grouped_by_directory_where_shorter() {
         {"path": "/repo/a/y.ts", "matches": [{"symbolName": "g", "line": 2}]}
     ]});
     let mut kept = callers.clone();
-    super::super::render::served_forms(&mut kept, &judged);
+    super::super::render::served_forms(&mut kept);
     assert_eq!(kept, callers);
 }

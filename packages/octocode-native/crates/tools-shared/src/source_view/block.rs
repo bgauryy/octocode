@@ -23,15 +23,32 @@ impl Blocks {
     /// `None` when the file type has no outline or the outline is empty.
     /// A Markdown file's declarations are its sections ([`sections`]).
     fn of(content: &str, path: &str) -> Option<Self> {
-        let (declared, one_line): (Vec<Declared>, Vec<Declared>) = all_declarations(content, path)
-            .or_else(|| sections(content, path))?
-            .into_iter()
-            .partition(|declared| declared.end > declared.start);
-        if declared.is_empty() && one_line.is_empty() {
+        let mut outline = all_declarations(content, path).or_else(|| sections(content, path))?;
+        if outline.is_empty() {
             return None;
         }
-        let mut one_line: Vec<usize> = one_line.iter().map(|declared| declared.start).collect();
-        one_line.sort_unstable();
+        // A field or short method owns a block inside its container. Keep
+        // locals with their callable. Sweep in source order so each member
+        // only checks its open ancestors, even in large generated files.
+        outline.sort_by_key(|item| (item.start, std::cmp::Reverse(item.end)));
+        let mut open = Vec::<usize>::new();
+        let mut declared = Vec::<Declared>::new();
+        let mut one_line = Vec::new();
+        for item in outline {
+            open.retain(|&at| declared[at].end > item.start);
+            if item.end > item.start {
+                open.push(declared.len());
+            } else if !declarations::innermost(open.iter().map(|&at| &declared[at]), item.line)
+                .is_some_and(|owner| {
+                    owner.start < item.line
+                        && !matches!(owner.kind.as_str(), "function" | "method" | "constructor")
+                })
+            {
+                one_line.push(item.start);
+                continue;
+            }
+            declared.push(item);
+        }
         one_line.dedup();
         Some(Self { declared, one_line })
     }
@@ -48,11 +65,12 @@ impl Blocks {
 /// A Markdown file's sections ([`super::sections::sections`], the ranges a
 /// search hit names its section by) as the declarations a block read
 /// widens to.
-fn sections(content: &str, path: &str) -> Option<Vec<Declared>> {
+pub(super) fn sections(content: &str, path: &str) -> Option<Vec<Declared>> {
     let sections = super::sections::sections(content, path)?
         .into_iter()
         .map(|section| Declared {
             name: section.name,
+            kind: declarations::SECTION_KIND.to_owned(),
             line: section.line,
             start: section.line,
             end: section.end,
@@ -81,7 +99,7 @@ fn leads_declaration(path: &str, line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with("#[")
         || line.starts_with('@')
-        || octocode_engine::signatures::is_comment_line(path, line).unwrap_or(false)
+        || octocode_syntax::signatures::is_comment_line(path, line).unwrap_or(false)
 }
 
 /// Declaration spans for a block read: each widened up over the doc
@@ -114,11 +132,6 @@ fn with_docs(lines: &[&str], path: &str, (start, end): (usize, usize)) -> (usize
         first -= 1;
     }
     (first, end)
-}
-
-/// The smallest declaration span containing `line`.
-fn innermost(spans: &[(usize, usize)], line: usize) -> Option<(usize, usize)> {
-    declarations::innermost_by(spans, line, |&span| span).copied()
 }
 
 /// The columns of a line's leading whitespace (a tab counts as one).
@@ -209,11 +222,19 @@ fn no_outline(
     let mut unbounded = vec![];
     let mut estimated = vec![];
     for (window, &start) in windows.iter_mut().zip(starts) {
+        let open = window.end == local_fetch_query::OPEN_END;
         match indented_end(&lines, start) {
+            // A range sent without `endLine` reads the block, not the file.
+            Some(end) if open => {
+                window.end = end;
+                estimated.push((window.start, window.end));
+            }
             Some(end) => {
                 window.end = window.end.max(end);
                 estimated.push((window.start, window.end));
             }
+            // It already reads on to the file's end.
+            None if open => {}
             None => unbounded.push(start),
         }
     }
@@ -251,8 +272,11 @@ fn no_outline(
 }
 
 /// Widen each range to the innermost declaration containing its first line,
-/// whatever its length: the read's pages bound what one response holds.
-/// Each widened declaration is named in `named`.
+/// whatever its length: the read's pages bound what one response holds. A
+/// range sent without `endLine` ([`local_fetch_query::OPEN_END`]) ends with
+/// its declaration; one no declaration encloses keeps reading to the file's
+/// end, which the caller clips. Each widened declaration is named in
+/// `named`.
 pub(super) fn widen_ranges(
     content: &str,
     path: &str,
@@ -285,7 +309,13 @@ pub(super) fn widen_ranges(
             name_block(named, owner, first);
             LineRange {
                 start: first.min(range.start),
-                end: last.max(range.end),
+                // A range sent without `endLine` reads its declaration, not
+                // the file's rest.
+                end: if range.end == local_fetch_query::OPEN_END {
+                    last
+                } else {
+                    last.max(range.end)
+                },
             }
         })
         .collect();
@@ -317,17 +347,12 @@ fn name_block(blocks: &mut Vec<super::types::DeclaredBlock>, owner: &Declared, f
     if !owner.name.is_empty() && !blocks.iter().any(|block| block.line == owner.line) {
         blocks.push(super::types::DeclaredBlock {
             symbol_name: owner.name.clone(),
+            kind: owner.kind.clone(),
             line: owner.line,
             end_line: owner.end,
             doc_start_line: (first < owner.line).then_some(first),
         });
     }
-}
-
-/// Whether `hit` is a declaration's own head: a line from its first line
-/// (its decorators or attributes) through its name line.
-fn declares(declared: &[Declared], hit: usize) -> bool {
-    declarations::innermost(declared, hit).is_some_and(|d| d.start <= hit && hit <= d.line)
 }
 
 /// The warning of a block read whose `contextLines` sized nothing: every
@@ -349,11 +374,86 @@ fn call_site_warning(lines: &[usize]) -> String {
     }
 }
 
+/// The shortest span enclosing each hit, in source order. Ties keep
+/// declaration order, including for declarations whose docs overlap.
+pub(super) fn hit_owners<'a, T>(
+    items: &'a [T],
+    hits: &'a [usize],
+    span: impl Fn(&T) -> (usize, usize) + 'a,
+) -> impl Iterator<Item = Option<&'a T>> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
+    // A single hit needs no index. Otherwise sweep by start line, keeping
+    // the shortest live declaration first. Each span enters at most once.
+    let mut pending = Vec::new();
+    if hits.len() > 1 {
+        let first = hits[0];
+        let last = hits[hits.len() - 1];
+        pending.extend(items.iter().enumerate().filter_map(|(index, item)| {
+            let (start, end) = span(item);
+            (start <= last && end >= first).then_some((start, index, end))
+        }));
+        pending.sort_unstable();
+    }
+    let mut pending = pending.into_iter().peekable();
+    let mut open = BinaryHeap::new();
+    hits.iter().map(move |&hit| {
+        if hits.len() == 1 {
+            return declarations::innermost_by(items, hit, &span);
+        }
+        while let Some((start, index, end)) = pending.next_if(|&(start, _, _)| start <= hit) {
+            if end >= hit {
+                open.push(Reverse((end - start, index, end)));
+            }
+        }
+        while open.peek().is_some_and(|&Reverse((_, _, end))| end < hit) {
+            open.pop();
+        }
+        open.peek().map(|&Reverse((_, index, _))| &items[index])
+    })
+}
+
+/// The hits on a declaration's doc comment that mention another declaration
+/// whose name line is hit too: the reader asked for that one, and the comment
+/// is no head of its own.
+fn mentions(
+    content: &str,
+    hits: &[usize],
+    by_hit: &[Option<&(&Declared, (usize, usize))>],
+) -> std::collections::HashSet<usize> {
+    let owned = || {
+        hits.iter()
+            .zip(by_hit)
+            .filter_map(|(&hit, owner)| owner.map(|(declared, _)| (hit, *declared)))
+    };
+    let named: std::collections::HashSet<&str> = owned()
+        .filter(|(hit, declared)| *hit == declared.line)
+        .map(|(_, declared)| declared.name.as_str())
+        .collect();
+    if named.is_empty() || owned().all(|(hit, declared)| hit >= declared.line) {
+        return std::collections::HashSet::new();
+    }
+    let lines: Vec<&str> = content.lines().collect();
+    owned()
+        .filter(|(hit, declared)| {
+            *hit < declared.line
+                && lines.get(hit - 1).is_some_and(|line| {
+                    line.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+                        .any(|word| word != declared.name && named.contains(word))
+                })
+        })
+        .map(|(hit, _)| hit)
+        .collect()
+}
+
 /// Replace each match window with the innermost declaration containing the
 /// matched line, whatever its length: the read's pages bound what one
 /// response holds. When some hit is a declaration's own head, only those
-/// hits widen: a call site of the declared name keeps its window instead of
-/// reading its caller whole. Each widened declaration is named in `blocks`.
+/// hits widen: a call site of the declared name, or another declaration's
+/// doc comment mentioning it ([`mentions`]), keeps its window instead of
+/// reading that declaration whole. Each widened declaration is named in
+/// `blocks`.
 pub(super) fn widen_matches(
     content: &str,
     path: &str,
@@ -366,10 +466,18 @@ pub(super) fn widen_matches(
     let Some(outline) = Blocks::of(content, path) else {
         return no_outline(content, path, hits, windows, warnings, next);
     };
-    let spans = outline.spans();
-    let declared = &outline.declared;
-    let declaration_first = hits.iter().any(|&hit| declares(declared, hit));
-    let lines: Vec<&str> = content.lines().collect();
+    // Each declaration as written, its doc comments and attributes
+    // included: a hit on its doc comment reads it, as a hit on its name does.
+    let spans = block_spans(content, path, &outline);
+    let owners: Vec<(&Declared, (usize, usize))> =
+        outline.declared.iter().zip(spans.iter().copied()).collect();
+    let by_hit: Vec<_> = hit_owners(&owners, hits, |&(_, span)| span).collect();
+    let mentions = mentions(content, hits, &by_hit);
+    // A declaration's own head: its doc comment through its name line.
+    let declaration_first = hits
+        .iter()
+        .zip(&by_hit)
+        .any(|(&hit, owner)| owner.is_some_and(|(declared, _)| hit <= declared.line));
     // A window wider than its hit line holds requested context.
     let context_asked = hits
         .iter()
@@ -381,22 +489,22 @@ pub(super) fn widen_matches(
     // The declarations this read returns whole: a call site inside one is
     // already read.
     let mut returned: Vec<LineRange> = vec![];
-    let widened = hits
+    let widened: Vec<LineRange> = hits
         .iter()
         .zip(windows)
-        .map(|(&hit, window)| match innermost(&spans, hit) {
-            Some(_) if declaration_first && !declares(declared, hit) => {
-                call_sites.push(hit);
+        .zip(by_hit)
+        .map(|((&hit, window), owner)| match owner.copied() {
+            Some((declared, span))
+                if declaration_first && (hit > declared.line || mentions.contains(&hit)) =>
+            {
+                call_sites.push((hit, span));
                 window
             }
             // A hit on the declaration's head and a hit inside it read the
             // same lines: the declaration as written, docs included, as a
             // `ranges` block read of any of its lines does.
-            Some(span) => {
-                let (start, end) = with_docs(&lines, path, span);
-                if let Some(owner) = declarations::innermost(declared, hit) {
-                    name_block(blocks, owner, start);
-                }
+            Some((declared, (start, end))) => {
+                name_block(blocks, declared, start);
                 returned.push(LineRange { start, end });
                 LineRange { start, end }
             }
@@ -413,7 +521,7 @@ pub(super) fn widen_matches(
     // A call site inside a declaration this read returns whole kept a window
     // that declaration already holds: naming it would send the reader to
     // read it again.
-    call_sites.retain(|&hit| {
+    call_sites.retain(|&(hit, _)| {
         !returned
             .iter()
             .any(|block| block.start <= hit && hit <= block.end)
@@ -423,10 +531,19 @@ pub(super) fn widen_matches(
     if context_asked && call_sites.len() + one_line + unenclosed.len() == 0 {
         warnings.push(CONTEXT_UNUSED.to_owned());
     }
-    // A call site's window is a choice this read made: it names the lines
-    // and the read that widens them.
+    // Several context windows can together show the entire caller. Only
+    // point at a widening read when it would actually add source lines.
     if !call_sites.is_empty() {
-        warnings.push(call_site_warning(&call_sites));
+        let shown = super::extraction::merge_ranges(widened.clone());
+        let partial: Vec<usize> = call_sites
+            .into_iter()
+            .filter_map(|(hit, (start, end))| {
+                (!super::extraction::covers(&shown, start, end)).then_some(hit)
+            })
+            .collect();
+        if !partial.is_empty() {
+            warnings.push(call_site_warning(&partial));
+        }
     }
     // A one-line declaration's window already holds it whole, and `blocks`
     // against `matchedLines` shows which hits kept their windows. Only a

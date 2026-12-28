@@ -171,6 +171,41 @@ async fn fields_beside_a_cursor_at_its_saved_values_read_its_page_and_are_said_o
     runtime.close().await;
 }
 
+/// The `queries` a cursor continues, sent again beside it, read the page the
+/// cursor alone reads, with one note; `queries` that ask for anything else
+/// are refused, and the cursor still reads its page after.
+#[tokio::test]
+async fn queries_beside_a_cursor_read_its_page_unless_they_ask_for_another_answer() {
+    let server = search_index().await;
+    let workspace = Workspace::new();
+    let (runtime, next) = first_repository_page(&workspace, &server).await;
+    let (failed, alone) = mcp(&runtime, "alone", "ghSearchRepo", next.clone()).await;
+    assert!(!failed, "{alone}");
+    let row = json!({"operation": "search", "keywords": ["x"], "limit": 3});
+    let sent = beside(&next, json!({"queries": [row], "mainGoal": "g"}));
+    let (failed, page) = mcp(&runtime, "again", "ghSearchRepo", sent).await;
+    assert!(!failed, "{page}");
+    assert_eq!(repositories(&page), repositories(&alone));
+    assert_eq!(support::next_input(&page), support::next_input(&alone));
+    let notes = beside_notes(&page);
+    assert!(
+        matches!(notes.as_slice(), [note] if note.contains("`queries`")),
+        "{notes:?}"
+    );
+    for (field, value) in [("keywords", json!(["y"])), ("owner", json!("o"))] {
+        let mut other = row.clone();
+        other[field] = value;
+        let sent = beside(&next, json!({"queries": [other]}));
+        let (failed, refused) = mcp(&runtime, "other", "ghSearchRepo", sent.clone()).await;
+        assert!(failed, "{sent}: {refused}");
+        assert_eq!(refused["errorCode"], "invalidInput", "{sent}: {refused}");
+    }
+    let (failed, after) = mcp(&runtime, "after", "ghSearchRepo", next).await;
+    assert!(!failed, "{after}");
+    assert_eq!(repositories(&after), repositories(&alone));
+    runtime.close().await;
+}
+
 /// A query field beside the cursor at another value than its saved query
 /// holds asks for another query: refused, naming the value the cursor
 /// holds. A field the saved query does not hold is refused too, and so is a
@@ -198,7 +233,7 @@ async fn a_field_beside_a_cursor_at_another_value_is_refused_naming_the_saved_va
         assert!(failed, "{sent}: {refused}");
         assert_eq!(refused["errorCode"], "invalidInput", "{sent}: {refused}");
         let error = refused["error"].as_str().unwrap_or_default();
-        assert!(error.contains("beside cursor"), "{sent}: {error}");
+        assert!(error.contains("cursor alone"), "{sent}: {error}");
         assert!(
             error.contains("The cursor's query holds") && error.contains(saved),
             "{sent}: {error}"
@@ -400,7 +435,7 @@ async fn a_path_beside_a_local_search_page_cursor_is_read_against_its_saved_quer
         &runtime,
         "first",
         "localSearch",
-        json!({"queries": [{"path": file, "matchString": ["needle"]}], "responseChars": 1200}),
+        json!({"queries": [{"rgCommand": format!("rg -i needle '{}'", file.display())}], "responseChars": 1200}),
     )
     .await;
     assert!(!failed, "{first}");

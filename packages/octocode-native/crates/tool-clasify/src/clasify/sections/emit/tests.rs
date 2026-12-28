@@ -47,7 +47,7 @@ fn every_resource_with_a_yes_gets_a_top_level_read() {
 /// the capture's snapshot, as a file's are.
 #[test]
 fn a_url_resource_reads_its_yes_sections() {
-    let whole = octocode_tools_shared::source_capture::read_lead(
+    let whole = crate::source_capture::read_lead(
         octocode_runtime_base::id::ToolId::LocalFetch,
         &json_fixture(
             r#"{
@@ -85,7 +85,7 @@ fn a_url_resource_reads_its_yes_sections() {
 #[test]
 fn a_read_the_resource_already_states_is_not_repeated() {
     let whole = |query: &str| {
-        octocode_tools_shared::source_capture::read_lead(
+        crate::source_capture::read_lead(
             octocode_runtime_base::id::ToolId::LocalFetch,
             &json_fixture(query),
             Some(&"a1".repeat(32)),

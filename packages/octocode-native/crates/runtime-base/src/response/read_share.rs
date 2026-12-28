@@ -1,8 +1,9 @@
 //! Source line pages share one response window. Each source row is first
 //! read with an equal share of what the envelope leaves ([`row_window`]), and
 //! the reader cuts its line page so the whole row, as published, fits that
-//! share: it counts each line as it renders (`LineBudget::rendered`: JSON
-//! escaping, UTF-16 and the gutter), measures the row's skeleton
+//! share: it counts each line as it publishes (`LineBudget::rendered`: JSON
+//! escaping, UTF-16, its own line's gutter and a window separator as one
+//! `--` line, [`super::numbered::row_units`]), measures the row's skeleton
 //! ([`published_chars`]) and cuts again when the row is wider. A byte page, a
 //! one-line page or a completed ranked row without a replay plan remains
 //! indivisible; one source line may itself exceed the share.
@@ -20,25 +21,22 @@ use serde_json::{Value, json};
 
 /// The response chars each row of a `tool` call of `rows` rows may take
 /// from a `page`-char response: an equal share of what the envelope leaves
-/// when the rows read sources (their readers fit the share exactly).
+/// (the tools that cut their own windows fit the share exactly, as the row
+/// publishes).
 pub fn row_window(tool: ToolId, page: usize, rows: usize) -> usize {
     (rows_room(tool, page, rows) / rows.max(1)).max(1)
 }
 
 /// The response chars the `rows` rows of a `tool` call share of a
-/// `page`-char response: what the envelope leaves when the rows read sources.
+/// `page`-char response: what the envelope around their `data` leaves.
 pub fn rows_room(tool: ToolId, page: usize, rows: usize) -> usize {
-    if tool.reads_source() {
-        page.saturating_sub(frame_chars(tool, rows))
-    } else {
-        page
-    }
+    page.saturating_sub(frame_chars(tool, rows))
 }
 
 /// Whether the rows of one `tool` call fill the response page together
 /// ([`widened`]) and continue together: rows that read sources, read again
 /// with a wider share at no provider request (`ToolId::rereads_free`). A
-/// row a provider judges is never read again ([`reads_again`]).
+/// row a provider judges is never read again (`reads_again`).
 #[must_use]
 pub fn fill_together(tool: ToolId) -> bool {
     tool.reads_source() && tool.rereads_free()
@@ -56,7 +54,7 @@ pub fn reads_on(row: &Value) -> bool {
 pub struct Filled {
     /// Response chars of the row's `data` ([`published_chars`]).
     pub chars: usize,
-    /// The row reads on ([`reads_on`]) and may be read again ([`reads_again`]).
+    /// The row reads on ([`reads_on`]) and may be read again (`reads_again`).
     pub open: bool,
 }
 
@@ -103,20 +101,57 @@ pub struct Published {
     pub text: usize,
 }
 
-/// Response chars of a source read's native `row` once published: its notices placed, its lines numbered, its complete blocks dropped, and each
-/// call it continues by naming the cursor publication issues for it (the
-/// same length as every issued cursor). The skeleton is `row - text`.
+/// Response chars of a source read's native `row` as the stage publishes it
+/// ([`super::stage::publish_rows`]), each call it continues by naming the
+/// cursor publication issues for it (the same length as every issued
+/// cursor). The skeleton is `row - text`.
 pub fn published_chars(row: &Value) -> Published {
     let mut staged = json!({"results":[{"index":0,"data":row}]});
-    super::notices::place(&mut staged, "results");
-    let data = &mut staged["results"][0]["data"];
-    super::numbered::number_read_row(data);
-    super::pages::publish_rows(&mut staged);
+    super::stage::publish_rows(&mut staged, |rows| {
+        super::numbered::number_read_row(&mut rows["results"][0]["data"]);
+    });
     let data = &mut staged["results"][0]["data"];
     as_cursors(data);
-    // The row's own page walk is served as the reply's `next`: the call
-    // leaves the row and sits on the envelope (`,"next":` and the call), and
-    // a `next` it leaves empty goes with it.
+    let walk = extract_linear_walk_chars(data);
+    Published {
+        row: utf16_units(data).unwrap_or(0) + walk,
+        text: data["content"].as_str().map_or(0, string_body_units),
+    }
+}
+
+/// Response chars a source read's published row ([`published_chars`])
+/// loses when a fresh request's first page drops the members that repeat
+/// its `query` ([`super::pages::drop_echoes`]): the room its rows take
+/// beside their share on that page, counted in the unit they fill it in.
+#[must_use]
+pub fn echo_chars(tool: ToolId, row: &Value, query: &Value) -> usize {
+    super::pages::without_echoes(tool, row, query).map_or(0, |kept| {
+        published_chars(row)
+            .row
+            .saturating_sub(published_chars(&kept).row)
+    })
+}
+
+/// Response chars of `tool`'s native result row `row` (its `data`) once
+/// published, as the response pager counts it: shaped as the stage shapes
+/// every row ([`super::stage::shape_rows`]), each call it
+/// continues by naming the cursor publication issues for it, and its own
+/// page walk stated as the reply's `next`. The one measure a tool that cuts
+/// its own windows fits its row's share with: a window counted in any other
+/// unit splits a row the page holds, or cuts one short.
+pub fn published_row_chars(tool: ToolId, row: &Value) -> usize {
+    let mut staged =
+        json!({"results":[super::rows::result_row(0, row.clone(), row["status"].as_str())]});
+    super::stage::shape_rows(tool, &mut staged, &Value::Null);
+    let data = &mut staged["results"][0]["data"];
+    as_cursors(data);
+    let walk = extract_linear_walk_chars(data);
+    utf16_units(data).unwrap_or(0) + walk
+}
+
+/// Remove the row's own page walk (`next.nextPage`) and return the UTF-16
+/// chars it adds when served as the envelope's `next`.
+fn extract_linear_walk_chars(data: &mut Value) -> usize {
     let mut walk = 0;
     if let Some(next) = data.get_mut("next").and_then(Value::as_object_mut)
         && let Some(call) = next.shift_remove(super::continuations::LINEAR_WALK)
@@ -128,10 +163,7 @@ pub fn published_chars(row: &Value) -> Published {
             data.shift_remove("next");
         }
     }
-    Published {
-        row: utf16_units(data).unwrap_or(0) + walk,
-        text: data["content"].as_str().map_or(0, string_body_units),
-    }
+    walk
 }
 
 /// Response chars of `page`, an envelope of native rows, as it is served:
@@ -197,9 +229,11 @@ fn line_chars(line: &str, gutter: usize) -> usize {
 }
 
 /// Response chars of numbered source `text` from a source of `total_lines`
-/// lines: each line's JSON text and its gutter.
+/// lines: each line's JSON text and its gutter, as wide as the widest line
+/// number's ([`super::numbered::gutter_units`]).
 pub fn text_chars(text: &str, total_lines: usize) -> usize {
-    let gutter = total_lines.max(1).to_string().len() + 2;
+    let gutter =
+        super::numbered::gutter_units(u64::try_from(total_lines.max(1)).unwrap_or(u64::MAX));
     text.split_inclusive('\n')
         .map(|line| line_chars(line, gutter))
         .sum()
@@ -218,13 +252,7 @@ pub fn row_chars(row: &serde_json::Value) -> usize {
     let gutter = if numbered {
         0
     } else {
-        row["totalLines"]
-            .as_u64()
-            .unwrap_or(0)
-            .max(1)
-            .to_string()
-            .len()
-            + 2
+        super::numbered::gutter_units(row["totalLines"].as_u64().unwrap_or(0).max(1))
     };
     let lines = row["content"]
         .as_str()

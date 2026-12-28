@@ -6,7 +6,6 @@ use super::local_search_query;
 use super::probes::*;
 use super::types::*;
 use octocode_contract_types::{LocalSearchQuery, SkippedPaths};
-use octocode_runtime_base::policy::prune::DefaultsFlag;
 use octocode_runtime_base::response::result::{Continuation, ToolError};
 use octocode_tools_shared::empty_walk::Cause;
 use serde_json::{Value, json};
@@ -60,20 +59,8 @@ impl Found<'_> {
             && let Some(dirs) = self.scanned.depth_cut_dirs.filter(|count| *count > 0)
         {
             warnings.push(format!(
-                "{dirs} dir(s) at maxDepth were not entered; files below them were not searched."
+                "{dirs} dir(s) at --max-depth were not entered; files below them were not searched."
             ));
-        }
-        // Files whose match the `fileHas`/`fileLacks` terms removed: the
-        // empty page is the filter's, not the pattern's.
-        if self.empty
-            && let Some(dropped) = self.scanned.file_terms_dropped.filter(|count| *count > 0)
-        {
-            recovery.offer(
-                format!(
-                    "{dropped} file(s) matched matchString but fileHas/fileLacks removed them; the related[] call searches without those terms."
-                ),
-                Some(("broadenSearch", unfiltered_terms_lead(query)?)),
-            );
         }
         // What the walk left out is disclosed once, on the first page, in
         // `skippedPaths` (the security policy's withheld entries, which
@@ -98,14 +85,13 @@ impl Found<'_> {
         })
     }
 
+    /// Whether this page opens its search: a traversal walk's every page
+    /// (each states what its own part of the walk met), a ranked scan's
+    /// page at row offset 0.
     pub(super) fn first_page(&self) -> bool {
-        local_search_query::page(self.query).max(1) == 1
+        super::executor::streamed::streams(self.query)
+            || local_search_query::scan_offset(self.query).is_none_or(|offset| offset == 0)
     }
-}
-
-/// The same search without its `fileHas`/`fileLacks` terms, from page 1.
-fn unfiltered_terms_lead(query: &LocalSearchQuery) -> Result<Value, ToolError> {
-    restart_lead(query, json!({"fileHas": null, "fileLacks": null}))
 }
 
 /// The same search as per-file match counts, from page 1.
@@ -117,7 +103,6 @@ pub(super) fn count_lead(query: &LocalSearchQuery) -> Result<Value, ToolError> {
         json!({
             "view": "countMatches",
             "contextLines": null,
-            "unique": null,
         }),
     )
 }
@@ -159,6 +144,6 @@ pub(super) fn scope_listing(query: &LocalSearchQuery, keep_globs: bool) -> Optio
             matchable(local_search_query::exclude(query)),
         ),
         local_search_query::include_ignored(query) == Some(true),
-        !local_search_query::default_excludes(query).defaults(),
+        !local_search_query::default_excludes(query),
     )
 }

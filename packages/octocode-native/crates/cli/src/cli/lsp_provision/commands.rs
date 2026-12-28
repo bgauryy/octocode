@@ -2,8 +2,8 @@ use super::live_check::run_live;
 use super::status::run_status;
 use super::upstream::{GitHub, Upstream};
 use super::{ProvisionOutcome, provision_server, uninstall_server};
-use octocode_engine::lsp::config::LspDiscoveryOptions;
-use octocode_engine::lsp::managed::{manifest, platform_id, resolve_cached_server};
+use octocode_lsp::config::LspDiscoveryOptions;
+use octocode_lsp::managed::{manifest, platform_id, resolve_cached_server};
 use octocode_native::runtime::{ErrorClass, ToolRuntime};
 use octocode_runtime_base::config::LspAutoInstall;
 use octocode_runtime_base::response::exit::ExitClass;
@@ -239,9 +239,11 @@ pub(super) fn run_clean(root: &Path, yes: bool, json: bool) -> u8 {
     }
     // A missing cache is already clean; any other failure must not be
     // reported as success.
-    // The clangd indexes kept for mirrored databases go with it.
-    if let Some(indexes) = root.parent().map(|home| home.join("lsp-workspaces/clangd")) {
-        let _ = std::fs::remove_dir_all(indexes);
+    // The clangd indexes and rust-analyzer workspace targets go with it.
+    if let Some(home) = root.parent() {
+        for dir in ["lsp-workspaces/clangd", "lsp-workspaces/rust-analyzer"] {
+            let _ = std::fs::remove_dir_all(home.join(dir));
+        }
     }
     if let Err(error) = std::fs::remove_dir_all(root)
         && error.kind() != std::io::ErrorKind::NotFound

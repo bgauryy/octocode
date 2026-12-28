@@ -133,7 +133,7 @@ impl Linker<'_> {
                 )),
             }
         }
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut kept = joined
             .into_iter()
             .rev()

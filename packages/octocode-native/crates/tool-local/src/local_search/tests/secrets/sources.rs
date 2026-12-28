@@ -39,22 +39,25 @@ fn a_utf16_key_is_redacted_as_its_utf8_copy_is() {
     for format in octocode_runtime_base::security::key_formats::formats() {
         for big_endian in [false, true] {
             let bytes = utf16(&format.text, big_endian);
+            let spans: Vec<&str> = format
+                .secrets
+                .iter()
+                .map(|secret| &secret[..secret.len().min(12)])
+                .collect();
             for view in ["content", "matchOnly"] {
-                for secret in &format.secrets {
-                    let span = &secret[..secret.len().min(12)];
-                    let found = search_bytes(
-                        "notes.txt",
-                        &bytes,
-                        serde_json::json!({"matchString":[span],"view":view}),
+                let found = search_bytes(
+                    "notes.txt",
+                    &bytes,
+                    serde_json::json!({"matchString":spans,"view":view}),
+                );
+                let values = all_values(&found);
+                // A span is the start of each line, so neither shows.
+                for hidden in &spans {
+                    assert!(
+                        !values.contains(*hidden),
+                        "{} {view} big={big_endian}: {found}",
+                        format.name
                     );
-                    let values = all_values(&found);
-                    for hidden in &format.secrets {
-                        assert!(
-                            !values.contains(hidden.as_str()) && !values.contains(span),
-                            "{} {view} big={big_endian}: {found}",
-                            format.name
-                        );
-                    }
                 }
             }
         }

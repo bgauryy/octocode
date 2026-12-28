@@ -9,6 +9,7 @@ use super::util::str_at;
 use super::{HistoryItemRequest, Sections};
 use crate::gh_get_history_item::gh_get_history_item_query;
 use crate::gh_get_history_item::sections::Section;
+use crate::gh_shared::ensure_calls;
 use octocode_contract_types::{
     GhGetFileContentQuery, GhGetHistoryItemChannel, GhGetHistoryItemQuery,
 };
@@ -16,7 +17,6 @@ use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::paging::{mark_partial, push_warnings};
 use octocode_runtime_base::response::result::wire_query;
 use octocode_runtime_base::response::result::{Continuation, ToolData, insert_next};
-use octocode_tools_shared::gh_shared::ensure_calls;
 use serde_json::{Map, Value, json};
 
 mod metadata;
@@ -40,18 +40,20 @@ fn mark_unmatched(
         return None;
     }
     let literal = gh_get_history_item_query::match_strings(query).filter(|_| plan.needle.is_some());
-    let literal_warning = literal
-        .filter(|_| files.in_scope > 0)
-        .map(|_| super::filter::match_removed_all_warning(files.in_scope));
+    let literal_missed = literal.is_some() && files.in_scope > 0;
+    let literal_warning =
+        literal_missed.then(|| super::filter::match_removed_all_warning(files.in_scope));
     if literal.is_some() && plan.scope.is_none() && other_evidence {
         return literal_warning;
     }
     push_warnings(out, literal_warning);
     push_warnings(out, files.scope_warning.clone());
-    out["status"] = json!("empty");
+    if !other_evidence {
+        out["status"] = json!("empty");
+    }
     ensure_calls(out);
     if let Some(next) = out["calls"].as_object_mut() {
-        next.extend(unmatched_leads(query, literal.is_some()));
+        next.extend(unmatched_leads(query, literal_missed));
     }
     None
 }
@@ -66,7 +68,7 @@ fn without_match_lead(query: &HistoryItemRequest) -> Value {
 
 /// The reads that recover a pull-request read whose literal or file scope
 /// matched no changed file, in rank order: the same read without the
-/// `matchString` (when the literal missed), then, when an `include` or
+/// `matchString` (when the literal missed), then, when a path or
 /// `fileStatus` scope narrowed the files, the whole file inventory (the scope
 /// dropped) to copy a path from. Without a scope that inventory is the first
 /// read less its patches.
@@ -79,7 +81,7 @@ fn unmatched_leads(query: &HistoryItemRequest, literal_missed: bool) -> Map<Stri
         return leads;
     }
     let mut inventory = fresh_pr_query(query);
-    for key in ["include", "fileStatus", "contextLines"] {
+    for key in ["include", "pathRegex", "fileStatus", "contextLines"] {
         remove_key(&mut inventory, key);
     }
     Sections::of([Section::Files]).set_on(&mut inventory);
@@ -92,30 +94,60 @@ fn unmatched_leads(query: &HistoryItemRequest, literal_missed: bool) -> Map<Stri
     leads
 }
 
-pub(super) fn finish_pr(
-    query: &HistoryItemRequest,
-    wants: &Sections,
-    plan: &PrPlan,
-    shaped: ShapedPr,
-) -> ToolData {
+/// What the pull request row states once: `state` is left out beside
+/// `mergedAt`, which says it merged; a section count (`commentsCount`,
+/// `reviewCommentsCount`) is left out where the row lists every entry it
+/// counts, with no later page of them.
+fn state_once(row: &mut Value) {
+    let Some(fields) = row.as_object_mut() else {
+        return;
+    };
+    if fields.contains_key("mergedAt") {
+        fields.shift_remove("state");
+    }
+    for (list, count) in [
+        ("comments", "commentsCount"),
+        ("reviewComments", "reviewCommentsCount"),
+    ] {
+        let listed = fields.get(list).and_then(Value::as_array).map(Vec::len);
+        let more = fields
+            .get("sectionPagination")
+            .and_then(|pages| pages.get(list))
+            .and_then(|page| page.get("hasMore"))
+            == Some(&Value::Bool(true));
+        let counted = fields
+            .get(count)
+            .and_then(Value::as_u64)
+            .and_then(|count| usize::try_from(count).ok());
+        if !more && listed.is_some() && listed == counted {
+            fields.shift_remove(count);
+        }
+    }
+}
+
+pub(super) fn finish_pr(query: &HistoryItemRequest, plan: &PrPlan, shaped: ShapedPr) -> ToolData {
     let ShapedPr {
         row,
         files,
-        menu,
         comment_reads,
         commit_file_pages,
         body_drops,
         notes,
+        comment_gaps,
     } = shaped;
-    // A `matchString` miss in the files is an empty row only when no other
+    let mut row = row;
+    state_once(&mut row);
+    // A filter miss in the files is an empty row only when no other
     // section of the read (body, comments, reviews) holds evidence;
     // otherwise the row says so in a warning.
-    let other_evidence = wants.has(Section::Body)
-        || ["comments", "reviewComments", "reviews"].iter().any(|key| {
-            row.get(*key)
-                .and_then(Value::as_array)
-                .is_some_and(|items| !items.is_empty())
-        });
+    let other_evidence = row.get("body").is_some()
+        || ["comments", "reviewComments", "reviews", "commits"]
+            .iter()
+            .any(|key| {
+                row.get(*key)
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| !items.is_empty())
+            });
     let mut out = json!({"pullRequests":[row]});
     lift_terminal_limits(&mut out);
     let needle_missed = mark_unmatched(&mut out, query, plan, &files, other_evidence);
@@ -136,13 +168,22 @@ pub(super) fn finish_pr(
             )],
         );
     }
+    if !comment_gaps.is_empty() {
+        remove_key(&mut out, "status");
+        mark_partial(
+            &mut out,
+            octocode_runtime_base::response::paging::PartialReason::ProviderIncompleteResults,
+            &comment_gaps,
+        );
+    }
     push_warnings(&mut out, notes);
     // What the literal dropped from the body and discussion is counted; the
     // row is evidence, so it offers no read without the literal.
     push_warnings(&mut out, body_drops);
     promote_pr_continuations(&mut out, query);
+    // The commits' file pages a read lists past this one ride `next.*`,
+    // which states the rest unread: no partial mark restates it.
     if !commit_file_pages.is_empty() {
-        octocode_runtime_base::response::paging::set_partial(&mut out, true);
         ensure_calls(&mut out);
         if let Some(next) = out["calls"].as_object_mut() {
             next.extend(commit_file_pages);
@@ -159,37 +200,19 @@ pub(super) fn finish_pr(
         attach_unsearched_reads(&mut out, query, &files.leads_unsearched);
     }
     attach_context_reads(&mut out, query, &files.clipped);
-    // A patch read's next step is the code at either side of its numbered
-    // diff: those reads rank ahead of the section menu.
-    // A miss already leads to its recovery reads; the menu would offer the
-    // whole-PR patches the miss was narrowing away from.
-    let menu = menu.filter(|_| out["status"] != "empty");
-    attach_leads(&mut out, files.side_reads, menu);
-    lead_with_comment_reads(&mut out, comment_reads);
-    ToolData::from(out)
-}
-
-/// The row's next steps ride the response's leads (one capped list), never
-/// a second list nested in the row; the contract's lead priority keeps every
-/// lead under the lead cap. The side reads of the numbered diff come first,
-/// then the section menu; a page continuation
-/// already under a name keeps it.
-fn attach_leads(out: &mut Value, side_reads: Vec<(String, Value)>, menu: Option<Value>) {
-    let menu = match menu {
-        Some(Value::Object(menu)) => menu,
-        _ => Map::new(),
-    };
-    let leads = side_reads.into_iter().chain(menu);
-    for (name, lead) in leads {
-        ensure_calls(out);
+    // A missing patch needs source recovery. Ordinary file inventories
+    // already identify the paths for a narrower read.
+    for (name, lead) in files.side_reads {
+        ensure_calls(&mut out);
         if let Some(next) = out["calls"].as_object_mut() {
             next.entry(name).or_insert(lead);
         }
     }
+    lead_with_comment_reads(&mut out, comment_reads);
+    ToolData::from(out)
 }
 
-/// Optional source reads for review anchors precede the section menu,
-/// ten anchor ranges each.
+/// Optional source reads for review anchors.
 fn lead_with_comment_reads(out: &mut Value, comment_reads: Vec<Value>) {
     if comment_reads.is_empty() {
         return;
@@ -209,7 +232,7 @@ fn lead_with_comment_reads(out: &mut Value, comment_reads: Vec<Value>) {
 /// A `matchString` search that skipped patchless files covers only part of
 /// the diff (a pull request's, a commit's or a comparison's): mark it
 /// partial and offer the literal search of every skipped file's source
-/// at its sha (the base for a removed file, else the head), as many calls
+/// at each applicable revision, in as many calls
 /// as the queries limit needs.
 pub(super) fn attach_unsearched_reads(
     out: &mut Value,
@@ -306,7 +329,7 @@ fn lift_terminal_limits(out: &mut Value) {
     let Some(row) = out.pointer_mut("/pullRequests/0") else {
         return;
     };
-    let limited: Vec<Value> = row
+    let limited: Vec<Option<Value>> = row
         .get_mut("sectionPagination")
         .and_then(Value::as_object_mut)
         .into_iter()
@@ -314,10 +337,10 @@ fn lift_terminal_limits(out: &mut Value) {
         .filter_map(Value::as_object_mut)
         .filter_map(|page| {
             (page.remove("terminalLimit") == Some(Value::Bool(true)))
-                .then(|| json!({"terminalLimit": true, "providerLimit": page.get("providerLimit")}))
+                .then(|| page.get("providerLimit").cloned())
         })
         .collect();
-    for mut page in limited {
-        super::window::lift_page_limits(row, &mut page);
+    for limit in limited {
+        super::window::restate_limit(row, limit.as_ref());
     }
 }

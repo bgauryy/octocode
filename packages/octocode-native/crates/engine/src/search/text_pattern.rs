@@ -68,6 +68,109 @@ pub fn matches_line_break(pattern: &str, fixed_string: bool) -> bool {
             .is_err()
 }
 
+/// Whether a PCRE2 (`-P`) `pattern` explicitly matches a line break (`\n`,
+/// `\r`, `\R`, `\x0a`, `\x{0a}`, `\v`, or literal newline outside a negated
+/// character class) while compiling cleanly under PCRE2.
+#[must_use]
+pub fn pcre2_matches_line_break(pattern: &str) -> bool {
+    if crate::search::text_search::pcre2_builder()
+        .build(pattern)
+        .is_err()
+    {
+        return false;
+    }
+    if matches_line_break(pattern, false) {
+        return true;
+    }
+    let bytes = pattern.as_bytes();
+    let mut i = 0usize;
+    let mut in_class = false;
+    let mut negated_class = false;
+    let mut in_quote = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_quote {
+            if b == b'\\' && bytes.get(i + 1) == Some(&b'E') {
+                in_quote = false;
+                i += 2;
+                continue;
+            }
+            if b == b'\n' || b == b'\r' {
+                return true;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\\' {
+            let Some(&next) = bytes.get(i + 1) else {
+                break;
+            };
+            if !in_class && next == b'Q' {
+                in_quote = true;
+                i += 2;
+                continue;
+            }
+            if !negated_class {
+                match next {
+                    b'n' | b'r' | b'R' | b'v' => return true,
+                    b'x' => {
+                        if let Some(hex_val) = parse_pcre2_hex_escape(&bytes[i + 2..])
+                            && matches!(hex_val, 0x0a | 0x0d)
+                        {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if in_class {
+            if b == b']' {
+                in_class = false;
+                negated_class = false;
+                i += 1;
+                continue;
+            }
+            if !negated_class && (b == b'\n' || b == b'\r') {
+                return true;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'[' {
+            in_class = true;
+            if bytes.get(i + 1) == Some(&b'^') {
+                negated_class = true;
+                i += 2;
+            } else {
+                negated_class = false;
+                i += 1;
+            }
+            if bytes.get(i) == Some(&b']') {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'\n' || b == b'\r' {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn parse_pcre2_hex_escape(rest: &[u8]) -> Option<u32> {
+    if rest.first() == Some(&b'{') {
+        let end = rest.iter().position(|&b| b == b'}')?;
+        let digits = std::str::from_utf8(rest.get(1..end)?).ok()?;
+        return u32::from_str_radix(digits, 16).ok();
+    }
+    let digits = std::str::from_utf8(rest.get(..2)?).ok()?;
+    u32::from_str_radix(digits, 16).ok()
+}
+
 /// Whether `pattern`, read as a regex, means something its writer would
 /// write a regex for: an alternation, a class of several characters, a
 /// repetition, an anchor, or an escape. A pattern whose regex reading is one

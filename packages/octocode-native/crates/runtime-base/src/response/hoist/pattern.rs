@@ -1,6 +1,7 @@
 //! Row pointer patterns as the contract writes them: RFC 6901 tokens, `*`
 //! for every item of an array or every member of a record (an object keyed
-//! by data, such as `metavarRanges`). A pattern never reaches inside an executable
+//! by data, such as `metavarRanges`), `*/` for every member of a folder group
+//! ([`crate::json_pointer::FOLDER_STEP`]). A pattern never reaches inside an executable
 //! call (`tool` beside `input`) or a row's `next` and `related` channels, so
 //! a hoist never changes a call a reader runs.
 use serde_json::Value;
@@ -58,7 +59,7 @@ impl Pattern {
         self.0
             .iter()
             .map(|token| {
-                if token == "*" {
+                if crate::json_pointer::is_wildcard(token) {
                     stars.next().cloned()
                 } else {
                     Some(token.clone())
@@ -113,9 +114,11 @@ fn walk(
     };
     match value {
         Value::Object(object) if !is_call(object) => {
-            if token == "*" {
+            if crate::json_pointer::is_wildcard(token) {
                 for (key, child) in object {
-                    if !CALL_CHANNELS.contains(&key.as_str()) {
+                    if !CALL_CHANNELS.contains(&key.as_str())
+                        && crate::json_pointer::step_takes(token, key)
+                    {
                         enter(key.clone(), child, true);
                     }
                 }

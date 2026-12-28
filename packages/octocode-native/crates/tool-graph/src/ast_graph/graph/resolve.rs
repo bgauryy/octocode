@@ -239,6 +239,25 @@ pub(super) fn resolve(
             resolve_python(spec, importer, hint, imported, known, &[parent])
         });
     }
+    if lang == Linker::Script {
+        // Match a literal path relative to the importing script. Never search
+        // PATH, include_path or the host filesystem for a same-named module.
+        let grammar = octocode_tools_shared::import_resolution::linker::read_grammar;
+        let from = grammar(importer, "")?;
+        let normalized;
+        let path = if from.name == "PowerShell" && spec.contains('\\') {
+            normalized = spec.replace('\\', "/");
+            normalized.as_str()
+        } else {
+            spec
+        };
+        if path.starts_with('/') || path.contains(':') {
+            return None;
+        }
+        let target = join_within_root(dirname(importer), path)?;
+        return (known.contains(&target) && grammar(&target, "")?.name == from.name)
+            .then_some(target);
+    }
     if lang == Linker::CFamily {
         let quoted = match hint {
             Some("c-relative") => true,
@@ -291,8 +310,9 @@ pub(super) fn resolve_python(
     if !matches!(hint, Some("python-relative") | Some("python-absolute")) {
         return None;
     }
-    let dots = spec.chars().take_while(|c| *c == '.').count();
-    let module = spec[dots..].replace('.', "/");
+    let trimmed = spec.trim_start_matches('.');
+    let dots = spec.len() - trimmed.len();
+    let module = trimmed.replace('.', "/");
     let bases = if dots > 0 {
         let mut base = dirname(importer);
         for _ in 1..dots {

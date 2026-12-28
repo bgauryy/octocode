@@ -1,7 +1,7 @@
 //! Symlinks read through the path policy by the link's own name, its target
 //! and its ancestors.
 
-use super::{Expect, TOOLS, denial, fixture, runtime};
+use super::{Expect, FORMS, denial, fixture, runtime};
 
 /// `(link, target, expectation)`, both relative to the workspace: symlinks
 /// are read through the policy by the link's own name, its target and its
@@ -50,7 +50,7 @@ async fn symlinks_are_judged_by_name_target_and_ancestors() {
     let runtime = runtime(&workspace);
     for (link, _, expect) in LINKS {
         let path = workspace.workspace.join(link);
-        for tool in TOOLS {
+        for tool in FORMS {
             let denied = denial(&runtime, tool, &path).await;
             match expect {
                 Expect::Visible => assert_eq!(denied, None, "{tool} must read {link}"),

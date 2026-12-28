@@ -1,14 +1,10 @@
-//! The pull-request read menu: the public query a continuation starts from,
-//! and its optional section menu.
-use super::patch_hop::includable;
-use super::util::merge;
+//! Pull-request queries, continuations and reads of missing patch sources.
 use super::{DEFAULT_PAGE_SIZE, HistoryItemRequest, ItemOperation};
-use crate::gh_get_history_item::sections::Section;
 use octocode_contract_types::{GhGetFileContentQuery, GhGetHistoryItemQuery};
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::wire_query;
 use octocode_runtime_base::response::result::{Continuation, remove_nulls, restart_query};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 /// The caller's query as a working query for `operation`: the public
 /// fields, with the sections the read resolved (`patches` alone already
@@ -28,6 +24,7 @@ pub(super) fn base_public_query(q: &HistoryItemRequest, operation: ItemOperation
                 ItemOperation::Issue => "issue",
                 ItemOperation::Commit => "commit",
                 ItemOperation::Compare => "compare",
+                ItemOperation::WorkflowRun => "workflowRun",
             }),
         );
         // Omit private progress equal to the runtime defaults. Other saved
@@ -99,39 +96,6 @@ pub(super) fn is_small_pr(
     ) && changed_files.is_none_or(|files| files <= INVENTORY_ALL_PATCHES_FILES)
 }
 
-/// Per-row menu of first-page fetches for content the call did not request.
-/// The static views (files, patches, body, discussion) are one `sections`
-/// value away and are named once in the tool description; the menu holds
-/// only the ranked pick, `readSelectedPatches`: which files to read is a
-/// guess the row's inventory made, not a spelling in the schema.
-///
-/// `raw` is the provider PR object; `review` is the inventory's
-/// [`super::inventory::review_selection`] (empty before files were read).
-/// The entry is emitted only when the pick is a proper subset of the changed
-/// files and the call did not already read patches.
-pub(super) fn pr_next_menu(query: &HistoryItemRequest, review: &[String], raw: &Value) -> Value {
-    let changed_files = raw.get("changed_files").and_then(Value::as_u64);
-    if query.sections().has(Section::Patches) || changed_files == Some(0) {
-        return Value::Object(Map::new());
-    }
-    // Each entry is a fresh first-page fetch: the base public query without
-    // the current content selection or any per-surface cursor.
-    let target = fresh_pr_query(query);
-    let review = includable(&target, review);
-    let covers_all = changed_files.is_some_and(|files| review.len() as u64 >= files);
-    let mut next = Map::new();
-    if !review.is_empty() && !covers_all {
-        next.insert(
-            "readSelectedPatches".into(),
-            restart_query(
-                ToolId::GhGetHistoryItem,
-                &merge(target, json!({"include": review, "sections": ["patches"]})),
-            ),
-        );
-    }
-    Value::Object(next)
-}
-
 /// The two refs a change's source reads at: `new_ref` for the new side (the
 /// commit, the PR head, the comparison head), `old_ref` for the old side
 /// (the first parent, the PR base, the comparison merge base).
@@ -140,8 +104,8 @@ pub(super) struct ChangeSides<'a> {
     pub(super) old_ref: Option<&'a str>,
 }
 
-/// The selected files GitHub sent without a patch whose text is readable
-/// (`tooLarge` or `omitted`; not binary, not a pure rename). Only REST
+/// The selected files GitHub sent without a usable complete patch whose text is readable
+/// (`tooLarge`, `omitted`, or truncated; not binary, not a pure rename). Only REST
 /// entries (with a blob `sha`) say anything about patches.
 pub(super) fn unpatched(files: &[Value], selected: impl Fn(&Value) -> bool) -> Vec<&Value> {
     files
@@ -151,11 +115,11 @@ pub(super) fn unpatched(files: &[Value], selected: impl Fn(&Value) -> bool) -> V
 }
 
 /// `readAtCommit` and `readParent`: the source of every selected file GitHub
-/// sent without a patch (its change is in no response), read whole at each
+/// sent without a complete patch, read whole at each
 /// side the change has: the new side at `new_ref` (none for a removed file),
 /// the old side at `old_ref` under its pre-rename path (none for an added
 /// file). Each side's reads ride required continuations within one call's
-/// queries limit. A delivered patch is the evidence itself and leads to no
+/// queries limit. A complete delivered patch is the evidence itself and leads to no
 /// source read. Only files the read selected are candidates: `selected`
 /// names the files the page shows.
 pub(super) fn change_reads(
@@ -197,28 +161,17 @@ fn file_side_rows(
     file: &Value,
     sides: &ChangeSides<'_>,
 ) -> Vec<(&'static str, Value)> {
-    let path = file.get("filename").and_then(Value::as_str).unwrap_or("");
-    let status = file.get("status").and_then(Value::as_str).unwrap_or("");
-    let side_read = |path: &str, reference: &str| {
-        let row = json!({"owner": owner, "repo": repo, "path": path, "ref": reference});
-        wire_query::<GhGetFileContentQuery>(row.clone()).map(|_| row)
-    };
-    let mut rows = Vec::new();
-    if let Some(new_ref) = sides.new_ref.filter(|_| status != "removed")
-        && let Some(read) = side_read(path, new_ref)
-    {
-        rows.push(("readAtCommit", read));
-    }
-    if let Some(old_ref) = sides.old_ref.filter(|_| status != "added") {
-        let old_path = file
-            .get("previous_filename")
-            .and_then(Value::as_str)
-            .unwrap_or(path);
-        if let Some(read) = side_read(old_path, old_ref) {
-            rows.push(("readParent", read));
-        }
-    }
-    rows
+    use super::filter::{Side, change_paths};
+    change_paths(file)
+        .filter_map(|(path, side)| {
+            let (kind, reference) = match side {
+                Side::New => ("readAtCommit", sides.new_ref?),
+                Side::Old => ("readParent", sides.old_ref?),
+            };
+            let row = json!({"owner": owner, "repo": repo, "path": path, "ref": reference});
+            wire_query::<GhGetFileContentQuery>(row.clone()).map(|_| (kind, row))
+        })
+        .collect()
 }
 
 pub(super) fn remove_key(value: &mut Value, key: &str) {

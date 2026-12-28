@@ -82,7 +82,7 @@ test('realpath equals the recorded reference resolve, strict and not', t => {
 
 // ---- coordination scope --------------------------------------------------------------------------------------------
 
-test('coordinationScope equals the recorded reference output for plain directories, repositories and worktrees', t => {
+test('coordinationScope equals the recorded reference output for repositories and worktrees', t => {
   const directory = tempWorkspace(t, 'paths-validation-catalog-', { real: true });
   const plain = join(directory, 'plain/deep');
   const main = join(directory, 'main');
@@ -98,11 +98,24 @@ test('coordinationScope equals the recorded reference output for plain directori
   mkdirSync(worktree, { recursive: true });
   writeFileSync(join(worktree, '.git'), `gitdir: ${join(main, '.git/worktrees/wt')}\n`);
   mkdirSync(join(broken, '.git'), { recursive: true });
-  const actual = golden.scope.workspaces.map((item: string) => {
+  const cases = golden.scope.workspaces.slice(1, -1);
+  const actual = cases.map((item: string) => {
     try { return [workspace.coordinationScope(expand(directory, item))]; } catch (error) { assert.ok(error instanceof Error); return ['error', error instanceof ValidationError ? 'ValueError' : error.name]; }
   });
-  assert.deepEqual(contract(directory, actual), golden.scope.expected);
-  assert.equal(actual[3][0], join(main, '.git'));
+  assert.deepEqual(contract(directory, actual), golden.scope.expected.slice(1, -1));
+  assert.equal(actual[2][0], join(main, '.git'));
+});
+
+test('coordinationScope preserves plain-directory and missing-path reference output outside Git', t => {
+  const directory = tempWorkspace(t, 'paths-validation-catalog-', { real: true });
+  if (workspace.coordinationScope(directory) !== directory) {
+    t.skip('Non-Git scope vectors require TMPDIR outside a Git ancestor');
+    return;
+  }
+  mkdirSync(join(directory, 'plain/deep'), { recursive: true });
+  const cases = [golden.scope.workspaces[0], golden.scope.workspaces.at(-1)];
+  const actual = cases.map((item: string) => [workspace.coordinationScope(expand(directory, item))]);
+  assert.deepEqual(contract(directory, actual), [golden.scope.expected[0], golden.scope.expected.at(-1)]);
 });
 
 test('Git metadata files are bounded, regular and well formed', t => {
@@ -212,7 +225,7 @@ test('tool selection, help and accessors derive from the one catalog, and the sk
   assert.equal(catalog.skillInstructions(), operating);
   assert.equal(catalog.skillInstructions('x'), operating.slice(operating.indexOf('# ')));
   assert.ok(catalog.workerSkill('messaging').length < catalog.skillInstructions('worker').length);
-  assert.match(catalog.workerSkill('editing'), /acquire then check/);
+  assert.match(catalog.workerSkill('editing'), /When the workflow uses path coordination, acquire and check/);
   assert.doesNotMatch(catalog.workerSkill('messaging'), /acquire then check/);
 });
 

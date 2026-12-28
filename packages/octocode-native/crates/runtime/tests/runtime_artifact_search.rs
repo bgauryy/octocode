@@ -319,17 +319,21 @@ async fn a_redirected_repository_names_the_repository_github_redirects_to() {
 
 /// A listed `other-v1.3.0` is another package's tag only when the
 /// repository's git tree at its commit holds a package `other`; read through
-/// GitHub's tree API, with no package there it is this package's release.
+/// GitHub's tree API. Without that sibling, require this package's own
+/// manifest at the tagged commit to confirm the release.
 #[tokio::test]
 async fn a_stem_tag_is_another_packages_only_when_githubs_tree_holds_it() {
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    use base64::Engine as _;
     for (files, pinned) in [
         (
             json_fixture(r#"[{"path": "packages/other/package.json", "type": "blob"}]"#),
             false,
         ),
         (
-            json_fixture(r#"[{"path": "docs/other/index.md", "type": "blob"}]"#),
+            json_fixture(
+                r#"[{"path": "docs/other/index.md", "type": "blob"}, {"path": "package.json", "type": "blob"}]"#,
+            ),
             true,
         ),
     ] {
@@ -363,6 +367,15 @@ async fn a_stem_tag_is_another_packages_only_when_githubs_tree_holds_it() {
             .mount(&server)
             .await;
         Mock::given(method("GET"))
+            .and(path("/api/v3/repos/a/b/contents/package.json"))
+            .and(wiremock::matchers::query_param("ref", SHA))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "type": "file", "encoding": "base64",
+                "content": base64::engine::general_purpose::STANDARD.encode(r#"{"name":"left-pad","version":"1.3.0"}"#),
+            })))
+            .expect(u64::from(pinned))
+            .mount(&server).await;
+        Mock::given(method("GET"))
             .and(path("/api/v3/repos/a/b/commits/HEAD"))
             .respond_with(ResponseTemplate::new(200).set_body_string(SHA))
             .mount(&server)
@@ -387,13 +400,10 @@ async fn a_stem_tag_is_another_packages_only_when_githubs_tree_holds_it() {
         let warnings = data["warnings"].to_string();
         if pinned {
             // Read at the commit the tag names; the tag is named apart.
-            assert_eq!(row["ref"], SHA, "{data}");
+            assert_eq!(row["commitSha"], SHA, "{data}");
             assert_eq!(row["releaseTag"], "other-v1.3.0", "{data}");
             assert_eq!(row["verification"], "tag", "{data}");
-            assert!(
-                warnings.contains("has no directory named other holding a package manifest"),
-                "{data}"
-            );
+            assert!(data.get("warnings").is_none(), "manifest proved it: {data}");
         } else {
             assert!(row.get("ref").is_none(), "{data}");
             assert!(

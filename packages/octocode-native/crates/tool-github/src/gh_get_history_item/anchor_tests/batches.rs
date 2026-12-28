@@ -41,6 +41,9 @@ async fn pr_commit_last_short_batch_discloses_the_unreachable_reported_total() {
         }
         // The details view keeps page detail: the row's limits still lift
         // off its pages (the page schema declares none of them).
+        // A literal filters the list, which pages its own way: past
+        // GitHub's cap it discloses the commits it could not reach (an
+        // unfiltered list reads on through the comparison, `pr_commits`).
         let mut query = json_fixture(
             r#"{
                 "operation": "pullRequest",
@@ -48,6 +51,7 @@ async fn pr_commit_last_short_batch_discloses_the_unreachable_reported_total() {
                 "repo": "r",
                 "number": 1,
                 "sections": ["commits"],
+                "matchString": ["commit"],
                 "pageSize": 100
             }"#,
         );
@@ -70,7 +74,7 @@ async fn pr_commit_last_short_batch_discloses_the_unreachable_reported_total() {
                             .to_owned()
                     }),
             );
-            let Some(next) = data.pointer("/pullRequests/0/next/commits/input") else {
+            let Some(next) = data.pointer("/pullRequests/0/next/nextPage/input") else {
                 break data;
             };
             let normalized =
@@ -168,7 +172,7 @@ async fn commit_file_boundary_is_a_lower_bound_with_or_without_a_final_link() {
                     .expect("path")
                     .to_owned()
             }));
-            let Some(next) = data.pointer("/next/files/input") else {
+            let Some(next) = data.pointer("/next/nextPage/input") else {
                 break data;
             };
             let normalized =
@@ -215,7 +219,7 @@ async fn commit_file_boundary_is_a_lower_bound_with_or_without_a_final_link() {
                 "{last}"
             );
         }
-        assert!(last["next"].get("files").is_none(), "{last}");
+        assert!(last["next"].get("nextPage").is_none(), "{last}");
     }
 }
 
